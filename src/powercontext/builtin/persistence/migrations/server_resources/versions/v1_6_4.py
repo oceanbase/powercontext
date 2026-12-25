@@ -12,13 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add the processing intent markers through the registered MySQL DDL executor."""
+"""Add the claim and report columns to processing intents."""
 
-from alembic import context
+import json
+from pathlib import Path
 
-revision = "000"
-down_revision = "v1_6_0"
+from alembic import op
+
+revision = "v1_6_4"
+down_revision = "v1_6_3"
 
 
-def upgrade() -> None:
-    context.config.attributes["execute_revision"](revision)
+def upgrade():
+    resource = Path(__file__).parents[1] / "schemas/sqlite-v1_6_4.json"
+    for statement in json.loads(resource.read_text(encoding="utf-8"))["statements"]:
+        op.get_bind().exec_driver_sql(statement)

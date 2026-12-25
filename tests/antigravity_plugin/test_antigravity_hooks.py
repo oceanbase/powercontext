@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import io
 import json
@@ -23,11 +24,13 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from urllib.error import HTTPError
 
 import pytest
 from fastmcp import Client
@@ -35,6 +38,7 @@ from fastmcp import Client
 from powercontext.http._generated import operations as generated_operations
 from powercontext.server.app import create_app
 from powercontext.server.mcp import create_mcp_server
+from tests.git_worktree_support import ScopeBindings, check_shared_workspace_precedence, make_git_layout
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "integrations" / "antigravity" / "plugins" / "powercontext"
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "recorded_antigravity_payloads.json"
@@ -208,6 +212,50 @@ def test_resolve_cwd_prioritizes_workspace_paths_and_never_falls_back_to_getcwd(
     assert antigravity_host.resolve_cwd({}) is None
 
 
+def test_workspace_resolution_keeps_existing_antigravity_bindings_behind_shared_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scope_binding = importlib.import_module("powercontext_lifecycle.scope_binding")
+    layout = make_git_layout(tmp_path, monkeypatch)
+    bindings = ScopeBindings()
+
+    def request(path, payload, *, host, settings, deadline, method="POST"):
+        if path == "/v1/scope-bindings/resolve":
+            return {"scope_id": bindings.resolve(payload["binding_keys"])}
+        if path == "/v1/scope-bindings":
+            bindings.set(payload["key"], payload["scope_id"])
+            return {"scope_id": payload["scope_id"]}
+        return {"cleared": bindings.clear(payload["key"])}
+
+    monkeypatch.setattr(scope_binding, "_request_json", request)
+    host = antigravity_host.ANTIGRAVITY
+    settings = AntigravityPluginSettings.from_environment().scope_binding_settings()
+    deadline = float("inf")
+    worktree_id = hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()
+    checkout_id = hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()
+
+    # A binding that --bind-scope wrote before shared keys stays reachable behind each level's shared key.
+    assert scope_binding.binding_keys(host, str(layout.worktree_sub), session_id="conversation-a") == [
+        {"integration": "antigravity", "kind": "session", "external_id": "conversation-a"},
+        {"integration": "shared", "kind": "workspace", "external_id": worktree_id},
+        {"integration": "antigravity", "kind": "workspace", "external_id": worktree_id},
+        {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
+        {"integration": "antigravity", "kind": "workspace", "external_id": checkout_id},
+    ]
+    check_shared_workspace_precedence(
+        bindings=bindings,
+        checkout=layout.checkout_sub,
+        legacy_key={"integration": "antigravity", "kind": "workspace", "external_id": checkout_id},
+        resolve=lambda cwd: scope_binding.resolve_scope_id(
+            host, str(cwd), session_id=None, settings=settings, deadline=deadline
+        ),
+        bind=lambda cwd, scope_id: scope_binding.bind_scope(
+            host, str(cwd), scope_id, settings=settings, deadline=deadline
+        ),
+        clear=lambda cwd: scope_binding.clear_scope_binding(host, str(cwd), settings=settings, deadline=deadline),
+    )
+
+
 def test_settings_defaults_bootstrap_false_and_native_capture_prompts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -232,6 +280,64 @@ def test_settings_defaults_bootstrap_false_and_native_capture_prompts(
     monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", "true")
     overridden = AntigravityPluginSettings.from_environment()
     assert overridden.capture_prompts is True
+
+
+def test_prompt_recall_setting_prefers_the_environment_over_the_plugin_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    native_cfg = tmp_path / "powercontext.json"
+    native_cfg.write_text(json.dumps({"prompt_recall": False}), encoding="utf-8")
+    monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", native_cfg)
+    monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", raising=False)
+    assert AntigravityPluginSettings.from_environment().prompt_settings().prompt_recall is False
+
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", "true")
+    assert AntigravityPluginSettings.from_environment().prompt_settings().prompt_recall is True
+
+
+@pytest.mark.parametrize(
+    ("prompt_recall", "capture_prompts", "paths"),
+    [
+        (True, True, ["/v1/scope-bindings/resolve", "/v1/context/prepare", "/v1/sources/content"]),
+        (True, False, ["/v1/scope-bindings/resolve", "/v1/context/prepare"]),
+        (False, True, ["/v1/scope-bindings/resolve", "/v1/sources/content"]),
+        (False, False, []),
+    ],
+)
+def test_prompt_recall_and_capture_are_switched_separately(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    prompt_recall: bool,
+    capture_prompts: bool,
+    paths: list[str],
+) -> None:
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    try:
+        monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", tmp_path / "powercontext.json")
+        monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", str(prompt_recall))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", str(capture_prompts))
+        payload = {
+            "conversationId": "recall-switch",
+            "invocationNum": 0,
+            "lastUserInput": "Which service owns the retry budget?",
+            "workspacePaths": [str(tmp_path)],
+        }
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+        assert hook.main() == 0
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+    assert [path for path, _body in requests] == paths
+    output = capsys.readouterr().out
+    assert ("Retained server trust policy and historical context." in output) is prompt_recall
+    assert ("record_task_outcome" in output) is (prompt_recall or capture_prompts)
 
 
 def test_session_start_emits_inject_steps_single_line_json(
@@ -445,6 +551,110 @@ def test_bind_tools_rewrites_lazy_and_eager_and_ignores_other_servers(
     denied = json.loads(capsys.readouterr().out)
     assert denied["decision"] == "deny"
     assert "401" in denied["reason"]
+
+
+@pytest.mark.parametrize("fixture", ["PreToolUseLazySearch", "CliPreToolUseEagerSearch"])
+@pytest.mark.parametrize("failure", ["timeout", "reset", 502, 503, 504])
+def test_pre_tool_use_recovers_within_the_original_scope_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    fixture: str,
+    failure: str | int,
+) -> None:
+    class Response(io.BytesIO):
+        status = 200
+
+    client = importlib.import_module("powercontext_lifecycle.scope_binding")
+    now = 100.0
+    requests = []
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def send(request, *, timeout):
+        requests.append((request.full_url, request.data, timeout))
+        if len(requests) == 1:
+            if isinstance(failure, int):
+                raise HTTPError(request.full_url, failure, "temporary", HTTPMessage(), io.BytesIO(b"{}"))
+            if failure == "reset":
+                raise ConnectionResetError
+            wait(timeout)
+            raise TimeoutError
+        return Response(b'{"scope_id":"scp_bound_123"}')
+
+    payload = json.loads(_FIXTURES.read_text(encoding="utf-8"))[fixture]
+    stdin = json.dumps(payload).replace("$WORKSPACE_URI", tmp_path.as_uri()).replace("$WORKSPACE_PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    monkeypatch.setattr(bind_tools, "monotonic", lambda: now)
+    monkeypatch.setattr(client, "monotonic", lambda: now)
+    monkeypatch.setattr(client, "sleep", wait, raising=False)
+    monkeypatch.setattr(client, "open_bounded", send)
+    settings = _settings()
+    assert bind_tools.main(settings=settings) == 0
+
+    updated = {"mode": "hybrid", "query": "retry budget owner", "scope_id": "scp_bound_123"}
+    assert json.loads(capsys.readouterr().out) == {
+        "decision": "ask",
+        "overwrite": {"Arguments": updated} if fixture == "PreToolUseLazySearch" else updated,
+    }
+    first, second = requests
+    assert first[0].endswith("/v1/scope-bindings/resolve")
+    assert first[:2] == second[:2]
+    assert first[2] == 3.0
+    assert second[2] == pytest.approx(2.7 if failure == "timeout" else 3.0)
+    assert settings.scope_binding_settings().request_timeout_seconds == 6.0
+
+
+@pytest.mark.parametrize(
+    ("status", "budget", "expected_delays", "attempts"),
+    [(401, 6, [], 1), (403, 6, [], 1), (503, 6, [0.3], 2), (503, 0.8, [], 1), (503, 1.0, [0.3], 1)],
+)
+def test_pre_tool_use_denies_without_replaying_permanent_or_exhausted_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    status: int,
+    budget: float,
+    expected_delays: list[float],
+    attempts: int,
+) -> None:
+    class TruncatedBody(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            raise ConnectionResetError
+
+    client = importlib.import_module("powercontext_lifecycle.scope_binding")
+    timeouts = []
+    delays = []
+    now = 0.0
+
+    def wake_late(seconds: float) -> None:
+        nonlocal now
+        delays.append(seconds)
+        # A 200 ms scheduling delay leaves exactly 500 ms of a 1 s budget.
+        now += seconds + 0.2
+
+    def send(request, *, timeout):
+        timeouts.append(timeout)
+        # A truncated denial must not become a retryable transport error.
+        body = TruncatedBody() if status == 403 else io.BytesIO(b"{}")
+        raise HTTPError(request.full_url, status, "failure", HTTPMessage(), body)
+
+    payload = json.loads(_FIXTURES.read_text(encoding="utf-8"))["PreToolUseLazySearch"]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload).replace("$WORKSPACE_URI", tmp_path.as_uri())))
+    monkeypatch.setattr(bind_tools, "monotonic", lambda: now)
+    monkeypatch.setattr(client, "monotonic", lambda: now)
+    monkeypatch.setattr(client, "sleep", wake_late)
+    monkeypatch.setattr(client, "open_bounded", send)
+    settings = AntigravityPluginSettings(http_budget_seconds=budget, request_timeout_seconds=0.5)
+    assert bind_tools.main(settings=settings) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["decision"] == "deny"
+    assert "overwrite" not in result
+    assert delays == expected_delays
+    assert len(timeouts) == attempts
+    assert all(0 < timeout <= 0.5 for timeout in timeouts)
 
 
 def test_stdlib_recorded_desktop_and_cli_payloads(tmp_path: Path) -> None:
@@ -721,6 +931,11 @@ def test_antigravity_cli_installer_configure_and_verify(monkeypatch: pytest.Monk
     assert checks["hooks"].status is DiagnosticStatus.OK
     assert checks["mcp_configuration"].status is DiagnosticStatus.OK
     assert "hook_diagnostics" not in checks
+
+    (dest / "powercontext.json").write_text(json.dumps({**saved_cfg, "prompt_recall": False}))
+    installer.install(PluginSource(str(repo_root)))
+    installer.configure(conn)
+    assert json.loads((dest / "powercontext.json").read_text()) == {**saved_cfg, "prompt_recall": False}
 
 
 def test_unwrap_user_request_strips_trailing_metadata_and_dedups_unindexed_prompts(

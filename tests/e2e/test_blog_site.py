@@ -26,6 +26,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -87,7 +88,20 @@ def _assert_exported_post(
     assert f'src="{cover_url}"' in listing
     assert post["coverAlt"] in html.unescape(article)
     assert (WEBSITE / "out" / cover_url.lstrip("/")).is_file()
-    assert 'property="og:image"' in article
+    site = os.environ.get("NEXT_PUBLIC_SITE_URL", "https://powercontext.oceanbase.io").rstrip("/")
+    article_url = f"{site}/{language}/blog/{post['slug']}/"
+    head = article.split("</head>", 1)[0]
+    assert f'<link rel="canonical" href="{article_url}"' in head
+    assert f'property="og:url" content="{article_url}"' in head
+    assert f'property="og:image" content="{site}{cover_url}"' in head
+    assert 'name="twitter:card" content="summary_large_image"' in head
+    assert f'name="twitter:image" content="{site}{cover_url}"' in head
+    assert f'name="twitter:image:alt" content="{post["coverAlt"]}"' in html.unescape(head)
+    share_links = re.findall(r'<a\b[^>]*href="https://x\.com/intent/tweet\?([^"]+)"[^>]*>(.*?)</a>', article, re.S)
+    assert len(share_links) == 1
+    query, label = share_links[0]
+    assert parse_qs(html.unescape(query)) == {"text": [post["title"]], "url": [article_url]}
+    assert ("分享到 X" if language == "zh" else "Share on X") in label
     if post["slug"] == "building-durable-project-context":
         # Diagrams are HTML figures; the two product screenshots stay images.
         for number in range(1, 8):
@@ -124,6 +138,7 @@ def test_exported_blog_and_original_pages() -> None:
             route = "blog/index.html" if page == 1 else f"blog/page/{page}/index.html"
             listing = (output / route).read_text(encoding="utf-8")
             assert f'<html lang="{language}"' in listing
+            assert 'href="https://x.com/intent/tweet?' not in listing
             expected_posts = posts[start : start + 10]
             listed_slugs = {
                 post["slug"] for post in posts if re.search(rf'href="/{language}/blog/{post["slug"]}/?"', listing)
@@ -163,10 +178,17 @@ def test_blog_language_is_consistent_in_text_examples_and_diagrams() -> None:
         "xiaozhi-desktop/conference.jpg",
         "xiaozhi-desktop/dance.gif",
         "xiaozhi-desktop/fish.gif",
+        # The Lody session screenshot keeps its English interface in both editions.
+        "lody-powercontext-shared-memory/pi-session-reply.png",
         # Preserve the reviewed project screenshots, paired by interface language.
         *(
             f"magpie-gateway-powercontext-memory/{name}.{language}.png"
             for name in ("magpie-agents", "magpie-routing", "powercontext-memory", "powercontext-handoff")
+            for language in ("en", "zh")
+        ),
+        *(
+            f"lody-powercontext-shared-memory/{name}.{language}.png"
+            for name in ("connect-confirm", "connected")
             for language in ("en", "zh")
         ),
     }
@@ -182,7 +204,7 @@ def test_blog_language_is_consistent_in_text_examples_and_diagrams() -> None:
             for image in re.findall(r"!\[[^\]]*\]\(\.\./\.\./\.\./assets/blog/([^\s)]+)\)", markdown):
                 if image in original_images:
                     assert (ROOT / "docs/assets/blog" / image).is_file()
-                    if image.startswith("magpie-gateway-powercontext-memory/"):
+                    if re.search(r"\.(en|zh)\.png$", image):
                         assert image.endswith(f".{language}.png"), f"Wrong screenshot language: {source}: {image}"
                         counterpart = image.replace(f".{language}.png", f".{other}.png")
                         assert (ROOT / "docs/assets/blog" / counterpart).is_file()

@@ -258,8 +258,12 @@ def test_contributor_deck_horizontal_scroll_selects_another_card(page, homepage_
     deck.get_by_role("button", name=re.compile(r" · Flip card$")).hover()
     original = profile.get_attribute("href")
 
+    # Chromium can deliver wheel input after mouse.wheel returns. Advancing the clock
+    # before delivery can split one gesture across the deck's 140 ms idle threshold.
+    deck.evaluate("deck => deck.addEventListener('wheel', () => console.debug('deck wheel'), { passive: true })")
     for _ in range(6):
-        page.mouse.wheel(84 * direction, 0)
+        with page.expect_console_message(lambda message: message.text == "deck wheel"):
+            page.mouse.wheel(84 * direction, 0)
         page.clock.run_for(100)
     page.clock.run_for(1500)
 
@@ -268,3 +272,23 @@ def test_contributor_deck_horizontal_scroll_selects_another_card(page, homepage_
     assert href and href != original
     login = unquote(href.rstrip("/").rsplit("/", 1)[1])
     playwright.expect(deck.get_by_role("button", name=f"{login} · Flip card")).to_be_visible()
+
+
+def test_contributor_christmas_mode_follows_browser_history(page, homepage_url: str) -> None:
+    festive = Path(__file__).resolve().parents[2] / "website/src/lib/festive.ts"
+    if "FESTIVE_CHRISTMAS_ENABLED = true" not in festive.read_text(encoding="utf-8"):
+        pytest.skip("The Christmas look is out of season.")
+    root = page.locator("html")
+    snow = page.locator('canvas[class*="snow"]')
+    page.goto(f"{homepage_url}/en/contributor/LeoYeAI/?xmas=1")
+    playwright.expect(snow).to_be_attached()
+    # A fragment followed in the page adds a history entry that the router does not know.
+    page.evaluate("location.hash = 'history'")
+    page.go_back()
+    page.get_by_role("button", name="Disable Christmas mode").click()
+    playwright.expect(root).to_have_attribute("data-xmas", "off")
+    playwright.expect(snow).to_have_count(0)
+    page.go_forward()
+    assert page.url.endswith("/en/contributor/LeoYeAI/?xmas=1#history")
+    playwright.expect(root).to_have_attribute("data-xmas", "on")
+    playwright.expect(snow).to_be_attached()

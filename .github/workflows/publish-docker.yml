@@ -101,18 +101,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: ./.github/actions/setup-buildx
       - name: Log in to Docker Hub
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
       - name: Log in to Quay
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: quay.io
           username: ${{ secrets.QUAY_IO_USERNAME }}
           password: ${{ secrets.QUAY_IO_PASSWORD }}
       - name: Log in to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -129,7 +129,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          repositories=("$DOCKER_PUSH_BASE/powercontext" "quay.io/$QUAY_IO_PUSH_BASE/powercontext" "ghcr.io/${GHCR_OWNER,,}/powercontext")
+          ghcr_owner="$(printf '%s' "$GHCR_OWNER" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+          repositories=("$DOCKER_PUSH_BASE/powercontext" "quay.io/$QUAY_IO_PUSH_BASE/powercontext" "ghcr.io/$ghcr_owner/powercontext")
           # Validate BOTH archives before writing to any registry.
           for arch in amd64 arm64; do
             image="powercontext-server:$IMAGE_TAG-$arch"

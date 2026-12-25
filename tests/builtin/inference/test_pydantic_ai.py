@@ -69,6 +69,8 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
+from powercontext.builtin.artifacts.prompt.service import _SELECTIONS
 from powercontext.builtin.inference import (
     InferenceTimeoutError,
     InferenceUnavailableError,
@@ -217,6 +219,92 @@ def test_structured_generator_binds_schema_and_usage() -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("conversation", [False, True])
+@pytest.mark.parametrize(
+    ("source", "expected_input"),
+    [("sdk", 20), ("provider", 22), ("error", 23), ("provider-and-error", 22)],
+)
+def test_exhausted_output_corrections_report_usage_once(conversation: bool, source: str, expected_input: int) -> None:
+    from powercontext.builtin.inference.models import ConversationTurn, InferenceUsage
+    from powercontext.builtin.inference.pydantic_ai import PydanticAIConversationGenerator
+    from powercontext.builtin.inference.usage import (
+        UsageReportingStructuredGenerator,
+        bind_usage_reporter,
+        record_approved_usage,
+    )
+    from powercontext.builtin.statistics import ModelUsagePurpose
+
+    reported = []
+
+    async def report(purpose, operation, usage):
+        reported.append((usage.requests, usage.input_tokens, usage.output_tokens))
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if source in {"provider", "provider-and-error"}:
+            record_approved_usage(InferenceUsage(requests=1, input_tokens=11, output_tokens=4))
+        return ModelResponse(
+            parts=[TextPart('{"value":"invalid"}')], usage=RequestUsage(input_tokens=10, output_tokens=4)
+        )
+
+    def reject(*args) -> None:
+        error = InvalidInferenceOutputError("test", "invalid assignment")
+        if source in {"error", "provider-and-error"}:
+            error.usage = InferenceUsage(requests=2, input_tokens=23, output_tokens=8)
+        raise error
+
+    model = FunctionModel(respond)
+    limits = InferenceLimits(max_requests=2)
+    with (
+        bind_usage_reporter(report, generation_purpose=ModelUsagePurpose.TOPIC_MEMORY_GENERATION),
+        pytest.raises(InvalidInferenceOutputError, match="invalid assignment"),
+    ):
+        if conversation:
+            turns = PydanticAIConversationGenerator(model=model, limits=limits)
+            turn = ConversationTurn(instructions="Return one value.", message="evidence", check=reject)
+            asyncio.run(UsageReportingStructuredGenerator(turns).generate(turn))
+        else:
+            structured = PydanticAIStructuredGenerator(
+                model=model,
+                instructions="Return one value.",
+                input_type=Question,
+                output_type=Answer,
+                output_check=reject,
+                limits=limits,
+            )
+            asyncio.run(UsageReportingStructuredGenerator(structured).generate(Question("evidence")))
+
+    assert reported == [(2, expected_input, 8)]
+
+
+@pytest.mark.parametrize("first", ['{"value":"invalid"}', "{}"], ids=["domain-then-schema", "schema-only"])
+def test_schema_failure_retains_both_responses_once(first: str) -> None:
+    responses = iter(((first, 10, 4), ("{}", 13, 2)))
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        text, prompt, completion = next(responses)
+        return ModelResponse(parts=[TextPart(text)], usage=RequestUsage(input_tokens=prompt, output_tokens=completion))
+
+    def reject(question: Question, answer: Answer) -> None:
+        raise InvalidInferenceOutputError("test", "invalid assignment")
+
+    generator = PydanticAIStructuredGenerator(
+        model=FunctionModel(respond),
+        instructions="Return one value.",
+        input_type=Question,
+        output_type=Answer,
+        output_check=reject,
+        limits=InferenceLimits(max_requests=2),
+    )
+    with pytest.raises(InvalidInferenceOutputError) as error:
+        asyncio.run(generator.generate(Question("evidence")))
+
+    diagnostics = classify_processing_error(error.value)
+    assert diagnostics is not None and diagnostics.reason is ProcessingFailureReason.SCHEMA_INVALID
+    usage = error.value.usage
+    assert usage is not None
+    assert (usage.requests, usage.input_tokens, usage.output_tokens) == (2, 23, 6)
+
+
 def test_structured_generator_passes_explicit_model_settings() -> None:
     observed_temperatures: list[float | None] = []
 
@@ -238,6 +326,50 @@ def test_structured_generator_passes_explicit_model_settings() -> None:
 
         assert result.output == Answer("stable")
         assert observed_temperatures == [0.0]
+
+    asyncio.run(scenario())
+
+
+def test_structured_generator_applies_a_bound_deployment_system_prompt() -> None:
+    observed: list[str | None] = []
+
+    async def record_instructions(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        del messages
+        observed.append(info.instructions)
+        return ModelResponse(parts=[TextPart('{"value":"stable"}')])
+
+    async def scenario() -> None:
+        generator = PydanticAIStructuredGenerator(
+            model=FunctionModel(record_instructions),
+            instructions="Built-in instructions.",
+            input_type=Question,
+            output_type=Answer,
+            prompt_key="memory.extract",
+        )
+        selection = ResolvedPrompt(
+            scope_id="scope-a",
+            key="memory.extract",
+            definition_version="powercontext.prompt.memory.extract.v1",
+            builtin_version="powercontext.prompt.memory.extract.v1",
+            selection="built_in",
+            artifact=None,
+            selected_version="deployment-baseline@2",
+            system_prompt_id="deployment-baseline",
+            compiled_digest="0" * 64,
+            instructions="",
+            demonstrations=(),
+            compiled_instructions="Deployment instructions.",
+        )
+        token = _SELECTIONS.set((selection,))
+        try:
+            result = await generator.generate(Question("bounded evidence"))
+        finally:
+            _SELECTIONS.reset(token)
+
+        assert result.output == Answer("stable")
+        assert observed[0] is not None
+        assert observed[0].startswith("Deployment instructions.")
+        assert "Built-in instructions." not in observed[0]
 
     asyncio.run(scenario())
 

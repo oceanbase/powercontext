@@ -56,7 +56,16 @@ hermes powercontext search "Python package manager"
 ```
 
 - **交互式命令**：在交互式会话中，`/pc status` 连接同一个激活中的 provider；输入 `/pc ` 后按 `Tab`/`Down` 可浏览 Memory、Handoff、Experience、Skill、审核、统计、trace 与 Scope 等命令。因 Hermes 0.20.4 未向 slash command 传入完整模型调用上下文，gateway 场景下请改用 provider 注册的 Hermes 工具。
-- **Scope 与 Worktree**：provider 默认连接 `http://127.0.0.1:8000`，Server 按 `显式 Scope -> 持久化 session binding -> 持久化 workspace binding -> 默认 Scope` 解析。工作区路径仅哈希为外部 binding key；未单独绑定的 linked Git worktree 共享主仓库同一目录的绑定（在 worktree 内单独绑定或清除只修改该 worktree 自身）。
+- **Scope 与 Worktree**：provider 默认连接 `http://127.0.0.1:8000`，Server 依次解析显式 Scope、持久化 session binding、当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 Hermes 旧的目录 binding）和默认 Scope。工作区路径仅哈希为外部 binding key；未单独绑定的 linked Git worktree 使用主仓库的绑定（在 worktree 内单独绑定或清除只修改该 worktree 自身）。
+- **共享绑定**：绑定会写入 `shared` workspace 键，本机所有 PowerContext 宿主共用该 Scope；清除会同时删除 `shared` 绑定与 Hermes 的旧绑定，其他宿主在该 checkout 上也随之解绑，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ## 配置连接
 
@@ -72,6 +81,7 @@ hermes powercontext search "Python package manager"
 | `POWERCONTEXT_HERMES_SCOPE_ID` | 显式的服务端 Scope ID |
 | `POWERCONTEXT_HERMES_MAX_BYTES` | Prepared Context 上限，范围为 512 到 32768 字节 |
 | `POWERCONTEXT_HERMES_TIMEOUT` | HTTP 请求超时秒数 |
+| `POWERCONTEXT_HERMES_GENERATION_TIMEOUT` | 需要运行服务端模型的操作用的 HTTP 请求超时秒数，例如 Experience 和 Skill 生成；默认为 `120` |
 | `POWERCONTEXT_HERMES_PROMPT_RECALL` | 是否为每个提示词准备并注入上下文，并提供 `powercontext_prepare_context`；默认为 `true`，设为 `false` 时[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway) |
 | `POWERCONTEXT_HERMES_CAPTURE_TURNS` | 是否把完成的 turn 采集为 Source |
 | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END` | 是否在会话结束时执行 Memory extraction |
@@ -108,7 +118,7 @@ hermes powercontext search "Python package manager"
 
 当 Hermes 的模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
 
-Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。由于 provider 召回会向每次提示词追加该块且 gateway 已接管轮次采集，经 gateway 时请关闭召回与 turn 采集；直连模型时保留默认值即可。
+Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。provider 召回在返回内容时会向该次提示词追加该块，因此 Scope 中尚无相关记忆时请求可以通过，召回命中后则会被拒绝。经 gateway 时请关闭召回；gateway 已接管轮次采集，turn 采集也请一并关闭；直连模型时保留默认值即可。
 
 ### 关闭 provider 的提示词时召回和 turn 采集
 

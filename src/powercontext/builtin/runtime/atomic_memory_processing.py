@@ -20,7 +20,7 @@ import logging
 import math
 from base64 import urlsafe_b64encode
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -74,7 +74,9 @@ from powercontext.builtin.artifacts.memory.protocols import (
     MemoryWriteGateRequest,
     MemoryWriteVerdict,
 )
+from powercontext.builtin.artifacts.prompt.definitions import scope_guidance_json
 from powercontext.builtin.artifacts.prompt.errors import PromptError
+from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
 from powercontext.builtin.artifacts.prompt.service import PromptService, current_prompt
 from powercontext.builtin.artifacts.search import analyze_text, fts_query_requirements
 from powercontext.builtin.decision_observations import DecisionObservation
@@ -395,12 +397,12 @@ class AtomicMemorySourceWindowProcessor:
 
     @staticmethod
     async def _lock_publication(connection, scope_id: str, processing: ScopeInvocation | None) -> None:
-        if processing is None:
-            await lock_source_head(connection, scope_id)
-            return
-        await processing.leases.lock_source_window(connection, processing.assignment.fence, scope_id)
-        # Revalidate the term after waiting for the journal, then lock the intent.
-        await processing.guard(connection)
+        # Every Atomic write uses journal -> heads. Source capture's journal
+        # reservation prevents the exact window changing under validation.
+        await lock_source_head(connection, scope_id)
+        if processing is not None:
+            # Validate the claim after waiting for the journal; this locks the intent.
+            await processing.guard(connection)
 
     async def _publish(
         self,
@@ -715,20 +717,23 @@ class AtomicMemorySourceWindowProcessor:
         extraction_rules = (
             pipeline.extraction_instructions if extraction_prompt is None else extraction_prompt.compiled_instructions
         )
-        # The compiled reconciliation Prompt describes the per-candidate reply; only its Scope-owned text applies here.
-        guidance = (
-            reconciliation_prompt.instructions
-            if reconciliation_prompt is not None and reconciliation_prompt.selection == "artifact"
-            else None
+        # Apply deployment rules and Scope guidance within the one-pass conversation's own reply contract.
+        reconciliation_system_prompt = (
+            None if reconciliation_prompt is None else reconciliation_prompt.system_prompt_instructions
         )
+        guidance = _one_pass_scope_guidance(reconciliation_prompt)
         metadata = None if extraction_prompt is None else extraction_prompt.trace_attributes()
+        reconciliation_metadata = None if reconciliation_prompt is None else reconciliation_prompt.trace_attributes()
         conversation = _OnePassConversation(
             pipeline,
             pipeline.conversation,
-            one_pass_instructions(extraction_rules, guidance),
+            one_pass_instructions(
+                extraction_rules, guidance, reconciliation_system_prompt=reconciliation_system_prompt
+            ),
             metadata,
             self.config.input_tokens_limit,
             reconciler=pipeline.reconciliation_conversation,
+            reconciliation_metadata=reconciliation_metadata,
         )
         evidence = (
             extraction_input.model_dump_json()
@@ -750,17 +755,24 @@ class AtomicMemorySourceWindowProcessor:
                 prefixed = _OnePassConversation(
                     pipeline,
                     pipeline.prefixed_conversation,
-                    one_pass_instructions(extraction_rules, guidance, evidence_in_prefix=True),
+                    one_pass_instructions(
+                        extraction_rules,
+                        guidance,
+                        reconciliation_system_prompt=reconciliation_system_prompt,
+                        evidence_in_prefix=True,
+                    ),
                     metadata,
                     self.config.input_tokens_limit,
                     (prefix_start(extraction_input, conversation.estimate(evidence)),),
+                    reconciliation_metadata=reconciliation_metadata,
+                    prefix_tracing=self.tracing,
                 )
                 prepared = await converse(prefixed, source_records(extraction_input.evidence))
             except PrefixedExtractionUnavailable as error:
                 reason = error.reason
             except InvalidInferenceOutputError as error:
-                # Sending the evidence the normal way only adds to an input that is already over its budget.
-                if error.operation == "atomic-memory-input-budget":
+                # Resending the evidence cannot resolve an over-budget input or contradictory recheck decisions.
+                if error.operation in {"atomic-memory-input-budget", "atomic-memory-recheck-conflict"}:
                     raise
                 reason = "invalid_output"
             else:
@@ -881,7 +893,9 @@ class AtomicMemorySourceWindowProcessor:
                     *(workset.items[workset.resolve(item)] for label in batch for item in unseen[label].values()),
                 ),
             )
-            try:
+            # A memory merged by an earlier batch holds several identities. Once identity correction is exhausted,
+            # keep this batch's creations unchanged and discard the rejected reply.
+            with suppress(AtomicMemoryRevisionIdentityError):
                 rechecked = await conversation.turn(
                     message,
                     partial(
@@ -893,11 +907,10 @@ class AtomicMemorySourceWindowProcessor:
                     ),
                     operations,
                 )
-            except AtomicMemoryRevisionIdentityError:
-                # A memory merged by an earlier batch holds several identities. Once correction is exhausted, keep
-                # this batch's created memories unchanged, as a create for each; the rejected reply is not applied.
-                pass
-            else:
+                if rechecked.output is None:
+                    raise InvalidInferenceOutputError(
+                        "atomic-memory-recheck-conflict", "conflicting decisions for the same rechecked memory"
+                    )
                 workset = rechecked.output
             for label in batch:
                 del pending[label]
@@ -1469,6 +1482,14 @@ class AtomicMemorySourceWindowProcessor:
         )
 
 
+def _one_pass_scope_guidance(prompt: ResolvedPrompt | None) -> str | None:
+    if prompt is None or prompt.selection != "artifact":
+        return None
+    if prompt.system_prompt_instructions is not None:
+        return scope_guidance_json(prompt.instructions, prompt.demonstrations)
+    return prompt.instructions
+
+
 @dataclass
 class _OnePassConversation:
     """One window's conversation: its fixed instructions and the input budget of each turn.
@@ -1485,6 +1506,8 @@ class _OnePassConversation:
     # The history the first turn continues; a prefixed conversation starts from the agent's prefix.
     start: tuple[object, ...] = ()
     reconciler: StructuredGenerator[ConversationTurn[Any], ConversationReply[Any]] | None = None
+    reconciliation_metadata: dict[str, str | int] | None = None
+    prefix_tracing: RuntimeTracing | None = None
 
     def estimate(self, message: str, previous: ConversationReply[Any] | None = None) -> int:
         transcript = () if previous is None else previous.transcript
@@ -1498,15 +1521,22 @@ class _OnePassConversation:
 
     async def turn(self, message, check, previous: ConversationReply[Any] | None = None):
         generator = self.generator if previous is None or self.reconciler is None else self.reconciler
-        result = await generator.generate(
-            ConversationTurn(
-                instructions=self.instructions,
-                message=message,
-                check=check,
-                history=self.start if previous is None else previous.history,
-                metadata=self.metadata,
-            )
+        metadata = self.metadata if previous is None else self.reconciliation_metadata
+        span = (
+            nullcontext()
+            if self.prefix_tracing is None
+            else self.prefix_tracing.stage("atomic_memory.prefixed_inference", attributes=metadata or {})
         )
+        with span:
+            result = await generator.generate(
+                ConversationTurn(
+                    instructions=self.instructions,
+                    message=message,
+                    check=check,
+                    history=self.start if previous is None else previous.history,
+                    metadata=metadata,
+                )
+            )
         return result.output
 
 

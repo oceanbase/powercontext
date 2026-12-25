@@ -33,7 +33,8 @@ from sqlalchemy.exc import OperationalError
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
-from powercontext.builtin.artifacts.prompt import PromptContent
+from powercontext.builtin.artifacts.prompt import PromptContent, PromptRegistry, SystemPromptEntry
+from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.artifacts.skill import ExternalSkillRegistration, ExternalSkillSnapshot, SkillPackageRef
 from powercontext.builtin.artifacts.topic_memory import (
@@ -51,12 +52,15 @@ from powercontext.builtin.artifacts.topic_memory import (
 )
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
+    TOPIC_MEMORY_RECONCILE_INSTRUCTIONS,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
     TopicMemoryGenerationError,
     TopicMemoryGlobalOutput,
     TopicMemoryHistoricalPreview,
+    TopicMemoryHistoricalSlot,
+    TopicMemoryPlanCorrectionError,
     TopicMemoryPlanItem,
     TopicMemoryPlannerInput,
     TopicMemoryPlannerOutput,
@@ -65,16 +69,21 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryProbeInput,
     TopicMemoryProbeOutput,
     TopicMemoryProposal,
+    TopicMemoryReconcileBindingError,
+    TopicMemoryReconcileInput,
     TopicMemoryReconcileOutput,
+    TopicMemoryReconcileOverflowError,
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
     topic_memory_stage_fixed_prompt,
+    validate_retryable_output,
 )
 from powercontext.builtin.inference import (
     EmbeddingModel,
     EmbeddingResult,
     GenerationResult,
     InferenceUsage,
+    InvalidInferenceOutputError,
     TokenEstimator,
     character_token_estimator,
 )
@@ -89,7 +98,6 @@ from powercontext.builtin.persistence.sqlite.topic_memory_index import (
     SQLiteTopicMemoryFTSIndex,
     SQLiteTopicMemoryVectorIndex,
 )
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import (
     BUILTIN_TABLES,
     TOPIC_MEMORY_RETRIEVAL_SHAPE_TABLE,
@@ -157,6 +165,7 @@ from powercontext.builtin.statistics import ModelUsagePurpose
 from powercontext.errors import RevisionConflictError
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import SOURCE_ADAPTERS, NoteSource
+from tests.processing_claims import claim_intent, hold_claim
 
 # Observe cold child imports, execution, and natural exit separately from fault deadlines.
 _WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
@@ -212,13 +221,12 @@ class _UsageEmbeddingModel:
 
 
 class _FenceRevokingTopicRepository(TopicMemoryRepository):
-    def __init__(self, delegate: TopicMemoryRepository, leases: ArtifactProcessingLeaseRepository) -> None:
+    def __init__(self, delegate: TopicMemoryRepository) -> None:
         super().__init__(artifacts=delegate.artifacts, index=delegate.index)
-        self._leases = leases
 
     async def publish_creates(self, connection, scope_id, items, /, *, known_sources=()):
         published = await super().publish_creates(connection, scope_id, items, known_sources=known_sources)
-        await self._leases.start_single_process_term(connection, "replacement-holder")
+        await claim_intent(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "replacement")
         return published
 
 
@@ -250,7 +258,7 @@ def _content(label: str, term: str = "durable") -> TopicMemoryContent:
     )
 
 
-def _assignment(fence, *, generation: int | None = None, through: int = 1) -> ArtifactProcessingWorkAssignment:
+def _assignment(*, generation: int | None = None, through: int = 1) -> ArtifactProcessingWorkAssignment:
     return ArtifactProcessingWorkAssignment(
         binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
         scope_id="scope-a",
@@ -260,7 +268,6 @@ def _assignment(fence, *, generation: int | None = None, through: int = 1) -> Ar
         claimed_flush_generation=1,
         cursor_generation=generation,
         wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-        fence=fence,
         worker_id="worker-a",
     )
 
@@ -298,19 +305,19 @@ async def _repositories(config: SQLiteConfig | None = None, *, embedding_profile
     return profile, opened, SourceRepository(SOURCE_ADAPTERS), topics
 
 
-def test_processor_create_and_noop_advance_cursor_atomically() -> None:
+@pytest.mark.parametrize("reconcile", [False, True])
+def test_processor_create_and_noop_advance_cursor_atomically(reconcile: bool) -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 stored = await sources.add(
                     connection,
                     "scope-a",
                     NoteSource(name="note-1", materialization=SourceMaterialization.CAPTURED, body="new topic"),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
-            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases)
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics)
             proposals = (
                 TopicMemoryProposal(
                     content=TopicMemoryContent(title="alpha", summary="bravo", detail="charlie"),
@@ -322,11 +329,17 @@ def test_processor_create_and_noop_advance_cursor_atomically() -> None:
                 ),
             )
             artifact_ids = iter(("topic-created-a", "topic-created-b"))
+            # Related drafts may be rewritten without inheriting any model-supplied proposal IDs.
+            drafts = (proposals[0], proposals[0]) if reconcile else proposals
+            rewritten = tuple(
+                TopicMemoryProposal(content=item.content, proposal_id="repeated-placeholder") for item in proposals
+            )
             stages = _stages(
                 probe=TopicMemoryProbeOutput(
                     probes=(TopicMemoryProbe(query="created", evidence_ids=("evidence-0001",)),)
                 ),
-                global_output=TopicMemoryGlobalOutput(proposals=proposals),
+                global_output=TopicMemoryGlobalOutput(proposals=drafts),
+                reconcile=(TopicMemoryReconcileOutput(proposals=rewritten),) if reconcile else None,
             )
             processor = TopicMemoryProcessor(
                 database=profile.database,
@@ -337,11 +350,12 @@ def test_processor_create_and_noop_advance_cursor_atomically() -> None:
                 id_factory=lambda: next(artifact_ids),
             )
 
-            assert (await processor.process(_assignment(term.fence("single-process")))).outcome.value == "succeeded"
+            assert (await processor.process(_assignment())).outcome.value == "succeeded"
             async with profile.database.transaction() as connection:
                 page = await topics.browse_current(connection, "scope-a", limit=10)
                 cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
             assert {item.artifact_ref.artifact_id for item in page} == {"topic-created-a", "topic-created-b"}
+            assert {item.title for item in page} == {"alpha", "delta"}
             assert all(item.source_count == 1 for item in page)
             assert cursor is not None and cursor.cursor.sequence == stored.journal_position
             probe_input = stages.probe.inputs[0]
@@ -368,7 +382,6 @@ def test_processor_publishes_stopword_only_content(with_vectors, bound_candidate
         )
         try:
             content = TopicMemoryContent(title="New", summary="First", detail="One")
-            leases = ArtifactProcessingLeaseRepository()
             historical = None
             async with profile.database.transaction() as connection:
                 source = await sources.add(
@@ -395,7 +408,7 @@ def test_processor_publishes_stopword_only_content(with_vectors, bound_candidate
                         TopicMemoryDraft(content=old_content, sources=(source.ref,)),
                         projection,
                     )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             proposal = TopicMemoryProposal(
                 content=content,
                 evidence_ids=("evidence-0001",),
@@ -428,12 +441,12 @@ def test_processor_publishes_stopword_only_content(with_vectors, bound_candidate
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
                 embedding_model=embedding,
                 id_factory=lambda: "created",
             )
 
-            assert (await processor.process(_assignment(term.fence("single-process")))).outcome.value == "succeeded"
+            assert (await processor.process(_assignment())).outcome.value == "succeeded"
             async with profile.database.transaction() as connection:
                 current = await topics.browse_current(connection, "scope-a", limit=10)
                 ref = current[0].artifact_ref
@@ -453,7 +466,6 @@ def test_processor_updates_history_from_quoted_stopwords_and_negations(query) ->
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             content = TopicMemoryContent(title="the not", summary="historical evidence", detail="Historical state")
             updated = TopicMemoryContent(title="Updated topic", summary="Remembered state", detail="Updated state")
             async with profile.database.transaction() as connection:
@@ -471,7 +483,7 @@ def test_processor_updates_history_from_quoted_stopwords_and_negations(query) ->
                     TopicMemoryDraft(content=content),
                     prepare_topic_memory_projection(content),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             processor = TopicMemoryProcessor(
                 database=profile.database,
                 sources=sources,
@@ -494,10 +506,10 @@ def test_processor_updates_history_from_quoted_stopwords_and_negations(query) ->
                         ),
                     ),
                 ),
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
 
-            assert (await processor.process(_assignment(term.fence("single-process")))).outcome.value == "succeeded"
+            assert (await processor.process(_assignment())).outcome.value == "succeeded"
             async with profile.database.transaction() as connection:
                 current = await topics.browse_current(connection, "scope-a", limit=10)
                 assert len(current) == 1
@@ -513,11 +525,11 @@ def test_processor_updates_history_from_quoted_stopwords_and_negations(query) ->
     asyncio.run(scenario())
 
 
-def test_processor_zero_probe_noop_and_exact_history_update() -> None:
+@pytest.mark.parametrize("split_update", [False, True], ids=["global", "planner-shared-update"])
+def test_processor_zero_probe_noop_and_exact_history_update(split_update) -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 first_source = await sources.add(
                     connection,
@@ -536,7 +548,7 @@ def test_processor_zero_probe_noop_and_exact_history_update() -> None:
                     "scope-a",
                     NoteSource(name="note-2", materialization=SourceMaterialization.CAPTURED, body="updated zircon"),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                 await SourceCursorRepository().save(
                     connection,
                     "scope-a",
@@ -549,17 +561,31 @@ def test_processor_zero_probe_noop_and_exact_history_update() -> None:
                 content=_content("updated", "zircon"),
                 evidence_ids=("evidence-0001",),
             )
+            probe = TopicMemoryProbe(query="zircon", evidence_ids=("evidence-0001",))
+            if split_update:
+                # Two probes over the same source selected the same history. Evolve only supplies content.
+                stages = _stages(
+                    probe=TopicMemoryProbeOutput(probes=(probe, probe.model_copy(update={"query": "legacy"}))),
+                    global_output=TopicMemoryGlobalOutput(ambiguous=True),
+                    planner=TopicMemoryPlannerOutput(
+                        items=tuple(
+                            TopicMemoryPlanItem(probe_ids=(pid,), candidate_id="candidate-0001")
+                            for pid in ("probe-0001", "probe-0002")
+                        )
+                    ),
+                    evolve=(TopicMemoryEvolveOutput(proposal=TopicMemoryProposal(content=updated.content)),),
+                )
+            else:
+                stages = _stages(
+                    probe=TopicMemoryProbeOutput(probes=(probe,)),
+                    global_output=TopicMemoryGlobalOutput(proposals=(updated,)),
+                )
             processor = TopicMemoryProcessor(
                 database=profile.database,
                 sources=sources,
                 topics=topics,
-                stages=_stages(
-                    probe=TopicMemoryProbeOutput(
-                        probes=(TopicMemoryProbe(query="zircon", evidence_ids=("evidence-0001",)),)
-                    ),
-                    global_output=TopicMemoryGlobalOutput(proposals=(updated,)),
-                ),
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                stages=stages,
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
             assignment = ArtifactProcessingWorkAssignment(
                 binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
@@ -570,8 +596,7 @@ def test_processor_zero_probe_noop_and_exact_history_update() -> None:
                 claimed_flush_generation=1,
                 cursor_generation=1,
                 wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-                fence=term.fence("single-process"),
-                worker_id="worker-update",
+                worker_id="worker-a",
             )
 
             assert (await processor.process(assignment)).outcome.value == "succeeded"
@@ -601,7 +626,7 @@ def test_processor_zero_probe_noop_and_exact_history_update() -> None:
                     probe=TopicMemoryProbeOutput(probes=()),
                     global_output=TopicMemoryGlobalOutput(),
                 ),
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
             noop_assignment = ArtifactProcessingWorkAssignment(
                 binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
@@ -612,8 +637,7 @@ def test_processor_zero_probe_noop_and_exact_history_update() -> None:
                 claimed_flush_generation=1,
                 cursor_generation=2,
                 wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-                fence=term.fence("single-process"),
-                worker_id="worker-noop",
+                worker_id="worker-a",
             )
             assert (await noop.process(noop_assignment)).outcome.value == "succeeded"
             async with profile.database.transaction() as connection:
@@ -631,14 +655,13 @@ def test_global_ambiguity_falls_back_to_planner_and_temporary_topics() -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 await sources.add(
                     connection,
                     "scope-a",
                     NoteSource(name="note-1", materialization=SourceMaterialization.CAPTURED, body="oversized"),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             direct_too_large = TokenEstimator(
                 character_token_estimator().profile,
                 lambda text: 100 if '"work_id"' in text and '"temporary":[]' in text else 1,
@@ -660,11 +683,11 @@ def test_global_ambiguity_falls_back_to_planner_and_temporary_topics() -> None:
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
                 id_factory=lambda: "topic-temp",
             )
 
-            completion = await processor.process(_assignment(term.fence("single-process")))
+            completion = await processor.process(_assignment())
 
             assert completion.outcome.value == "succeeded"
             assert len(stages.temporary.inputs) == 1
@@ -679,7 +702,6 @@ def test_temporary_topics_plus_exact_history_fail_closed_when_flattened_input_is
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 original = await sources.add(
                     connection,
@@ -698,7 +720,7 @@ def test_temporary_topics_plus_exact_history_fail_closed_when_flattened_input_is
                     "scope-a",
                     NoteSource(name="updated", materialization=SourceMaterialization.CAPTURED, body="zircon update"),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                 await SourceCursorRepository().save(
                     connection,
                     "scope-a",
@@ -728,7 +750,7 @@ def test_temporary_topics_plus_exact_history_fail_closed_when_flattened_input_is
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
             assignment = ArtifactProcessingWorkAssignment(
                 binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
@@ -739,8 +761,7 @@ def test_temporary_topics_plus_exact_history_fail_closed_when_flattened_input_is
                 claimed_flush_generation=1,
                 cursor_generation=1,
                 wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-                fence=term.fence("single-process"),
-                worker_id="worker-oversized",
+                worker_id="worker-a",
             )
 
             with pytest.raises(TopicMemoryGenerationError, match="input_budget_exceeded"):
@@ -766,14 +787,13 @@ def test_atomic_publisher_rolls_back_revisions_and_cursor_on_failure(database_fa
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 source = await sources.add(
                     connection,
                     "scope-a",
                     NoteSource(name="note-1", materialization=SourceMaterialization.CAPTURED, body="evidence"),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                 first = await topics.publish_create(
                     connection,
                     "scope-a",
@@ -811,14 +831,14 @@ def test_atomic_publisher_rolls_back_revisions_and_cursor_on_failure(database_fa
                 )
                 for index, (current, label) in enumerate(((first, "a2"), (second, "b-stale")), start=1)
             )
-            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases)
+            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics)
 
             async def fail_after_writes(connection):
                 await connection.exec_driver_sql("SELECT 1 FROM private_topic_publication_table")
 
             with pytest.raises(OperationalError if database_failure else RevisionConflictError) as caught:
                 await publisher.publish(
-                    _assignment(term.fence("single-process")),
+                    _assignment(),
                     {"evidence-0001": source},
                     operations,
                     commit_hook=fail_after_writes if database_failure else None,
@@ -840,9 +860,7 @@ def test_atomic_publisher_rolls_back_revisions_and_cursor_on_failure(database_fa
             assert len(second_revisions) == (1 if database_failure else 2)
             assert cursor is None
             if database_failure:
-                await publisher.publish(
-                    _assignment(term.fence("single-process")), {"evidence-0001": source}, operations
-                )
+                await publisher.publish(_assignment(), {"evidence-0001": source}, operations)
                 async with profile.database.transaction() as connection:
                     cursor = await SourceCursorRepository().load(
                         connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING
@@ -871,14 +889,13 @@ def test_model_work_outside_transaction_cannot_cross_cursor_or_fence_conflict(
             SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'{conflict}.db'}")
         )
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 await sources.add(
                     connection,
                     "scope-a",
                     NoteSource(name="note-1", materialization=SourceMaterialization.CAPTURED, body="barrier"),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             global_stage = _BarrierGenerator(
                 TopicMemoryGlobalOutput(
                     proposals=(TopicMemoryProposal(content=_content("blocked"), evidence_ids=("evidence-0001",)),)
@@ -905,10 +922,10 @@ def test_model_work_outside_transaction_cannot_cross_cursor_or_fence_conflict(
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
                 id_factory=lambda: "topic-blocked",
             )
-            task = asyncio.create_task(processor.process(_assignment(term.fence("single-process"))))
+            task = asyncio.create_task(processor.process(_assignment()))
             await asyncio.wait_for(global_stage.started.wait(), timeout=_PROCESSING_SETUP_TIMEOUT_SECONDS)
             async with profile.database.transaction() as connection:
                 if conflict == "cursor":
@@ -920,7 +937,7 @@ def test_model_work_outside_transaction_cannot_cross_cursor_or_fence_conflict(
                         expected_generation=None,
                     )
                 else:
-                    await leases.start_single_process_term(connection, "replacement-holder")
+                    await claim_intent(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "replacement")
             global_stage.release.set()
 
             assert (await task).outcome is expected
@@ -942,15 +959,14 @@ def test_tail_fence_recheck_rolls_back_topic_and_cursor() -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 await sources.add(
                     connection,
                     "scope-a",
                     NoteSource(name="note-1", materialization=SourceMaterialization.CAPTURED, body="tail fence"),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
-            revoking = _FenceRevokingTopicRepository(topics, leases)
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            revoking = _FenceRevokingTopicRepository(topics)
             processor = TopicMemoryProcessor(
                 database=profile.database,
                 sources=sources,
@@ -963,11 +979,11 @@ def test_tail_fence_recheck_rolls_back_topic_and_cursor() -> None:
                         proposals=(TopicMemoryProposal(content=_content("tail"), evidence_ids=("evidence-0001",)),)
                     ),
                 ),
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, revoking, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, revoking),
                 id_factory=lambda: "topic-tail",
             )
 
-            completion = await processor.process(_assignment(term.fence("single-process")))
+            completion = await processor.process(_assignment())
 
             assert completion.outcome is ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST
             async with profile.database.transaction() as connection:
@@ -990,7 +1006,6 @@ def test_invalid_evidence_and_projection_never_advance_cursor() -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 source = await sources.add(
                     connection,
@@ -1002,9 +1017,9 @@ def test_invalid_evidence_and_projection_never_advance_cursor() -> None:
                     "scope-b",
                     NoteSource(name="foreign", materialization=SourceMaterialization.CAPTURED, body="foreign"),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
-            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases)
-            assignment = _assignment(term.fence("single-process"))
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics)
+            assignment = _assignment()
             content = _content("valid")
             invalid_evidence = PreparedTopicMemoryOperation(
                 proposal_id="proposal-a",
@@ -1038,36 +1053,353 @@ def test_invalid_evidence_and_projection_never_advance_cursor() -> None:
     asyncio.run(scenario())
 
 
-def test_reconciliation_cannot_swap_existing_topic_slots() -> None:
-    stages = _stages(probe=TopicMemoryProbeOutput(), global_output=TopicMemoryGlobalOutput())
-    processor = TopicMemoryProcessor(
-        database=cast(Any, None),
-        sources=cast(Any, None),
-        topics=cast(Any, None),
-        stages=stages,
-        publisher=cast(Any, None),
-    )
-    evidence = (
-        TopicMemoryEvidence(evidence_id="e1", source_type="note", content="first"),
-        TopicMemoryEvidence(evidence_id="e2", source_type="note", content="second"),
-    )
+def test_reconciliation_preserves_bound_updates_without_requiring_both_routing_fields() -> None:
     inputs = (
         TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("first"), evidence_ids=("e1",)),
         TopicMemoryProposal(proposal_id="p2", candidate_id="c2", content=_content("second"), evidence_ids=("e2",)),
+        TopicMemoryProposal(proposal_id="p3", content=_content("new"), evidence_ids=("e2",)),
     )
-    outputs = (
+    group = TopicMemoryReconcileInput(component_id="group", proposals=inputs)
+    updated = TopicMemoryReconcileOutput(
+        proposals=(
+            inputs[1].model_copy(update={"proposal_id": None}),
+            inputs[0].model_copy(update={"candidate_id": None}),
+        )
+    )
+    assert updated.normalized_proposals(group) == (inputs[1], inputs[0])
+
+    swapped = (
         inputs[0].model_copy(update={"candidate_id": "c2"}),
         inputs[1].model_copy(update={"candidate_id": "c1"}),
     )
+    swapped_drafts = (
+        inputs[2].model_copy(update={"proposal_id": "p1"}),
+        inputs[1],
+        inputs[0].model_copy(update={"candidate_id": None, "proposal_id": "p3"}),
+    )
+    conflict = inputs[0].model_copy(update={"content": _content("other")})
+    for invalid in (swapped, swapped_drafts, (inputs[0],), (inputs[0], conflict, inputs[1])):
+        with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+            TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
 
+
+def test_reconciliation_can_keep_a_bound_target_only_with_an_explicit_decision_and_covered_evidence() -> None:
+    update = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("dining"), evidence_ids=("e1",))
+    create = TopicMemoryProposal(content=_content("travel"), evidence_ids=("e2",))
+    other = TopicMemoryHistoricalSlot(candidate_id="c2", **_content("local routes").model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(update, create), historical=(other,))
+    combined = TopicMemoryProposal(content=_content("travel and dining"), evidence_ids=("e1", "e2"))
+    # An explicit no-op on a visible secondary hit must not produce another write.
+    for kept in (("c1",), ("c1", "c2")):
+        output = TopicMemoryReconcileOutput(proposals=(combined,), keep_candidate_ids=kept)
+        validate_retryable_output(group, output)
+        assert output.normalized_proposals(group) == (combined,)
+
+    for keep, proposals in (
+        (("c1", "c1"), (combined,)),
+        (("c2",), (combined,)),
+        (("c2",), (update, create.model_copy(update={"candidate_id": "c2"}))),
+        (("c1", "unknown"), (combined,)),
+        (("c1",), (combined, update)),
+        (("c1",), (combined, update.model_copy(update={"candidate_id": None}))),
+        (("c1",), (create,)),
+        (("c1",), ()),
+    ):
+        invalid = TopicMemoryReconcileOutput(proposals=proposals, keep_candidate_ids=keep)
+        with pytest.raises(TopicMemoryReconcileBindingError):
+            validate_retryable_output(group, invalid)
+        with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+            invalid.normalized_proposals(group)
+
+
+@pytest.mark.parametrize("bound", [False, True], ids=["secondary-hit", "explicit-binding"])
+def test_keep_cannot_transfer_a_rejected_draft_to_another_historical_topic(bound: bool) -> None:
+    kept = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("dining"), evidence_ids=("e1",))
+    other = TopicMemoryProposal(
+        proposal_id="p2", candidate_id="c2" if bound else None, content=_content("travel"), evidence_ids=("e1",)
+    )
+    create = TopicMemoryProposal(content=_content("recipes"), evidence_ids=("e1",))
+    history = TopicMemoryHistoricalSlot(candidate_id="c2", **other.content.model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(kept, other, create), historical=(history,))
+    moved = TopicMemoryProposal(
+        proposal_id="p2" if bound else None,
+        candidate_id="c2",
+        content=kept.content,
+        evidence_ids=("e1",) if bound else (),
+    )
+    output = TopicMemoryReconcileOutput(proposals=(moved,), keep_candidate_ids=("c1",))
     with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
-        processor._validate_reconciliation(
-            inputs,
-            outputs,
-            cast(Any, {"c1": object(), "c2": object()}),
-            evidence,
-            allowed_targets={"c1", "c2"},
+        output.normalized_proposals(group)
+
+    # A third bound target can retain its identical draft, but cannot authorize the transfer to c2.
+    third = kept.model_copy(update={"proposal_id": "p3", "candidate_id": "c3"})
+    extended = group.model_copy(update={"proposals": (*group.proposals, third)})
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        output.model_copy(update={"proposals": (moved, third)}).normalized_proposals(extended)
+
+    # An independently matching draft still allows the same update, including a secondary match.
+    duplicate = other.model_copy(update={"content": kept.content})
+    matching = group.model_copy(update={"proposals": (kept, duplicate, create)})
+    assert output.normalized_proposals(matching) == (moved.model_copy(update={"evidence_ids": ("e1",)}),)
+
+
+def test_candidate_only_reconciliation_rejects_swapped_updates_but_allows_reordering() -> None:
+    first = TopicMemoryProposal(
+        proposal_id="p1", candidate_id="c1", content=_content("first"), evidence_ids=("e1", "e2")
+    )
+    second = TopicMemoryProposal(proposal_id="p2", candidate_id="c2", content=_content("second"), evidence_ids=("e3",))
+    new = TopicMemoryProposal(proposal_id="p3", content=_content("third"), evidence_ids=("e4",))
+    group = TopicMemoryReconcileInput(
+        component_id="group",
+        proposals=(first, second, new),
+        historical=(TopicMemoryHistoricalSlot(candidate_id="c3", **new.content.model_dump()),),
+    )
+    serialized = json.loads(group.model_dump_json())["proposals"]
+    assert [draft["proposal_id"] for draft in serialized[:2]] == ["p1", "p2"]
+    assert "proposal_id" not in serialized[2]
+    assert group.proposals[2].proposal_id == "p3"
+    one = first.model_copy(update={"proposal_id": None, "evidence_ids": ("e2", "e1")})
+    two = second.model_copy(update={"proposal_id": None})
+    additional = new.model_copy(update={"proposal_id": None, "candidate_id": "c3"})
+    valid = TopicMemoryReconcileOutput(proposals=(two, one, additional))
+    assert valid.normalized_proposals(group) == (second, one.model_copy(update={"proposal_id": "p1"}), additional)
+
+    swapped_updates = (
+        one.model_copy(update={"candidate_id": "c2"}),
+        two.model_copy(update={"candidate_id": "c1"}),
+        additional,
+    )
+    swapped_with_create = (
+        additional.model_copy(update={"candidate_id": "c1"}),
+        two,
+        one.model_copy(update={"candidate_id": None}),
+    )
+    for invalid in (swapped_updates, swapped_with_create):
+        with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+            TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
+
+
+@pytest.mark.parametrize("routing", [{"proposal_id": "p1"}, {"candidate_id": "c1"}])
+def test_duplicate_creates_cannot_replace_an_inferred_update(routing: dict[str, str]) -> None:
+    bound = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("first"), evidence_ids=("e1",))
+    create = TopicMemoryProposal(proposal_id="p2", content=_content("second"), evidence_ids=("e2", "e3"))
+    duplicate = create.model_copy(update={"proposal_id": "p3", "evidence_ids": ("e3", "e2")})
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(bound, create, duplicate))
+    result = TopicMemoryProposal(content=create.content, evidence_ids=create.evidence_ids, **routing)
+    output = TopicMemoryReconcileOutput(proposals=(result,))
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        output.normalized_proposals(group)
+
+    # A duplicate of the bound draft itself can be consolidated into the update.
+    same = bound.model_copy(update={"content": create.content, "evidence_ids": create.evidence_ids})
+    matching = group.model_copy(update={"proposals": (same, create, duplicate)})
+    assert output.normalized_proposals(matching) == (same,)
+
+
+def test_reconciliation_can_restore_only_unambiguous_unchanged_evidence() -> None:
+    first = TopicMemoryProposal(proposal_id="p1", content=_content("first"), evidence_ids=("e1",))
+    second = TopicMemoryProposal(proposal_id="p2", content=_content("second"), evidence_ids=("e2",))
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(first, second))
+    unchanged = TopicMemoryProposal(content=first.content)
+    output = TopicMemoryReconcileOutput(
+        proposals=(TopicMemoryProposal(proposal_id="p2", content=second.content), unchanged)
+    )
+    validate_retryable_output(group, output)
+    assert [p.evidence_ids for p in output.normalized_proposals(group)] == [("e2",), ("e1",)]
+
+    restored = TopicMemoryReconcileOutput.model_validate_json(output.model_dump_json())
+    assert restored.normalized_proposals(group) == output.normalized_proposals(group)
+    duplicate = TopicMemoryReconcileOutput(proposals=(unchanged, unchanged))
+    assert duplicate.normalized_proposals(group) == (unchanged.model_copy(update={"evidence_ids": ("e1",)}),)
+
+    ambiguous = group.model_copy(update={"proposals": (first, second.model_copy(update={"content": first.content}))})
+    for request, result in (
+        (ambiguous, unchanged),
+        (group, TopicMemoryProposal(proposal_id="p2", content=first.content)),
+        (group, TopicMemoryProposal(content=first.content, evidence_ids=("unknown",))),
+        (group, TopicMemoryProposal(content=first.content.model_copy(update={"detail": "Edited detail."}))),
+    ):
+        with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
+            TopicMemoryReconcileOutput(proposals=(result,)).normalized_proposals(request)
+
+
+def test_reconciliation_requires_evidence_when_an_unchanged_draft_gains_a_target() -> None:
+    first = TopicMemoryProposal(proposal_id="p1", content=_content("first"), evidence_ids=("e1",))
+    second = TopicMemoryProposal(proposal_id="p2", content=_content("second"), evidence_ids=("e2",))
+    target = TopicMemoryHistoricalSlot(candidate_id="c1", **first.content.model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(first, second), historical=(target,))
+    result = TopicMemoryProposal(content=first.content, candidate_id="c1")
+    output = TopicMemoryReconcileOutput(proposals=(result,))
+    with pytest.raises(InvalidInferenceOutputError):
+        validate_retryable_output(group, output)
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
+        output.normalized_proposals(group)
+
+
+def test_reconciliation_deduplicates_creates_only_with_identical_content_and_evidence() -> None:
+    first = TopicMemoryProposal(proposal_id="p1", content=_content("first"), evidence_ids=("e1",))
+    second = TopicMemoryProposal(proposal_id="p2", content=_content("second"), evidence_ids=("e2",))
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(first, second))
+    merged = TopicMemoryProposal(content=_content("merged"), evidence_ids=("e1", "e2"))
+    repeated = merged.model_copy(update={"proposal_id": "p2", "evidence_ids": ("e2", "e1")})
+    assert TopicMemoryReconcileOutput(proposals=(merged, repeated)).normalized_proposals(group) == (merged,)
+    distinct = merged.model_copy(update={"evidence_ids": ("e1",)})
+    assert TopicMemoryReconcileOutput(proposals=(merged, distinct)).normalized_proposals(group) == (merged, distinct)
+
+
+def test_reconciliation_cannot_invent_proposals_or_cite_evidence_outside_its_group() -> None:
+    first = TopicMemoryProposal(proposal_id="p1", content=_content("first"), evidence_ids=("e1",))
+    second = TopicMemoryProposal(proposal_id="p2", content=_content("second"), evidence_ids=("e2",))
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(first, second))
+    merged = TopicMemoryProposal(content=_content("merged"), evidence_ids=("e1", "e2"))
+    assert TopicMemoryReconcileOutput(proposals=(merged,)).normalized_proposals(group) == (merged,)
+    for invalid in (
+        (first, second, merged),
+        (merged.model_copy(update={"evidence_ids": ("e3",)}),),
+        (merged.model_copy(update={"evidence_ids": ()}),),
+    ):
+        with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
+            TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
+
+
+def test_planner_collapses_identical_actions_before_requesting_a_correction() -> None:
+    value = TopicMemoryPlannerInput(
+        probes=tuple(
+            TopicMemoryProbeCandidates(probe_id=pid, query=pid, evidence_ids=("e1",), candidate_ids=("x",))
+            for pid in ("hours", "fees")
         )
+    )
+    update = TopicMemoryPlanItem(probe_ids=("hours",), candidate_id="x")
+    create = TopicMemoryPlanItem(probe_ids=("fees",), create_separately=True)
+    output = TopicMemoryPlannerOutput(items=(update, create, update, create))
+    validate_retryable_output(value, output)
+    assert output.normalized_items(value) == (update, create)
+
+
+@pytest.mark.parametrize(
+    ("assignments", "feedback"),
+    [
+        ((("a", "x"), ("a", "y"), ("b", "x"), ("b", "y")), "probe #1 is assigned"),
+        ((("a", "x"), ("a", "x"), ("a", "y"), ("b", "y")), "probe #1 is assigned"),
+        ((("a", "x"), ("b", "y"), ("b", None)), "probe #2 is assigned"),
+        ((("a", "x"), ("a", None), ("b", "x"), ("b", "y")), "at most one matching target"),
+        ((("a", "x"), ("a", "y"), ("a", None), ("b", "x")), "at most one matching target"),
+        ((("a", "x"), ("a", "y")), "probe #2 is missing"),
+        ((("a", "x"), ("b", "private-target")), "candidate listed"),
+        ((("a", "x"), ("private-probe", "y")), "supplied probe IDs"),
+        ((("a", "x"), ("b", None)), "create_separately"),
+    ],
+)
+def test_planner_correction_identifies_the_rule_without_echoing_model_text(assignments, feedback) -> None:
+    value = TopicMemoryPlannerInput(
+        probes=tuple(
+            TopicMemoryProbeCandidates(
+                probe_id=pid, query="private-query", evidence_ids=("e1",), candidate_ids=("x", "y")
+            )
+            for pid in ("a", "b")
+        )
+    )
+    output = TopicMemoryPlannerOutput(
+        items=tuple(TopicMemoryPlanItem(probe_ids=(pid,), candidate_id=target) for pid, target in assignments)
+    )
+    with pytest.raises(TopicMemoryPlanCorrectionError) as rejected:
+        validate_retryable_output(value, output)
+    assert feedback in rejected.value.detail
+    assert "private-" not in rejected.value.detail
+    # Stored demonstrations and non-provider outputs must still pass the strict plan contract.
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_plan"):
+        output.normalized_items(value)
+
+
+def test_reconciliation_collapses_exact_repeats_before_checking_the_group_limit() -> None:
+    update = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("Port"), evidence_ids=("e1",))
+    create = TopicMemoryProposal(content=_content("Startup"), evidence_ids=("e2",))
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(update, create))
+    output = TopicMemoryReconcileOutput(proposals=(create, update, create, update))
+    validate_retryable_output(group, output)
+    assert output.normalized_proposals(group) == (create, update)
+
+    for change in ({"proposal_id": "p2"}, {"content": create.content}, {"evidence_ids": ("e2",)}):
+        distinct = update.model_copy(update=change)
+        excess = TopicMemoryReconcileOutput(proposals=(create, update, distinct))
+        with pytest.raises(TopicMemoryReconcileOverflowError):
+            validate_retryable_output(group, excess)
+        with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
+            excess.normalized_proposals(group)
+
+
+def test_reconciliation_overflow_feedback_counts_drafts_and_preserves_bindings() -> None:
+    update = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("Port"), evidence_ids=("e1",))
+    create = TopicMemoryProposal(content=_content("Startup"), evidence_ids=("e2",))
+    history = TopicMemoryHistoricalSlot(candidate_id="c2", **_content("Cleanup").model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(update, create), historical=(history,))
+    echo = TopicMemoryProposal(candidate_id="c2", content=_content("Cleanup"))
+    overflow = TopicMemoryReconcileOutput(proposals=(update, create, echo))
+    with pytest.raises(TopicMemoryReconcileOverflowError, match="at most 2 proposals") as rejected:
+        validate_retryable_output(group, overflow)
+    assert "Omit unchanged history" in rejected.value.detail
+    assert "Cleanup" not in rejected.value.detail
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
+        overflow.normalized_proposals(group)
+
+    corrected = TopicMemoryReconcileOutput(proposals=(update, create))
+    validate_retryable_output(group, corrected)
+    assert corrected.normalized_proposals(group) == (update, create)
+
+    # A missing binding can be corrected within the stage, but cannot be silently dropped.
+    missing = TopicMemoryReconcileOutput(proposals=(create,))
+    with pytest.raises(TopicMemoryReconcileBindingError, match="keep_candidate_ids"):
+        validate_retryable_output(group, missing)
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        missing.normalized_proposals(group)
+
+    wrong_target = update.model_copy(update={"candidate_id": history.candidate_id})
+    output = TopicMemoryReconcileOutput(proposals=(wrong_target, create))
+    validate_retryable_output(group, output)
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        output.normalized_proposals(group)
+
+    unbound = group.model_copy(update={"proposals": (create,)})
+    empty = TopicMemoryReconcileOutput()
+    validate_retryable_output(unbound, empty)
+    assert empty.normalized_proposals(unbound) == ()
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_reconciliation_retries_excess_history_within_the_stage_request_limit(corrected: bool) -> None:
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
+
+    draft = TopicMemoryProposal(content=_content("Startup"), evidence_ids=("e1",))
+    history = TopicMemoryHistoricalSlot(candidate_id="c1", **_content("Cleanup").model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(draft,), historical=(history,))
+    echo = TopicMemoryProposal(candidate_id="c1", content=_content("Cleanup"))
+    prompts: list[str] = []
+
+    async def respond(messages, info):
+        prompts.append(" ".join(str(part.content) for part in messages[-1].parts if isinstance(part, UserPromptPart)))
+        proposals = (draft,) if corrected and "at most 1 proposal" in prompts[-1] else (echo, draft)
+        return ModelResponse(parts=[TextPart(TopicMemoryReconcileOutput(proposals=proposals).model_dump_json())])
+
+    generator = PydanticAIStructuredGenerator(
+        model=FunctionModel(respond),
+        instructions=TOPIC_MEMORY_RECONCILE_INSTRUCTIONS,
+        input_type=TopicMemoryReconcileInput,
+        output_type=TopicMemoryReconcileOutput,
+        output_check=validate_retryable_output,
+        limits=InferenceLimits(max_requests=2),
+    )
+    if corrected:
+        result = asyncio.run(generator.generate(group))
+        assert result.usage.requests == 2
+        assert result.output.normalized_proposals(group) == (draft,)
+    else:
+        with pytest.raises(TopicMemoryReconcileOverflowError, match="at most 1 proposal"):
+            asyncio.run(generator.generate(group))
+    assert len(prompts) == 2
+    assert "at most 1 proposal" in prompts[-1]
 
 
 def test_history_selection_applies_threshold_floor_cap_and_stable_exact_binding() -> None:
@@ -1341,40 +1673,11 @@ def test_global_structural_ambiguity_falls_back_to_lightweight_planner(
             ),
             TopicMemoryPlannerOutput(
                 items=(
-                    TopicMemoryPlanItem(probe_ids=("probe-0001",)),
-                    TopicMemoryPlanItem(probe_ids=("probe-0002",)),
+                    TopicMemoryPlanItem(probe_ids=("probe-0001",), candidate_id="candidate-0001"),
+                    TopicMemoryPlanItem(probe_ids=("probe-0001",), candidate_id="candidate-0001"),
                 )
             ),
-            id="shared-candidate-split-across-create-items",
-        ),
-        pytest.param(
-            (
-                TopicMemoryProbeCandidates(
-                    probe_id="probe-0001",
-                    query="first",
-                    evidence_ids=("evidence-0001",),
-                    candidate_ids=("candidate-0001",),
-                ),
-                TopicMemoryProbeCandidates(
-                    probe_id="probe-0002",
-                    query="second",
-                    evidence_ids=("evidence-0002",),
-                    candidate_ids=("candidate-0001", "candidate-0002"),
-                ),
-                TopicMemoryProbeCandidates(
-                    probe_id="probe-0003",
-                    query="third",
-                    evidence_ids=("evidence-0003",),
-                    candidate_ids=("candidate-0002",),
-                ),
-            ),
-            TopicMemoryPlannerOutput(
-                items=(
-                    TopicMemoryPlanItem(probe_ids=("probe-0001", "probe-0002")),
-                    TopicMemoryPlanItem(probe_ids=("probe-0003",)),
-                )
-            ),
-            id="overlapping-candidate-chain-split",
+            id="duplicate-assignment-cannot-mask-missing-probe",
         ),
     ],
 )
@@ -1415,32 +1718,54 @@ def test_planner_rejects_unbound_or_inconsistently_split_targets(
     asyncio.run(scenario())
 
 
-def test_planner_allows_independent_candidate_components() -> None:
+@pytest.mark.parametrize(
+    ("hits", "targets", "expected"),
+    [
+        pytest.param((("a",), ("b",)), (None, None), ((None, ("e1",)), (None, ("e2",))), id="independent"),
+        pytest.param((("x",), ("x",)), (None, None), ((None, ("e1",)), (None, ("e2",))), id="shared-unused"),
+        pytest.param(
+            (("a",), ("a", "b"), ("b",)),
+            (None, None, None),
+            ((None, ("e1",)), (None, ("e2",)), (None, ("e3",))),
+            id="overlapping-chain-unused",
+        ),
+        pytest.param((("a", "x"), ("b", "x")), ("a", "b"), (("a", ("e1",)), ("b", ("e2",))), id="distinct-updates"),
+        pytest.param(
+            (("a", "x", "b"), ("b", "x", "a")), ("a", "b"), (("a", ("e1",)), ("b", ("e2",))), id="cross-matches"
+        ),
+        pytest.param((("a", "x"), ("b", "x")), ("x", "x"), (("x", ("e1", "e2")),), id="one-shared-update"),
+    ],
+)
+def test_planner_combines_only_updates_to_the_same_selected_target(hits, targets, expected) -> None:
     async def scenario() -> None:
-        probes = (
+        probes = tuple(
             TopicMemoryProbeCandidates(
-                probe_id="probe-0001",
-                query="first",
-                evidence_ids=("evidence-0001",),
-                candidate_ids=("candidate-0001",),
-            ),
-            TopicMemoryProbeCandidates(
-                probe_id="probe-0002",
-                query="second",
-                evidence_ids=("evidence-0002",),
-                candidate_ids=("candidate-0002",),
-            ),
+                probe_id=f"p{index}",
+                query=f"query {index}",
+                evidence_ids=(f"e{index}",),
+                candidate_ids=candidates,
+            )
+            for index, candidates in enumerate(hits, 1)
         )
+        history = {}
+        for key in {candidate for probe in probes for candidate in probe.candidate_ids}:
+            topic = TopicMemory(artifact_id=key, revision=1, content=_content(key))
+            history[key] = PublishedTopicMemory(
+                topic=topic,
+                published_at=datetime(2026, 1, 1, tzinfo=UTC),
+                is_current=True,
+                current_artifact=topic.as_ref(),
+            )
         stages = _stages(
             probe=TopicMemoryProbeOutput(),
             global_output=TopicMemoryGlobalOutput(),
             planner=TopicMemoryPlannerOutput(
-                items=(
-                    TopicMemoryPlanItem(probe_ids=("probe-0001",)),
-                    TopicMemoryPlanItem(probe_ids=("probe-0002",)),
+                items=tuple(
+                    TopicMemoryPlanItem(probe_ids=(probe.probe_id,), candidate_id=target)
+                    for probe, target in zip(probes, targets, strict=True)
                 )
             ),
-            evolve=(TopicMemoryEvolveOutput(), TopicMemoryEvolveOutput()),
+            evolve=tuple(TopicMemoryEvolveOutput() for _ in expected),
         )
         processor = TopicMemoryProcessor(
             database=cast(Any, None),
@@ -1449,25 +1774,103 @@ def test_planner_allows_independent_candidate_components() -> None:
             stages=stages,
             publisher=cast(Any, None),
         )
-        evidence = (
-            TopicMemoryEvidence(evidence_id="evidence-0001", source_type="note", content="first"),
-            TopicMemoryEvidence(evidence_id="evidence-0002", source_type="note", content="second"),
+        evidence = tuple(
+            TopicMemoryEvidence(evidence_id=f"e{index}", source_type="note", content=f"fact {index}")
+            for index in range(1, len(hits) + 1)
         )
 
+        proposals, _, _ = await processor._plan(probes, (), evidence, history)
+        assert proposals == ()
         assert (
-            await processor._plan(
-                probes,
-                (),
-                evidence,
-                cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
+            tuple(
+                (
+                    item.historical.candidate_id if item.historical else None,
+                    tuple(source.evidence_id for source in item.evidence),
+                )
+                for item in stages.evolver.inputs
             )
-            == ()
+            == expected
         )
 
     asyncio.run(scenario())
 
 
-def test_planner_uses_deterministic_candidate_components_when_preview_cannot_fit() -> None:
+def test_planner_keeps_separate_assignments_for_an_update_and_create_from_one_source() -> None:
+    probes = tuple(
+        TopicMemoryProbeCandidates(
+            probe_id=pid, query=query, keywords=("Museum",), evidence_ids=("e1",), candidate_ids=("c1",)
+        )
+        for pid, query in (("p1", "Opening hours"), ("p2", "Ticket price"))
+    )
+    topic = TopicMemory(artifact_id="hours", revision=1, content=_content("Opening hours"))
+    history = PublishedTopicMemory(
+        topic=topic, published_at=datetime(2026, 1, 1, tzinfo=UTC), is_current=True, current_artifact=topic.as_ref()
+    )
+    stages = _stages(
+        probe=TopicMemoryProbeOutput(),
+        global_output=TopicMemoryGlobalOutput(ambiguous=True),
+        planner=TopicMemoryPlannerOutput(
+            items=(
+                TopicMemoryPlanItem(probe_ids=("p1",), candidate_id="c1"),
+                TopicMemoryPlanItem(probe_ids=("p2",), create_separately=True),
+            )
+        ),
+        evolve=tuple(TopicMemoryEvolveOutput(proposal=TopicMemoryProposal(content=_content(p.query))) for p in probes),
+    )
+    processor = TopicMemoryProcessor(
+        database=cast(Any, None),
+        sources=cast(Any, None),
+        topics=cast(Any, None),
+        stages=stages,
+        publisher=cast(Any, None),
+    )
+    evidence = TopicMemoryEvidence(evidence_id="e1", source_type="note", content="Open after noon. Tickets cost 10.")
+    proposals, _, _ = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
+    assert [(item.candidate_id, item.evidence_ids) for item in proposals] == [("c1", ("e1",)), (None, ("e1",))]
+    assert [item.focus for item in stages.evolver.inputs] == [("Opening hours",), ("Ticket price",)]
+
+
+@pytest.mark.parametrize("fallback", [None, ("Museum",), ()], ids=["keywords", "query-only", "no-focus"])
+def test_shared_source_focus_distinguishes_identical_queries_within_budget(fallback) -> None:
+    from dataclasses import replace
+
+    source = TopicMemoryEvidence(evidence_id="e1", source_type="note", content="Parking is free. Tickets cost 10.")
+    probes = tuple(
+        TopicMemoryProbeCandidates(probe_id=pid, query="Museum", keywords=(term,), evidence_ids=("e1",))
+        for pid, term in (("p1", "parking"), ("p2", "tickets"))
+    )
+    stages = _stages(
+        probe=TopicMemoryProbeOutput(),
+        global_output=TopicMemoryGlobalOutput(ambiguous=True),
+        planner=TopicMemoryPlannerOutput(
+            items=tuple(TopicMemoryPlanItem(probe_ids=(p.probe_id,)) for p in reversed(probes))
+        ),
+        evolve=(TopicMemoryEvolveOutput(), TopicMemoryEvolveOutput()),
+    )
+    if fallback is not None:
+        allowed = TopicMemoryEvolveInput(work_id="work-0001", evidence=(source,), focus=fallback)
+        limit = stages.estimator.estimate(f"evolve\n{allowed.model_dump_json()}")
+        stages = replace(stages, stage_input_tokens_limits={"evolve": limit})
+    processor = TopicMemoryProcessor(
+        database=cast(Any, None),
+        sources=cast(Any, None),
+        topics=cast(Any, None),
+        stages=stages,
+        publisher=cast(Any, None),
+    )
+    asyncio.run(processor._plan(probes, (), (source,), {}))
+    for request, probe in zip(stages.evolver.inputs, reversed(probes), strict=True):
+        assert request.evidence == (source,)
+        if fallback is None:
+            focus = " ".join(request.focus)
+            assert probe.query in focus
+            assert {term for term in ("parking", "tickets") if term in focus} == set(probe.keywords)
+        else:
+            assert request.focus == fallback
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["chain", "common-hit"])
+def test_planner_uses_unbound_components_when_preview_cannot_fit(shared) -> None:
     async def scenario() -> None:
         probes = (
             TopicMemoryProbeCandidates(
@@ -1486,7 +1889,7 @@ def test_planner_uses_deterministic_candidate_components_when_preview_cannot_fit
                 probe_id="probe-0003",
                 query="丙" * 8_192,
                 evidence_ids=("evidence-0003",),
-                candidate_ids=("candidate-0002",),
+                candidate_ids=("candidate-0001",) if shared else ("candidate-0002",),
             ),
         )
         stages = _stages(
@@ -1511,17 +1914,16 @@ def test_planner_uses_deterministic_candidate_components_when_preview_cannot_fit
             for index in range(1, 4)
         )
 
-        assert (
-            await processor._plan(
-                probes,
-                (),
-                evidence,
-                cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
-            )
-            == ()
+        proposals, _, _ = await processor._plan(
+            probes,
+            (),
+            evidence,
+            cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
         )
+        assert proposals == ()
         assert stages.planner.inputs == []
         evolve_input = cast(TopicMemoryEvolveInput, stages.evolver.inputs[0])
+        assert evolve_input.historical is None
         assert tuple(item.evidence_id for item in evolve_input.evidence) == (
             "evidence-0001",
             "evidence-0002",
@@ -1576,7 +1978,8 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
             for index in range(1, 21)
         )
 
-        assert await processor._plan(probes, history, evidence, {}) == ()
+        proposals, _, _ = await processor._plan(probes, history, evidence, {})
+        assert proposals == ()
 
         planner_input = cast(TopicMemoryPlannerInput, stages.planner.inputs[0])
         assert stages.fits(planner_input, "planner")
@@ -1589,7 +1992,8 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
     asyncio.run(scenario())
 
 
-def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
+@pytest.mark.parametrize("shared_initial_only", [False, True])
+def test_related_coordination_caps_candidate_union_by_retrieval_score(shared_initial_only: bool) -> None:
     async def scenario() -> None:
         manager, profile, sources, _ = await _repositories()
         published = {
@@ -1622,6 +2026,8 @@ def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
                 # per-candidate score drops history-0013, while first-score or
                 # candidate-id ranking would both drop history-0021 instead.
                 selected = range(1, 21) if self.calls == 1 else range(5, 22)
+                if shared_initial_only:
+                    selected = range(1, 12) if self.calls == 1 else range(12, 22)
                 return TopicMemorySearchResult(
                     mode="fts",
                     hits=tuple(
@@ -1648,8 +2054,14 @@ def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
                 TopicMemoryEvidence(evidence_id="evidence-0002", source_type="note", content="second"),
             )
             proposals = (
-                TopicMemoryProposal(content=_content("shared-a"), evidence_ids=("evidence-0001",)),
-                TopicMemoryProposal(content=_content("shared-b"), evidence_ids=("evidence-0002",)),
+                TopicMemoryProposal(
+                    content=TopicMemoryContent(title="Trains", summary="Rail", detail="Commute"),
+                    evidence_ids=("evidence-0001",),
+                ),
+                TopicMemoryProposal(
+                    content=TopicMemoryContent(title="Cycling", summary="Bikes", detail="Storage"),
+                    evidence_ids=("evidence-0002",),
+                ),
             )
             stages = _stages(
                 probe=TopicMemoryProbeOutput(),
@@ -1665,7 +2077,15 @@ def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
             )
 
             candidates: dict[str, PublishedTopicMemory] = {}
-            await processor._coordinate("scope-a", proposals, candidates, evidence)
+            initial_hits = (frozenset({"shared"}),) * 2 if shared_initial_only else ()
+            await processor._coordinate("scope-a", proposals, candidates, evidence, initial_hits=initial_hits)
+
+            if shared_initial_only:
+                # A combined group would drop one of the two searches' 21 distinct hits.
+                assert [{item.title for item in request.historical} for request in stages.reconciler.inputs] == [
+                    {f"history-{index:04d} topic" for index in indices} for indices in (range(1, 12), range(12, 22))
+                ]
+                return
 
             # Every discovered related Topic stays reachable; the per-component
             # ranking keeps each reconcile input at the stage limit of 20. The two
@@ -1707,7 +2127,6 @@ def test_related_coordination_fails_closed_and_keeps_cursor_when_history_exceeds
         )
 
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 await sources.add(
                     connection,
@@ -1718,7 +2137,7 @@ def test_related_coordination_fails_closed_and_keeps_cursor_when_history_exceeds
                         body="new shared state",
                     ),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
 
             class FakeTopics:
                 def __init__(self) -> None:
@@ -1769,7 +2188,7 @@ def test_related_coordination_fails_closed_and_keeps_cursor_when_history_exceeds
             )
 
             with pytest.raises(TopicMemoryGenerationError, match="input_budget_exceeded") as raised:
-                await processor.process(_assignment(term.fence("single-process")))
+                await processor.process(_assignment())
 
             diagnostics = classify_processing_error(raised.value)
             assert diagnostics is not None
@@ -1842,7 +2261,6 @@ async def _union_over_stage_contract_setup():
         async def get_exact_many(self, connection, scope_id, refs):
             return tuple([await self.get_exact(connection, scope_id, ref) for ref in refs])
 
-    leases = ArtifactProcessingLeaseRepository()
     async with profile.database.transaction() as connection:
         await sources.add(
             connection,
@@ -1853,7 +2271,7 @@ async def _union_over_stage_contract_setup():
                 body="new shared state",
             ),
         )
-        term = await leases.start_single_process_term(connection, "holder")
+        await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
 
     topics = FakeTopics()
     proposal = TopicMemoryProposal(content=_content("shared"), evidence_ids=("evidence-0001",))
@@ -1871,7 +2289,7 @@ async def _union_over_stage_contract_setup():
         estimator=character_token_estimator(),
         input_tokens_limit=100_000,
     )
-    publisher = cast(Any, TopicMemoryAtomicPublisher(profile.database, sources, repository, leases=leases))
+    publisher = cast(Any, TopicMemoryAtomicPublisher(profile.database, sources, repository))
     processor = TopicMemoryProcessor(
         database=profile.database,
         sources=sources,
@@ -1879,7 +2297,7 @@ async def _union_over_stage_contract_setup():
         stages=stages,
         publisher=publisher,
     )
-    return manager, profile, topics, processor, _assignment(term.fence("single-process"))
+    return manager, profile, topics, processor, _assignment()
 
 
 async def _budget_row(profile):
@@ -1984,7 +2402,6 @@ def test_full_initial_history_does_not_block_a_distinct_second_pass_match() -> N
                 estimator=character_token_estimator(),
                 input_tokens_limit=100_000,
             )
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 await sources.add(
                     connection,
@@ -1995,16 +2412,16 @@ def test_full_initial_history_does_not_block_a_distinct_second_pass_match() -> N
                         body="new shared state",
                     ),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             processor = TopicMemoryProcessor(
                 database=profile.database,
                 sources=sources,
                 topics=cast(Any, topics),
                 stages=stages,
-                publisher=cast(Any, TopicMemoryAtomicPublisher(profile.database, sources, repository, leases=leases)),
+                publisher=cast(Any, TopicMemoryAtomicPublisher(profile.database, sources, repository)),
                 id_factory=lambda: "created",
             )
-            assert (await processor.process(_assignment(term.fence("single-process")))).outcome.value == "succeeded"
+            assert (await processor.process(_assignment())).outcome.value == "succeeded"
             assert topics.calls >= 2
             async with profile.database.transaction() as connection:
                 current = await repository.browse_current(connection, "scope-a", limit=100)
@@ -2189,11 +2606,15 @@ def test_topic_windows_exclude_lineage_only_sources_and_advance_the_full_journal
                             else None,
                         ),
                     )
-                term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             estimator = TokenEstimator(character_token_estimator().profile, estimate)
             selector = TopicMemoryWindowSelector(profile.database, sources, estimator, context_window_tokens=125_000)
             assert await selector.select("scope-a", 0, 3) == 3
-            stages = _stages(probe=TopicMemoryProbeOutput(), global_output=None, estimator=estimator)
+            stages = _stages(
+                probe=TopicMemoryProbeOutput(probes=(TopicMemoryProbe(query="eligible"),)),
+                global_output=TopicMemoryGlobalOutput(proposals=(TopicMemoryProposal(content=_content("eligible")),)),
+                estimator=estimator,
+            )
             processor = TopicMemoryProcessor(
                 database=profile.database,
                 sources=sources,
@@ -2201,9 +2622,7 @@ def test_topic_windows_exclude_lineage_only_sources_and_advance_the_full_journal
                 stages=stages,
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
-            assert (
-                await processor.process(_assignment(term.fence("single-process"), through=3))
-            ).outcome.value == "succeeded"
+            assert (await processor.process(_assignment(through=3))).outcome.value == "succeeded"
             assert all("private-lineage-sentinel" not in value for value in estimates)
             if only_lineage:
                 assert stages.probe.inputs == []
@@ -2215,6 +2634,13 @@ def test_topic_windows_exclude_lineage_only_sources_and_advance_the_full_journal
             async with profile.database.transaction() as connection:
                 cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
                 assert cursor is not None and cursor.cursor.sequence == 3
+                page = await topics.browse_current(connection, "scope-a", limit=10)
+                if only_lineage:
+                    assert not page
+                else:
+                    assert len(page) == 1
+                    current = await topics.get_exact(connection, "scope-a", page[0].artifact_ref)
+                    assert [source.source_id for source in current.topic.lineage.sources] == ["source-1"]
         finally:
             await manager.__aexit__(None, None, None)
 
@@ -2295,16 +2721,23 @@ class _EmptyProbeHandler(BaseHTTPRequestHandler):
         return
 
 
-def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path) -> None:
+@pytest.mark.parametrize("bound", [False, True])
+def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bound: bool, monkeypatch) -> None:
     # The Scope's custom probe guidance adds about 2,000 tokens to the probe request.
     # Windows sized against the built-in Prompt would not fit one request under it.
     guidance = " ".join(["Keep only durable topics."] * 320)
+    deployment_guidance = "Prioritize durable decisions and corrections."
     server = _EmptyProbeServer()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         config = BuiltinConfig(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'custom-probe-window.db'}"),
+            system_prompts={
+                "topic-rules": SystemPromptEntry(version=1, keys={"topic_memory.probe": deployment_guidance})
+            }
+            if bound
+            else {},
             inference=InferenceConfig(
                 generation_model="openai-chat:probe-window",
                 generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{server.server_address[1]}/v1"),
@@ -2313,8 +2746,15 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path) ->
         )
 
         async def prepare() -> ScopeAssignment:
-            async with open_builtin_contexts(config) as contexts:
+            registry = PromptRegistry(
+                builtin_prompt_definitions(),
+                supported=frozenset({"topic_memory.probe"}),
+                system_prompts=config.system_prompts,
+            )
+            async with open_builtin_contexts(config, prompt_registry=registry) as contexts:
                 scope = await contexts.get("scope-a")
+                if bound:
+                    await contexts.prompts.write_assignment("scope-a", "topic-rules", 0)
                 async with contexts.database.transaction() as connection:
                     await contexts.repositories.artifacts.create(
                         connection,
@@ -2335,7 +2775,7 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path) ->
                         ContentCapture(source_id=f"source-{index}", content=f"source {index:02d} " + "y" * 1_600)
                     )
                 async with contexts.database.transaction() as connection:
-                    term = await contexts.repositories.processing_leases.start_single_process_term(connection, "holder")
+                    await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                     await ArtifactProcessingIntentRepository().request(
                         connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING
                     )
@@ -2344,7 +2784,6 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path) ->
                     scope_id="scope-a",
                     artifact_family="topic-memory",
                     claimed_request_generation=1,
-                    fence=term.fence("single-process"),
                     worker_id="worker-a",
                 )
 
@@ -2354,19 +2793,40 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path) ->
             return None if cursor is None else cursor.cursor.sequence
 
         assignment = asyncio.run(prepare())
+        from powercontext.builtin.artifacts.prompt.service import PromptService
+
+        original_read = PromptService.read_assignment
+        reads = 0
+
+        async def count_read(service, scope_id):
+            nonlocal reads
+            reads += 1
+            return await original_read(service, scope_id)
+
+        monkeypatch.setattr(PromptService, "read_assignment", count_read)
         # The worker entrypoint runs in this process; it owns its own event loop.
         completion = run_topic_memory_worker(TopicMemoryWorkerSpec(config=config), assignment)
         assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+        assert reads == 1
         assert asyncio.run(processed_through()) == 12
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
 
+    definition = next(item for item in builtin_prompt_definitions() if item.key == "topic_memory.probe")
     contents: list[str] = []
     for request in server.requests:
         messages = request["messages"]
-        assert any(guidance in message["content"] for message in messages if message["role"] == "system")
+        instructions = next(message["content"] for message in messages if message["role"] == "system")
+        assert guidance in instructions
+        if bound:
+            assert (
+                instructions.index(definition.invariant_instructions.strip())
+                < instructions.index(deployment_guidance)
+                < instructions.index(guidance)
+            )
+            assert definition.default_instructions.strip() not in instructions
         user = next(message["content"] for message in messages if message["role"] == "user")
         evidence = json.loads(user)["evidence"]
         # Evidence identifiers restart in every Window: a split Window sends a second
@@ -2467,10 +2927,9 @@ def test_selector_and_worker_share_adapter_canonical_skill_evidence(source_kind:
                     )
                 )
                 expected = {"name": "review", "description": "Review a bounded change."}
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 await sources.add(connection, "scope-a", source)
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
 
             def capture_request(value: str) -> int:
                 selector_requests.append(value)
@@ -2506,10 +2965,10 @@ def test_selector_and_worker_share_adapter_canonical_skill_evidence(source_kind:
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
                 id_factory=lambda: "topic-external-skill",
             )
-            completion = await processor.process(_assignment(term.fence("single-process")))
+            completion = await processor.process(_assignment())
 
             assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
             probe_input = cast(TopicMemoryProbeInput, stages.probe.inputs[0])
@@ -2573,10 +3032,7 @@ def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_bu
                         body="tail remains reachable",
                     ),
                 )
-                term = await ArtifactProcessingLeaseRepository().start_single_process_term(
-                    connection,
-                    "holder",
-                )
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
 
             selector = TopicMemoryWindowSelector(
                 profile.database,
@@ -2605,17 +3061,14 @@ def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_bu
                     )
                 },
             )
-            leases = ArtifactProcessingLeaseRepository()
             processor = TopicMemoryProcessor(
                 database=profile.database,
                 sources=sources,
                 topics=topics,
                 stages=small_stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
-            first_completion = await processor.process(
-                _assignment(term.fence("single-process"), through=first.journal_position)
-            )
+            first_completion = await processor.process(_assignment(through=first.journal_position))
             assert first_completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
             assert len(small_probe.inputs) > 1
             assert all(small_stages.fits(cast(TopicMemoryProbeInput, value), "probe") for value in small_probe.inputs)
@@ -2642,8 +3095,7 @@ def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_bu
                 claimed_flush_generation=1,
                 cursor_generation=cursor.generation,
                 wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-                fence=term.fence("single-process"),
-                worker_id="worker-tail",
+                worker_id="worker-a",
             )
             tail_completion = await processor.process(tail_assignment)
 
@@ -2699,7 +3151,7 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                     "scope-a",
                     NoteSource(name="oversized", materialization=SourceMaterialization.CAPTURED, body=original),
                 )
-                term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             proposal = TopicMemoryProposal(content=_content("segmented"), evidence_ids=("evidence-0001",))
             probe = _RepeatingGenerator(
                 TopicMemoryProbeOutput(probes=(TopicMemoryProbe(query="segmented", evidence_ids=("evidence-0001",)),))
@@ -2724,7 +3176,7 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 stages=stages,
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
-            assignment = _assignment(term.fence("single-process"))
+            assignment = _assignment()
             with pytest.raises(RuntimeError, match="temporary generation unavailable"):
                 await processor.process(assignment)
             async with profile.database.transaction() as connection:
@@ -2836,7 +3288,7 @@ def test_r3_supervisor_drives_processor_and_clears_explicit_pending(tmp_path) ->
                 lease_mode="single-process",
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1.0,
+                retry_jitter=lambda *_: 1.0,
             ):
                 for _ in range(200):
                     async with profile.database.transaction() as connection:
@@ -2906,7 +3358,7 @@ def test_topic_worker_entrypoint_runs_and_sanitizes_failure_in_real_spawn_child(
             secret = "spawn-source-secret-sentinel"  # noqa: S105
             await scope.sources.capture(ContentCapture(source_id="spawn", content=secret))
             async with contexts.database.transaction() as connection:
-                term = await contexts.repositories.processing_leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                 await ArtifactProcessingIntentRepository().request(
                     connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING
                 )
@@ -2915,7 +3367,6 @@ def test_topic_worker_entrypoint_runs_and_sanitizes_failure_in_real_spawn_child(
                 scope_id="scope-a",
                 artifact_family="topic-memory",
                 claimed_request_generation=1,
-                fence=term.fence("single-process"),
                 worker_id="worker-a",
             )
             launcher = SpawnArtifactProcessingWorkerLauncher(
@@ -2962,7 +3413,7 @@ def test_stale_spawn_worker_cannot_reconfigure_the_current_runtime(tmp_path) -> 
             scope = await old.get("scope-a")
             await scope.sources.capture(ContentCapture(source_id="source", content="Durable evidence"))
             async with old.database.transaction() as connection:
-                term = await old.repositories.processing_leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             # Keep the old deployment/spec alive while a normal Runtime
             # explicitly changes the empty Topic store from FTS to hybrid.
             embedding = Embedding()
@@ -2981,7 +3432,6 @@ def test_stale_spawn_worker_cannot_reconfigure_the_current_runtime(tmp_path) -> 
                         scope_id="scope-a",
                         artifact_family="topic-memory",
                         claimed_request_generation=1,
-                        fence=term.fence("single-process"),
                         worker_id="worker-a",
                     )
                 )
@@ -3142,15 +3592,14 @@ def test_topic_worker_without_server_dependencies_acknowledges_and_replays_in_sp
             scope = await contexts.get("scope-a")
             intents = ArtifactProcessingIntentRepository()
             async with contexts.database.transaction() as connection:
-                term = await contexts.repositories.processing_leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                 accepted = await intents.request(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
             assignment = ScopeAssignment(
                 binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
                 scope_id="scope-a",
                 artifact_family="topic-memory",
                 claimed_request_generation=accepted.requested_generation,
-                fence=term.fence("single-process"),
-                worker_id="builtin-worker",
+                worker_id="worker-a",
             )
             launcher = SpawnArtifactProcessingWorkerLauncher(
                 partial(_run_topic_worker_without_server_imports, TopicMemoryWorkerSpec(config=config))
@@ -3272,7 +3721,7 @@ def test_worker_routes_each_stage_with_its_own_input_allowance(
             scope = await contexts.get("scope-a")
             await scope.sources.capture(ContentCapture(source_id="source", content="Durable synthetic topic evidence."))
             async with contexts.database.transaction() as connection:
-                term = await contexts.repositories.processing_leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                 await ArtifactProcessingIntentRepository().request(
                     connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING
                 )
@@ -3281,7 +3730,6 @@ def test_worker_routes_each_stage_with_its_own_input_allowance(
                 scope_id="scope-a",
                 artifact_family="topic-memory",
                 claimed_request_generation=1,
-                fence=term.fence("single-process"),
                 worker_id="worker-a",
             )
 
@@ -3315,7 +3763,6 @@ def test_probe_batches_respect_the_stage_allowance_and_preserve_every_source() -
     async def scenario():
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 for index in range(3):
                     await sources.add(
@@ -3327,7 +3774,7 @@ def test_probe_batches_respect_the_stage_allowance_and_preserve_every_source() -
                             body=f"evidence-{index} " + "X" * 900,
                         ),
                     )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             estimator = TokenEstimator(character_token_estimator().profile, len)
             probe = _RepeatingGenerator(TopicMemoryProbeOutput(probes=()))
             stages = replace(
@@ -3340,9 +3787,9 @@ def test_probe_batches_respect_the_stage_allowance_and_preserve_every_source() -
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
-            completion = await processor.process(_assignment(term.fence("single-process"), through=3))
+            completion = await processor.process(_assignment(through=3))
             assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
             assert len(probe.inputs) > 1
             inputs = [cast(TopicMemoryProbeInput, value) for value in probe.inputs]
@@ -3394,7 +3841,6 @@ def test_reduction_uses_its_stage_allowance_without_resetting_work_or_losing_evi
                         reservations.append(dict(row))
                     return await super().generate(value)
 
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 for index in range(3):
                     await sources.add(
@@ -3406,7 +3852,7 @@ def test_reduction_uses_its_stage_allowance_without_resetting_work_or_losing_evi
                             body=f"durable evidence {index}",
                         ),
                     )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             evidence_ids = tuple(f"evidence-{index:04d}" for index in range(1, 4))
             estimator = TokenEstimator(character_token_estimator().profile, len)
             reducer = Reducer()
@@ -3437,10 +3883,10 @@ def test_reduction_uses_its_stage_allowance_without_resetting_work_or_losing_evi
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
                 id_factory=lambda: "reduced-topic",
             )
-            completion = await processor.process(_assignment(term.fence("single-process"), through=3))
+            completion = await processor.process(_assignment(through=3))
             assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
             assert reducer.inputs
             assert all(

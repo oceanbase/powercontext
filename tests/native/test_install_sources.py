@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import csv
+import functools
 import hashlib
 import http.server
 import io
@@ -41,6 +42,7 @@ UV = os.environ.get("POWERCONTEXT_INSTALL_UV") or shutil.which("uv")
 pytestmark = pytest.mark.skipif(sys.platform != "linux" or not UV, reason="requires Linux and real uv")
 
 
+@functools.cache
 def build_wheel(version: str) -> bytes:
     data = io.BytesIO()
     metadata = f"powercontext-{version}.dist-info"
@@ -63,11 +65,12 @@ def build_wheel(version: str) -> bytes:
     return data.getvalue()
 
 
-@pytest.fixture
-def tls_certificate(tmp_path):
+@pytest.fixture(scope="module")
+def tls_certificate(tmp_path_factory: pytest.TempPathFactory):
     openssl = shutil.which("openssl")
     if not openssl:
         pytest.skip("HTTPS download acceptance requires openssl")
+    tmp_path = tmp_path_factory.mktemp("install-sources-tls")
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     config = tmp_path / "openssl.cnf"
     config.write_text(
@@ -449,12 +452,29 @@ def test_unsupported_gateway_request_changes_nothing(installation, tmp_path, arg
     assert not index.requests
 
 
-def bootstrap_download(
-    tmp_path, tls_certificate, downloader="curl", route="direct", *, statuses=(200,), stall_first_tls=False
-):
-    executable = shutil.which(downloader)
-    if not executable:
+def bootstrap_utilities(tmp_path, downloader):
+    if not shutil.which(downloader):
         pytest.skip(f"download acceptance requires {downloader}")
+    utilities = tmp_path / "utilities"
+    utilities.mkdir()
+    for name in (downloader, "uname", "mktemp", "rm", "dirname", "cat", "sh", "readlink"):
+        tool = shutil.which(name)
+        assert tool
+        (utilities / name).symlink_to(tool)
+    return utilities
+
+
+def bootstrap_download(
+    tmp_path,
+    tls_certificate,
+    downloader="curl",
+    route="direct",
+    *,
+    statuses=(200,),
+    stall_first_tls=False,
+    tls_disconnects=0,
+):
+    utilities = bootstrap_utilities(tmp_path, downloader)
     assert BASH
     requests = []
     responses = iter(statuses)
@@ -475,7 +495,7 @@ def bootstrap_download(
                 self.end_headers()
                 return
             # Stop before real installation; the marker proves the bootstrap executed the download.
-            payload = b'#!/bin/sh\nprintf executed > "$HOME/download-executed"\nexit 1\n'
+            payload = b'#!/bin/sh\nprintf executed >> "$HOME/download-executed"\nexit 1\n'
             self.send_response(next(responses, statuses[-1]))
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -492,6 +512,12 @@ def bootstrap_download(
         handshake_stalled = False
 
         def finish_request(self, request, client_address):
+            nonlocal tls_disconnects
+            if tls_disconnects:
+                tls_disconnects -= 1
+                # Close after receiving the ClientHello, before sending a TLS response.
+                request.recv(4096)
+                return
             if stall_first_tls and not self.handshake_stalled:
                 self.handshake_stalled = True
                 # Leave TCP connected without answering TLS, while accepting the retry separately.
@@ -502,12 +528,6 @@ def bootstrap_download(
 
     secure = SecureServer(("127.0.0.1", 0), Installer)
     workers = [Thread(target=server.serve_forever, daemon=True) for server in (plain, secure)]
-    utilities = tmp_path / "utilities"
-    utilities.mkdir()
-    for name in (downloader, "uname", "mktemp", "rm", "dirname", "cat", "sh", "readlink"):
-        tool = shutil.which(name)
-        assert tool
-        (utilities / name).symlink_to(tool)
     wgetrc = tmp_path / "wgetrc"
     wgetrc.write_text(f"ca_certificate = {cert}\n", encoding="utf-8")
     for worker in workers:
@@ -524,6 +544,7 @@ def bootstrap_download(
                 "WGETRC": str(wgetrc),
                 "SYSTEM_WGET2RC": str(wgetrc),
                 "POWERCONTEXT_UV_INSTALLER_URL": f"https://localhost:{secure.server_port}/{route}",
+                **({"POWERCONTEXT_INSTALL_CONNECT_TIMEOUT": "1"} if stall_first_tls else {}),
             },
             text=True,
             capture_output=True,
@@ -566,6 +587,23 @@ def test_bootstrap_recovers_after_transient_download_failure(tmp_path, tls_certi
     assert "uv installation failed" in output
     assert ("curl: (28)" if failure == "tls-timeout" else "503") in output
     assert set(requests) == {("https", "/direct")}
+
+
+@pytest.mark.parametrize("disconnects", [1, 2])
+def test_uv_installer_retries_a_dropped_tls_handshake_once(tmp_path, tls_certificate, disconnects):
+    completed, requests, executed = bootstrap_download(tmp_path, tls_certificate, tls_disconnects=disconnects)
+    output = completed.stdout + completed.stderr
+    assert "curl: (35)" in output
+    assert completed.returncode != 0, output
+    if disconnects == 1:
+        assert executed, output
+        assert (tmp_path / "download-executed").read_text() == "executed"
+        assert requests == [("https", "/direct")]
+        assert "uv installation failed" in output  # The fixture installer exits after writing the marker.
+    else:
+        assert not executed, output
+        assert not requests
+        assert "Could not download the uv installer" in output
 
 
 @pytest.mark.parametrize("status", [404, 503])

@@ -15,7 +15,9 @@
  */
 
 //! Native-owned connection and Scope context. Viewing a profile never activates it.
-use super::discovery::{DiscoveryResult, DiscoveryStatus};
+use super::discovery::{
+    CompatibilityReason, CompatibilityStatus, DiscoveryResult, DiscoveryStatus,
+};
 use super::profiles::{ProfileInput, ProfileRepository, ProfileView};
 use crate::{
     error::SafeError,
@@ -24,9 +26,9 @@ use crate::{
     },
     transport::{ApiFailure, ServerApi, wire::*},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     future::Future,
     sync::{Arc, Mutex},
 };
@@ -79,6 +81,23 @@ pub struct CheckReport {
     pub discovery: Option<DiscoveryResult>,
 }
 impl CheckReport {
+    fn clear_readiness(&mut self) {
+        self.readiness = Fact {
+            value: None,
+            error: None,
+        };
+        self.readiness_checked_at = None;
+    }
+
+    fn can_attempt(&self, operation: &str) -> bool {
+        self.compatibility_verified
+            && (self.supported_operations.iter().any(|op| op == operation)
+                || self
+                    .discovery
+                    .as_ref()
+                    .and_then(|d| d.operations.get(operation))
+                    .is_some_and(|op| op.status == CompatibilityStatus::Attemptable))
+    }
     fn server_id(&self) -> Option<&str> {
         self.connection_identity
             .as_ref()
@@ -92,23 +111,6 @@ impl CheckReport {
                     .map(|server| server.server_id.as_str())
             })
     }
-}
-#[derive(Clone, Deserialize, Serialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CompatibilityProfile {
-    pub id: String,
-    pub server_commit: String,
-    pub contract_sha256: String,
-    pub artifact_sha256: String,
-    pub operations: Vec<String>,
-    /// Additional client contract digests supported in Bearer mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub authenticated_clients: Option<BTreeSet<String>>,
-    /// Additional client contract digests for verified unauthenticated loopback.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub loopback_clients: Option<BTreeSet<String>>,
 }
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -128,7 +130,6 @@ pub struct DesktopState {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub retry_generation: Option<u32>,
-    pub compatibility_profiles: Vec<CompatibilityProfile>,
     pub pending_credential_cleanup: usize,
     pub last_write: Option<WriteRecord>,
 }
@@ -165,6 +166,31 @@ pub struct WriteOutcome {
     pub record: WriteRecord,
     pub result: Option<crate::transport::MemorySaveResponse>,
 }
+#[derive(Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AtomicMemoryEditOutcome {
+    pub record: WriteRecord,
+    pub result: Option<crate::transport::AtomicMemoryDetail>,
+}
+fn write_failure_status(error: &ApiFailure) -> WriteStatus {
+    if error.dispatched
+        && !matches!(
+            error.code,
+            SafeError::Unauthorized
+                | SafeError::Forbidden
+                | SafeError::InvalidInput
+                | SafeError::NotFound
+                | SafeError::Conflict
+                | SafeError::AuthenticationUnavailable
+                | SafeError::RuntimeNotReady
+                | SafeError::Redirect
+        )
+    {
+        WriteStatus::Unknown
+    } else {
+        WriteStatus::Failed
+    }
+}
 struct WriteGuard<'a> {
     manager: &'a ConnectionManager,
     armed: bool,
@@ -181,35 +207,27 @@ impl Drop for WriteGuard<'_> {
 }
 #[derive(PartialEq)]
 enum NativeIdentity {
-    Principal(AccessMeResponse),
     Connection(ConnectionIdentity),
 }
 impl NativeIdentity {
     fn from_report(report: &CheckReport) -> Result<Self, SafeError> {
-        match &report.connection_identity {
-            Some(fact) => Ok(Self::Connection(fact.value.clone().ok_or_else(|| {
-                fact.error
-                    .as_ref()
-                    .map_or(SafeError::Unauthorized, |error| error.code)
-            })?)),
-            None => Ok(Self::Principal(
-                report
-                    .identity
-                    .value
-                    .clone()
-                    .ok_or(SafeError::Unauthorized)?,
-            )),
-        }
+        let fact = report
+            .connection_identity
+            .as_ref()
+            .ok_or(SafeError::CompatibilityUnverified)?;
+        Ok(Self::Connection(fact.value.clone().ok_or_else(|| {
+            fact.error
+                .as_ref()
+                .map_or(SafeError::Unauthorized, |error| error.code)
+        })?))
     }
 
     async fn verify(&self, api: &ServerApi) -> Result<(), ApiFailure> {
-        let unchanged = match self {
-            Self::Principal(original) => api.principal().await.map(|current| current == *original),
-            Self::Connection(original) => api
-                .connection_identity()
-                .await
-                .map(|current| current == *original),
-        }?;
+        let Self::Connection(original) = self;
+        let unchanged = api
+            .connection_identity()
+            .await
+            .map(|current| current == *original)?;
         if unchanged {
             Ok(())
         } else {
@@ -241,12 +259,12 @@ pub struct ConnectionManager {
     inner: Mutex<Inner>,
     changed: watch::Sender<u32>,
     scope_reads: watch::Sender<u32>,
-    compatibility: Vec<CompatibilityProfile>,
     probes: tokio::sync::Semaphore,
     readiness_probes: tokio::sync::Semaphore,
     writes: tokio::sync::Semaphore,
     inventory_reads: watch::Sender<u32>,
     memory_reads: watch::Sender<u32>,
+    memory_state_reads: watch::Sender<u32>,
     stats_reads: watch::Sender<u32>,
     runtime_reads: watch::Sender<u32>,
     runtime_slot: tokio::sync::Semaphore,
@@ -254,30 +272,6 @@ pub struct ConnectionManager {
 }
 impl ConnectionManager {
     pub fn new(profiles: ProfileRepository) -> Self {
-        // No configuration becomes qualified merely because a health probe returned 200.
-        let compatibility: Vec<CompatibilityProfile> =
-            serde_json::from_str(include_str!("compatibility.json"))
-                .expect("bundled compatibility manifest");
-        #[cfg(feature = "ci-fixtures")]
-        let compatibility = {
-            let mut compatibility = compatibility;
-            compatibility.push(
-                serde_json::from_str(include_str!(concat!(
-                    env!("OUT_DIR"),
-                    "/ci-compatibility.json"
-                )))
-                .expect("explicit CI fixture qualification"),
-            );
-            compatibility
-        };
-        Self::with_compatibility(profiles, compatibility)
-    }
-    /// Supply explicit native compatibility profiles, including synthetic test fixtures.
-    /// This constructor is never exposed through IPC or renderer configuration.
-    pub fn with_compatibility(
-        profiles: ProfileRepository,
-        compatibility: Vec<CompatibilityProfile>,
-    ) -> Self {
         let (changed, _) = watch::channel(0);
         Self {
             observations: SessionObservations::default(),
@@ -291,12 +285,12 @@ impl ConnectionManager {
             }),
             changed,
             scope_reads: watch::channel(0).0,
-            compatibility,
             probes: tokio::sync::Semaphore::new(1),
             readiness_probes: tokio::sync::Semaphore::new(1),
             writes: tokio::sync::Semaphore::new(1),
             inventory_reads: watch::channel(0).0,
             memory_reads: watch::channel(0).0,
+            memory_state_reads: watch::channel(0).0,
             stats_reads: watch::channel(0).0,
             runtime_reads: watch::channel(0).0,
             runtime_slot: tokio::sync::Semaphore::new(1),
@@ -332,7 +326,6 @@ impl ConnectionManager {
                 .interrupted
                 .as_ref()
                 .map(|active| active.view.generation),
-            compatibility_profiles: self.compatibility.clone(),
             pending_credential_cleanup: inner.profiles.pending_cleanup(),
             last_write: inner.last_write.clone(),
         }
@@ -395,40 +388,55 @@ impl ConnectionManager {
     pub async fn check(&self, id: &str, activate: bool) -> Result<DesktopState, ApiFailure> {
         self.check_expected(id, activate, None, None).await
     }
-    /// Resume the verified service, retaining the original Scope if it is still available.
-    pub async fn retry_connection(&self, generation: u32) -> Result<DesktopState, ApiFailure> {
+    /// Resume the verified service. After a managed restart, recheck even a still-active Scope.
+    pub async fn retry_connection(
+        &self,
+        generation: u32,
+        recheck_active: bool,
+    ) -> Result<DesktopState, ApiFailure> {
         let _permit = self.probes.try_acquire().map_err(|_| SafeError::Busy)?;
-        let (mut interrupted, expected, mut cancelled) = {
+        let (mut previous, expected, was_active, mut cancelled) = {
             let inner = self.lock()?;
-            if inner.generation == generation && inner.active.is_some() {
-                return Ok(self.state_view(&inner));
+            if let Some(active) = inner.active.as_ref() {
+                if inner.generation != generation {
+                    return Err(SafeError::StaleContext.into());
+                }
+                if !recheck_active {
+                    return Ok(self.state_view(&inner));
+                }
+                (active.clone(), generation, true, self.changed.subscribe())
+            } else {
+                let interrupted = inner
+                    .interrupted
+                    .as_ref()
+                    .filter(|active| active.view.generation == generation)
+                    .ok_or(SafeError::StaleContext)?;
+                (
+                    interrupted.clone(),
+                    inner.generation,
+                    false,
+                    self.changed.subscribe(),
+                )
             }
-            let interrupted = inner
-                .interrupted
-                .as_ref()
-                .filter(|active| active.view.generation == generation)
-                .ok_or(SafeError::StaleContext)?
-                .clone();
-            (interrupted, inner.generation, self.changed.subscribe())
         };
-        let scope_id = &interrupted
+        let scope_id = &previous
             .view
             .scope
             .as_ref()
             .ok_or(SafeError::ScopeRequired)?
             .scope_id;
-        let report = &interrupted.view.report;
+        let report = &previous.view.report;
         let identity = NativeIdentity::from_report(report)?;
         let result = Self::cancellable(&mut cancelled, async {
-            Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
-            let scope = match interrupted.api.scope(scope_id).await {
+            Self::verify_identity(&previous.api, &identity).await?;
+            let scope = match previous.api.scope(scope_id).await {
                 Ok(scope) => Some(scope),
                 Err(error) if matches!(error.code, SafeError::Forbidden | SafeError::NotFound) => {
                     None
                 }
                 Err(error) => return Err(error),
             };
-            Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
+            Self::verify_identity(&previous.api, &identity).await?;
             Ok(scope)
         })
         .await;
@@ -437,9 +445,11 @@ impl ConnectionManager {
             return Err(SafeError::StaleContext.into());
         }
         match result {
-            Ok(scope) => interrupted.view.scope = scope,
+            Ok(scope) => previous.view.scope = scope,
             Err(error) => {
-                if !Self::retryable_interruption(error.code) {
+                if was_active {
+                    self.retire_active(&mut inner, error.code)?;
+                } else if !Self::retryable_interruption(error.code) {
                     // Publish a new generation when the retry handle is retired.
                     self.invalidate(&mut inner)?;
                 }
@@ -447,12 +457,16 @@ impl ConnectionManager {
             }
         }
         self.invalidate(&mut inner)?;
-        interrupted.view.generation = inner.generation;
+        previous.view.generation = inner.generation;
+        // Identity and scope checks cannot establish readiness after a restart.
+        if recheck_active {
+            previous.view.report.clear_readiness();
+        }
         inner.reports.insert(
-            interrupted.view.connection_id.clone(),
-            interrupted.view.report.clone(),
+            previous.view.connection_id.clone(),
+            previous.view.report.clone(),
         );
-        inner.active = Some(interrupted);
+        inner.active = Some(previous);
         Ok(self.state_view(&inner))
     }
     /// Explicit local setup handoff. The endpoint comes from native Ops, never the renderer.
@@ -460,22 +474,12 @@ impl ConnectionManager {
         &self,
         expected_generation: u32,
         endpoint: String,
-        qualification: String,
         server_version: String,
     ) -> Result<DesktopState, ApiFailure> {
         use super::profiles::Authentication;
         let endpoint = crate::transport::Endpoint::parse(&endpoint)?
             .as_str()
             .to_owned();
-        let contract: serde_json::Value =
-            serde_json::from_str(include_str!("../transport/operations.json"))
-                .map_err(|_| SafeError::InvalidResponse)?;
-        if !self.compatibility.iter().any(|profile| {
-            profile.id == qualification
-                && Some(profile.contract_sha256.as_str()) == contract["contractSha256"].as_str()
-        }) {
-            return Err(SafeError::CompatibilityUnverified.into());
-        }
         let (id, generation) = {
             let mut inner = self.lock()?;
             if inner.generation != expected_generation {
@@ -486,7 +490,6 @@ impl ConnectionManager {
                 p.endpoint == endpoint
                     && p.authentication == Authentication::UnauthenticatedLoopback
                     && p.ca_pem.is_none()
-                    && p.compatibility.as_deref() == Some(qualification.as_str())
             });
             let id = if let Some(profile) = existing {
                 profile.id.clone()
@@ -504,7 +507,6 @@ impl ConnectionManager {
                         endpoint,
                         authentication: Authentication::UnauthenticatedLoopback,
                         ca_pem: None,
-                        compatibility: Some(qualification),
                         keep_credential: false,
                         credential: None,
                     })?
@@ -557,7 +559,12 @@ impl ConnectionManager {
             };
             // A failed recheck must not expose a previously verified report.
             inner.reports.remove(id);
-            if use_as_active {
+            let local_handoff_keeps_other_context = local_version.is_some()
+                && inner
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.view.connection_id != id);
+            if use_as_active && !local_handoff_keeps_other_context {
                 inner.active = None;
                 self.invalidate(&mut inner)?;
             }
@@ -577,84 +584,73 @@ impl ConnectionManager {
         };
         let mut report = Self::cancellable(&mut cancelled, async {
             // Discovery is separate from the bounded observation batch (four transport slots).
-            let discovery = api.server_info().await;
+            let discovery_response = api.server_info().await;
             let (live, identity, capabilities) =
                 tokio::join!(api.live(), api.principal(), api.capabilities());
-            let contract: serde_json::Value =
-                serde_json::from_str(include_str!("../transport/operations.json"))
-                    .map_err(|_| SafeError::InvalidResponse)?;
-            let client_contract = contract["contractSha256"].as_str();
-            let loopback =
-                profile.authentication == super::profiles::Authentication::UnauthenticatedLoopback;
-            let compatible = self.compatibility.iter().find(|c| {
-                profile.compatibility.as_ref() == Some(&c.id)
-                    && client_contract.is_some_and(|digest| {
-                        digest == c.contract_sha256
-                            || (loopback
-                                && discovery.is_ok()
-                                && c.loopback_clients
-                                    .as_ref()
-                                    .is_some_and(|clients| clients.contains(digest))
-                                && c.operations
-                                    .iter()
-                                    .any(|op| op == "get_connection_identity"))
-                            || (profile.authentication == super::profiles::Authentication::Bearer
-                                && identity.is_ok()
-                                && c.authenticated_clients
-                                    .as_ref()
-                                    .is_some_and(|clients| clients.contains(digest)))
-                    })
-                    && !identity
+            let invalid_aux_response = identity
+                .as_ref()
+                .is_err_and(|e| e.code == SafeError::InvalidResponse)
+                || capabilities
+                    .as_ref()
+                    .is_err_and(|e| e.code == SafeError::InvalidResponse)
+                || live
+                    .as_ref()
+                    .is_err_and(|e| e.code == SafeError::InvalidResponse);
+            let capability_value = capabilities.as_ref().map_err(|e| e.code);
+            let discovery_forbidden = discovery_response
+                .as_ref()
+                .is_err_and(|e| e.code == SafeError::Forbidden);
+            let mut discovery =
+                DiscoveryResult::assess(discovery_response, capability_value, false);
+            let identity_advertised = discovery
+                .operations
+                .get("get_connection_identity")
+                .is_some_and(|op| op.status == CompatibilityStatus::Supported);
+            let connection_identity = if identity_advertised || discovery_forbidden {
+                let result = api.connection_identity().await.and_then(|value| {
+                    let deployment_matches = discovery
+                        .server
                         .as_ref()
-                        .is_err_and(|e| e.code == SafeError::InvalidResponse)
-                    && !capabilities
-                        .as_ref()
-                        .is_err_and(|e| e.code == SafeError::InvalidResponse)
-            });
-            let discovery = DiscoveryResult::assess(discovery, compatible);
-            let mut supported_operations = discovery.supported_operations();
-            let cross_contract_loopback = loopback
-                && compatible.is_some_and(|c| client_contract != Some(c.contract_sha256.as_str()));
-            let requires_identity = compatible.is_some_and(|profile| {
-                profile
-                    .operations
-                    .iter()
-                    .any(|op| op == "get_connection_identity")
-            });
-            let connection_identity = if requires_identity {
-                let result = if supported_operations
-                    .iter()
-                    .any(|op| op == "get_connection_identity")
-                {
-                    api.connection_identity().await.and_then(|value| {
-                        let deployment_matches = discovery
-                            .server
-                            .as_ref()
-                            .map_or(discovery.status == DiscoveryStatus::Denied, |server| {
-                                server.server_id == value.server_id
-                            });
-                        let authentication_matches = if cross_contract_loopback {
-                            value.authentication == ConnectionAuthentication::Disabled
-                        } else {
-                            loopback || value.authentication != ConnectionAuthentication::Disabled
-                        };
-                        if deployment_matches && authentication_matches {
-                            Ok(value)
-                        } else {
-                            Err(SafeError::StaleContext.into())
+                        .map_or(discovery.status == DiscoveryStatus::Denied, |server| {
+                            server.server_id == value.server_id
+                        });
+                    let auth_matches = match profile.authentication {
+                        super::profiles::Authentication::Bearer => {
+                            value.authentication == ConnectionAuthentication::Authenticated
                         }
-                    })
-                } else {
-                    supported_operations.clear();
-                    Err(SafeError::CompatibilityUnverified.into())
-                };
+                        super::profiles::Authentication::UnauthenticatedLoopback => {
+                            value.authentication == ConnectionAuthentication::Disabled
+                        }
+                    };
+                    if deployment_matches && auth_matches {
+                        Ok(value)
+                    } else {
+                        Err(SafeError::StaleContext.into())
+                    }
+                });
                 if result
                     .as_ref()
                     .is_err_and(|error| error.code == SafeError::StaleContext)
                 {
                     return Err(SafeError::StaleContext.into());
                 }
+                if discovery_forbidden && result.is_ok() {
+                    discovery = DiscoveryResult::assess(
+                        Err(discovery
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| SafeError::Forbidden.into())),
+                        capability_value,
+                        true,
+                    );
+                }
                 Some(Fact::from(result))
+            } else if discovery.status == DiscoveryStatus::Supported {
+                // Supported discovery without connection.identity never downgrades to Principal-only mode.
+                Some(Fact {
+                    value: None,
+                    error: Some(SafeError::CompatibilityUnverified.into()),
+                })
             } else if identity
                 .as_ref()
                 .is_err_and(|error| error.code == SafeError::RuntimeNotReady)
@@ -671,32 +667,25 @@ impl ConnectionManager {
                 .as_ref()
                 .and_then(|fact| fact.value.as_ref())
                 .is_some_and(|value| value.authentication == ConnectionAuthentication::Disabled);
-            if requires_identity
-                && connection_identity
-                    .as_ref()
-                    .and_then(|fact| fact.value.as_ref())
-                    .is_none()
-            {
+            let identity_verified = connection_identity
+                .as_ref()
+                .and_then(|fact| fact.value.as_ref())
+                .is_some();
+            if invalid_aux_response {
+                discovery.mark_unverified(CompatibilityReason::InvalidDiscovery);
+            }
+            let mut supported_operations = discovery.supported_operations();
+            if !identity_verified || invalid_aux_response {
                 supported_operations.clear();
             }
-            if !supported_operations.is_empty() {
-                if let Some(value) = connection_identity
+            if !supported_operations.is_empty()
+                && let Some(value) = connection_identity
                     .as_ref()
                     .and_then(|fact| fact.value.as_ref())
-                {
-                    NativeIdentity::Connection(value.clone())
-                        .verify(&api)
-                        .await?;
-                } else {
-                    Self::deployment_unchanged(
-                        &api,
-                        discovery
-                            .server
-                            .as_ref()
-                            .map(|server| server.server_id.as_str()),
-                    )
+            {
+                NativeIdentity::Connection(value.clone())
+                    .verify(&api)
                     .await?;
-                }
             }
             Ok(CheckReport {
                 anonymous_access,
@@ -748,25 +737,27 @@ impl ConnectionManager {
             }
             let identity = NativeIdentity::from_report(&report)?;
             let server_id = server.server_id.clone();
+            // The candidate has not replaced the active connection yet.
             Some(
                 Self::cancellable(&mut cancelled, async {
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
-                    report.readiness = api.readiness().await.into();
+                    Self::verify_identity(&api, &identity).await?;
+                    let readiness = api.readiness().await;
+                    Self::verify_identity(&api, &identity).await?;
+                    let readiness = readiness?;
+                    if readiness.status == ReadinessStatus::NotReady {
+                        return Err(SafeError::RuntimeNotReady.into());
+                    }
+                    report.readiness = Ok(readiness).into();
                     report.readiness_checked_at = Some(
                         std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs(),
                     );
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
                     let default = api.default_scope().await?;
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
+                    Self::verify_identity(&api, &identity).await?;
                     let exact = api.scope(&default.scope_id).await?;
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
+                    Self::verify_identity(&api, &identity).await?;
                     match api.server_info().await? {
                         crate::transport::DiscoveryDocument::Server(current)
                             if current.server_id == server_id
@@ -940,14 +931,7 @@ impl ConnectionManager {
         if generation != inner.generation {
             return Err(SafeError::StaleContext);
         }
-        if !active.view.report.compatibility_verified
-            || !active
-                .view
-                .report
-                .supported_operations
-                .iter()
-                .any(|op| op == operation)
-        {
+        if !active.view.report.can_attempt(operation) {
             return Err(SafeError::CompatibilityUnverified);
         }
         let identity = NativeIdentity::from_report(&active.view.report)?;
@@ -962,8 +946,11 @@ impl ConnectionManager {
         api: &ServerApi,
         original: Option<&str>,
     ) -> Result<(), ApiFailure> {
-        // Re-observation never creates qualification or silently upgrades a legacy session.
-        let current = DiscoveryResult::assess(api.server_info().await, None);
+        let current = DiscoveryResult::assess(
+            api.server_info().await,
+            Err(SafeError::CompatibilityUnverified),
+            false,
+        );
         let unchanged = match current.status {
             DiscoveryStatus::Supported => original.is_some_and(|id| {
                 current
@@ -982,17 +969,8 @@ impl ConnectionManager {
                 .unwrap_or_else(|| SafeError::StaleContext.into()))
         }
     }
-    async fn verify_identity(
-        api: &ServerApi,
-        original: &NativeIdentity,
-        server_id: Option<&str>,
-    ) -> Result<(), ApiFailure> {
-        match original.verify(api).await {
-            Ok(()) if matches!(original, NativeIdentity::Principal(_)) => {
-                Self::deployment_unchanged(api, server_id).await
-            }
-            result => result,
-        }
+    async fn verify_identity(api: &ServerApi, original: &NativeIdentity) -> Result<(), ApiFailure> {
+        original.verify(api).await
     }
     fn retryable_interruption(code: SafeError) -> bool {
         matches!(
@@ -1005,26 +983,31 @@ impl ConnectionManager {
                 | SafeError::RuntimeNotReady
         )
     }
+    fn retire_active(&self, inner: &mut Inner, code: SafeError) -> Result<(), SafeError> {
+        let mut active = inner.active.take();
+        if let Some(active) = &mut active {
+            // A later Retry verifies identity and scope, not the old readiness observation.
+            active.view.report.clear_readiness();
+            inner.reports.remove(&active.view.connection_id);
+        }
+        self.invalidate(inner)?;
+        if Self::retryable_interruption(code) {
+            inner.interrupted = active.filter(|active| active.view.scope.is_some());
+        }
+        Ok(())
+    }
     async fn identity_unchanged(
         &self,
         api: &ServerApi,
         original: &NativeIdentity,
-        server_id: Option<&str>,
+        _server_id: Option<&str>,
         generation: u32,
     ) -> Result<(), ApiFailure> {
-        let result = Self::verify_identity(api, original, server_id).await;
-        if result.is_ok() {
-            return result;
-        }
-        let mut inner = self.lock()?;
-        if inner.generation == generation {
-            let active = inner.active.take();
-            if let Some(active) = &active {
-                inner.reports.remove(&active.view.connection_id);
-            }
-            self.invalidate(&mut inner)?;
-            if matches!(&result, Err(error) if Self::retryable_interruption(error.code)) {
-                inner.interrupted = active.filter(|active| active.view.scope.is_some());
+        let result = Self::verify_identity(api, original).await;
+        if let Err(error) = &result {
+            let mut inner = self.lock()?;
+            if inner.generation == generation {
+                self.retire_active(&mut inner, error.code)?;
             }
         }
         result
@@ -1161,7 +1144,6 @@ impl ConnectionManager {
             .ok_or(SafeError::NotConnected)?
             .endpoint;
         let principal = match &snapshot.identity {
-            NativeIdentity::Principal(value) => Some(value.principal.clone()),
             NativeIdentity::Connection(value) => value.principal.clone(),
         };
         let server_id = snapshot.server_id.clone();
@@ -1193,6 +1175,7 @@ impl ConnectionManager {
     pub fn cancel_memory_reads(&self, generation: u32) -> Result<(), SafeError> {
         self.begin_memory_read(generation, &self.inventory_reads)?;
         self.begin_memory_read(generation, &self.memory_reads)?;
+        self.begin_memory_read(generation, &self.memory_state_reads)?;
         Ok(())
     }
     fn begin_stats_read(&self, generation: u32) -> Result<watch::Receiver<u32>, SafeError> {
@@ -1343,14 +1326,59 @@ impl ConnectionManager {
             })
             .await
     }
-    pub async fn remember(&self, generation: u32, text: &str) -> Result<WriteOutcome, ApiFailure> {
-        let mut observation = self.observations.begin(
-            ObservationUnit::UserOperation,
-            ObservedOperation::RememberMemory,
-        );
+    pub async fn atomic_memory_state(
+        &self,
+        generation: u32,
+        artifact_id: &str,
+    ) -> Result<AtomicMemoryStateResponse, ApiFailure> {
+        self.observations
+            .user_operation(ObservedOperation::GetAtomicMemoryState, async {
+                crate::transport::validate_artifact_id(artifact_id)?;
+                let (
+                    ReadSnapshot {
+                        api,
+                        server_id,
+                        identity,
+                        mut cancelled,
+                    },
+                    context,
+                ) = self.memory_snapshot(generation, "get_atomic_memory_state")?;
+                let mut query_cancelled =
+                    self.begin_memory_read(generation, &self.memory_state_reads)?;
+                Self::cancellable(
+                    &mut cancelled,
+                    Self::cancellable(&mut query_cancelled, async {
+                        self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                            .await?;
+                        let result = api
+                            .atomic_memory_state(&context.scope_id, artifact_id)
+                            .await;
+                        self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                            .await?;
+                        result
+                    }),
+                )
+                .await
+            })
+            .await
+    }
+    async fn execute_memory_write<T, F, Fut, R>(
+        &self,
+        generation: u32,
+        operation: ObservedOperation,
+        dispatch: F,
+        references_of: R,
+    ) -> Result<(WriteRecord, Option<T>), ApiFailure>
+    where
+        F: FnOnce(Arc<ServerApi>, String) -> Fut,
+        Fut: Future<Output = Result<T, ApiFailure>>,
+        R: FnOnce(&T) -> Vec<ArtifactReference>,
+    {
+        let mut observation = self
+            .observations
+            .begin(ObservationUnit::UserOperation, operation);
         let result = async {
             let _permit = self.writes.try_acquire().map_err(|_| SafeError::Busy)?;
-            crate::transport::validate_text(text)?;
             let (
                 ReadSnapshot {
                     api,
@@ -1359,7 +1387,7 @@ impl ConnectionManager {
                     mut cancelled,
                 },
                 context,
-            ) = self.memory_snapshot(generation, "remember_memory")?;
+            ) = self.memory_snapshot(generation, operation.id())?;
             Self::cancellable(
                 &mut cancelled,
                 self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
@@ -1385,7 +1413,7 @@ impl ConnectionManager {
                 armed: true,
             };
             observation.write_dispatched();
-            let response = api.remember(&record.context.scope_id, text).await;
+            let response = dispatch(api.clone(), record.context.scope_id.clone()).await;
             let identity_result = self
                 .identity_unchanged(&api, &identity, server_id.as_deref(), generation)
                 .await;
@@ -1398,31 +1426,12 @@ impl ConnectionManager {
                         None
                     } else {
                         record.status = WriteStatus::Succeeded;
-                        record.references = value
-                            .records
-                            .iter()
-                            .map(|record| record.artifact.clone())
-                            .collect();
+                        record.references = references_of(&value);
                         Some(value)
                     }
                 }
                 Err(error) => {
-                    record.status = if error.dispatched
-                        && !matches!(
-                            error.code,
-                            SafeError::Unauthorized
-                                | SafeError::Forbidden
-                                | SafeError::InvalidInput
-                                | SafeError::NotFound
-                                | SafeError::Conflict
-                                | SafeError::AuthenticationUnavailable
-                                | SafeError::RuntimeNotReady
-                                | SafeError::Redirect
-                        ) {
-                        WriteStatus::Unknown
-                    } else {
-                        WriteStatus::Failed
-                    };
+                    record.status = write_failure_status(&error);
                     record.error = Some(error);
                     None
                 }
@@ -1436,21 +1445,128 @@ impl ConnectionManager {
             } else {
                 None
             };
-            Ok(WriteOutcome { record, result })
+            Ok((record, result))
         }
         .await;
         match &result {
-            Ok(outcome) => observation.write_finished(
-                match outcome.record.status {
+            Ok((record, _)) => observation.write_finished(
+                match record.status {
                     WriteStatus::Succeeded => ObservationOutcome::Success,
                     WriteStatus::Failed => ObservationOutcome::Failure,
                     WriteStatus::Unknown | WriteStatus::Pending => ObservationOutcome::Unknown,
                 },
-                outcome.record.error.as_ref().map(|error| error.code),
+                record.error.as_ref().map(|error| error.code),
             ),
             Err(_) => observation.finish(&result),
         }
         result
+    }
+    pub async fn replace_atomic_memory(
+        &self,
+        generation: u32,
+        artifact: &ArtifactReference,
+        kind: &str,
+        text: &str,
+        description: Option<&str>,
+    ) -> Result<AtomicMemoryEditOutcome, ApiFailure> {
+        let artifact = artifact.clone();
+        let kind = kind.to_owned();
+        let text = text.to_owned();
+        let description = description.map(str::to_owned);
+        if let Err(code) = crate::transport::validate_atomic_reference(&artifact)
+            .and_then(|()| crate::transport::validate_kind(&kind))
+            .and_then(|()| crate::transport::validate_text(&text))
+        {
+            let mut observation = self.observations.begin(
+                ObservationUnit::UserOperation,
+                ObservedOperation::ReplaceArtifact,
+            );
+            let result: Result<AtomicMemoryEditOutcome, ApiFailure> = Err(code.into());
+            observation.finish(&result);
+            return result;
+        }
+        let (record, result) = self
+            .execute_memory_write(
+                generation,
+                ObservedOperation::ReplaceArtifact,
+                move |api, scope_id| async move {
+                    api.replace_atomic_memory(
+                        &scope_id,
+                        &artifact,
+                        &kind,
+                        &text,
+                        description.as_deref(),
+                    )
+                    .await
+                },
+                |detail| vec![detail.artifact.clone()],
+            )
+            .await?;
+        Ok(AtomicMemoryEditOutcome { record, result })
+    }
+    pub async fn forget_atomic_memory(
+        &self,
+        generation: u32,
+        artifact: &ArtifactReference,
+        state_version: i64,
+    ) -> Result<WriteOutcome, ApiFailure> {
+        let artifact = artifact.clone();
+        if let Err(code) = crate::transport::validate_atomic_reference(&artifact)
+            .and_then(|()| crate::transport::validate_state_version(state_version))
+        {
+            let mut observation = self.observations.begin(
+                ObservationUnit::UserOperation,
+                ObservedOperation::ChangeAtomicMemoryLifecycle,
+            );
+            let result: Result<WriteOutcome, ApiFailure> = Err(code.into());
+            observation.finish(&result);
+            return result;
+        }
+        let (record, result) = self
+            .execute_memory_write(
+                generation,
+                ObservedOperation::ChangeAtomicMemoryLifecycle,
+                move |api, scope_id| async move {
+                    api.forget_atomic_memory(&scope_id, &artifact, state_version)
+                        .await
+                },
+                |value| {
+                    value
+                        .records
+                        .iter()
+                        .map(|record| record.artifact.clone())
+                        .collect()
+                },
+            )
+            .await?;
+        Ok(WriteOutcome { record, result })
+    }
+    pub async fn remember(&self, generation: u32, text: &str) -> Result<WriteOutcome, ApiFailure> {
+        let text = text.to_owned();
+        if let Err(code) = crate::transport::validate_text(&text) {
+            let mut observation = self.observations.begin(
+                ObservationUnit::UserOperation,
+                ObservedOperation::RememberMemory,
+            );
+            let result: Result<WriteOutcome, ApiFailure> = Err(code.into());
+            observation.finish(&result);
+            return result;
+        }
+        let (record, result) = self
+            .execute_memory_write(
+                generation,
+                ObservedOperation::RememberMemory,
+                move |api, scope_id| async move { api.remember(&scope_id, &text).await },
+                |value| {
+                    value
+                        .records
+                        .iter()
+                        .map(|record| record.artifact.clone())
+                        .collect()
+                },
+            )
+            .await?;
+        Ok(WriteOutcome { record, result })
     }
     async fn cancellable<T>(
         cancelled: &mut watch::Receiver<u32>,

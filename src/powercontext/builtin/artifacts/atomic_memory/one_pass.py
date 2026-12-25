@@ -27,7 +27,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Literal, NoReturn, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryCandidate,
@@ -110,11 +110,7 @@ Return one operation for every entry you listed in step 1; a decision about one 
 - "merge": several shown memories state the same fact (with or without the evidence); target_ids lists their labels,
   and the content is the single complete combined memory.
 - "noop": an existing memory already states everything the evidence says about the fact; target_ids is that label.
-Restating the same fact in other words, another language or with confirming evidence is a noop; a better description
-alone is not a reason to revise. When the evidence changes the same enduring fact (same subject, attribute and
-applicability) as an existing memory, revise that memory instead of creating another, and keep the earlier value as
-history when the change matters. Keep facts that can change independently, and genuinely different conditions,
-separate. Do not touch memories unrelated to the entries you listed. Use only the labels shown.
+{reconciliation_rules} Do not touch memories unrelated to the entries you listed. Use only the labels shown.
 
 How to write each memory:
 - One memory per step 1 entry, stating every detail you listed under it. Do not split an entry across memories, and
@@ -140,8 +136,20 @@ memory, and "noop" drops it because the target memory already states it. Reply w
 """.strip()
 
 
+_RECONCILIATION_RULES = """\
+Restating the same fact in other words, another language or with confirming evidence is a noop; a better description
+alone is not a reason to revise. When the evidence changes the same enduring fact (same subject, attribute and
+applicability) as an existing memory, revise that memory instead of creating another, and keep the earlier value as
+history when the change matters. Keep facts that can change independently, and genuinely different conditions,
+separate."""
+
+
 def one_pass_instructions(
-    extraction_rules: str, reconciliation_guidance: str | None = None, *, evidence_in_prefix: bool = False
+    extraction_rules: str,
+    reconciliation_guidance: str | None = None,
+    *,
+    reconciliation_system_prompt: str | None = None,
+    evidence_in_prefix: bool = False,
 ) -> str:
     """Return the conversation's fixed instructions around one Scope's extraction rules and guidance.
 
@@ -153,6 +161,16 @@ def one_pass_instructions(
         evidence=_EVIDENCE_IN_PREFIX if evidence_in_prefix else _EVIDENCE_IN_MESSAGE,
         extraction_rules=extraction_rules.strip(),
         max_entries=ONE_PASS_MAX_ENTRIES,
+        reconciliation_rules=(
+            _RECONCILIATION_RULES
+            if reconciliation_system_prompt is None
+            else (
+                "Restating a supported fact in other words or adding confirming evidence is a noop. "
+                "Keep independent applicability and temporal conditions distinct. "
+                "Apply this deployment guidance for reconciliation in steps 2 and 3, "
+                "using the operation and reply formats in this conversation:\n" + reconciliation_system_prompt.strip()
+            )
+        ),
     )
     if reconciliation_guidance is None or not reconciliation_guidance.strip():
         return instructions
@@ -185,6 +203,27 @@ class OnePassOperation(BaseModel):
     description: str | None = None
     evidence_ids: tuple[str, ...] = ()
     reason: str = Field(min_length=1)
+
+    @field_validator("target_ids", "evidence_ids")
+    @classmethod
+    def distinct_ids(cls, ids: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(ids))
+
+    def with_recheck_defaults(self, proposal: AtomicMemoryWorkingItem) -> OnePassOperation:
+        """Resolve the write against the step 2 proposal before comparing or applying it."""
+        if self.action == "noop":
+            return self
+        updates: dict[str, object] = {}
+        if not self.text:
+            content = proposal.content
+            updates.update(kind=content.kind, text=content.text, description=content.description or content.text[:200])
+        if not self.evidence_ids:
+            updates["evidence_ids"] = tuple(item.evidence_id for item in proposal.evidence)
+        return self.model_copy(update=updates) if updates else self
+
+    def decision_key(self) -> tuple[object, ...]:
+        """Compare the write and its ordered citations. The explanation is never written."""
+        return self.id, self.action, self.target_ids, self.kind, self.text, self.description, self.evidence_ids
 
 
 class OnePassOperations(BaseModel):
@@ -228,6 +267,27 @@ def render_recheck(
     )
 
 
+def _entry_operations(reply: str, entries: Sequence[OnePassEntry]) -> list[OnePassOperation]:
+    # Only an identical write to an explicit target can be collapsed. Count the
+    # remaining decisions so duplicate writes cannot mask an omitted entry.
+    operations = []
+    seen: set[tuple[object, ...]] = set()
+    for operation in _parse(reply, OnePassOperations).operations:
+        if operation.target_ids and operation.action in {"revise", "merge"}:
+            key = operation.decision_key()
+            if key in seen:
+                continue
+            seen.add(key)
+        operations.append(operation)
+    if len(operations) < len(entries):
+        # Operations carry no entry id, so fewer operations than entries leaves a listed memory undecided.
+        _invalid(
+            f"return one operation for every entry listed in step 1 ({len(entries)} entries, "
+            f"{len(operations)} operations); use noop without target_ids for an entry not worth keeping"
+        )
+    return operations
+
+
 def apply_one_pass_operations(
     workset: AtomicMemoryWindowWorkset,
     reply: str,
@@ -243,13 +303,7 @@ def apply_one_pass_operations(
 
     result = workset.copy()
     evidence = {item.evidence_id: item for item in extraction_input.evidence}
-    operations = _parse(reply, OnePassOperations).operations
-    if len(operations) < len(entries):
-        # Operations carry no entry id, so fewer operations than entries leaves a listed memory undecided.
-        _invalid(
-            f"return one operation for every entry listed in step 1 ({len(entries)} entries, "
-            f"{len(operations)} operations); use noop without target_ids for an entry not worth keeping"
-        )
+    operations = _entry_operations(reply, entries)
     created: list[str] = []
     written: set[str] = set()
     for ordinal, operation in enumerate(operations):
@@ -299,23 +353,44 @@ def apply_one_pass_operations(
     return result, tuple(created)
 
 
+def _recheck_operations(
+    reply: str, created: Mapping[str, str], workset: AtomicMemoryWindowWorkset
+) -> dict[str, OnePassOperation] | None:
+    grouped: dict[str | None, list[OnePassOperation]] = {}
+    for operation in _parse(reply, OnePassOperations).operations:
+        grouped.setdefault(operation.id, []).append(operation)
+    if grouped.keys() != created.keys():
+        _invalid("return exactly one operation for every listed memory id")
+
+    operations: dict[str, OnePassOperation] = {}
+    for label, key in created.items():
+        proposal = workset.items[workset.resolve(key)]
+        for operation in grouped[label]:
+            decision = operation.with_recheck_defaults(proposal)
+            if label in operations and operations[label].decision_key() != decision.decision_key():
+                return None
+            operations[label] = decision
+    return operations
+
+
 def apply_one_pass_recheck(
     workset: AtomicMemoryWindowWorkset,
     reply: str,
     created: Mapping[str, str],
     unseen: Mapping[str, Mapping[str, str]],
     extraction_input: AtomicMemoryExtractionInput,
-) -> AtomicMemoryWindowWorkset:
+) -> AtomicMemoryWindowWorkset | None:
     """Apply step 3 to a copy of the workset: each created item against the memories recalled for it.
 
-    A write may cite any evidence of the window, as in step 2.
+    A write may cite any evidence of the window, as in step 2. Return None for
+    contradictory decisions so the caller can stop without asking the model to pick a winner.
     """
 
     result = workset.copy()
     evidence = {item.evidence_id: item for item in extraction_input.evidence}
-    operations = {operation.id: operation for operation in _parse(reply, OnePassOperations).operations}
-    if operations.keys() != created.keys():
-        _invalid("return exactly one operation for every listed memory id")
+    operations = _recheck_operations(reply, created, result)
+    if operations is None:
+        return None
     written: set[str] = set()
     for label, key in created.items():
         operation = operations[label]
@@ -329,7 +404,7 @@ def apply_one_pass_recheck(
         resolved = tuple(dict.fromkeys(result.resolve(target) for target in targets))
         if writes and written.intersection(resolved):
             _invalid(_SHARED_TARGET)
-        cited = tuple(dict.fromkeys(operation.evidence_ids)) if writes else ()
+        cited = operation.evidence_ids if writes else ()
         if not set(cited) <= evidence.keys():
             _invalid("evidence_ids may contain only the evidence_id values supplied in the first message")
         if cited:
@@ -351,8 +426,8 @@ def apply_one_pass_recheck(
             action=operation.action,
             compared_ids=tuple(item.key for item in related),
             target_ids=resolved,
-            content=_content(operation, default=proposal.content) if writes else None,
-            evidence_ids=(cited or tuple(item.evidence_id for item in proposal.evidence)) if writes else (),
+            content=_content(operation) if writes else None,
+            evidence_ids=cited,
             reason=operation.reason,
         )
         try:
@@ -374,8 +449,8 @@ def _apply(workset, key, related, output: AtomicMemoryReconciliationOutput) -> N
 
 
 def _targets(operation: OnePassOperation, labels: Mapping[str, str]) -> tuple[str, ...]:
-    if len(set(operation.target_ids)) != len(operation.target_ids) or not set(operation.target_ids) <= labels.keys():
-        _invalid("target_ids may contain only the memory labels shown, each at most once")
+    if not set(operation.target_ids) <= labels.keys():
+        _invalid("target_ids may contain only the memory labels shown")
     return tuple(labels[label] for label in operation.target_ids)
 
 
@@ -384,7 +459,7 @@ def _selected(
     evidence: Mapping[str, AtomicMemoryEvidence],
     related: Sequence[AtomicMemoryWorkingItem],
 ) -> tuple[str, ...]:
-    selected = tuple(dict.fromkeys(operation.evidence_ids))
+    selected = operation.evidence_ids
     if not set(selected) <= evidence.keys():
         _invalid("evidence_ids may contain only the evidence_id values supplied in the first message")
     if selected:
@@ -398,13 +473,7 @@ def _selected(
     _invalid("every create, revise or merge must cite evidence_ids")
 
 
-def _content(
-    operation: OnePassOperation, *, default: AtomicMemoryContent | None = None
-) -> AtomicMemoryReconciliationContent:
-    if default is not None and not operation.text:
-        return AtomicMemoryReconciliationContent(
-            kind=default.kind, text=default.text, description=default.description or default.text[:200]
-        )
+def _content(operation: OnePassOperation) -> AtomicMemoryReconciliationContent:
     try:
         return AtomicMemoryReconciliationContent.model_validate({
             "kind": operation.kind,

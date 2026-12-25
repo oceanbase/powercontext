@@ -33,7 +33,6 @@ from pydantic import AnyHttpUrl, SecretStr
 
 from powercontext.env_file import environment_context
 from powercontext.ops.protocol import OpsError, digest
-from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 
 CAPABILITIES = frozenset({"generation", "embedding"})
 MODEL_PROTOCOLS = frozenset({"openai_chat", "openai_responses", "anthropic"})
@@ -243,6 +242,7 @@ def summarize_model_configuration(
     """Extract non-sensitive generation and embedding configuration summary from environment values."""
 
     from powercontext.ops.local_policy import _ambient_configuration_names
+    from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 
     try:
         with (

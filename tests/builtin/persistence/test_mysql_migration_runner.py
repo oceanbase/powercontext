@@ -42,6 +42,7 @@ from sqlalchemy.pool import NullPool
 from typer.testing import CliRunner
 
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
+from powercontext.builtin.persistence.migrations import historical
 from powercontext.builtin.persistence.migrations import mysql as mysql_migrations
 from powercontext.builtin.persistence.migrations.backup import BackupCapabilities, BackupProvider
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
@@ -49,6 +50,7 @@ from powercontext.builtin.persistence.migrations.deployment import deployment_ru
 from powercontext.builtin.persistence.migrations.models import MigrationError, MigrationPlan
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
 from powercontext.builtin.persistence.migrations.mysql_schema import execute_registered_ddl, mysql_inventory
+from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
@@ -58,6 +60,20 @@ from powercontext.builtin.runtime.processing_registry import canonical_processin
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app
 from powercontext.server.settings import ServerSettings
+
+
+def test_pool_tuning_preserves_migration_plans(tmp_path: Path) -> None:
+    def fingerprints(config: SeekDBConfig) -> tuple[str, str]:
+        settings = ServerSettings(database=config)
+        server = deployment_runner(settings)
+        topic = deployment_runner(settings, bundle="topic-memory-recovery")
+        assert isinstance(server, MySQLMigrationRunner)
+        assert isinstance(topic, TopicMemoryRecoveryMigrationRunner)
+        return server.configuration_digest, topic.configuration
+
+    assert fingerprints(SeekDBConfig(path=tmp_path)) == fingerprints(
+        SeekDBConfig(path=tmp_path, pool_size=5, max_overflow=10, pool_timeout=0.25)
+    )
 
 
 @dataclass(frozen=True)
@@ -476,7 +492,7 @@ def test_mysql_plugin_cleanup_resumes_without_removing_independent_storage(backe
     assert recovery.state == "recovery_required" and recovery.source_revision == PREVIOUS
     token = (recovery.coordination or {}).get("pending_run_id")
     resumed = _full_server_runner(backend, acknowledge_previous_run=token)
-    assert _apply(resumed, policy="skip").revision == "000"
+    assert _apply(resumed, policy="skip").revision == resumed.bundle.head
     assert resumed.verify().state == "ready"
 
     def inspect(connection, _identity, _guard):
@@ -623,13 +639,24 @@ def test_historical_memory_upgrades_and_resumes_native_ddl(backend, monkeypatch,
     assert not _apply(_full_server_runner(backend), policy="manual").changed
 
 
-@pytest.mark.parametrize("column", ["consecutive_dream_attempts", "is_requested", "is_dirty"])
+@pytest.mark.parametrize(
+    "column",
+    [
+        "consecutive_dream_attempts",
+        "is_requested",
+        "is_dirty",
+        "claim_token",
+        "claim_expires_at",
+        "last_report",
+        "report_generation",
+    ],
+)
 @pytest.mark.parametrize("point", ["before_add", "after_add", "before_drop", "after_drop"])
 def test_historical_processing_counter_recovers_every_ddl_boundary(backend, point, column):
     _load_historical_memory(backend)
     runner = _full_server_runner(backend)
     operation = "ADD" if point.endswith("add") else "DROP"
-    # The converter owns the Dream counter and both intent markers only for the conversion.
+    # The converter owns the Dream counter and the latest intent columns only for the conversion.
     prefix = f"ALTER TABLE pc_artifact_processing_intents {operation} COLUMN {column}"
     event_name = "before_cursor_execute" if point.startswith("before") else "after_cursor_execute"
 
@@ -653,9 +680,9 @@ def test_historical_processing_counter_recovers_every_ddl_boundary(backend, poin
         event.remove(Engine, event_name, interrupt)
     (evidence_path,) = backend.evidence_directory.rglob("maintenance.json")
     original = json.loads(evidence_path.read_text())
-    # The markers are journaled as owned from before the first is added until after the last is
-    # dropped. The counter is added before that and dropped after it.
-    owned = [] if column == "consecutive_dream_attempts" else ["is_requested", "is_dirty"]
+    # The intent columns are journaled as owned from before the first is added until after the last
+    # is dropped. The counter is added before that and dropped after it.
+    owned = [] if column == "consecutive_dream_attempts" else list(historical._LATEST_INTENT_COLUMNS)
     assert original.get("compatibility_processing_markers", []) == owned
     plan = runner.plan(backup_policy="manual")
     resumed = _full_server_runner(backend, acknowledge_previous_run=(plan.coordination or {}).get("pending_run_id"))
@@ -676,8 +703,18 @@ def test_historical_processing_counter_recovers_every_ddl_boundary(backend, poin
     assert not _apply(_full_server_runner(backend), policy="manual").changed
 
 
-@pytest.mark.parametrize("column", ["is_requested", "is_dirty"])
-def test_historical_intent_column_named_like_a_processing_marker_is_not_replaced(backend, column):
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("is_requested", "1"),
+        ("is_dirty", "1"),
+        ("claim_token", "'keep-me'"),
+        ("claim_expires_at", "'2026-01-01 00:00:00'"),
+        ("last_report", "'keep-me'"),
+        ("report_generation", "7"),
+    ],
+)
+def test_historical_intent_column_named_like_one_the_conversion_adds_is_not_replaced(backend, column, value):
     from powercontext.builtin.persistence.migrations import mysql_compatibility
 
     _load_historical_memory(backend)
@@ -687,17 +724,18 @@ def test_historical_intent_column_named_like_a_processing_marker_is_not_replaced
 
     def extend(connection, _identity, _guard):
         # A source that already has the intents table as its release defines it, with a column of
-        # the operator's own under a marker's name. It is defined like the marker, so nothing but
-        # its ownership tells the two apart, and it holds a value the counters would not derive.
+        # the operator's own under the name of one the conversion adds. It is defined like that
+        # column, so nothing but its ownership tells the two apart, and it holds the operator's value.
         for name in ("pc_artifact_processing_sequences", "pc_artifact_processing_intents"):
             execute_registered_ddl(connection, definitions[name][0])
         connection.exec_driver_sql("INSERT INTO pc_artifact_processing_sequences (singleton, sequence) VALUES (1, 1)")
         connection.exec_driver_sql(
-            f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {column} TINYINT(1) NOT NULL DEFAULT '0'"
+            f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {column} "
+            + historical._LATEST_INTENT_COLUMNS[column][1]
         )
         connection.exec_driver_sql(
             "INSERT INTO pc_artifact_processing_intents (binding_name, scope_id, pending_sequence, "  # noqa: S608 -- test identifier
-            f"{column}) VALUES ('memory-source-window', 'historical-upgrade', 1, 1)"
+            f"{column}) VALUES ('memory-source-window', 'historical-upgrade', 1, {value})"
         )
         connection.commit()
         return mysql_inventory(connection)
@@ -709,9 +747,12 @@ def test_historical_intent_column_named_like_a_processing_marker_is_not_replaced
 
     def verify(connection, _identity, _guard):
         assert mysql_inventory(connection) == before
-        assert connection.exec_driver_sql(
-            f"SELECT {column} FROM pc_artifact_processing_intents"  # noqa: S608 -- test identifier
-        ).all() == [(1,)]
+        assert (
+            connection.exec_driver_sql(
+                f"SELECT count(*) FROM pc_artifact_processing_intents WHERE {column} = {value}"  # noqa: S608 -- test identifiers
+            ).scalar_one()
+            == 1
+        )
 
     backend.connections().run(verify)
 
@@ -816,7 +857,7 @@ def test_oceanbase_server_upgrade_with_separate_code_cache_preserves_history(
     )
     assert runner.plan(backup_policy="manual").source_revision == "s1300"
     result = _apply(runner, policy="manual")
-    assert result.readiness_scope == "server" and result.revision == "000"
+    assert result.readiness_scope == "server" and result.revision == runner.bundle.head
     assert runner.verify().state == "ready"
     prepare_server_storage(settings)
     assert not _apply(runner, policy="manual").changed
@@ -908,7 +949,8 @@ def test_code_service_cannot_add_unregistered_tables_to_managed_storage(
 
 def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(backend: _BackendTarget) -> None:
     _load_full_server_baseline(backend)
-    _apply(_full_server_runner(backend), policy="manual")
+    full = _full_server_runner(backend)
+    _apply(full, policy="manual")
     settings = ServerSettings(
         database=backend.config,
         runtime=RuntimeConfig(artifact_processing_supervisor_mode="dedicated"),
@@ -947,7 +989,7 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
             ).scalar_one(),
         )
 
-    assert backend.connections().run(inspect_history) == ("000", "dedicated", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == (full.bundle.head, "dedicated", b'{"history":"unchanged"}')
 
     (main_path,) = backend.evidence_directory.glob("*/maintenance.json")
     evidence = json.loads(main_path.read_text())
@@ -957,7 +999,7 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
     for inspect in (runner.plan, runner.verify, runner.apply):
         with pytest.raises(MigrationError, match="checksum_conflict"):
             inspect()
-    assert backend.connections().run(inspect_history) == ("000", "dedicated", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == (full.bundle.head, "dedicated", b'{"history":"unchanged"}')
     assert {
         path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")
     } == original_evidence
@@ -992,6 +1034,7 @@ def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
     assert inspected.exit_code == 0, inspected.output
     plan = json.loads(inspected.output)
     assert plan["source_revision"] == "s1300" and plan["readiness_scope"] == "server"
+    assert plan["target_revision"] == server_bundle().head
     applied = invoke(
         [
             "--action",
@@ -1024,7 +1067,7 @@ def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
             ).scalar_one(),
         )
 
-    assert backend.connections().run(inspect_history) == ("000", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == (plan["target_revision"], b'{"history":"unchanged"}')
 
 
 def test_mysql_registered_projection_repair_preserves_authority_and_revision(backend: _BackendTarget) -> None:
@@ -1093,7 +1136,7 @@ def test_mysql_registered_projection_repair_preserves_authority_and_revision(bac
         )
 
     assert backend.connections().run(inspect_content) == (
-        "000",
+        full.bundle.head,
         content,
         "Preserve immutable nebula evidence.",
     )
@@ -1260,7 +1303,7 @@ def test_mysql_full_server_interruption_preserves_history_and_original_maintenan
     _load_full_server_baseline(backend)
     runner = _full_server_runner(backend)
     original = runner.plan(backup_policy="manual")
-    assert original.source_revision == "s1300" and original.target_revision == "000"
+    assert original.source_revision == "s1300" and original.target_revision == runner.bundle.head
     _interrupt_after_ddl(runner, interruption)
     journals = list(backend.evidence_directory.rglob("maintenance.json"))
     assert len(journals) == 1
@@ -1282,7 +1325,7 @@ def test_mysql_full_server_interruption_preserves_history_and_original_maintenan
 
     result = _apply(resumed, policy="manual")
 
-    assert result.readiness_scope == "server" and result.revision == "000"
+    assert result.readiness_scope == "server" and result.revision == original.target_revision
     assert result.backup_state == "user_confirmed"
     assert result.backup_ref == interrupted["manual_ref"]
     assert resumed.verify().state == "ready"
@@ -1362,7 +1405,7 @@ def test_oceanbase_full_server_client_exit_requires_acknowledgement_and_preserve
     # interruption. An arbitrary remote failure cannot be acknowledged blindly.
     resumed = _full_server_runner(backend, acknowledge_previous_run=token)
     result = _apply(resumed, policy="manual")
-    assert result.state == "ready" and result.readiness_scope == "server" and result.revision == "000"
+    assert result.state == "ready" and result.readiness_scope == "server" and result.revision == resumed.bundle.head
     assert result.backup_state == "user_confirmed" and result.backup_ref == interrupted["manual_ref"]
     assert resumed.verify().state == "ready"
     completed = json.loads(journals[0].read_text(encoding="utf-8"))
@@ -1578,4 +1621,6 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
         )
     assert _apply(runner, policy="manual").changed
     assert runner.verify().state == "ready"
-    assert not _apply(runner, policy="manual").changed
+    # A recovery acknowledgement belongs to the interrupted operation only.
+    # A later invocation must not resend its already-consumed token.
+    assert not _apply(_full_server_runner(backend), policy="manual").changed

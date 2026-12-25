@@ -123,6 +123,11 @@ def draft_handoff(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
                 "binding_mode": "managed_catalog",
                 "catalog_sha256": catalog.sha256,
                 "bundle_manifest_sha256": Asset.from_file(root / names["ops_bundle_manifest"]).sha256,
+                **(
+                    {"bundle_archive_sha256": Asset.from_file(root / names["ops_archive"]).sha256}
+                    if os_name == "windows"
+                    else {}
+                ),
             },
         )
         records = {role: asdict(Asset.from_file(root / name)) for role, name in names.items()}
@@ -134,7 +139,6 @@ def draft_handoff(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "runtime": {"server_version": "1.5.0", "python_version": "3.12.16"},
             "qualification": {
                 "status": "unqualified_candidate",
-                "matching_product_records": [{"id": QUALIFICATION_ID}],
             },
             "assets": {
                 role: originals[role] for role in ("desktop", "server_archive", "server_catalog", "ops_archive")
@@ -189,7 +193,6 @@ def validate(root: Path, digest: str, *, promote: bool = False) -> Bundle:
     [
         ("missing-intel", "Required Windows"),
         ("fixture", "fixture or unqualified"),
-        ("empty-qualified-profile", "does not carry a matching product qualification"),
         ("wrong-wheel", "does not identify the candidate Server wheel"),
         ("desktop-source-as-server-source", "does not identify the candidate Server wheel"),
         ("missing-ops", "incomplete final asset"),
@@ -212,8 +215,6 @@ def test_bad_handoffs_fail_before_publication(tmp_path, fault, error):  # noqa: 
         del release["targets"][target]
     elif fault == "fixture":
         record["qualification"]["server"]["id"] = "ci-legacy-fixture"
-    elif fault == "empty-qualified-profile":
-        candidate_target["qualification"]["matching_product_records"] = []
     elif fault == "wrong-wheel":
         record["qualification"]["server"]["wheel_sha256"] = "0" * 64
     elif fault == "desktop-source-as-server-source":

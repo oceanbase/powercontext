@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-import { MEMORY_PROTOCOL_RECOVERY } from './memory-compatibility.ts'
+import { memoryProtocolRecovery } from './memory-compatibility.ts'
 import type { JsonObject, PowerContextClient } from './client.ts'
-import { InvalidResponseError, ServerResponseError, UnknownOperationError } from './errors.ts'
+import { InvalidResponseError, RequestTimeoutError, ServerResponseError, UnknownOperationError } from './errors.ts'
 import { OPERATIONS, type OperationId } from './operations.generated.ts'
 import { MemoryOperationError, requestMemoryOperation } from './memory-operations.ts'
 import { containsSecret } from './prompt-privacy.ts'
@@ -62,7 +62,7 @@ function errorResult(error: unknown): ToolResult {
   if (error instanceof ServerResponseError) {
     if (error.statusCode === 422 && error.code === 'legacy_memory_operation_unsupported') return {
       ok: false, code: error.code, message: 'This request uses the unsupported legacy Memory collection protocol.',
-      recovery: MEMORY_PROTOCOL_RECOVERY, status: 422, request_id: error.requestId,
+      recovery: memoryProtocolRecovery('opencode'), status: 422, request_id: error.requestId,
     }
     if (error.statusCode === 401) {
       return { ok: false, code: 'authentication_failed', message: 'PowerContext authentication failed.', status: 401 }
@@ -87,6 +87,24 @@ function errorResult(error: unknown): ToolResult {
   if (error instanceof UnknownOperationError) return { ok: false, code: 'unknown_operation', message: error.message }
   if (error instanceof InvalidResponseError) return { ok: false, code: 'invalid_response', message: error.message }
   return { ok: false, code: 'unavailable', message: 'PowerContext is unavailable; continue the task.' }
+}
+
+function unknownWriteOutcome(operationId: OperationId): ToolResult | undefined {
+  if (operationId === 'generate_experience' || operationId === 'generate_skill') {
+    return {
+      ok: false,
+      code: 'unknown_write_outcome',
+      message: 'Generation timed out. Use pc_review_list with status "pending" and again with status "approved" to check for the candidate. Empty results leave the write outcome unknown. Retrying may create a duplicate.',
+    }
+  }
+  if (operationId === 'activate_handoff') {
+    return {
+      ok: false,
+      code: 'unknown_write_outcome',
+      message: 'Handoff activation timed out. Its boundary may already be consumed and a Draft may exist. Do not retry activation for this boundary.',
+    }
+  }
+  return undefined
 }
 
 export function scopedPayload(operationId: OperationId, payload: JsonObject, scopeId: string): JsonObject {
@@ -115,6 +133,7 @@ export async function invokeOperation(
     return { ok: true, status: result.status, request_id: result.requestId,
       ...(result.etag === undefined ? {} : { etag: result.etag }), data: result.value }
   } catch (error) {
+    if (error instanceof RequestTimeoutError) return unknownWriteOutcome(operationId) ?? errorResult(error)
     return errorResult(error)
   }
 }

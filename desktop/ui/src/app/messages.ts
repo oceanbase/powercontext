@@ -23,6 +23,8 @@ export const messages = {
     scopeUpdatingHint:
       "Scope 选择仍在进行。关闭对话框不会取消已提交的选择；完成前记忆编辑、保存、搜索、精确读取及再次切换 Scope 暂不可用。",
     setUpLocally: "本地设置",
+    registrationBlocked:
+      "无法确认上次使用的配置。为保留原有模型设置，已阻止重新注册。",
     connectExisting: "连接已有 Server",
     startPathsHint:
       "可以查看本地 Server 准备说明，或连接已经运行的本地／远程 Server。两条路径都不会自动安装或激活连接。",
@@ -35,7 +37,7 @@ export const messages = {
     prepareServerDocs:
       "通过下方“使用帮助”复制并打开文档，按指引在 Desktop 外独立安装、配置和运行 PowerContext Server。",
     prepareServerAddress:
-      "确认实际 Server 地址、认证方式及受支持的兼容配置；已有独立运行的 Server 可直接连接，无需重复安装。",
+      "确认实际 Server 地址与认证方式；已有独立运行的 Server 可直接连接，无需重复安装。",
     prepareServerConnect:
       "准备完成后，连接已有 Server，保存配置并显式激活，再选择精确 Scope。Desktop 不会自动连接或恢复 Scope。",
     quickConnectFailed: "连接失败",
@@ -93,7 +95,7 @@ export const messages = {
     recoverCredentials:
       "请在连接页核对凭据和认证设置，再显式检查连接。不会自动降级为匿名访问。",
     recoverCompatibility:
-      "请在连接页核对受支持的 Server 与兼容配置，再显式检查。健康状态不代表兼容性。",
+      "请在连接页核对 Server 地址与协议兼容性，再显式检查。健康状态不代表兼容性。",
     recoverScope:
       "请使用全局 Scope 选择器选择精确目标；这不会修改 Agent 绑定。",
     recoverContext:
@@ -195,9 +197,7 @@ export const messages = {
     identityLabel: "身份",
     authLabel: "认证",
     currentScopeLabel: "当前范围",
-    compatibilityLabel: "兼容配置",
     noScopeSelected: "尚未选择",
-    noCompatibilitySelected: "未选择",
     compatibilityVerified: "已验证",
     authBearer: "Bearer",
     authAnonymous: "未认证本机",
@@ -264,6 +264,8 @@ export const messages = {
     scopeUpdatingHint:
       "Scope selection is still pending. Closing the dialog does not cancel a submitted selection. Memory editing, saving, searching, exact reads and further Scope changes pause until it finishes.",
     setUpLocally: "Set up locally",
+    registrationBlocked:
+      "Desktop cannot verify the last active configuration. Registration is blocked to preserve your model settings.",
     connectExisting: "Connect an existing Server",
     startPathsHint:
       "Read the local Server preparation guide, or connect an existing local or remote Server. Neither path installs anything or activates a connection automatically.",
@@ -278,7 +280,7 @@ export const messages = {
     prepareServerDocs:
       "Copy and open the documentation from Usage help below, then follow the guide to install, configure and run PowerContext Server outside Desktop.",
     prepareServerAddress:
-      "Confirm the actual Server address, authentication method and supported compatibility profile. An independently running Server can be connected without reinstalling it.",
+      "Confirm the actual Server address and authentication method. An independently running Server can be connected without reinstalling it.",
     prepareServerConnect:
       "When ready, connect the existing Server, save and explicitly activate its profile, then select an exact Scope. Desktop does not automatically connect or restore a Scope.",
     quickConnectFailed: "Connection failed",
@@ -341,7 +343,7 @@ export const messages = {
     recoverCredentials:
       "Review credentials and authentication in Connections, then explicitly check the connection. There is no automatic anonymous downgrade.",
     recoverCompatibility:
-      "Review the supported Server and compatibility profile in Connections, then explicitly check it. Health does not establish compatibility.",
+      "Review the Server address and protocol compatibility in Services & Agents, then explicitly check it. Health does not establish compatibility.",
     recoverScope:
       "Choose an exact target with the global Scope selector. This does not change Agent bindings.",
     recoverContext:
@@ -450,9 +452,7 @@ export const messages = {
     identityLabel: "Identity",
     authLabel: "Authentication",
     currentScopeLabel: "Current scope",
-    compatibilityLabel: "Compatibility profile",
     noScopeSelected: "None selected",
-    noCompatibilitySelected: "Not selected",
     compatibilityVerified: "Verified",
     authBearer: "Bearer",
     authAnonymous: "Unauthenticated loopback",

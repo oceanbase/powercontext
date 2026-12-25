@@ -37,6 +37,7 @@ from powercontext.ops import Ops, TargetBinding
 from powercontext.service.controller import ServiceController
 from powercontext.service.environment import protect_directory, read_protected_file, write_protected_file
 from powercontext.service.model import ManagerState, ProbeResult, ProbeState, ServiceError, ServiceTarget
+from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.test_ops import _apply_request, _request
 from tests.test_service import FakeAdapter
 
@@ -198,8 +199,9 @@ class _RealServerAdapter(FakeAdapter):
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path)
         self.process: subprocess.Popen[bytes] | None = None
-        self.log_path = tmp_path / "live-server.log"
+        self.log_path = tmp_path / "server.log"
         self.start_error: str | None = None
+        self.start_log: str | None = None
 
     def _log_tail(self, *, limit: int = 4000) -> str:
         try:
@@ -210,7 +212,8 @@ class _RealServerAdapter(FakeAdapter):
 
     def failure_detail(self) -> str:
         start_error = self.start_error or "<none>"
-        return f"adapter.start_error: {start_error}\nlive-server.log ({self.log_path}):\n{self._log_tail()}"
+        log_tail = self.start_log if self.start_log is not None else self._log_tail()
+        return f"adapter.start_error: {start_error}\nserver.log ({self.log_path}):\n{log_tail}"
 
     def start(self, *, reload_definition: bool) -> None:
         self.events.append(f"start:{reload_definition}")
@@ -220,6 +223,7 @@ class _RealServerAdapter(FakeAdapter):
             # A config rollback can start the previous definition during the same apply.
             if self.start_error is None:
                 self.start_error = str(exc)
+                self.start_log = self._log_tail()
             raise
 
     def _start_server(self) -> None:
@@ -241,12 +245,12 @@ class _RealServerAdapter(FakeAdapter):
                 stderr=subprocess.STDOUT,
             )
         endpoint = self.definition.endpoint
-        deadline = time.monotonic() + 30.0
+        deadline = time.monotonic() + SERVER_STARTUP_TIMEOUT_SECONDS
         with httpx.Client(trust_env=False, timeout=2.0) as client:
             while time.monotonic() < deadline:
                 exit_code = self.process.poll()
                 if exit_code is not None:
-                    reason = f"Server exited unexpectedly (exit={exit_code}):\n{self._log_tail()}"
+                    reason = f"Server exited unexpectedly (exit={exit_code})"
                     raise ServiceError(reason)
                 try:
                     if client.get(f"{endpoint}/health/ready").status_code == 200:
@@ -257,7 +261,7 @@ class _RealServerAdapter(FakeAdapter):
                     pass
                 time.sleep(0.1)
         self._terminate_process()
-        reason = f"Server failed readiness timeout (30.0s):\n{self._log_tail()}"
+        reason = f"Server failed readiness timeout ({SERVER_STARTUP_TIMEOUT_SECONDS:g}s)"
         raise ServiceError(reason)
 
     def stop(self) -> None:
@@ -294,6 +298,10 @@ def _step_failure(step: str, result: dict[str, Any], adapter: _RealServerAdapter
     return f"Ops step {step!r} failed:\n{rendered_result}\n\n{adapter.failure_detail()}"
 
 
+def _http_failure(response: httpx.Response, adapter: _RealServerAdapter) -> str:
+    return f"HTTP {response.status_code}:\n{response.text}\nserver.log ({adapter.log_path}):\n{adapter._log_tail()}"
+
+
 def _plan_step(
     ops: Ops,
     adapter: _RealServerAdapter,
@@ -308,6 +316,7 @@ def _plan_step(
         result = ops.handle(_request("preflight", operation=operation, options=options))
         if result["outcome"] == "succeeded":
             adapter.start_error = None  # The upcoming apply gets its own startup diagnostics.
+            adapter.start_log = None
             return result["plan"]
         code = (result.get("error") or {}).get("code")
         if code != "database_changed_during_admission" or attempt + 1 == attempts:
@@ -392,9 +401,10 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
     try:
         # --- Workspace A (AC 3): Basic Memory without model + #2618 on model-free DB with Memories ---
         with httpx.Client(base_url=modelfree_url, trust_env=False, timeout=15.0) as client:
-            caps = client.get("/v1/capabilities").json()
-            assert caps["memory_extraction"] is False
-            assert set(caps["search_modes"]) == {"auto", "fts"}
+            caps_response = client.get("/v1/capabilities")
+            caps = caps_response.json()
+            assert caps["memory_extraction"] is False, _http_failure(caps_response, modelfree_adapter)
+            assert set(caps["search_modes"]) == {"auto", "fts"}, _http_failure(caps_response, modelfree_adapter)
 
             scope_a = client.get("/v1/scopes/default").json()["scope_id"]
             seeded = client.post(
@@ -409,7 +419,7 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 f"/v1/scopes/{scope_a}/artifacts/atomic-memory/search",
                 json={"query": "Basic SQLite memory", "mode": "text"},
             )
-            assert fts_hit.status_code == 200 and fts_hit.json()["results"]
+            assert fts_hit.status_code == 200 and fts_hit.json()["results"], _http_failure(fts_hit, modelfree_adapter)
 
         assert modelfree_adapter.definition is not None and modelfree_adapter.definition.env_file is not None
         working_modelfree_env = read_protected_file(Path(modelfree_adapter.definition.env_file.path)).content
@@ -433,7 +443,9 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 f"/v1/scopes/{scope_a}/artifacts/atomic-memory/search",
                 json={"query": "Basic SQLite", "mode": "text"},
             )
-            assert still_works.status_code == 200 and len(still_works.json()["results"]) == 1
+            assert still_works.status_code == 200 and len(still_works.json()["results"]) == 1, _http_failure(
+                still_works, modelfree_adapter
+            )
 
         # --- Workspace B (AC 1 & AC 2 - Generation): verify -> apply -> start -> real generation request -> update -> readback ---
         gen_check = gen_ops.handle(
@@ -467,7 +479,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
         assert gen_start["outcome"] == "succeeded", _step_failure("start-gen-b", gen_start, gen_adapter)
 
         with httpx.Client(base_url=gen_url, trust_env=False, timeout=15.0) as client:
-            assert client.get("/v1/capabilities").json()["memory_extraction"] is True
+            gen_caps = client.get("/v1/capabilities")
+            assert gen_caps.json()["memory_extraction"] is True, _http_failure(gen_caps, gen_adapter)
             scope_b = client.get("/v1/scopes/default").json()["scope_id"]
             note = client.post(
                 "/v1/sources/content",
@@ -475,7 +488,9 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             )
             assert note.is_success, note.text
             flushed = client.post("/v1/memory/flush", json={"scope_id": scope_b})
-            assert flushed.status_code == 200, (flushed.text, provider_state.chat_calls)
+            assert flushed.status_code == 200, (
+                f"{_http_failure(flushed, gen_adapter)}\nprovider chat calls: {provider_state.chat_calls}"
+            )
         assert any(call["model"] == "qwen-plus" for call in provider_state.chat_calls)
 
         # Online switch to qwen-max using stored env credential on the running Server.
@@ -498,7 +513,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 json={"scope_id": scope_b, "source_id": "note-gen-2", "content": "Workspace B upgraded to qwen-max."},
             )
             assert note2.is_success, note2.text
-            assert client.post("/v1/memory/flush", json={"scope_id": scope_b}).status_code == 200
+            flushed2 = client.post("/v1/memory/flush", json={"scope_id": scope_b})
+            assert flushed2.status_code == 200, _http_failure(flushed2, gen_adapter)
         assert any(call["model"] == "qwen-max" for call in provider_state.chat_calls)
 
         # Failed check + reopened Ops readback preserve qwen-max as effective setting.
@@ -557,9 +573,10 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
         assert emb_start["outcome"] == "succeeded", _step_failure("start-emb-c", emb_start, emb_adapter)
 
         with httpx.Client(base_url=emb_url, trust_env=False, timeout=15.0) as client:
-            caps_c = client.get("/v1/capabilities").json()
-            assert caps_c["memory_extraction"] is False
-            assert "vector" in caps_c["search_modes"]
+            caps_c_response = client.get("/v1/capabilities")
+            caps_c = caps_c_response.json()
+            assert caps_c["memory_extraction"] is False, _http_failure(caps_c_response, emb_adapter)
+            assert "vector" in caps_c["search_modes"], _http_failure(caps_c_response, emb_adapter)
             scope_c = client.get("/v1/scopes/default").json()["scope_id"]
             stored = client.post(
                 f"/v1/scopes/{scope_c}/artifacts",
@@ -573,7 +590,7 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 f"/v1/scopes/{scope_c}/artifacts/atomic-memory/search",
                 json={"query": "Embedding vectors persisted", "mode": "vector"},
             )
-            assert vec_hits.status_code == 200 and vec_hits.json()["results"], vec_hits.text
+            assert vec_hits.status_code == 200 and vec_hits.json()["results"], _http_failure(vec_hits, emb_adapter)
         assert any(call["model"] == "text-embedding-3-small" for call in provider_state.embedding_calls)
 
         # Incompatible vector profile change on existing SQLite storage is rejected before mutating .env.

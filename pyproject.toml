@@ -80,6 +80,11 @@ seekdb = [
     "powercontext[builtin]",
     "pylibseekdb==1.4.0.post2; sys_platform == 'linux' or sys_platform == 'darwin'",
 ]
+# The Redis processing queue (runtime.artifact_processing_queue=redis).
+redis = [
+    "powercontext[builtin]",
+    "redis>=7.4,<9",
+]
 client = [
     "httpx[socks]>=0.28,<1",
     "opentelemetry-api>=1.30,<2",
@@ -129,6 +134,8 @@ knowledge-base = [
     "onnxruntime>=1.20,<2",
     "opendal>=0.46,<1",
     "rapidocr>=3,<4",
+    "trafilatura>=2,<3",
+    "lxml>=6.1.3,<7",
 ]
 knowledge-base-formats = [
     "defusedxml==0.7.1",
@@ -199,13 +206,16 @@ notebooks = [
     "python-dotenv>=1,<2",
     "playwright>=1.64,<2",
 ]
-knowledge-base-tests = ["playwright>=1.64,<2"]
+knowledge-base-tests = ["playwright>=1.64,<2", "lxml-stubs>=0.5,<1"]
 website-tests = ["playwright>=1.64,<2"]
 dev = [
     "powercontext[source-images]",
     "powercontext[code]",
     "datamodel-code-generator==0.64.0",
     "powercontext[cli,server]",
+    "powercontext[redis]",
+    # Runs the Redis queue contract without a Redis server; a real server is used when one is configured.
+    "fakeredis>=2.38,<3",
     "powercontext-langchain",
     "powercontext-langgraph",
     "powercontext-deepagents",
@@ -214,6 +224,10 @@ dev = [
     "langchain-core>=1,<2",
     "langchain-openai>=1,<2",
     "pytest>=9.0.2",
+    # The unit suite imports the knowledge-base plugin modules, which parse HTML at module scope.
+    "lxml>=6.1.3,<7",
+    "lxml-stubs>=0.5,<1",
+    "trafilatura>=2,<3",
     "time-machine==3.5.0",
     "pytest-cov>=7,<8",
     "pytest-xdist>=3.6,<4",

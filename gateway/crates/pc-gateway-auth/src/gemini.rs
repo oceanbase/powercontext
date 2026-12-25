@@ -50,26 +50,7 @@ impl Gemini {
         client: &reqwest::Client,
         now: i64,
     ) -> Result<(Vec<(String, String)>, String), AuthError> {
-        let data = read_store(path)?;
-        let token = text(&data, "access_token")?;
-        if data
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|v| v != "authorized_user")
-            || data["expiry_date"]
-                .as_i64()
-                .filter(|ms| *ms > now.saturating_mul(1000))
-                .is_none()
-        {
-            return Err(AuthError::Credentials);
-        }
-        let headers = vec![
-            bearer(token)?,
-            (
-                "user-agent".into(),
-                concat!("PowerContextGateway/", env!("CARGO_PKG_VERSION")).into(),
-            ),
-        ];
+        let headers = local_headers(path, now)?;
         let response = client
             .post(&self.codeassist_url)
             .header("authorization", &headers[0].1)
@@ -105,4 +86,27 @@ impl Gemini {
         }
         Ok((headers, project.into()))
     }
+}
+
+pub(super) fn local_headers(path: &Path, now: i64) -> Result<Vec<(String, String)>, AuthError> {
+    let data = read_store(path)?;
+    let token = text(&data, "access_token")?;
+    if data
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v != "authorized_user")
+        || data["expiry_date"]
+            .as_i64()
+            .filter(|ms| *ms > now.saturating_mul(1000))
+            .is_none()
+    {
+        return Err(AuthError::Credentials);
+    }
+    Ok(vec![
+        bearer(token)?,
+        (
+            "user-agent".into(),
+            concat!("PowerContextGateway/", env!("CARGO_PKG_VERSION")).into(),
+        ),
+    ])
 }

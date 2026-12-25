@@ -39,6 +39,7 @@ _PLUGIN_SETTINGS_PATH = Path(__file__).with_name("powercontext.json")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _HOOK_HOST_TIMEOUT_SECONDS = 12.0
 PRE_TOOL_USE_HOST_TIMEOUT_SECONDS = 8.0
+_PRE_TOOL_USE_REQUEST_TIMEOUT_SECONDS = 3.0
 _HOOK_STARTUP_AND_OUTPUT_MARGIN_SECONDS = 2.0
 
 
@@ -104,6 +105,7 @@ class AntigravityPluginSettings:
     bootstrap_max_bytes: int = 4096
     bootstrap_handoff: BootstrapHandoff | None = None
     include_code: bool = False
+    prompt_recall: bool = True
     capture_prompts: bool = True
     flush_on_capture: bool = False
     request_timeout_seconds: float = 6.0
@@ -145,6 +147,8 @@ class AntigravityPluginSettings:
         native = _native_plugin_settings()
         raw_url = native.get("server_url")
         native_url = raw_url if isinstance(raw_url, str) else None
+        raw_recall = native.get("prompt_recall")
+        native_prompt_recall = raw_recall if isinstance(raw_recall, bool) else True
         raw_capture = native.get("capture_prompts")
         native_capture_prompts = raw_capture if isinstance(raw_capture, bool) else True
         resolved_server_url = (
@@ -165,6 +169,7 @@ class AntigravityPluginSettings:
             bootstrap_max_bytes=_environment_int("POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES", default=4096),
             bootstrap_handoff=_environment_bootstrap_handoff("POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF"),
             include_code=_environment_bool("POWERCONTEXT_ANTIGRAVITY_INCLUDE_CODE", default=False),
+            prompt_recall=_environment_bool("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", default=native_prompt_recall),
             capture_prompts=_environment_bool(
                 "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", default=native_capture_prompts
             ),
@@ -174,14 +179,20 @@ class AntigravityPluginSettings:
             flush_max_calls=_environment_int("POWERCONTEXT_ANTIGRAVITY_FLUSH_MAX_CALLS", default=4),
         )
 
-    def scope_binding_settings(self) -> ScopeBindingSettings:
-        """Return Scope client configuration."""
+    def scope_binding_settings(self, *, pre_tool_use: bool = False) -> ScopeBindingSettings:
+        """Return Scope client settings.
 
+        With ``pre_tool_use``, cap each request at 3 s to leave time for one retry under the default HTTP budget.
+        """
+
+        timeout = self.request_timeout_seconds
+        if pre_tool_use:
+            timeout = min(timeout, _PRE_TOOL_USE_REQUEST_TIMEOUT_SECONDS)
         return ScopeBindingSettings(
             server_url=self.server_url,
             authorization=self.authorization,
             scope_id=self.scope_id,
-            request_timeout_seconds=self.request_timeout_seconds,
+            request_timeout_seconds=timeout,
         )
 
     def prompt_settings(self) -> PromptSettings:
@@ -191,7 +202,7 @@ class AntigravityPluginSettings:
             scope_binding=self.scope_binding_settings(),
             include_code=self.include_code,
             context_assembly=self.context_assembly,
-            prompt_recall=True,
+            prompt_recall=self.prompt_recall,
             capture_prompts=self.capture_prompts,
             flush_on_capture=self.flush_on_capture,
             flush_max_calls=self.flush_max_calls,

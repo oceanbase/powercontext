@@ -15,7 +15,7 @@
  */
 
 import { parseArgs } from 'node:util'
-import { Failure, isScopeId, loadSettings, request, resolveScope, workspaceKey } from '../shared/runtime.mjs'
+import { Failure, isScopeId, legacyWorkspaceKey, loadSettings, request, resolveScope, workspaceKey } from '../shared/runtime.mjs'
 
 const schema = 'powercontext.kimi-code.scope-result.v1'
 let binding
@@ -32,24 +32,38 @@ try {
   const settings = loadSettings()
   const signal = AbortSignal.timeout(4000)
   if (action !== 'resolve') {
-    const key = workspaceKey(input.cwd)
+    const key = action === 'bind' ? workspaceKey(input.cwd) : (() => {
+      try { return workspaceKey(input.cwd) } catch { return undefined }
+    })()
+    const keys = action === 'bind' ? [key] : [
+      ...(key ? [key] : []),
+      legacyWorkspaceKey(input.cwd),
+    ]
     binding = { action, status: 'unknown' }
-    let response
-    try {
-      response = await request(settings, action === 'bind' ? 'PUT' : 'POST',
-        action === 'bind' ? '/v1/scope-bindings' : '/v1/scope-bindings/clear',
-        { key, ...(action === 'bind' ? { scope_id: target } : {}) }, signal)
-    } catch (error) {
-      if (error.httpStatus >= 400 && error.httpStatus < 500) binding.status = 'rejected'
-      else if (error instanceof Failure && !error.requestSent) binding.status = 'not_sent'
-      throw error
+    let clearedAny = false
+    let completed = 0
+    for (const currentKey of keys) {
+      let response
+      try {
+        response = await request(settings, action === 'bind' ? 'PUT' : 'POST',
+          action === 'bind' ? '/v1/scope-bindings' : '/v1/scope-bindings/clear',
+          { key: currentKey, ...(action === 'bind' ? { scope_id: target } : {}) }, signal)
+      } catch (error) {
+        if (completed === 0) {
+          if (error.httpStatus >= 400 && error.httpStatus < 500) binding.status = 'rejected'
+          else if (error instanceof Failure && !error.requestSent) binding.status = 'not_sent'
+        }
+        throw error
+      }
+      const { status, value } = response
+      if (status !== 200 || (action === 'bind' ? value.scope_id !== target || !value.key ||
+          Object.entries(currentKey).some(([name, expected]) => value.key[name] !== expected) :
+          typeof value.cleared !== 'boolean')) throw new Failure('binding_not_confirmed')
+      if (action !== 'bind') clearedAny = clearedAny || value.cleared
+      completed += 1
     }
-    const { status, value } = response
-    if (status !== 200 || (action === 'bind' ? value.scope_id !== target || !value.key ||
-        Object.entries(key).some(([name, expected]) => value.key[name] !== expected) :
-        typeof value.cleared !== 'boolean')) throw new Failure('binding_not_confirmed')
     binding = action === 'bind' ? { action, status: 'saved', scope_id: target } :
-      { action, status: value.cleared ? 'cleared' : 'absent', cleared: value.cleared }
+      { action, status: clearedAny ? 'cleared' : 'absent', cleared: clearedAny }
   }
   const scopeId = await resolveScope(settings, signal, input)
   console.log(JSON.stringify({ schema, status: 'resolved', scope_id: scopeId,

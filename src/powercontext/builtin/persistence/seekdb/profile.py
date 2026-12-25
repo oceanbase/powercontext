@@ -24,12 +24,13 @@ from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
+from weakref import WeakKeyDictionary
 
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import Table
 from sqlalchemy.dialects import registry as dialect_registry
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, Engine
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -52,6 +53,12 @@ from powercontext.builtin.persistence.topic_memory_recovery_schema import BUDGET
 _DIALECT_DRIVER = "mysql+aseekdb"
 _DIALECT_REGISTRY_NAME = "mysql.aseekdb"
 _T = TypeVar("_T")
+_ENGINE_PATHS: WeakKeyDictionary[Engine, Path] = WeakKeyDictionary()
+
+
+def engine_storage_path(engine: Engine) -> Path | None:
+    """Return the resolved local seekdb directory owned by an engine created here."""
+    return _ENGINE_PATHS.get(engine)
 
 
 if TYPE_CHECKING:
@@ -114,6 +121,11 @@ class SeekDBConfig(BaseModel):
     )
     echo: bool = False
     pool_pre_ping: bool = True
+    pool_size: int = Field(default=32, ge=1, description="Maximum reusable connections per engine")
+    max_overflow: int = Field(default=0, ge=0, description="Extra temporary connections allowed per engine")
+    pool_timeout: float = Field(
+        default=30.0, gt=0, allow_inf_nan=False, description="Seconds to wait for a connection when the pool is full"
+    )
 
     @field_validator("database")
     @classmethod
@@ -375,13 +387,18 @@ def _create_engine(
         query={"charset": "utf8mb4"},
     )
     _register_seekdb_dialect()
-    return create_async_engine(
+    engine = create_async_engine(
         url,
         connect_args=options,
         echo=config.echo,
         hide_parameters=True,
         pool_pre_ping=config.pool_pre_ping,
+        pool_size=config.pool_size,
+        max_overflow=config.max_overflow,
+        pool_timeout=config.pool_timeout,
     )
+    _ENGINE_PATHS[engine.sync_engine] = config.path.expanduser().resolve()
+    return engine
 
 
 def _register_seekdb_dialect() -> None:

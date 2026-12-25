@@ -78,11 +78,56 @@ Dashboard 在 `/dashboard/prompts`（可通过 **Profile → 画像生成提示�
 应用可通过 `GET /v1/scopes/{scope_id}/prompts/{prompt_key}` 读取生效配置，再使用带条件写入的
 [Artifact API](artifacts.md)保存版本。支持的 key、请求结构和示例生成见 [HTTP API](../develop/http-api.md)。
 
+## 部署方系统提示词
+
+在 Server 启动前设置以下环境变量。示例中的两个条目可分别绑定到不同 Scope，用于同一个操作：
+
+```bash
+export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的长期偏好。"}},"group":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的团队协作约定。"}}}'
+```
+
+在 Server 的 `system_prompts` 设置里配置带名称和版本的条目。条目可以为 Atomic Memory 的提取与协调、
+Topic Memory 的各阶段以及 Profile 生成提供默认指导。内置操作先采用服务端固定约束，再采用选中的默认指导。
+Custom 指令和示例附在其后。条目中省略某个 key 时，该操作沿用原有行为。
+
+Server 管理员可用 `GET /v1/scopes/{scope_id}/prompt-assignment` 读取当前 Scope 的绑定。首次绑定时向同一路径
+发送 `PUT`，请求体为 `{"entry_id":"personal","expected_revision":0}`。后续修改携带返回的版本，
+将 `entry_id` 置为 null 可清除绑定。在 enforced 模式下，这两个接口都要求 `server.admin`。
+版本过期返回 `409 / system_prompt_assignment_conflict`。
+
+Scope 的 Prompt 编辑、审查和回滚继续使用 `powercontext.prompt.v1`，绑定有自己的历史。
+部署配置移除已绑定的条目时，受覆盖的操作会在调用模型前返回 `system_prompt_entry_missing`。
+恢复条目或清除绑定后即可恢复推理。Prompt 读取视图和追踪只报告实际生效的条目 ID 和版本，部署指导正文保留在 Server。
+
+## 原子记忆与经验 Prompt 的证据要求
+
+在 `atomic_memory.extract` 和 `experience.incubate` 的示例中，为每条候选填写非空的 `evidence_ids` 列表。
+在 `atomic_memory.reconcile` 中，每个目标只列一次。模型生成写入内容时，如果只看到一条证据，Core 可以补全
+缺失或为空的引用列表。例如，窗口中有一条提醒和一条任务结果（Task Outcome），只有任务结果会参与经验孵化。
+Core 不会在多个来源之间猜测，也不会替换未知的 ID。经验孵化会拒绝候选或响应顶层的额外字段。
+例如，在候选中写成单数 `evidence_id`，或把 `evidence_ids` 放在响应顶层，都会使本次窗口处理失败。
+Core 不会为此再次请求模型，游标保持不变。
+
+复核新建的原子记忆时，Core 先从对应候选补全省略的正文和引用，再比较重复的决定。
+等价修订只写入一次。修订互相冲突时，旧记忆和游标保持不变。
+
+对于纯文本任务结果，在普通经验字段中说明哪里失败了、后来发生了什么。例如，CSV 导出改用 UTF-8 后通过了
+校验，这条经验值得保留。如果引用的任务结果全是纯文本，孵化时会保留经验正文和来源，移除模型额外附加的
+`failure` 字段。跟踪失败是否复发要求有匹配的、经过验证且带精确证据的检查或观测。引用结构化任务结果的
+候选和直接提交审核的提案如果包含 `failure`，仍须通过这项校验。
+
 ## Topic Memory 内容要求
 
-Topic Memory 内置阶段指令使用 `v2`，Auto 和自定义生成均需满足以下契约：
+Topic Memory 各阶段的 Prompt 定义版本为 `v2`，内置指令版本为 `v3`。Auto 和自定义生成都必须基于所提供
+材料输出具体业务内容，更新时保留仍然有效的历史信息，并将不透明 ID 限制在路由字段内。数量限制为上限，
+无需凑满。`probe` 和 `global` 可返回空结果，`evolve` 可返回 `proposal: null`。`temporary` 和
+`reduction` 仍需返回非空结果并保留证据。
 
-- **内容与更新**：基于所提供材料输出具体业务内容，更新时保留仍然有效的历史信息，并将不透明 ID 限制在路由字段内。
-- **数量与空值**：数量限制为上限，无需凑满。`probe`/`global` 可返回空结果，`evolve` 可返回 `proposal: null`；`temporary` 和 `reduction` 仍需遵守非空及证据保留契约。
-- **示例准入校验**：包含可识别占位模板或纯协调说明输出的自定义示例会被拒绝并返回 `prompt_definition_incompatible`（包括推理前解析已有自定义 revision 的场景），持久化 Prompt revision 保持不变。
-- **运行时检查**：自定义 Prompt 无法关闭运行时内容准入；仅提供指令的自定义 Prompt 仍受支持，其输出需通过与 Auto 相同的检查。
+在 `topic_memory.reconcile` 中，对每个已绑定目标执行一次更新，或将其 `candidate_id` 在可选数组
+`keep_candidate_ids` 中列出一次，保留原主题。保留已绑定目标时，其他结果必须覆盖对应草稿的全部证据 ID。
+数组也可以列出本组提供的未绑定历史候选。这仅表示保留该候选，不能代替对已绑定目标的决定。
+不得列出重复编号、本组未提供的编号或已选作更新的目标。
+
+包含可识别占位模板或纯协调说明输出的自定义示例会被拒绝并返回 `prompt_definition_incompatible`，
+推理前解析已有自定义版本时也会检查。已存储的 Prompt 版本保持不变。自定义 Prompt 无法关闭运行时内容
+准入。仅提供指令的自定义 Prompt 仍受支持，其输出需通过与 Auto 相同的检查。

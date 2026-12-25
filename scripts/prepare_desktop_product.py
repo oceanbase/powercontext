@@ -119,18 +119,21 @@ def prepare(
         measure_windows_paths(ops_root / binding["ops_bundle_manifest_sha256"], files)
         measure_windows_paths(ops_root / ("prepare-" + "0" * 6), files)
     operations = read(ROOT / "desktop/src-tauri/src/transport/operations.json")
-    profiles = read(ROOT / "desktop/src-tauri/src/connections/compatibility.json")
-    matches = [
-        p
-        for p in profiles
-        if p["id"] == qualification
-        and not p["id"].startswith("ci-")
-        and p["serverCommit"] == binding["source_commit"]
-        and p["artifactSha256"] == binding["server_wheel_sha256"]
-        and p["contractSha256"] == operations["contractSha256"]
-        and set(operations["operations"]).issubset(p["operations"])
-    ]
-    require(len(matches) == 1, "no exact bundled product qualification for this Server wheel and operation set")
+    require(
+        isinstance(operations.get("contractSha256"), str)
+        and re.fullmatch(r"[0-9a-f]{64}", operations["contractSha256"]) is not None
+        and isinstance(operations.get("operations"), dict)
+        and bool(operations["operations"]),
+        "missing or invalid Desktop HTTP contract manifest",
+    )
+    require(
+        bool(qualification) and not qualification.lower().startswith(("ci-", "fixture", "unqualified", "candidate")),
+        "expected a non-fixture product qualification reference",
+    )
+    require(
+        re.fullmatch(r"[0-9a-f]{64}", binding["server_wheel_sha256"]) is not None,
+        "missing Server wheel digest",
+    )
     require(
         "git+https://github.com/oceanbase/powercontext@" + binding["source_commit"] in spec.source_refs,
         "Server source identity missing",
@@ -144,15 +147,19 @@ def prepare(
         "expected durable distribution URL",
     )
     updated = spec.model_dump(mode="json")
-    updated.update(url=server_url, allowed_origins=origins, qualification_ref=qualification)
+    wheel_reference = f"wheel-sha256:{binding['server_wheel_sha256']}"
+    updated.update(
+        url=server_url,
+        allowed_origins=origins,
+        qualification_ref=qualification,
+        source_refs=tuple(dict.fromkeys((*spec.source_refs, wheel_reference))),
+    )
     product = ResourceSpec.model_validate(updated)
     require(not output.exists() and not output.is_symlink(), "output already exists; use a fresh staging directory")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".desktop-product-", dir=output.parent) as temporary:
         stage = Path(temporary) / "product"
         stage.mkdir()
-        shutil.copytree(resources / "ops", stage / "ops")
-        require(inventory(stage / "ops") == files, "copied Ops contents changed")
         (stage / "server").mkdir()
         (stage / "server/catalog.json").write_bytes(
             json_bytes({"format_version": 1, "resources": [product.model_dump(mode="json")]})
@@ -163,17 +170,30 @@ def prepare(
             "bundle_manifest_sha256": binding["ops_bundle_manifest_sha256"],
             "catalog_sha256": digest(stage / "server/catalog.json"),
         }
+        mappings = {str(output.resolve() / p): p for p in ("ops-provision.json", "server/catalog.json")}
+        bundle: dict[str, object] = {"shortDescription": "PowerContext Desktop", "resources": mappings}
+        if spec.platform == "windows":
+            archive = "ops.tar.gz"
+            archive_digest = binding["ops_archive_sha256"]
+            shutil.copyfile(resources / archive, stage / archive)
+            require(digest(stage / archive) == archive_digest, "Ops archive digest mismatch")
+            provision["bundle_archive_sha256"] = archive_digest
+            mappings[str(output.resolve() / archive)] = archive
+            bundle["windows"] = {
+                "nsis": {"installerHooks": str(ROOT / "desktop/src-tauri/managed-ops.nsh")},
+            }
+        else:
+            shutil.copytree(resources / "ops", stage / "ops")
+            require(inventory(stage / "ops") == files, "copied Ops contents changed")
+            # Tauri walks the mapping recursively, preserving nested paths and dotfiles.
+            mappings[str(output.resolve() / "ops")] = "ops/"
         (stage / "ops-provision.json").write_bytes(json_bytes(provision))
-        # Tauri walks a directory mapping recursively, preserving nested paths
-        # and dotfiles without putting the full inventory in TAURI_CONFIG.
-        mappings = {str(output.resolve() / "ops"): "ops/"}
-        mappings.update({str(output.resolve() / p): p for p in ("ops-provision.json", "server/catalog.json")})
         (stage / "tauri.product.conf.json").write_bytes(
             json_bytes({
                 "productName": PRODUCT_NAME,
                 "identifier": PRODUCT_ID,
                 "version": desktop_version,
-                "bundle": {"shortDescription": "PowerContext Desktop", "resources": mappings},
+                "bundle": bundle,
             })
         )
         (stage / "product-resources.json").write_bytes(
@@ -183,7 +203,8 @@ def prepare(
                 "server_archive_sha256": spec.archive_sha256,
                 "source_commit": binding["source_commit"],
                 "server_wheel_sha256": binding["server_wheel_sha256"],
-                "qualification": matches[0],
+                "contract_sha256": operations["contractSha256"],
+                "qualification_ref": qualification,
                 "catalog_sha256": provision["catalog_sha256"],
                 "ops_bundle_manifest_sha256": provision["bundle_manifest_sha256"],
                 "signing": "not_performed",

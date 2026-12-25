@@ -6,7 +6,7 @@ description: 让多个节点并发处理同一制品的不同 Scope：master 节
 - Proposal Name: `distributed_artifact_processing`
 - Start Date: 2026-12-07
 - Status: Proposed
-- Amends: [RFC 1515：Artifact 后台处理调度](1515_artifact_processing_supervisor.md) 的派发、执行权校验、退避和发现查询
+- Supersedes: [RFC 1515：Artifact 后台处理调度](1515_artifact_processing_supervisor.md)。RFC 1515 只有本文按章节明确引用的内容继续有效。
 - RFC PR: [oceanbase/powercontext#3175](https://github.com/oceanbase/powercontext/pull/3175)
 - Tracking Issue: [#3013](https://github.com/oceanbase/powercontext/issues/3013)
 
@@ -162,7 +162,7 @@ sequenceDiagram
 | `is_dirty` | 布尔，非空，默认 0 | 等价于 `dirty_generation > clean_generation` |
 | `claim_token` | 字符串，可空 | 登记的标识，取本次调用的 `worker_id` |
 | `claim_expires_at` | 时间，可空 | 登记的到期时间 |
-| `last_report` | 规范 JSON，可空 | 最近一次未解决的失败；没有时为空 |
+| `last_report` | 规范 JSON，可空 | 最近一次未解决的失败或阻塞；没有时为空 |
 | `report_generation` | 整数，非空，默认 0 | `last_report` 的版本号。每次给 `last_report` 赋值（写入或清空）加一，从不清零 |
 
 新增两个索引：`(binding_name, is_requested, pending_sequence)` 和 `(binding_name, is_dirty, pending_sequence)`。
@@ -228,7 +228,10 @@ flowchart TD
 "已在队列中但尚未被取走"的 Scope 不由 master 节点判断，由 `put` 的去重处理。master 节点不维护"近期已放入"
 的记录。
 
-自动扫描的准入规则不变（RFC 1515 第 4 节），只是查询改用 `is_dirty`。自动扫描的事务校验任期并锁定调度
+自动扫描沿用 RFC 1515 第 4 节的以下规则：`pc_artifact_processing_binding_states` 上的检查状态，间隔与 cron
+的计时及错过触发的合并，开始扫描的短事务及其记录的待处理序号上界，在该上界内分页，每次扫描的准入标记，复用已有的
+未确认请求，以及扫描结束不等待任何 Worker。只是查询改用 `is_dirty`。是否执行扫描不以 Worker 容量为条件：容量属于
+worker 节点，在取出消息时生效。自动扫描的事务校验任期并锁定调度
 状态，它不随每次扫描执行。master 节点在内存中保存每个制品的下次调度时间，只在以下情况进入该事务，所有
 后端相同：
 
@@ -324,7 +327,7 @@ RFC 1515 第 5 节关于代次的规则不变：调用只确认登记时记下�
 
 **成功。** 处理器在确认 `handled_generation` 的同一事务中清空 `claim_token`、`claim_expires_at` 和
 `last_report`，把 `report_generation` 加一，并更新两个标记列。不存在"已提交但未释放登记"的中间状态。Worker 进程退出后，worker 节点仍按
-RFC 1515 核对持久化的完成确认，缺少确认按失败处理。
+RFC 1515 第 6 节核对持久化的完成确认，缺少确认按失败处理。
 
 **失败。** worker 节点确认 Worker 进程已经退出后，在一个校验 `claim_token` 的短事务中清空登记并写入
 `last_report`，同时把 `report_generation` 加一。登记已不属于自己时不写入任何内容。
@@ -337,8 +340,8 @@ RFC 1515 核对持久化的完成确认，缺少确认按失败处理。
   失败的 Scope 绕过退避。
 - Worker 进程正常退出但数据库中没有完成确认，同样按失败处理，防止有缺陷的处理器每个扫描间隔空转一次。
 
-**进度冲突。** 处理器发现它要修改的制品版本或消费进度已被其他操作改变（RFC 1515 的 `CURSOR_CONFLICT` 和
-`HEAD_CONFLICT`）时放弃本次结果。worker 节点只清空登记，不改动 `last_report`，master 节点在下一次扫描重新
+**进度冲突。** 处理器发现它要修改的制品版本或消费进度已被其他操作改变（现有的 `CURSOR_CONFLICT` 和
+`HEAD_CONFLICT` 结果）时放弃本次结果。worker 节点只清空登记，不改动 `last_report`，master 节点在下一次扫描重新
 放入。冲突不代表已从之前的失败中恢复，因此保留原有的失败信息。
 
 **无法确认 Worker 进程退出。** 保留登记直到到期，不写报告，并继续占用本地额度。
@@ -346,19 +349,42 @@ RFC 1515 核对持久化的完成确认，缺少确认按失败处理。
 **正常关闭。** worker 节点停止取出，在有限时间内终止 Worker 进程，清空自己的登记，不写报告。节点处于关闭
 过程中时，不论 Worker 进程返回什么结果，都按正常关闭处理。
 
-`last_report` 的结构固定：
+`last_report` 是一个 JSON 对象，不同类别的报告有各自的结构。所有报告都带两个字段：
 
 | 字段 | 含义 |
 |---|---|
-| `version` | 结构版本 |
-| `category` | `failure`（真实失败，含超时和缺少完成确认）、`blocked`（启动前的阻塞检查或处理器运行中发现的领域阻塞） |
-| `failures` | 连续真实失败次数。只有 `failure` 使它加一 |
-| `failed_at` | 数据库时间 |
+| `category` | 报告的类别，决定其余字段 |
+| `version` | 该类别结构的版本，从 1 开始 |
+
+其余字段由类别定义。本文定义两个类别。
+
+`failure`：一次真实失败，含超时和缺少完成确认。
+
+| 字段 | 含义 |
+|---|---|
+| `failures` | 连续真实失败次数，含本次 |
+| `failed_at` | 失败时的数据库时间 |
 | `request_generation` | 写报告的那次调用所确认的请求代次 |
 | `error_code`, `stage` | 现有的稳定错误词表 |
 | `worker_id`, `trace_id` | 失败调用的标识 |
 
-报告不包含异常文本、内容、Prompt、模型响应或凭证。master 节点遇到不认识的 `version` 时按没有报告处理。
+`blocked`：启动前的阻塞检查或处理器运行中发现的领域阻塞。
+
+| 字段 | 含义 |
+|---|---|
+| `blocked_at` | 最近一次确认阻塞时的数据库时间 |
+| `request_generation` | 写报告的那次调用所确认的请求代次 |
+| `block_code`, `stage` | 现有的稳定阻塞词表 |
+| `failure` | 可空。被这次阻塞取代的那份未解决的 `failure` 报告，原样保留。阻塞期间仍可查到这次失败，阻塞之后的失败从它的 `failures` 继续计数 |
+
+结构按以下规则演进，不需要迁移已有的行：
+
+- 新的一类报告使用新的 `category`，自带一套字段。
+- 某一类别增加读取方可以忽略的字段时不改 `version`；读取方忽略不认识的字段。
+- 某一类别改变已有字段的含义，或增加读取方必须理解的字段时，`version` 加一。
+- 读取方遇到不认识的 `category` 或 `version` 时按没有报告处理：该 Scope 不退避，一行读不懂的报告不会中断扫描。
+
+报告不包含异常文本、内容、Prompt、模型响应或凭证。
 
 worker 节点只记录发生了什么，不计算退避，也不决定是否重试。
 
@@ -369,14 +395,18 @@ worker 节点只记录发生了什么，不计算退避，也不决定是否重�
 | `category` | master 节点的处理 |
 |---|---|
 | `failure` | 从 `failed_at` 起按 `failures` 指数退避：30 秒起，30 分钟封顶，抖动由 Scope 和失败次数确定性导出 |
-| `blocked` | 按 RFC 1515 第 7 节等待 5 分钟后重新放入，由取得登记的 worker 节点重新做阻塞检查；`requested_generation` 大于报告中的 `request_generation` 时提前放入 |
+| `blocked` | 从 `blocked_at` 起 5 分钟内不放入，新请求不会缩短等待；之后重新放入，由取得登记的 worker 节点重新做阻塞检查 |
 
 - 失败次数和失败时间保存在行上，换主和重启后退避继续有效。
-- 重试没有次数上限，不自动跳过失败输入，与 RFC 1515 一致。
+- 重试没有次数上限，不自动跳过失败输入。
 - 阻塞只有一种保存位置：行上的 `last_report`。它由 worker 节点写入，来自启动前的阻塞检查（第 4 节）或
   处理器运行中的发现。master 节点不保存自己的阻塞记录，换主后无需重新检查。
 - 到了重查时间的 Scope 重新进入队列。取得登记的 worker 节点重新做阻塞检查，仍被阻塞时重写报告，不启动
-  Worker 进程。阻塞的解除依靠该制品定义的处置（例如 Topic Memory 的管理员重试）。
+  Worker 进程。在此之前只有两种操作能解除阻塞：该制品定义的人工处置（例如 Topic Memory 的管理员重试），以及
+  接受该 Scope 的 Dream 请求。Dream 有自己的证据和预算，Source 窗口的阻塞不应让它等到重查时间；阻塞检查放行
+  有待执行 Dream 的 Scope，之后的阻塞检查会再次发现 Source 窗口的阻塞。解除操作在自己的事务中把
+  `last_report` 换回阻塞所带的未解决失败（阻塞没有带失败时清空），并把 `report_generation` 加一，该失败的退避
+  过后，下一次扫描就会放入该 Scope。失败报告不会被解除，仍按退避等待；阻塞所带的失败同样如此。
 
 ## 8. Topic Memory
 

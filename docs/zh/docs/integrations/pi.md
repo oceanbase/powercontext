@@ -38,9 +38,18 @@ pi
 
 - **自动召回**：每轮 agent turn 前，扩展以 8000-byte 默认预算调用一次 `POST /v1/context/prepare`（在[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway)模式关闭召回时除外），校验 `powercontext.prepared-context.v1` 后追加到 system prompt 的 `PowerContext host-supplied context.` 标签之后。内容顶部的信任策略将其标为历史证据，当前指令与仓库规范优先。
 - **独立采集与降级**：符合条件的用户提示词独立采集为 Content Source（不同步完整 Pi transcript）。Server 不可用、超时、发生重定向或响应不合契约时，召回、采集与边界 flush 均自动降级放行。
-- **Scope 解析**：按 `POWERCONTEXT_PI_SCOPE_ID` -> 持久化 workspace binding -> Server 默认 Scope 顺序解析。工作区路径仅哈希为外部 binding key；未单独绑定的 linked Git worktree 共享主仓库同一目录的绑定（基于 Git 真实路径，主仓库绑定路径不应含符号链接）。
+- **Scope 解析**：按 `POWERCONTEXT_PI_SCOPE_ID` -> 当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 Pi 旧的目录 binding）-> Server 默认 Scope 顺序解析。工作区路径仅哈希为外部 binding key。
+- **共享绑定与 Worktree**：通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主的绑定脚本绑定一次 checkout，Pi 在它的子目录与符号链接路径下都会使用该绑定；未单独绑定的 linked Git worktree 使用主仓库的绑定。通过 CLI 或任一宿主清除 checkout 绑定，会删除所有宿主共用的 `shared` 绑定，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
 
 启用上述能力后，Pi 满足仓库定义的 Full 接入 profile。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ### 压缩前 checkpoint
 
@@ -75,7 +84,7 @@ pi
 
 Core 在所有隐私模式下（含非 enforcing 模式）都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块：若开启扩展召回，system prompt 中的该块会导致 Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`（`reason_codes` 为 `["context-binding-required"]`），该轮在请求发往模型前即失败。
 
-Core 会校验经过 gateway 的所有请求，拒绝非 gateway 注入的 `prepared-context` 块（在所有隐私模式下均返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`）。经过 gateway 时请关闭扩展自身的提示词召回并配置 gateway 路由；直连模型时保持默认设置。
+经过 gateway 时请关闭扩展自身的提示词召回并配置 gateway 路由；直连模型时保持默认设置。
 
 ### 1. 选择 Core 目标
 
@@ -232,6 +241,21 @@ powercontext setup pi --remove
 | `POWERCONTEXT_PI_FLUSH_ON_CAPTURE` | `false` | 在 prompt hook 中等待已采集 Source 的处理 |
 | `POWERCONTEXT_PI_FLUSH_MAX_CALLS` | `4` | 一个 lifecycle 边界内所有 pending Scope 共享的最大 flush 调用次数 |
 | `POWERCONTEXT_PI_DIAGNOSTICS` | `off` | 失败诊断输出：`off`、`stderr`，或写入 JSON 行的绝对文件路径（支持 `~/`） |
+
+如果 package 拒绝了某个变量或已保存的客户端配置，Pi 仍会启动，但 PowerContext 扩展不生效：
+`pc_*` 工具和 `/pc` 不会注册，package 自身也不会召回或采集。每次会话开始时会显示一条警告，指出第一个被拒绝的设置及其可接受的值，
+但不会显示被拒绝的值：
+
+```text
+Warning: The PowerContext extension is off for this session. POWERCONTEXT_PI_PROMPT_RECALL must be a boolean (true/false, 1/0, yes/no, on/off). Correct it, then restart Pi.
+```
+
+print 和 JSON 模式把这条警告写入标准错误，RPC 模式以 `notify` 请求发送。
+无论 `POWERCONTEXT_PI_DIAGNOSTICS` 如何设置，这条警告都会出现。
+
+发往 gateway provider 的模型请求仍会照常发送，但不带 package 的 Scope 请求头。
+因此 gateway 会在 `PC_GATEWAY_DEFAULT_SCOPE` 而不是工作区 Scope 中准备这些轮次；
+设置 `PC_GATEWAY_SEDIMENT=on` 时，也会采集到该 Scope。
 
 > [!TIP]
 > Base URL 不能包含凭据、query 或 fragment。由于 Pi 的 TUI 通过光标定位在 stdout 渲染，写入 stderr 会落在输入栏中，因此失败诊断默认关闭；排查时请将 `POWERCONTEXT_PI_DIAGNOSTICS` 设为绝对文件路径并重启 Pi。
