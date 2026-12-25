@@ -85,7 +85,11 @@ including code stages. Code-specific diagnostic fields are included only for `co
 | `provider`, `model_capability` | Bounded SDK provider system and `generation`/`embedding` protocol capability on provider events; OpenAI-compatible routes can use `openai` regardless of the upstream company |
 | `provider_retry`, `provider_error_code` | SDK HTTP attempt marker (`initial`, `retry`, `unknown`) and an actual MiniMax numeric business code in the nonnegative signed-32-bit range; neither carries response messages |
 
-`reason` is a bounded cause for a retained-evidence downgrade. The `atomic_memory.evidence.neutral` event reports that
+Core emits `context.privacy.observed` at `INFO` for rule matches and incomplete scans in `shadow` and `advisory`.
+`mode` identifies the observation mode, `stage` is `input` or `prepared_context`, and `reason` contains only
+comma-separated diagnostic codes such as `forbidden_content`. The event contains no scanned text and does not block delivery.
+
+On `atomic_memory.evidence.neutral`, `reason` is a bounded cause for a retained-evidence downgrade. This event reports that
 accepted evidence could not be attested and therefore resolved to `untrusted` / `unknown`; it never carries material,
 declaration bodies, or requested content. Its `unit` is the retained fact (`source`, `declaration`, `manifest`, or
 `revision`), `outcome` is `neutral`, and `reason` is one of `schema_mismatch`, `digest_mismatch`, `no_manifest`,

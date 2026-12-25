@@ -154,7 +154,10 @@ capabilities = ["tool_use"]
 
 Kimi always streams. Use the Responses API. In `disabled` mode the Gateway forwards supported streams as they arrive.
 In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for
-replay. In `enforcing` mode the Gateway checks complete output before delivery.
+replay.
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model
+(HTTP 400 `streaming_unsupported`). For streaming Responses, the Gateway buffers the full reply and replays it
+only after the output check passes.
 
 In `disabled` mode the input limit depends on available memory or `PC_GATEWAY_MAX_BODY_BYTES`. With privacy checks
 the complete request, including injected context and guidance, must fit the [Gateway byte

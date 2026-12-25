@@ -737,7 +737,10 @@ described in [Use a custom Responses API provider](#use-a-custom-responses-api-p
 
 DSH always streams. Use the Responses API. In `disabled` mode the Gateway forwards supported streams as they arrive.
 In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for
-replay. In `enforcing` mode the Gateway checks complete output before delivery.
+replay.
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model
+(HTTP 400 `streaming_unsupported`). For streaming Responses, the Gateway buffers the full reply and replays it
+only after the output check passes.
 
 ### Turn the plugin's prompt recall and capture off
 

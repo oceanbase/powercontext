@@ -181,7 +181,10 @@ client that can call the gateway can select any Scope that the gateway's Core cr
 
 Use the Responses route (`use_responses_api=True`). In `disabled` mode the Gateway forwards supported streams as they
 arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses
-for replay. In `enforcing` mode the Gateway checks complete output before delivery.
+for replay.
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model
+(HTTP 400 `streaming_unsupported`). For streaming Responses, the Gateway buffers the full reply and replays it
+only after the output check passes.
 
 Configure Core and the gateway as well:
 

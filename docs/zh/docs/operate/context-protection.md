@@ -26,6 +26,8 @@ Gateway 按 Scope、会话和用户回合保存第一次准备结果，包括成
 
 `shadow` 和 `advisory` 保留不同的配置值和诊断模式名，执行行为相同。修改 Core 隐私模式后需重启 Gateway；不支持运行中切换模式及迁移缓存。
 
+要了解哪些内容会触发拦截，请在 Core 服务端的 `INFO` 日志中查找 `context.privacy.observed`。`stage` 字段区分原始输入（`input`）和新渲染的召回块（`prepared_context`）。事件包含模式和原因码，不记录命中的原文。
+
 普通模式（`disabled`）下，Gateway 按需准备、注入并调用模型，不调用 `/v1/context/check`，模型响应直接返回。
 
 隐私模式下，Gateway 先渲染所有非召回的模型可见输入，包括历史、工具、指导词和协议转换，再检查这些输入。检查发生在**召回、embedding 和查询消歧之前**。Core 单独检查最终渲染的召回块后才返回。Gateway 使用固定分隔符保真注入该块并发送，不执行第三次组装后整包扫描。内部请求和前缀抽取即使不召回，也对其自身完整输入遵循相同模式规则。
@@ -34,7 +36,9 @@ Gateway 按 Scope、会话和用户回合保存第一次准备结果，包括成
 
 分开扫描覆盖各部分的完整逻辑文本，包括部分内部的解码和文本拼接。不承诺匹配横跨召回块、固定两个换行和原输入边界的任意禁用字符串。这是分开扫描合同明确规定的边界。
 
-在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。详见[流式回复](deploy-server.md#流式回复)。
+在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。
+
+在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。使用 Chat 时，请省略 `stream` 或设置 `stream: false`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。详见[流式回复](deploy-server.md#流式回复)。
 
 ## 无状态内容 API
 

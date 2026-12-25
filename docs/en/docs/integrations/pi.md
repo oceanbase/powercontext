@@ -158,7 +158,10 @@ recent tokens (`compaction.keepRecentTokens`).
 
 Pi always streams. Use the Responses API. In `disabled` mode the Gateway forwards supported streams as they arrive.
 In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for
-replay. In `enforcing` mode the Gateway checks complete output before delivery.
+replay.
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model
+(HTTP 400 `streaming_unsupported`). For streaming Responses, the Gateway buffers the full reply and replays it
+only after the output check passes.
 
 In a combined deployment (`PC_GATEWAY_CORE_UDS`), the gateway forwards Core API requests to Core with the client's own
 credentials, so `POWERCONTEXT_PI_BASE_URL` can be the gateway's address.

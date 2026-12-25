@@ -6,7 +6,9 @@ The Gateway is a stable optional component in PowerContext 1.6.0. Its opt-in pre
 
 ## Model traffic
 
-The Gateway serves `/gateway/v1/chat/completions` and `/gateway/v1/responses`. At startup it reads `/v1/capabilities` for the trusted deployment mode and the `powercontext.context-check.v2` contract. With privacy disabled, local upstreams use independent execution even when Scope access control is enabled. Shadow and advisory can stream native Chat replies. Enforcing buffers replies for output checks. Core checks Scope access on recall in every mode.
+The Gateway serves `/gateway/v1/chat/completions` and `/gateway/v1/responses`. At startup it reads `/v1/capabilities` for the trusted deployment mode and the `powercontext.context-check.v2` contract. With privacy disabled, local upstreams use independent execution even when Scope access control is enabled. Shadow and advisory can stream native Chat replies. Core checks Scope access on recall in every mode.
+
+In `enforcing` mode the Gateway rejects native Chat Completions requests with `stream: true` before calling the model (HTTP 400 `streaming_unsupported`). For Chat, omit `stream` or set `stream: false`. For streaming Responses, the Gateway buffers the full reply and replays it only after the output check passes.
 
 | Mode | Original input, including guidance and provider conversion | New recalled block | Output |
 | --- | --- | --- | --- |

@@ -359,18 +359,21 @@ def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tm
                 client,
                 _process,
             ):
-                # Responses replay checked JSON as SSE. Public Core's JSON
-                # carrier still withholds native Chat SSE; preserve that boundary.
+                # Responses replay checked JSON as SSE. Reject unsupported native
+                # Chat streams before dispatch, even if Core's own target allows them.
                 for stream in [False, True]:
+                    before = provider.sends
                     response = client.post(
                         path, headers={"Authorization": f"Bearer {_KEY}"}, json=body | {"stream": stream}
                     )
                     if stream and protocol == "openai-chat":
+                        assert provider.sends == before
                         assert response.status_code == 400, response.text
-                        assert response.json() == {"decision": "withhold", "reason_codes": ["carrier_unsupported"]}
+                        assert response.json() == {"decision": "withhold", "reason_codes": ["streaming_unsupported"]}
                         assert "已检查" not in response.text
                         assert response.headers["connection"] == "close"
                         continue
+                    assert provider.sends == before + 1
                     assert response.status_code == success_status, response.text
                     assert response.headers["connection"] == "close"
                     assert response.headers["content-type"].startswith(
@@ -378,13 +381,8 @@ def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tm
                     )
                     assert "已检查" in response.text
                     if stream:
-                        assert (
-                            "data: [DONE]" in response.text
-                            if protocol == "openai-chat"
-                            else "event: response.completed" in response.text
-                        )
+                        assert "event: response.completed" in response.text
                 initial = provider.sends
-                assert initial == 2
                 assert client.post(path, json=body).status_code == 401
                 # Incomplete body disconnect cannot authorize or send a model request.
                 _raw_request(address, path, body, incomplete=True).close()
