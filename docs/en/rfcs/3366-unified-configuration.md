@@ -168,9 +168,9 @@ Each parameter transfers to unified management once, when it is onboarded. At ev
 | HTTP port | Deployment settings or local Ops | Shows only the current process's runtime value |
 | Log level, recall weights, Worker concurrency | Parameter table | Editable at the scope in the parameter definition |
 | Model usage queue capacity | Parameter table | Waits for the relevant processes to restart after a save |
-| Generation, Rerank, and Decision model selection | Parameter table | The proposal stores full model identifiers separately for each `config_id` and treats them as `static`, subject to the compatibility requirements in Section 11.3 |
+| Generation, Rerank, and Decision models and service endpoints | Parameter table | Store full model identifiers and service endpoints for each `config_id`. Both are `static`. See Section 11.3 |
 | Embedding Profile | `pc_server_storage_profile.embedding_profile` in the managed vector database | Read-only in the unified interface. Server reuses the existing declaration at startup |
-| Model service endpoints and credentials | Deployment environment or protected local settings | The unified interface does not import, display, or modify them |
+| Model credentials | Deployment environment or protected local settings | The unified interface does not import, display, or modify them |
 
 **Server checks separately whether the shared configuration and the instance configuration for the current `config_id` need initial setup.** Only when initializing a configuration for the first time does Server read its managed writable parameters from startup settings. From then on, Server ignores the corresponding environment variables, file assignments, and aliases without validating old values or issuing warnings.
 
@@ -224,6 +224,7 @@ Parameters use **flat, globally unique names** consisting of lowercase letters, 
 | `memory_worker_timeout_seconds`, `profile_worker_timeout_seconds`, and others | runtime | Worker execution timeout for each Family |
 | `model_usage_queue_capacity` | runtime | Model usage queue capacity |
 | `generation_model`, `rerank_model`, `decision_model` | inference | Models used for generation, reranking, and decisions, respectively |
+| `generation_base_url`, `rerank_base_url`, `decision_base_url` | inference | Model service endpoints for generation, reranking, and decisions, respectively |
 | `embedding_profile` | inference | Read-only vector space declaration recorded in the managed vector database |
 | `generation_timeout_seconds` | inference | Generation request timeout |
 | ~~`gateway_max_concurrent`~~ | ~~gateway~~ | ~~Gateway concurrency limit~~ |
@@ -242,7 +243,7 @@ A single `section` column classifies parameters.
 |---|---|
 | `server` | Server operation, access, logging, networking, and runtime limits |
 | `runtime` | Recall, context assembly, Artifact processing, and background scheduling |
-| `inference` | Model selection, the read-only Embedding Profile, and independently manageable inference timeouts, batch sizes, and request budgets |
+| `inference` | Model selection, model service endpoints, the read-only Embedding Profile, and independently manageable inference timeouts, batch sizes, and request budgets |
 | ~~`gateway`~~ | ~~Shared Gateway runtime parameters~~ |
 | `desktop` | Reserved for shared Desktop policies distributed by Server |
 
@@ -266,7 +267,7 @@ First determine whether Core manages a parameter. Then use `edit_level` to descr
 
 Parameters that require rebuilding queues, connections, or similar resources initially use `static`. When a static parameter value changes, each process that uses it is marked as pending restart until it successfully restarts and loads the new value. Changing the assignment flag alone does not require a restart.
 
-Generation, Rerank, and Decision model selection is `static`. See Section 11.3 for details. Static classification only rules out live updates. Server will still refuse to start if the new settings are incompatible with existing data. A separate RFC will cover switching and migration.
+Model selection and service endpoints for Generation, Rerank, and Decision are all `static`. See Section 11.3 for details. Static classification only rules out live updates. Server will still refuse to start if the new settings are incompatible with existing data. A separate RFC will cover switching and migration.
 
 #### readonly
 
@@ -327,6 +328,7 @@ The table shows representative parameter scopes. Each parameter's `level` defini
 | `memory_worker_timeout_seconds`, `topic_memory_worker_timeout_seconds`, `profile_worker_timeout_seconds`, and others | — | Candidate |
 | `model_usage_queue_capacity`, `generation_concurrency` | — | ✓ |
 | `generation_model`, `rerank_model`, `decision_model` | — | Candidate |
+| `generation_base_url`, `rerank_base_url`, `decision_base_url` | — | ✓ |
 | ~~`gateway_max_concurrent`~~ | ~~✓~~ | ~~—~~ |
 
 “Candidate” marks a proposed scope that must pass compatibility checks. Existing management paths remain in place until those checks pass. A submitted scope that conflicts with a parameter definition causes the entire batch to fail.
@@ -717,15 +719,15 @@ Running processes read only the credentials they need from existing sources. Uni
 
 Section 11.5 describes the existing management paths for Desktop connection credentials and local model credentials.
 
-### 10.3 Why defer unified management of model service endpoints?
+### 10.3 Permissions and risks when changing model service endpoints
 
 **Current behavior**　Core has no remote API for changing model service endpoints. Operators configure endpoints and credentials. When checking or updating Generation or Embedding connections, local Ops [allows reuse of existing credentials only for the original endpoint](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/ops/model_configuration.py#L584-L645).
 
-**Scope and risks**　The unified interface leaves endpoints and credentials under their existing management. If configuration administrators could change an endpoint directly, the new service could receive the original credentials even if it rejected authentication.
+**Proposed change**　Administrators with `server.admin` can change the Generation, Rerank, and Decision endpoints, which gives them control over where inference data and existing credentials are sent. Even if the new service rejects authentication, it may already have received the original service's credentials. Deployment operators should grant this permission only to trusted administrators.
 
 Model selection can change the actual request destination even when the endpoint fields stay unchanged. For example, when [Rerank](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L1945-L1968) switches from reusing Generation to a model of its own without a separate endpoint, requests may move from the custom Generation endpoint to the provider's default endpoint. The same applies to [Decision](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L2074-L2096).
 
-**Future option**　If replicas need to share centrally managed model service endpoints, operators could bind credentials to permitted endpoints. The process would check the actual destination before sending a request and refuse to send it on a mismatch. This mechanism is outside the scope of this proposal.
+Core does not require a new API key when an endpoint changes. Before restarting the affected processes, administrators should verify that the new endpoint is trusted and the credentials are valid for it. If necessary, they should update the credentials through the existing deployment interface.
 
 ---
 
@@ -792,20 +794,22 @@ See [Existing scheduling parameters](https://github.com/oceanbase/powercontext/b
 
 | Settings | Current behavior | Proposed behavior | Required changes |
 |---|---|---|---|
-| Generation, Rerank, and Decision model selection | Deployment settings. Local Ops also supports Generation | Proposed for `server` as `static` parameters editable through Core | Load model identifiers from the parameter table and adjust the order of startup validation |
-| Model service endpoints and credentials | Deployment settings, with partial support in local Ops | Keep existing interfaces and exclude these settings from unified management | Retain existing resolution rules. Model selection can change the actual request destination (Section 10.3) |
+| Generation, Rerank, and Decision models and service endpoints | Deployment settings. Local Ops also supports Generation | Proposed for `server` as `static` parameters editable through Core | Load model identifiers and service endpoints from the parameter table and adjust the order of startup validation. See Section 10.3 for permissions and risks |
+| Embedding service endpoint and credentials for all models | Deployment settings, with partial support in local Ops | Keep existing interfaces and exclude these settings from unified management | Continue reading these settings from their existing sources |
 | Embedding Profile | Server compares the Profile from deployment settings or an externally supplied model with the declaration in the managed vector database | `readonly`, display the existing declaration directly. A separate PR will improve Embedding Profile management | When connecting to an initialized managed vector database, Server reads model settings from its declaration |
 | Embedding request options | Pydantic AI receives additional request parameters through `embedding_model_settings`. `embedding_send_dimensions` controls whether requests include `dimensions` | Keep these options in deployment settings, with no changes through the unified interface or live updates | Continue validating returned vectors against the dimension declared in the Profile even when requests omit `dimensions` |
 | Inference timeouts, batch sizes, request budgets | Initialized with model resources | Independently manageable items use `global` scope, static | Preserve internal Inference value and budget rules. Admit only items that leave model identity, vector computation results, and accepted task budgets unchanged |
 | Inference privacy policies | Deployment settings | Keep existing interfaces for now | Allow changes only when protection policies can take effect consistently across components |
 
-#### Model selection and startup validation
+#### Model selection, service endpoints, and startup validation
 
 **Current behavior**　Before reading the primary database, Server [checks that models, endpoints, and request headers are configured consistently](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/config.py#L803-L885). For example, specifying a Generation endpoint requires a Generation model. Rerank and Decision each use the Generation model unless configured with a model of their own.
 
-**Proposed change**　Store the full model identifiers for `generation_model`, `rerank_model`, and `decision_model` by `config_id`. When Rerank or Decision has no explicit model, its value stays `null` and existing rules select the Generation model for the same `config_id`.
+**Proposed change**　For each `config_id`, store the full model identifiers in `generation_model`, `rerank_model`, and `decision_model` and the corresponding endpoints in `generation_base_url`, `rerank_base_url`, and `decision_base_url`. Store `null` for any endpoint that was not explicitly set. Do not write endpoints resolved at runtime to the table.
 
-Once these settings come under management, Server first combines model settings for the current `config_id` with local connection settings at startup, then runs the full set of existing Inference checks. Different identifiers can select different models. Each replica must still satisfy the processing capabilities registered in the primary database and the constraints of existing tasks. Operators no longer need to repeat managed model identifiers in the environment.
+Existing validation rules require an explicit model for any workload with its own endpoint. When Rerank or Decision has no explicit model, both its model and endpoint remain `null`. At runtime, it uses the Generation model and endpoint for the same `config_id`.
+
+At startup, Server combines the model identifiers and endpoints for the current `config_id` with credentials and other deployment settings, then runs the full set of existing Inference checks. Each replica must still satisfy the processing capabilities registered in the primary database and the constraints of existing tasks. Operators no longer need to repeat managed model identifiers or endpoints in the environment.
 
 When processing capabilities are not explicitly declared, Server first resolves the Generation model, then [infers the processing capabilities](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/processing_registry.py#L47-L69) and checks them against [the declaration in the database](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/persistence/migrations/server_resources/server_domain.py#L143-L150).
 
@@ -860,6 +864,56 @@ Gateway continues using its own environment settings. It does not query the unif
 - Never bypass the two-phase checks before sending and before releasing.
 - Never resend a model request with an indeterminate outcome because of a configuration update.
 
+#### Proposed Core-hosted Gateway configuration (not implemented in this release)
+
+Core would store and return Gateway settings by `config_id`. Multiple replicas could share one configuration. Gateways that need independent settings would use different `config_id` values. Gateway would continue to validate routing rules and select the upstream for each request.
+
+- **Candidates for Core management**　Non-sensitive settings such as model routes, upstream service addresses, the default Scope, request concurrency limits, and context injection and collection toggles.
+- **Local settings**　Each replica would supply its own listen address and port, Core endpoint, and all authentication credentials.
+
+**Startup and first-time initialization**
+
+Gateway would continue to authenticate to Core with `PC_GATEWAY_CORE_TOKEN`. Core would look up the `config_id` bound in advance to the authenticated service principal. That principal could only read the associated configuration or initialize it if it does not yet exist.
+
+```text
+      Read local Gateway deployment settings
+                         │
+                         ▼
+         Connect to Core and authenticate
+                         │
+                         ▼
+      Query settings for the bound config_id
+                         │
+                         ├── Initialized ─────────────────┐
+                         │ Core confirms no config exists │
+                         ▼                               │
+ Read local environment variables and config files       │
+                         │                               │
+                         ▼                               │
+Prepare initial managed values without credentials       │
+                         │                               │
+                         ▼                               │
+            Initialize via the Core API                  │
+                         │                               │
+                         └───────────────┬───────────────┘
+                                         ▼
+                         Use the settings returned by Core
+                                         │
+                                         ▼
+                       Merge with local deployment settings
+                                         │
+                                         ▼
+                     Validate and initialize runtime resources
+```
+
+Gateway would submit initial values only when Core explicitly reports that the configuration is uninitialized. If authentication or the query fails, Gateway must not start initialization. If multiple replicas initialize the same configuration concurrently, the first complete set of values that Core successfully saves takes effect. The other replicas read that same set.
+
+**How configuration changes take effect**
+
+After initialization, Gateway would ignore local environment variables and configuration file entries for managed settings at startup. An administrator would make a single change through the unified configuration interface. Each replica sharing that `config_id` would adopt the new value on its next restart. For example, after an upstream address change, restarted replicas would use the new address while replicas still running would continue to use the old one.
+
+**TODO**　Define which settings Core would host, how to bind a service principal to a `config_id`, how to restrict credential use when upstream addresses change, and how Gateway should handle startup when Core is unavailable.
+
 ### 11.5 Desktop and local Ops
 
 #### What Desktop can do today
@@ -886,8 +940,8 @@ See [Desktop model settings](https://github.com/oceanbase/powercontext/pull/3082
 #### Responsibilities under unified management
 
 - Desktop and Dashboard use Core to manage onboarded shared and instance parameters for Server, Runtime, Inference, ~~and Gateway~~.
-- Once model selection comes under management, Desktop uses Core to change the Generation, Rerank, and Decision models for a specified `config_id`. Local interfaces continue to manage model service endpoints, credentials, service ports, and startup options.
-- Local Ops currently handles model names, endpoints, and credentials together. After onboarding, Ops runs preflight checks using model settings for the local service's selected `config_id` and local connection settings. Switching or restoring a local environment file must preserve managed parameters.
+- Once these settings come under management, Desktop uses Core to change the Generation, Rerank, and Decision models and service endpoints for a specified `config_id`. Local interfaces continue to manage the Embedding endpoint, credentials for all models, service ports, and startup options.
+- Desktop still requires users to re-enter the API key when changing a local model service endpoint. Local Ops runs preflight checks using the model settings for the current `config_id` and local credentials. Switching or restoring a local environment file must preserve managed parameters.
 - Connections and personal preferences stay on the local machine. The `desktop` section is reserved for shared policies.
 - New deployments can set initial values in `.env` with `config init`. Once management begins, edits made to the file by the wizard or local tools do not update managed parameters in the database. Subsequent changes go through Core.
 
@@ -993,7 +1047,8 @@ Unless otherwise specified, the examples below describe the first initialization
 | `profile_max_concurrency` explicitly set to 4, equal to the old default | Write `profile_max_workers=4` for the current `config_id` with `is_explicit=true` |
 | Both `server-a` and `server-b` are initialized. Version 1.7.1 introduces a `server` parameter with a default of 1.5. Only the replica using `server-a` starts the new version | Write 1.5 with `is_explicit=false` for both instance configurations. Update `software_version` in the `global` record to 1.7.1 |
 | Upgrade from 1.7.1 to 1.7.2 with no configuration changes | After the first check, update only `software_version` to 1.7.2. Restarts on the same version skip the upgrade check |
-| Startup settings specify only the Generation model | Write the full `generation_model` identifier and the default `null` for `rerank_model` and `decision_model`. Exclude endpoints and credentials |
+| Startup settings specify only the Generation model | Write the full `generation_model` identifier. Set `rerank_model` and `decision_model` to their default value of `null`. All three endpoints also default to `null` |
+| Startup settings specify the Generation model, service endpoint, and API key | For the current `config_id`, write `generation_model` and `generation_base_url`. Continue reading the API key from the deployment environment and keep it out of the parameter table |
 | Existing managed vector database | Retain the existing Profile compatibility checks. Refuse to start on incompatibility and never overwrite the declaration with deployment inputs |
 | Two replicas omit `config_id` and specify Memory concurrency of 8 and 3 respectively | Both share `default`. If the replica specifying 3 commits first, both read 3 |
 | The shared configuration and `server-a` are initialized. On its first startup, `server-b` specifies Memory concurrency of 8 and different recall weights | Write concurrency of 8 for `server-b`. Ignore the supplied shared recall weights and keep the database weights. Leave `server-a` unchanged |

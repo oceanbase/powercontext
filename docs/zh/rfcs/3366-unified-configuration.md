@@ -168,9 +168,9 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 | HTTP 监听端口 | 部署配置或本机 Ops | 只展示当前进程的运行值 |
 | 日志级别、召回权重、Worker 并发 | 配置参数表 | 按参数定义的作用域修改配置值 |
 | 模型用量队列容量 | 配置参数表 | 保存后等待相关进程重启 |
-| Generation、Rerank、Decision 模型选择 | 配置参数表 | 拟按 `config_id` 分别保存完整模型标识，按 `static` 管理，兼容性要求见第 11.3 节 |
+| Generation、Rerank、Decision 模型及服务地址 | 配置参数表 | 按 `config_id` 保存完整模型标识和服务地址，均按 `static` 管理，见第 11.3 节 |
 | Embedding Profile | 受管向量库的 `pc_server_storage_profile.embedding_profile` | 统一入口只读，启动时复用已有声明 |
-| 模型服务地址和认证凭据 | 部署环境或受保护的本机配置 | 统一入口不导入、不展示、不修改 |
+| 模型凭据 | 部署环境或受保护的本机配置 | 统一入口不导入、不展示、不修改 |
 
 **共享配置和当前 `config_id` 的实例配置分别判断是否首次初始化。** 只有某套配置首次初始化时，才从启动配置读取属于它的受管可写参数。该套配置初始化后，对应的环境变量、文件赋值及兼容名称一律忽略，不校验旧值，不发出提示。
 
@@ -224,6 +224,7 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 | `memory_worker_timeout_seconds`、`profile_worker_timeout_seconds` 等 | runtime | 各 Family 的 Worker 执行超时 |
 | `model_usage_queue_capacity` | runtime | 模型用量队列容量 |
 | `generation_model`、`rerank_model`、`decision_model` | inference | 生成、重排和决策分别使用的模型 |
+| `generation_base_url`、`rerank_base_url`、`decision_base_url` | inference | 生成、重排和决策分别使用的模型服务地址 |
 | `embedding_profile` | inference | 受管向量库登记的向量空间声明，只读 |
 | `generation_timeout_seconds` | inference | 生成请求超时 |
 | ~~`gateway_max_concurrent`~~ | ~~gateway~~ | ~~Gateway 并发限制~~ |
@@ -242,7 +243,7 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 |---|---|
 | `server` | Server 服务、访问、日志、网络及运行限制 |
 | `runtime` | 召回、上下文组装、Artifact 处理及后台调度 |
-| `inference` | 模型选择、只读 Embedding Profile，以及可独立管理的推理超时、批量大小和请求预算 |
+| `inference` | 模型选择、模型服务地址、只读 Embedding Profile，以及可独立管理的推理超时、批量大小和请求预算 |
 | ~~`gateway`~~ | ~~Gateway 的共享运行参数~~ |
 | `desktop` | 预留给由 Server 下发的 Desktop 共享策略 |
 
@@ -266,7 +267,7 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 
 需要重新建立队列、连接等资源的参数先按 `static` 处理。静态参数值变更后，使用该参数的进程在成功重启并加载新值前均为待重启。仅改变赋值标记而未改变参数值，不产生新的重启要求。
 
-Generation、Rerank 和 Decision 的模型选择按 `static` 管理，具体规则见第 11.3 节。静态分类仅说明不能热更新。已有数据与新配置不兼容时，Server 仍会拒绝启动。切换和迁移方案由独立 RFC 设计。
+Generation、Rerank 和 Decision 的模型选择和服务地址均按 `static` 管理，具体规则见第 11.3 节。静态分类仅说明不能热更新。已有数据与新配置不兼容时，Server 仍会拒绝启动。切换和迁移方案由独立 RFC 设计。
 
 #### readonly
 
@@ -327,6 +328,7 @@ Generation、Rerank 和 Decision 的模型选择按 `static` 管理，具体规�
 | `memory_worker_timeout_seconds`、`topic_memory_worker_timeout_seconds`、`profile_worker_timeout_seconds` 等 | — | 候选 |
 | `model_usage_queue_capacity`、`generation_concurrency` | — | ✓ |
 | `generation_model`、`rerank_model`、`decision_model` | — | 候选 |
+| `generation_base_url`、`rerank_base_url`、`decision_base_url` | — | ✓ |
 | ~~`gateway_max_concurrent`~~ | ~~✓~~ | ~~—~~ |
 
 “候选”表示建议按该作用域接入，须先通过兼容性验证。验证通过前保留原管理方式。提交的作用域与参数定义不匹配时，拒绝整批修改。
@@ -717,15 +719,15 @@ Provider API Key、Server 和 Gateway 认证凭据、签名与验证密钥、数
 
 Desktop 连接凭据和本机模型凭据的现有管理路径见第 11.5 节。
 
-### 10.3 为什么暂不统一管理模型服务地址？
+### 10.3 模型服务地址的修改权限与风险
 
 **当前基线**　Core 没有远程修改模型服务地址的接口。部署方负责配置地址和凭据。本机 Ops 在检查或修改 Generation、Embedding 连接时，[只允许对原地址复用已有凭据](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/ops/model_configuration.py#L584-L645)。
 
-**本次范围与风险**　统一入口不接管地址和凭据。若允许配置管理员直接更改地址，新服务即使拒绝认证，也可能已收到原服务的凭据。
+**本次新增**　拥有 `server.admin` 权限的管理员可以修改 Generation、Rerank 和 Decision 的服务地址，从而决定推理数据和已有凭据的发送目标。即使新服务拒绝认证，也可能已经收到原服务的凭据。部署方应仅向可信管理员授予该权限。
 
 即使不修改地址字段，模型选择也可能改变实际请求目标。例如，[Rerank](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L1945-L1968) 从复用 Generation 改为单独指定模型时，若未配置独立地址，可能从 Generation 的自定义地址转到 Provider 默认地址。[Decision](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L2074-L2096) 同理。
 
-**后续方向**　将来如需跨副本统一模型服务地址，可由部署方将凭据与允许使用它的地址绑定，发送前核对实际请求目标，不匹配时拒绝发送。本次不引入该机制。
+通过 Core 修改服务地址时，不强制更换 API Key。管理员应在相关进程重启前确认目标地址可信、凭据与新地址匹配，必要时通过原部署入口更新凭据。
 
 ---
 
@@ -792,20 +794,22 @@ Atomic Memory 和 Topic Memory 搜索请求显式指定的 `fusion` 完整替代
 
 | 配置组 | 当前方式 | 建议方式 | 必要改造 |
 |---|---|---|---|
-| Generation、Rerank、Decision 模型选择 | 部署配置，Generation 也可通过本机 Ops 设置 | 拟按 `server` 接入，`static`，通过 Core 修改 | 从配置参数表加载模型标识，调整启动校验顺序 |
-| 模型服务地址和认证凭据 | 部署配置，部分支持本机 Ops | 保留原入口，不纳入统一管理 | 沿用现有解析规则，实际请求目标可能随模型选择变化，见第 10.3 节 |
+| Generation、Rerank、Decision 模型及服务地址 | 部署配置，Generation 也可通过本机 Ops 设置 | 拟按 `server` 接入，`static`，通过 Core 修改 | 从配置参数表加载模型标识和服务地址，调整启动校验顺序。修改权限与风险见第 10.3 节 |
+| Embedding 服务地址及所有模型的认证凭据 | 部署配置，部分支持本机 Ops | 保留原入口，不纳入统一管理 | 沿用现有读取方式 |
 | Embedding Profile | Server 将部署配置或外部注入模型的 Profile 与受管向量库声明核对 | `readonly`，直接展示已有声明。后续将通过独立 PR 优化 Embedding Profile 管理 | 连接已初始化的受管向量库时，Server 从声明中读取模型配置 |
 | Embedding 请求选项 | Pydantic AI 通过 `embedding_model_settings` 接收额外请求参数，`embedding_send_dimensions` 控制是否发送 `dimensions` | 保留部署配置，不开放统一修改或热更新 | 沿用现有规则，即使不发送 `dimensions`，仍按 Profile 声明的维度校验返回向量 |
 | 推理超时、批量大小、请求预算 | 随模型资源初始化 | 可独立管理的项按 `global` 接入，static | 保留 Inference 内部的取值和预算规则。仅接入不会改变模型身份、向量计算结果或已接受任务预算的项 |
 | 推理隐私保护策略 | 部署配置 | 暂留原入口 | 在跨组件保护策略能一致生效前不开放修改 |
 
-#### 模型选择与启动校验
+#### 模型选择、服务地址与启动校验
 
 **当前基线**　Server 在读取主库前就[校验模型、服务地址和请求头等配置是否配套](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/config.py#L803-L885)。例如，指定 Generation 服务地址时必须同时配置 Generation 模型。Rerank 或 Decision 未单独指定模型时，沿用 Generation 模型。
 
-**本次新增**　拟按 `config_id` 保存 `generation_model`、`rerank_model`、`decision_model` 的完整模型标识。未单独指定的 Rerank 或 Decision 保留 `null`，按现有规则复用同一 `config_id` 下的 Generation 模型。
+**本次新增**　按 `config_id` 保存 `generation_model`、`rerank_model`、`decision_model` 的完整模型标识及对应的 `generation_base_url`、`rerank_base_url`、`decision_base_url`。未显式指定的地址保存为 `null`，不将运行时解析出的地址写入表中。
 
-接管后，启动时先合并当前 `config_id` 的模型配置与本机连接配置，再按现有 Inference 规则完整校验。不同标识可以选择不同模型，各副本仍须满足主库登记的处理能力和已有任务约束。部署方无需在环境中重复填写已接管的模型标识。
+沿用现有校验规则，只有指定了对应模型，才能单独设置该用途的服务地址。Rerank 或 Decision 未单独指定模型时，其模型和地址均保留 `null`，运行时复用同一 `config_id` 下的 Generation 模型和地址。
+
+启动时，Server 将当前 `config_id` 下的模型标识和服务地址与部署侧提供的凭据等配置合并，再按现有 Inference 规则完整校验。各副本仍须满足主库登记的处理能力和已有任务约束。部署方无需在环境中重复填写已接管的模型标识和服务地址。
 
 未显式声明处理能力时，Server 先确定 Generation 模型，再[推断处理能力](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/processing_registry.py#L47-L69)，并与[库中登记的处理能力](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/persistence/migrations/server_resources/server_domain.py#L143-L150)核对。
 
@@ -860,6 +864,56 @@ Gateway 继续使用自身环境配置，不查询统一配置接口，不参与
 - 不绕过发送前和释放前的两阶段检查。
 - 不因配置更新重新发送执行结果不确定的模型请求。
 
+#### Gateway 配置托管设想（本版不实现）
+
+拟由 Core 按 `config_id` 保存和返回 Gateway 配置。多个副本可以共用一套配置，需要独立配置的 Gateway 使用不同的 `config_id`。Gateway 仍负责校验路由规则，并在处理请求时选择上游。
+
+- **考虑交由 Core 托管**　模型路由、上游服务地址、默认 Scope、请求并发限制、上下文注入及采集开关等非敏感参数。
+- **保留在本机**　监听地址及端口、Core 连接地址、各类认证凭据。这些配置由各副本独立提供。
+
+**启动与首次初始化**
+
+Gateway 沿用 `PC_GATEWAY_CORE_TOKEN` 向 Core 认证。Core 根据预先绑定的服务身份（Service Principal）确定 `config_id`，只允许该身份读取和首次初始化对应的配置。
+
+```text
+    读取 Gateway 本机部署配置
+                │
+                ▼
+     连接 Core，完成身份认证
+                │
+                ▼
+ 查询绑定的 config_id 对应的配置
+                │
+                ├── 已初始化 ──────────┐
+                │ Core 确认未初始化   │
+                ▼                     │
+   读取本机环境变量及配置文件         │
+                │                     │
+                ▼                     │
+  生成受管参数初值（不含凭据）        │
+                │                     │
+                ▼                     │
+  调用 Core API 完成首次初始化        │
+                │                     │
+                └──────────┬──────────┘
+                           ▼
+                 使用 Core 返回的配置
+                           │
+                           ▼
+                   合并本机部署配置
+                           │
+                           ▼
+                 校验并初始化运行资源
+```
+
+只有 Core 明确返回“未初始化”时，Gateway 才提交初值。认证或查询失败时不得发起初始化。多个副本并发初始化时，以 Core 首次成功保存的整套配置为准，其余副本读取同一份配置。
+
+**配置变更与生效**
+
+初始化后，Gateway 启动时忽略本机环境变量和配置文件中已托管的参数。管理员通过统一配置入口修改一次，共用该 `config_id` 的副本各自在重启后采用新值。例如，修改上游地址后，已重启的副本使用新地址，尚未重启的副本继续使用原地址。
+
+**TODO**　进一步明确托管参数清单、服务身份与 `config_id` 的绑定方式、上游地址变更时的凭据使用约束，以及 Core 不可用时的启动行为。
+
 ### 11.5 Desktop 与本机 Ops
 
 #### 当前 Desktop 能做什么
@@ -886,8 +940,8 @@ Desktop 已有两条与凭据相关的本机路径，分别服务于客户端连
 #### 接入统一配置后的分工
 
 - Desktop 与 Dashboard 通过 Core 管理已接入的 Server、Runtime、Inference ~~和 Gateway~~ 共享参数和实例参数。
-- 接管后，Desktop 通过 Core 修改指定 `config_id` 的 Generation、Rerank 和 Decision 的模型选择。模型服务地址、凭据、服务端口及启动选项仍由本机入口管理。
-- 本机 Ops 目前一并处理模型名称、地址和凭据。接管后，Ops 使用本机服务所选 `config_id` 的模型配置和本机连接配置完成预检，切换或恢复本机环境文件不得覆盖已接管的参数。
+- 接管后，Desktop 通过 Core 修改指定 `config_id` 下 Generation、Rerank 和 Decision 的模型及服务地址。Embedding 服务地址、所有模型的凭据、服务端口及启动选项仍由本机入口管理。
+- 在 Desktop 中更换本机模型服务地址时，仍需重新输入 API Key。本机 Ops 使用当前 `config_id` 下的模型配置和本机凭据完成预检，切换或恢复本机环境文件不得覆盖已接管的参数。
 - 连接、个人偏好等保存在本机，`desktop` 分类仅预留给共享策略。
 - 新部署可用 `config init` 在 `.env` 中设置初始值。接管后，向导或本机工具修改文件不会更新库中的受管参数，后续修改通过 Core 提交。
 
@@ -993,7 +1047,8 @@ Server 将初值与已有配置、部署配置合并，按第 7.3 节校验取�
 | `profile_max_concurrency` 显式设置为 4，与旧默认值相同 | 为当前 `config_id` 写入 `profile_max_workers=4`，`is_explicit=true` |
 | `server-a` 和 `server-b` 均已初始化。1.7.1 新增一个默认值为 1.5 的 `server` 参数，只有使用 `server-a` 的副本启动了新版本 | 为两套实例配置分别写入 1.5，标为 `is_explicit=false`。将 `global` 记录的 `software_version` 更新为 1.7.1 |
 | 从 1.7.1 升级到 1.7.2，配置没有变化 | 首次检查完成后只将 `software_version` 更新为 1.7.2。同版本重启跳过升级检查 |
-| 启动时仅指定 Generation 模型 | 写入 `generation_model` 的完整标识，`rerank_model` 和 `decision_model` 写入默认值 `null`。服务地址和凭据不导入 |
+| 启动时仅指定 Generation 模型 | 写入 `generation_model` 的完整标识，`rerank_model` 和 `decision_model` 写入默认值 `null`。三个服务地址均写入默认值 `null` |
+| 启动时指定 Generation 模型、服务地址和 API Key | 为当前 `config_id` 写入 `generation_model` 和 `generation_base_url`。API Key 仍从部署环境读取，不写入配置表 |
 | 已有受管向量库 | 沿用现有 Profile 兼容性检查。不兼容时拒绝启动，不用部署输入覆盖已有声明 |
 | 两个副本均未指定 `config_id`，Memory 并发分别为 8 和 3 | 共用 `default`。若指定 3 的副本先成功提交，两个副本均读取 3 |
 | 共享配置和 `server-a` 已初始化，`server-b` 首次启动，指定 Memory 并发为 8，并指定不同的召回权重 | 为 `server-b` 写入并发 8。忽略本次指定的共享召回权重，沿用库中权重。`server-a` 不变 |
