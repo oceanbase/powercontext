@@ -80,7 +80,7 @@ the file:
 | Variable | Purpose |
 | --- | --- |
 | `POWERCONTEXT_HERMES_CONFIG` | Config file path; defaults to `$HERMES_HOME/powercontext/config.json` |
-| `POWERCONTEXT_HERMES_BASE_URL` | PowerContext Server URL |
+| `POWERCONTEXT_HERMES_BASE_URL` | PowerContext Server URL. `POWERCONTEXT_HERMES_SERVER_URL` and `POWERCONTEXT_HERMES_ENDPOINT` are aliases, used in that order when it is unset |
 | `POWERCONTEXT_HERMES_ALLOW_INSECURE_HTTP` | Explicitly permit non-loopback plaintext HTTP; defaults to `false` |
 | `POWERCONTEXT_HERMES_AUTHORIZATION` | Complete authorization header, such as `Bearer <token>` |
 | `POWERCONTEXT_HERMES_TOKEN` | Bare-token shorthand used when `AUTHORIZATION` is absent |
