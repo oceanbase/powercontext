@@ -861,29 +861,29 @@ async fn ingress_model(
         upstream_headers.extend(codex_task_headers(&headers, metadata.as_ref()));
     }
     drop(metadata);
-    let host_conversation = if internal {
-        None
-    } else {
-        header_conversation_id(&headers, &format)
+    let host_conversation = header_conversation_id(&headers, &format);
+    let epoch_session = match (&state.epochs, &host_conversation) {
+        (None, _) => None,
+        (Some(epochs), Some(identity)) => Some((epochs, epochs.session(scope_id, identity))),
+        (Some(_), None) => {
+            let has_session_carrier = [
+                CONVERSATION_ID_HEADER,
+                CLAUDE_CODE_SESSION_HEADER,
+                CLAUDE_CODE_AGENT_HEADER,
+                OPENCODE_SESSION_HEADER,
+                CODEX_THREAD_ID_HEADER,
+            ]
+            .iter()
+            .any(|name| headers.contains_key(*name));
+            if has_session_carrier {
+                return epoch_context_error_response(format);
+            }
+            return epoch_error_response(pc_gateway_core::EpochError::Conflict, format);
+        }
     };
-    let has_session_carrier = [
-        CONVERSATION_ID_HEADER,
-        CLAUDE_CODE_SESSION_HEADER,
-        CLAUDE_CODE_AGENT_HEADER,
-        OPENCODE_SESSION_HEADER,
-        CODEX_THREAD_ID_HEADER,
-    ]
-    .iter()
-    .any(|name| headers.contains_key(*name));
-    if state.epochs.is_some() && !internal && has_session_carrier && host_conversation.is_none() {
-        return epoch_context_error_response(format);
-    }
-    if state.epochs.is_some() && !internal && host_conversation.is_none() {
-        return epoch_error_response(pc_gateway_core::EpochError::Conflict, format);
-    }
     let conversation = host_conversation
-        .as_deref()
-        .map(|identity| channel.conversation_identity(identity.to_owned()));
+        .filter(|_| !internal)
+        .map(|identity| channel.conversation_identity(identity));
     let injection = if internal || subscription_kind == Some(pc_gateway_auth::Subscription::Gemini)
     {
         Injection::Off
@@ -973,10 +973,7 @@ async fn ingress_model(
     if let Some(conversation_id) = &conversation {
         telemetry.bind_session(scope_id, conversation_id);
     }
-    let epoch = if let (Some(epochs), Some(conversation_id)) =
-        (&state.epochs, host_conversation.as_deref())
-    {
-        let session = epochs.session(scope_id, conversation_id);
+    let epoch = if let Some((epochs, session)) = epoch_session {
         let compatibility = serde_json::json!([
             channel_protocol(&channel, &format),
             channel_profile(&channel, &format),

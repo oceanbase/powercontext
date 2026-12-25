@@ -27,7 +27,7 @@ import signal
 import socket
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -297,24 +297,15 @@ def test_disambiguation_respects_enforcing_core_output_limit(
             worker.join()
 
 
-@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
-def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tmp_path, gateway_binary, protocol):
-    provider = _Provider(protocol)
-    success_status = 201 if protocol == "openai-chat" else 200
-    thread = Thread(target=provider.serve_forever)
-    thread.start()
-    path = "/gateway/v1/chat/completions" if protocol == "openai-chat" else "/gateway/v1/responses"
-    body = (
-        {"model": "test", "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]}
-        if protocol == "openai-chat"
-        else {
-            "model": "test",
-            "max_output_tokens": 64,
-            "input": [{"role": "user", "content": "hello"}],
-            "store": False,
-        }
-    )
-    endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+def _model_request(protocol):
+    messages = [{"role": "user", "content": "hello"}]
+    if protocol == "openai-chat":
+        return "/gateway/v1/chat/completions", {"model": "test", "max_tokens": 64, "messages": messages}
+    return "/gateway/v1/responses", {"model": "test", "max_output_tokens": 64, "input": messages, "store": False}
+
+
+@contextmanager
+def _lifecycle_core(tmp_path, uds, endpoint, protocol, *, epoch_key=None):
     environment = _environment(tmp_path)
     environment["POWERCONTEXT_SERVER_INFERENCE"] = json.dumps({
         "protection": {
@@ -332,29 +323,110 @@ def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tm
             },
         }
     })
-    uds = short_tmp_path / "core.sock"
-    try:
-        with _running_server(tmp_path, uds, environment) as (_, core):
-            created = core.post(
-                "/v1/scopes",
-                json={
-                    "title": "Gateway lifecycle",
-                    "summary": "HTTP/1 lifecycle acceptance",
-                    "idempotency_key": "gateway-lifecycle",
-                },
-            )
-            assert created.status_code == 201, created.text
+    roles = ["scope.contributor"]
+    if epoch_key:
+        environment["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"] = epoch_key
+        roles.append("gateway.user")
+    with _running_server(tmp_path, uds, environment) as (_, core):
+        created = core.post(
+            "/v1/scopes",
+            json={
+                "title": "Gateway lifecycle",
+                "summary": "HTTP/1 lifecycle acceptance",
+                "idempotency_key": "gateway-lifecycle",
+            },
+        )
+        assert created.status_code == 201, created.text
+        scope = created.json()["scope_id"]
+        for role in roles:
             granted = core.post(
                 "/v1/access/bindings/create",
                 json={
                     "subject": {"type": "service", "id": "server-token"},
-                    "resource": {"type": "scope", "scope_id": created.json()["scope_id"]},
-                    "role": "scope.contributor",
-                    "idempotency_key": "gateway-contributor",
+                    "resource": {"type": "scope", "scope_id": scope},
+                    "role": role,
+                    "idempotency_key": f"gateway-{role}",
                 },
             )
             assert granted.status_code == 201, granted.text
-            with _gateway(gateway_binary, tmp_path, uds, endpoint, created.json()["scope_id"]) as (
+        yield core, scope
+
+
+def _open_session_epoch(core, scope, protocol, epoch_key):
+    epochs = "/_powercontext/private/gateway-epochs"
+    headers = {"X-PowerContext-Gateway-State": epoch_key}
+    generation = core.get(f"{epochs}/process", headers=headers).raise_for_status().json()["generation"]
+    opened = core.post(
+        f"{epochs}/open",
+        headers=headers,
+        json={
+            "scope_id": scope,
+            "conversation_id": "powercontext:session",
+            "generation": generation,
+            "establishment_reference": "lifecycle-session",
+            "expires_at": int(time.time()) + 3600,
+            "compatibility": json.dumps([protocol, "model", "test", "epoch-v1"], separators=(",", ":")),
+        },
+    )
+    assert opened.status_code == 200, opened.text
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
+@pytest.mark.parametrize("internal_first", [False, True], ids=["turn-first", "internal-first"])
+def test_internal_requests_share_the_session_epoch(tmp_path, short_tmp_path, gateway_binary, protocol, internal_first):
+    epoch_key = "disposable-epoch-key"
+    uds = short_tmp_path / "core.sock"
+    path, body = _model_request(protocol)
+    headers = {
+        "Authorization": f"Bearer {_KEY}",
+        "Content-Type": "application/json",
+        "X-PowerContext-Conversation-ID": "session",
+    }
+    internal = headers | {"X-PowerContext-Turn": "internal"}
+    first, competing = (internal, headers) if internal_first else (headers, internal)
+    settings = {"PC_GATEWAY_STATE_TOKEN": epoch_key, "PC_GATEWAY_MAX_CONCURRENT": "2"}
+    with _Provider(protocol) as provider:
+        endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+        with (
+            _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=epoch_key) as (core, scope),
+            _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (address, client, _),
+        ):
+            _open_session_epoch(core, scope, protocol, epoch_key)
+            provider.hold = True
+            worker = Thread(target=provider.serve_forever)
+            worker.start()
+            try:
+                with closing(http.client.HTTPConnection(*address, timeout=5)) as active:
+                    active.request("POST", path, body=json.dumps(body), headers=first)
+                    assert provider.received.wait(5), "provider did not receive the first request"
+                    with provider.lock:
+                        provider.hold = False
+                    conflict = client.post(path, headers=competing, json=body)
+                    assert conflict.status_code == 409, conflict.text
+                    assert conflict.json()["code"] == "epoch_conflict"
+                    provider.release.set()
+                    with active.getresponse() as response:
+                        assert response.status == (201 if protocol == "openai-chat" else 200)
+                        assert "已检查" in response.read().decode()
+                    assert provider.sends == 1
+            finally:
+                provider.release.set()
+                provider.shutdown()
+                worker.join()
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
+def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tmp_path, gateway_binary, protocol):
+    provider = _Provider(protocol)
+    success_status = 201 if protocol == "openai-chat" else 200
+    thread = Thread(target=provider.serve_forever)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+    uds = short_tmp_path / "core.sock"
+    try:
+        with _lifecycle_core(tmp_path, uds, endpoint, protocol) as (_, scope):
+            path, body = _model_request(protocol)
+            with _gateway(gateway_binary, tmp_path, uds, endpoint, scope) as (
                 address,
                 client,
                 _process,

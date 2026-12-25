@@ -2471,6 +2471,36 @@ async fn codex_omits_unsupported_options_before_send_check() {
 }
 
 #[tokio::test]
+async fn epoch_requires_a_valid_session_identity_for_internal_requests() {
+    let body = request("chat", "simple", false);
+    let gateway = Gateway::start_with_target_support(
+        vec![],
+        None,
+        &[("PC_GATEWAY_STATE_TOKEN", "test-state")],
+        true,
+        false,
+    )
+    .await;
+    for (identity, status, code) in [
+        (None, 409, "epoch_conflict"),
+        (Some("invalid id"), 400, "invalid_epoch_context"),
+    ] {
+        let mut call = gateway
+            .client
+            .post(format!("{}/chat/completions", gateway.base))
+            .bearer_auth("gateway-test-key")
+            .header("X-PowerContext-Turn", "internal");
+        if let Some(identity) = identity {
+            call = call.header("X-PowerContext-Conversation-ID", identity);
+        }
+        let response = call.json(&body).send().await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
+    }
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn epoch_completion_failure_preserves_authorized_provider_responses() {
     for enforcing in [true, false] {
         let body = br#"{"error":"rate limit"}"#;
