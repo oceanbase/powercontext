@@ -36,7 +36,7 @@ from ..models import Support, digest
 from ..v9_preflight.workflow import mock_response
 from ..v17.workflow import credentials
 from .adapter import extract
-from .core import committed_freeze, comparable, contract, dump, identity, prepare_one, suite_for
+from .core import committed_freeze, comparable, contract, dump, load_preparation, prepare_one, suite_for
 from .scoring import review_binding, score_output
 
 
@@ -102,8 +102,8 @@ def account_record(state, record):
 
 
 def load(directory, *, committed=True):
-    manifest = read_json(directory / "preparation.json")
-    if manifest["identity"] != identity() or not manifest["reliability_passed"]:
+    manifest = load_preparation(directory)
+    if not manifest["reliability_passed"]:
         raise EvaluationError("v18_preparation_identity_or_reliability_changed")
     if committed and committed_freeze()["identity_hash"] != manifest["identity_hash"]:
         raise EvaluationError("v18_committed_identity_changed")

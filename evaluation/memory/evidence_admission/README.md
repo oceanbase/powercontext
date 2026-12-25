@@ -20,6 +20,33 @@ has SHA-256 `6237f127b295f506ee8e7bc06e0f165ac71db38874428c7c7f047e50d4af7cee`.
 The downloaded archive and both original receipt checksums were verified. It preserves original evidence without
 rescoring the archived results; verification and extraction instructions are in the supplement documentation above.
 
+Byte-pinned fixtures, manifests and protocol JSON use canonical LF checkouts even with `core.autocrlf=true`.
+The historical v14 contract retains its exact committed bytes through its separate `-text` attribute.
+Runtime/evaluator Python files, evaluator tests, versioned protocol documents, related Ruff configuration and the
+root/evaluation `pyproject.toml` and `uv.lock` files also use LF because code freezing compares their raw bytes
+against committed Git blobs. These checkout rules do not change frozen hashes or normalize bytes during verification.
+They apply to subsequent checkouts; preserve local edits before recreating an already CRLF-converted checkout.
+Both `core.autocrlf=true` and `false` are covered through suite loading, code identity and v18 freezing in a temporary
+Git repository. This validates Git checkout handling on the test host, without establishing native Windows execution.
+
+The v6 audit counts unfinished started attempts as unknown usage. Known input/output token subtotals remain
+available, but v9 preflight exposes `input_tokens_total` and `output_tokens_total` only when every started attempt
+has a terminal record with known usage. An interrupted attempt also prevents a complete-response-capture claim;
+no missing usage is counted as zero and the audit does not resend requests.
+
+After v18 `prepare`, export its offline summary without preflight, provider credentials or live initialization:
+
+```bash
+uv run --project evaluation python -m powercontext_eval_evidence_admission.v18 offline-report \
+  --session /tmp/evidence-admission-v18-session --output /tmp/evidence-admission-v18-offline.json
+```
+
+The command validates the preparation identity and reports preparation reliability, including failed reliability
+checks. It does not read or modify live state or lift live/report gates. Live execution still requires the
+committed freeze, reliability checks, preflight and bound initialized state. A changed preparation identity must
+be prepared again; archived runs require their matching historical code. Offline summaries alone retain
+`insufficient_evidence` and do not establish generation quality.
+
 Code identity is recomputed when a run manifest is created and before its results are published. Each check reads
 committed files in a batch from one pinned Git revision and re-reads the working-tree bytes. Identity results are
 not cached. A HEAD mismatch between the beginning and end of a check, or an identity change during execution,

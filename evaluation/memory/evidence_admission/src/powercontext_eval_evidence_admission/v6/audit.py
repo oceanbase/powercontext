@@ -281,15 +281,19 @@ def audit_summary(directory: Path) -> dict[str, Any]:
     closed = {r["attempt_id"] for r in terminals}
     if len(closed) != len(terminals) or closed - starts:
         raise EvaluationError("invalid_attempt_terminal_identity")
+    unfinished = starts - closed
+    coverage_complete = not unfinished
     return {
         "attempts": len(starts),
         "terminal_records": len(terminals),
-        "attempt_coverage_complete": starts == closed,
-        "usage_complete": bool(terminals) and all(r.get("usage_known", False) for r in terminals),
-        "response_capture_complete": all(r.get("response_capture_complete", False) for r in terminals),
+        "attempt_coverage_complete": coverage_complete,
+        "usage_complete": bool(starts) and coverage_complete and all(r.get("usage_known", False) for r in terminals),
+        "response_capture_complete": bool(starts)
+        and coverage_complete
+        and all(r.get("response_capture_complete", False) for r in terminals),
         "known_input_tokens": sum(r.get("input_tokens") or 0 for r in terminals),
         "known_output_tokens": sum(r.get("output_tokens") or 0 for r in terminals),
-        "unknown_usage_attempts": sum(not r.get("usage_known", False) for r in terminals),
+        "unknown_usage_attempts": len(unfinished) + sum(not r.get("usage_known", False) for r in terminals),
         "outcomes": [
             {k: r.get(k) for k in ("attempt_id", "outcome", "error_category", "failure_stage", "usage_known")}
             for r in terminals

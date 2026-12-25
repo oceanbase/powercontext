@@ -24,8 +24,8 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from ..manifests import EvaluationError, read_json
-from .core import committed_freeze, dump, identity, prepare
-from .report import export, summarize
+from .core import committed_freeze, dump, identity, load_preparation, offline_summary, prepare
+from .report import export
 from .workflow import apply_review, initialize_live, locked, preflight, replay_recorded, run_next
 
 
@@ -77,7 +77,7 @@ async def execute(args):
             "known_charge_cny": state["known_charge_cny"],
         }
     if args.command == "offline-report":
-        result = summarize(session)["preparation"]
+        result = offline_summary(load_preparation(session))
         dump(args.output, result, new=True)
         return result
     raise EvaluationError("v18_unknown_command")

@@ -174,7 +174,9 @@ def test_cancellation_propagates_and_closes_attempt_with_unknown_usage(tmp_path)
 def test_interrupted_attempt_is_not_complete_and_duplicate_terminal_is_rejected(tmp_path):
     journal = AttemptJournal(tmp_path / "private")
     attempt = journal.begin("sample", "input")
-    assert not audit_summary(journal.directory)["attempt_coverage_complete"]
+    empty = audit_summary(journal.directory)
+    assert not empty["attempt_coverage_complete"] and not empty["usage_complete"]
+    assert not empty["response_capture_complete"] and empty["unknown_usage_attempts"] == 1
     attempt.finish("failed", "unknown")
     with pytest.raises(EvaluationError, match="duplicate_attempt_terminal"):
         attempt.finish("success", None)
@@ -195,3 +197,12 @@ def test_response_capture_limit_preserves_incomplete_flag_without_hiding_usage(t
     assert error is None and summary["usage_complete"]
     assert not summary["response_capture_complete"]
     assert next((tmp_path / "private").glob("*.response.bin")).stat().st_size == 65536
+
+
+def test_empty_journal_does_not_claim_complete_usage_or_capture(tmp_path):
+    journal = AttemptJournal(tmp_path / "private")
+    audit = audit_summary(journal.directory)
+    assert audit["attempts"] == audit["terminal_records"] == audit["unknown_usage_attempts"] == 0
+    assert audit["attempt_coverage_complete"]
+    assert not audit["usage_complete"] and not audit["response_capture_complete"]
+    assert audit["known_input_tokens"] == audit["known_output_tokens"] == 0

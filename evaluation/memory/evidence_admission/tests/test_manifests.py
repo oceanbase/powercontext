@@ -15,7 +15,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -146,3 +149,96 @@ def test_live_policy_cannot_disable_frozen_gates(tmp_path):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     with pytest.raises(EvaluationError, match="live_policy_freeze_mismatch"):
         load_suite(tmp_path, experiment_version="v3")
+
+
+@pytest.mark.parametrize("autocrlf", ["true", "false"])
+def test_git_checkout_preserves_suite_loading_and_code_freeze(tmp_path, autocrlf):
+    from powercontext_eval_evidence_admission.models import digest
+    from powercontext_eval_evidence_admission.v18.core import identity
+
+    snapshot = identity()
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    package = repository / "evaluation/memory/evidence_admission"
+    source_root = PACKAGE_ROOT.parents[2]
+    ignore = shutil.ignore_patterns("__pycache__", ".pytest_cache", ".ruff_cache")
+    shutil.copytree(source_root / "src", repository / "src", ignore=ignore)
+    shutil.copytree(PACKAGE_ROOT, package, ignore=ignore)
+    for name in (
+        ".gitattributes",
+        ".gitignore",
+        "pyproject.toml",
+        "uv.lock",
+        "evaluation/pyproject.toml",
+        "evaluation/uv.lock",
+    ):
+        target = repository / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_root / name, target)
+    original_json = {p.relative_to(package): p.read_bytes() for p in package.rglob("*.json")}
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repository), *args], check=True, capture_output=True)
+
+    git("init", "--quiet")
+    git("config", "core.autocrlf", "false")
+    git("add", ".")
+    # Only the temporary fixture repository is committed; the project index is untouched.
+    git(
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        f"core.hooksPath={repository / 'empty-hooks'}",
+        "commit",
+        "--quiet",
+        "-m",
+        "Synthetic checkout fixture",
+    )
+    git("config", "core.autocrlf", autocrlf)
+    for name in git("ls-files", "-z").stdout.split(b"\0"):
+        if name:
+            (repository / os.fsdecode(name)).unlink()
+    git("checkout-index", "--all", "--force")
+    git("diff", "--exit-code")
+    assert {p.relative_to(package): p.read_bytes() for p in package.rglob("*.json")} == original_json
+    for version, dataset in (("v1", "synthetic-v1"), ("v2", "validation-v2"), ("v5", "validation-v3")):
+        assert load_suite(package, experiment_version=version, dataset=dataset).cases
+    for name, expected in snapshot["files"].items():
+        assert file_hash(repository / name) == expected, name
+
+    # Import from the fresh checkout, with the current environment's installed dependencies.
+    probe = """
+import json
+from pathlib import Path
+from powercontext_eval_evidence_admission.manifests import EvaluationError, load_suite
+from powercontext_eval_evidence_admission.report import code_identity
+from powercontext_eval_evidence_admission.v18.core import committed_freeze
+assert code_identity(load_suite())["frozen_committed"]
+frozen = committed_freeze()
+runtime = Path("src/powercontext/__init__.py")
+runtime.write_bytes(runtime.read_bytes() + b"\\n# Synthetic runtime edit\\n")
+assert not code_identity(load_suite())["frozen_committed"]
+try:
+    committed_freeze()
+except EvaluationError as error:
+    assert str(error) == "v18_dependency_not_committed_at_HEAD"
+else:
+    raise AssertionError("Edited runtime unexpectedly passed freezing")
+print(json.dumps(frozen))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(package / "src"), str(repository / "src")])},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    frozen = json.loads(result.stdout)
+    assert frozen["verified"] and frozen["identity_hash"] == digest(snapshot)

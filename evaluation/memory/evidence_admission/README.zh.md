@@ -14,6 +14,29 @@
 SHA-256 为 `6237f127b295f506ee8e7bc06e0f165ac71db38874428c7c7f047e50d4af7cee`。
 下载的压缩包与两份原始回执校验和均已核验。补充包保留原证据，不重算归档结果；校验与解压步骤见上面的补充包说明。
 
+固定字节哈希的 fixtures、manifests 和协议 JSON 在 `core.autocrlf=true` 时也检出为规范 LF。
+历史 v14 合同通过单独的 `-text` 属性保留原始提交字节。
+运行时与评估器 Python、评估测试、版本化协议文档、相关 Ruff 配置，以及根项目和 evaluation 的
+`pyproject.toml`、`uv.lock` 同样使用 LF，因为代码冻结会将它们的原始字节与已提交 Git blob 比较。
+这些规则不修改冻结哈希，也不在校验时归一化字节。规则作用于后续检出；已有 CRLF 工作区须先保护本地改动，再重新检出。
+临时 Git 仓库回归覆盖 `core.autocrlf=true/false` 下的数据集加载、代码身份和 v18 冻结。
+这验证了测试宿主上的 Git 检出行为，不构成原生 Windows 执行验收。
+
+v6 审计将已开始但未形成终态的请求计入未知用量。已知输入/输出 token 小计继续提供；只有每次已开始的尝试
+都有终态且用量已知，v9 预检才提供 `input_tokens_total` 和 `output_tokens_total`。
+中断的请求同样不能被声明为响应捕获完整；缺失用量不按零计，审计不会重发请求。
+
+v18 完成 `prepare` 后，无需预检、provider 凭据或线上初始化即可导出离线摘要：
+
+```bash
+uv run --project evaluation python -m powercontext_eval_evidence_admission.v18 offline-report \
+  --session /tmp/evidence-admission-v18-session --output /tmp/evidence-admission-v18-offline.json
+```
+
+命令校验准备身份，并报告准备可靠性，包括未通过的可靠性检查。它不读取或修改线上状态，也不解除线上执行和报告门槛。
+线上执行仍须通过已提交冻结、可靠性检查、预检和初始化状态绑定。准备身份变化后须重新准备；归档运行须使用匹配的历史代码。
+离线摘要本身保持 `insufficient_evidence`，不构成生成质量证据。
+
 创建运行清单和发布运行结果前都会重新计算代码身份。每次检查从同一个固定 Git 修订批量读取已提交文件，
 并重新读取工作区字节，不缓存身份结果。检查前后 HEAD 不一致或执行期间身份变化会阻止发布；
 既有受检范围之外的无关文件不会使身份失效。

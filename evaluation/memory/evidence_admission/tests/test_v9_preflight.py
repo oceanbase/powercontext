@@ -17,6 +17,9 @@ from __future__ import annotations
 import asyncio
 import json
 import stat
+import subprocess
+import sys
+import time
 
 import httpx
 import pytest
@@ -328,3 +331,62 @@ def test_schema_annotation_removal_does_not_delete_property_names():
     result = normalized_schema(schema)
     assert set(result["properties"]) == {"title", "description"}
     assert result["properties"]["title"]["minLength"] == 1
+
+
+def test_interrupted_sdk_attempt_keeps_subtotals_separate_from_totals(tmp_path):
+    child = r"""
+import asyncio
+import sys
+from pathlib import Path
+import httpx
+from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryExtractionInput
+from powercontext_eval_evidence_admission.v9_preflight.adapter import Config, Journal, open_adapter
+from powercontext_eval_evidence_admission.v9_preflight.workflow import mock_response
+
+async def main():
+    directory = Path(sys.argv[1])
+    requests = 0
+    async def provider(request):
+        nonlocal requests
+        requests += 1
+        if requests == 2:
+            (directory / "second-request-started").touch()
+            await asyncio.Event().wait()
+        response = mock_response()
+        response["choices"][0]["message"]["content"] = '{"candidates":[]}'
+        return httpx.Response(200, json=response)
+    async with open_adapter(
+        Config("synthetic-model", "https://provider.invalid"), Journal(directory / "audit"),
+        httpx.MockTransport(provider), v5_instructions="Return JSON.", api_key="synthetic-offline",
+    ) as adapter:
+        for index in range(2):
+            await adapter.generate(
+                AtomicMemoryExtractionInput(evidence=()), protocol="v5", sample_id=f"sample-{index}",
+                call_index=index, instructions="Return JSON.",
+            )
+asyncio.run(main())
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", child, str(tmp_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    ) as process:
+        try:
+            deadline = time.monotonic() + 30
+            while not (tmp_path / "second-request-started").exists():
+                if process.poll() is not None:
+                    pytest.fail(process.communicate()[1].decode())
+                if time.monotonic() >= deadline:
+                    pytest.fail("SDK child did not reach its second request")
+                time.sleep(0.05)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=10)
+    audit = summary(tmp_path / "audit")
+    assert audit["attempts"] == audit["http_requests"] == 2
+    assert audit["terminal_records"] == 1
+    assert not audit["attempt_coverage_complete"]
+    assert not audit["usage_complete"] and audit["unknown_usage_attempts"] == 1
+    assert not audit["response_capture_complete"]
+    assert audit["known_usage_subtotal_input_tokens"] == 17
+    assert audit["known_usage_subtotal_output_tokens"] == 11
+    assert audit["input_tokens_total"] is None and audit["output_tokens_total"] is None

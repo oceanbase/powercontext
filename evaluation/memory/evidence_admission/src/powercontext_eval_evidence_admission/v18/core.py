@@ -264,6 +264,16 @@ async def prepare(directory, *, progress=None):
     return offline_summary(manifest)
 
 
+def load_preparation(directory):
+    """Validate saved preparation independently of live state and reliability gates."""
+    manifest = read_json(directory / "preparation.json")
+    if manifest["identity"] != identity():
+        raise EvaluationError("v18_preparation_identity_or_reliability_changed")
+    if manifest["identity_hash"] != digest(manifest["identity"]):
+        raise EvaluationError("v18_preparation_identity_or_reliability_changed")
+    return manifest
+
+
 def offline_summary(manifest):
     counters = defaultdict(Counter)
     for row in manifest["rows"]:
