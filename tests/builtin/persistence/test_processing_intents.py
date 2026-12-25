@@ -24,8 +24,11 @@ from uuid import uuid4
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import event, insert, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from powercontext.builtin.persistence.bootstrap import mysql_error_code
+from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
     ArtifactProcessingLeadershipLostError,
@@ -37,6 +40,7 @@ from powercontext.builtin.persistence.processing_intents import (
     BlockedReport,
     FailureReport,
 )
+from powercontext.builtin.persistence.schema import create_tables
 from powercontext.builtin.persistence.sources import SOURCE_PROCESSING_BINDINGS, SourceRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import (
@@ -45,6 +49,8 @@ from powercontext.builtin.persistence.supervision import (
 )
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_INTENTS_TABLE,
+    ARTIFACT_PROCESSING_SEQUENCES_TABLE,
+    SCOPES_TABLE,
     SHARED_TABLES,
     SOURCE_JOURNAL_HEADS_TABLE,
 )
@@ -618,7 +624,7 @@ def test_each_report_category_is_stored_in_its_own_structure_and_added_fields_ar
 
 
 @pytest.mark.parametrize("retained_failure", [False, True])
-def test_snapshot_release_preserves_concurrent_recovery(retained_failure: bool) -> None:
+def test_oceanbase_snapshot_release_recovers_after_transaction_rollback(retained_failure: bool) -> None:
     url = os.environ.get("POWERCONTEXT_TEST_OCEANBASE_URL")
     if not url:
         pytest.skip("set POWERCONTEXT_TEST_OCEANBASE_URL to a dedicated test database")
@@ -628,20 +634,104 @@ def test_snapshot_release_preserves_concurrent_recovery(retained_failure: bool) 
         scope = str(uuid4())
         now = datetime.now(UTC).replace(tzinfo=None)
         failure = _failure(3, 1, "failed-worker") if retained_failure else None
-        async with OceanBaseProfile.open(OceanBaseConfig(url=SecretStr(url)), tables=SHARED_TABLES) as profile:
+        report = BlockedReport(
+            blocked_at=now,
+            request_generation=1,
+            block_code="input_budget_exceeded",
+            stage="atomic_memory",
+            failure=failure,
+        )
+        async with OceanBaseProfile.open(
+            OceanBaseConfig(url=SecretStr(url)), tables=(SCOPES_TABLE, *SHARED_TABLES)
+        ) as profile:
             async with profile.database.transaction() as connection:
                 await intents.request(connection, scope, BINDING)
                 if failure is not None:
                     await intents.claim(connection, scope, BINDING, "failed-worker", now + timedelta(minutes=1))
                     await intents.release(connection, scope, BINDING, "failed-worker", report=failure)
                 await intents.claim(connection, scope, BINDING, "worker", now + timedelta(minutes=1))
-            async with profile.database.transaction(consistent_snapshot=True) as worker:
+            # OceanBase rejects a locking read of a concurrently changed row under RR.
+            # Let the error leave the transaction so its owner rolls the whole attempt back.
+            with pytest.raises(DBAPIError) as conflict:
+                async with profile.database.transaction(consistent_snapshot=True) as worker:
+                    claimed = await intents.schedule(worker, scope, BINDING)
+                    assert claimed is not None
+                    async with profile.database.transaction() as recovery:
+                        await intents.request(recovery, scope, BINDING)
+                        await intents.lift_block(recovery, scope, BINDING)
+                    await intents.release(
+                        worker,
+                        scope,
+                        BINDING,
+                        "worker",
+                        report=report,
+                        claimed_report_generation=claimed.report_generation,
+                    )
+            assert mysql_error_code(conflict.value) == 6235
+
+            async with profile.database.transaction() as connection:
+                recovered = await intents.schedule(connection, scope, BINDING)
+                assert recovered is not None
+                assert recovered.claim_token == claimed.claim_token
+                assert recovered.report == failure
+                assert recovered.report_generation == claimed.report_generation + 1
+                # Retain the original assignment's generation in the fresh transaction.
+                await intents.release(
+                    connection,
+                    scope,
+                    BINDING,
+                    "worker",
+                    report=report,
+                    claimed_report_generation=claimed.report_generation,
+                )
+            async with profile.database.transaction() as connection:
+                stored = await intents.schedule(connection, scope, BINDING)
+                assert stored is not None
+                assert (stored.claim_token, stored.claim_expires_at, stored.report) == (None, None, failure)
+                assert stored.report_generation == claimed.report_generation + 1
+                assert stored.requested_generation == 2
+                assert stored.handled_generation == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("retained_failure", [False, True])
+def test_mysql_current_read_preserves_recovery_inside_an_older_snapshot(retained_failure: bool) -> None:
+    """Exercise InnoDB SQL semantics, not additional Server backend support."""
+    url = os.environ.get("POWERCONTEXT_TEST_MYSQL_URL")
+    if not url:
+        pytest.skip("set POWERCONTEXT_TEST_MYSQL_URL to a dedicated mysql+aiomysql test database")
+
+    async def scenario() -> None:
+        engine = create_async_engine(url, hide_parameters=True, connect_args={"init_command": "SET autocommit = 0"})
+        database = AsyncDatabase.own(engine)
+        intents = ArtifactProcessingIntentRepository()
+        scope = str(uuid4())
+        now = datetime.now(UTC).replace(tzinfo=None)
+        failure = _failure(3, 1, "failed-worker") if retained_failure else None
+        try:
+            async with database.transaction() as connection:
+                version = (await connection.exec_driver_sql("SELECT VERSION()")).scalar_one()
+                assert not any(name in version.lower() for name in ("oceanbase", "mariadb"))
+                assert (await connection.exec_driver_sql("SELECT @@default_storage_engine")).scalar_one() == "InnoDB"
+                await create_tables(
+                    connection, (ARTIFACT_PROCESSING_SEQUENCES_TABLE, ARTIFACT_PROCESSING_INTENTS_TABLE)
+                )
+                await intents.request(connection, scope, BINDING)
+                if failure is not None:
+                    await intents.claim(connection, scope, BINDING, "failed-worker", now + timedelta(minutes=1))
+                    await intents.release(connection, scope, BINDING, "failed-worker", report=failure)
+                await intents.claim(connection, scope, BINDING, "worker", now + timedelta(minutes=1))
+            async with database.transaction(consistent_snapshot=True) as worker:
                 claimed = await intents.schedule(worker, scope, BINDING)
                 assert claimed is not None
-                # Recovery commits after the worker has established its read snapshot.
-                async with profile.database.transaction() as recovery:
+                async with database.transaction() as recovery:
                     await intents.request(recovery, scope, BINDING)
                     await intents.lift_block(recovery, scope, BINDING)
+                # Establish that a plain read still sees the original report generation.
+                snapshot = await intents.schedule(worker, scope, BINDING)
+                assert snapshot is not None and snapshot.report_generation == claimed.report_generation
+                assert snapshot.requested_generation == 1
                 await intents.release(
                     worker,
                     scope,
@@ -656,12 +746,14 @@ def test_snapshot_release_preserves_concurrent_recovery(retained_failure: bool) 
                     ),
                     claimed_report_generation=claimed.report_generation,
                 )
-            async with profile.database.transaction() as connection:
+            async with database.transaction() as connection:
                 stored = await intents.schedule(connection, scope, BINDING)
                 assert stored is not None
                 assert (stored.claim_token, stored.claim_expires_at, stored.report) == (None, None, failure)
                 assert stored.report_generation == claimed.report_generation + 1
                 assert stored.requested_generation == 2
                 assert stored.handled_generation == 0
+        finally:
+            await database.close()
 
     asyncio.run(scenario())
