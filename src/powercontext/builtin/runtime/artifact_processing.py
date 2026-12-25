@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import socket
 import struct
@@ -936,6 +937,10 @@ class ArtifactProcessingSupervisor:
         scan_interval_seconds: float = _SCAN_INTERVAL_SECONDS,
         pop_interval_seconds: float = _POP_INTERVAL_SECONDS,
         pending_observation_interval_seconds: float = 30.0,
+        discovery_page_size: int = _DISCOVERY_PAGE_SIZE,
+        discovery_page_delay_seconds: float = _DISCOVERY_PAGE_DELAY_SECONDS,
+        discovery_timeout_seconds: float = _DISCOVERY_TIMEOUT_SECONDS,
+        admission_probe_timeout_seconds: float = _ADMISSION_PROBE_TIMEOUT_SECONDS,
         tracing: RuntimeTracing | None = None,
         processing_observer: Callable[[str, str, float], None] | None = None,
     ) -> None:
@@ -975,6 +980,22 @@ class ArtifactProcessingSupervisor:
         if pending_observation_interval_seconds <= 0:
             raise ValueError("pending observation interval must be positive")  # noqa: TRY003
         self._pending_observation_interval = pending_observation_interval_seconds
+        if (
+            discovery_page_size < 1
+            or not math.isfinite(discovery_timeout_seconds)
+            or discovery_timeout_seconds <= 0
+            or not math.isfinite(admission_probe_timeout_seconds)
+            or admission_probe_timeout_seconds <= 0
+        ):
+            raise ValueError(  # noqa: TRY003
+                "discovery page size, discovery timeout and admission probe timeout must be finite and positive"
+            )
+        if not math.isfinite(discovery_page_delay_seconds) or discovery_page_delay_seconds < 0:
+            raise ValueError("discovery page delay must be finite and non-negative")  # noqa: TRY003
+        self._discovery_page_size = discovery_page_size
+        self._discovery_page_delay_seconds = discovery_page_delay_seconds
+        self._discovery_timeout_seconds = discovery_timeout_seconds
+        self._admission_probe_timeout_seconds = admission_probe_timeout_seconds
         self._tracing = tracing
         self._processing_observer = processing_observer
         self._fence: ArtifactProcessingFence | None = None
@@ -1068,6 +1089,12 @@ class ArtifactProcessingSupervisor:
             for state in self._families.values()
         }
 
+    @property
+    def binding_families(self) -> dict[str, str]:
+        """The Family each registered binding processes, including plugin bindings."""
+
+        return {name: state.binding.artifact_family for name, state in self._families.items()}
+
     async def __aenter__(self) -> ArtifactProcessingSupervisor:
         await self.start()
         return self
@@ -1141,9 +1168,11 @@ class ArtifactProcessingSupervisor:
                 if state is not None:
                     await self._stop_workers((state,), revoke_unconfirmed=True)
                     del self._families[name]
-                    with suppress(Exception):
-                        while await self._queue.pop(name, _DISCOVERY_PAGE_SIZE):
-                            pass
+                    if not self._queue.shared:
+                        # Other nodes may still run this binding and pop what a shared queue holds.
+                        with suppress(Exception):
+                            while await self._queue.pop(name, self._discovery_page_size):
+                                pass
                 if binding is not None:
                     if any(item.binding.artifact_family == binding.artifact_family for item in self._families.values()):
                         raise ValueError("an Artifact family already has a binding")  # noqa: TRY003, TRY301
@@ -1161,6 +1190,9 @@ class ArtifactProcessingSupervisor:
             with suppress(asyncio.CancelledError):
                 await _complete_cleanup(self._task)
             self._task = None
+        # Its connections only; a shared queue keeps its messages for the other nodes.
+        with suppress(Exception):
+            await self._queue.close()
         unconfirmed = self._unconfirmed()
         if unconfirmed:
             raise _WorkerTerminationError(unconfirmed[0])
@@ -1295,10 +1327,14 @@ class ArtifactProcessingSupervisor:
     async def _produce_with_health(self, state: _FamilyState, started_at: float) -> bool:
         outcome = "success"
         state.discovery_pending = False
-        state.conflict_holds = [until for until in state.conflict_holds if until > started_at]
-        state.next_discovery_at = min((started_at + self._scan_interval, *state.conflict_holds))
+        holding = [until for until in state.conflict_holds if until > started_at]
+        if state.requested_after == 0:
+            # Only a scan from the start reaches every held Scope. A hold that ended while the scan was on a later
+            # page is kept until then; the wrap of that scan starts the next one.
+            state.conflict_holds = holding
+        state.next_discovery_at = min((started_at + self._scan_interval, *holding))
         try:
-            async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
+            async with asyncio.timeout(self._discovery_timeout_seconds):
                 await self._produce(state)
         except ArtifactProcessingLeadershipLostError:
             outcome = "leadership_lost"
@@ -1338,7 +1374,7 @@ class ArtifactProcessingSupervisor:
             return
         state.next_pending_observation_at = now + self._pending_observation_interval
         try:
-            async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
+            async with asyncio.timeout(self._discovery_timeout_seconds):
                 async with self._database.transaction(consistent_snapshot=True) as connection:
                     observation = await self._intents.pending_observation(connection, state.binding.binding_name)
         except asyncio.CancelledError:
@@ -1359,11 +1395,11 @@ class ArtifactProcessingSupervisor:
         loop = asyncio.get_running_loop()
         if not state.reconcile_complete and binding.pending_provider is not None:
             state.reconcile_after = await binding.pending_provider.reconcile(
-                state.reconcile_after, _DISCOVERY_PAGE_SIZE, fence=self._require_current_fence()
+                state.reconcile_after, self._discovery_page_size, fence=self._require_current_fence()
             )
             state.reconcile_complete = state.reconcile_after is None
             if not state.reconcile_complete:
-                state.next_discovery_at = loop.time() + _DISCOVERY_PAGE_DELAY_SECONDS
+                state.next_discovery_at = loop.time() + self._discovery_page_delay_seconds
         else:
             state.reconcile_complete = True
         automatic = (
@@ -1387,7 +1423,7 @@ class ArtifactProcessingSupervisor:
         binding = state.binding
         loop = asyncio.get_running_loop()
         state.queue_size = await self._queue.size(binding.binding_name)
-        limit = min(self._queue_limit - state.queue_size, _DISCOVERY_PAGE_SIZE)
+        limit = min(self._queue_limit - state.queue_size, self._discovery_page_size)
         if limit <= 0:
             return
         # A plain read: a stale row only produces a message that the claim rejects.
@@ -1424,9 +1460,11 @@ class ArtifactProcessingSupervisor:
             state.consume_pending = True
             self._log_queued(binding, ready)
         if len(rows) < limit or state.requested_after >= upper:
-            # One pass over the pending Scopes is complete; the next scan starts over.
+            # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
+            # ended while this pass was beyond its Scope.
             state.requested_after = 0
             state.round_upper = None
+            state.next_discovery_at = min((state.next_discovery_at, *state.conflict_holds))
             state.scan_counts, state.round_counts = state.round_counts, {}
             retained = {key for key, seen in state.pending_round.items() if seen == state.scan_round}
             retained |= state.running.keys()
@@ -1435,7 +1473,7 @@ class ArtifactProcessingSupervisor:
             state.pending_since = {key: since for key, since in state.pending_since.items() if key in retained}
             state.pending_round = {key: seen for key, seen in state.pending_round.items() if key in retained}
         else:
-            state.next_discovery_at = loop.time() + _DISCOVERY_PAGE_DELAY_SECONDS
+            state.next_discovery_at = loop.time() + self._discovery_page_delay_seconds
             self._wake.set()
 
     @staticmethod
@@ -1506,7 +1544,7 @@ class ArtifactProcessingSupervisor:
                         connection,
                         binding.binding_name,
                         after_sequence=scan_after,
-                        limit=_DISCOVERY_PAGE_SIZE,
+                        limit=self._discovery_page_size,
                         dirty_only=True,
                         upper_sequence=persisted.scan_upper_pending_sequence,
                     )
@@ -1528,7 +1566,7 @@ class ArtifactProcessingSupervisor:
                         await self._intents.admit(
                             connection, row.scope_id, binding.binding_name, persisted.scan_generation
                         )
-                    scan_in_progress = len(rows) == _DISCOVERY_PAGE_SIZE
+                    scan_in_progress = len(rows) == self._discovery_page_size
                     if not scan_in_progress:
                         await self._binding_states.finish_scan(connection, binding.binding_name)
                         scan_after = 0
@@ -1537,7 +1575,7 @@ class ArtifactProcessingSupervisor:
                         _, next_time = _schedule_deadline(binding, persisted.last_schedule_checkpoint_at, now)
                         next_schedule_at = asyncio.get_running_loop().time() + max(0, (next_time - now).total_seconds())
                     else:
-                        next_discovery_at = asyncio.get_running_loop().time() + _DISCOVERY_PAGE_DELAY_SECONDS
+                        next_discovery_at = asyncio.get_running_loop().time() + self._discovery_page_delay_seconds
         state.scan_after = scan_after
         state.scan_generation = scan_generation
         state.scan_in_progress = scan_in_progress
@@ -1572,7 +1610,7 @@ class ArtifactProcessingSupervisor:
         state.queue_size = max(0, state.queue_size - len(items))
         # Claims and block checks of one pass share this allowance, so slow checks yield to the other
         # Families. It only decides whether the next message is started; each check keeps its own timeout.
-        deadline = loop.time() + _DISCOVERY_TIMEOUT_SECONDS
+        deadline = loop.time() + self._discovery_timeout_seconds
         for item in items:
             if loop.time() >= deadline:
                 # The remaining messages are dropped; the next scan puts their Scopes again. A Scope whose check
@@ -1664,7 +1702,7 @@ class ArtifactProcessingSupervisor:
             # Each probe owns its full I/O allowance. Earlier Scopes'
             # work must not turn this check into a spurious timeout.
             async with (
-                asyncio.timeout(_ADMISSION_PROBE_TIMEOUT_SECONDS),
+                asyncio.timeout(self._admission_probe_timeout_seconds),
                 self._database.transaction() as connection,
             ):
                 # The check locks its domain rows and may write; the intent row is locked after them.
@@ -1809,7 +1847,7 @@ class ArtifactProcessingSupervisor:
         for _ in range(2):
             try:
                 async with (
-                    asyncio.timeout(_ADMISSION_PROBE_TIMEOUT_SECONDS),
+                    asyncio.timeout(self._admission_probe_timeout_seconds),
                     self._database.transaction() as connection,
                 ):
                     if before is not None:
@@ -2243,7 +2281,7 @@ class ArtifactProcessingSupervisor:
             if not self._queue.shared:
                 # Nothing else can pop these messages, and the next term puts pending Scopes again.
                 with suppress(Exception):
-                    while await self._queue.pop(state.binding.binding_name, _DISCOVERY_PAGE_SIZE):
+                    while await self._queue.pop(state.binding.binding_name, self._discovery_page_size):
                         pass
             state.queue_size = 0
             state.conflict_holds.clear()
@@ -2376,9 +2414,15 @@ class ArtifactProcessingSupervisor:
     def _next_wake_seconds(self) -> float:
         # Backoff, claim expiry and block rechecks are found by the next scan; other nodes' puts by the next pop.
         wait = min(self._tick, self._scan_interval, self._pop_interval)
+        now = asyncio.get_running_loop().time()
+        for state in self._families.values():
+            # A Family with a free Worker slot pops when its interval ends, not at the first wake after it. One
+            # without a free slot pops when a Worker ends. A pop time already passed keeps the plain wait, so a
+            # cycle that failed before popping is not retried at once.
+            if self._used_workers(state) < state.binding.max_workers and state.next_pop_at > now:
+                wait = min(wait, state.next_pop_at - now)
         if self._fence is not None and not self._lease_lost:
             # An earlier scan for a Family that can put more: the next page, or a Scope whose claim is held briefly.
-            now = asyncio.get_running_loop().time()
             for state in self._families.values():
                 if state.queue_size < self._queue_limit:
                     wait = min(wait, state.next_discovery_at - now)
@@ -2523,6 +2567,10 @@ class ArtifactProcessingSupervisors:
         return {
             family: snapshot for item in self.supervisors for family, snapshot in item.processing_observations.items()
         }
+
+    @property
+    def binding_families(self) -> dict[str, str]:
+        return {name: family for item in self.supervisors for name, family in item.binding_families.items()}
 
     def observe_scope(self, scope_id: str) -> tuple[ProcessingObservation, ...]:
         return tuple(row for supervisor in self.supervisors for row in supervisor.observe_scope(scope_id))

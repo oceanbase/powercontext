@@ -1701,8 +1701,11 @@ def test_scope_resolution_uses_session_workspace_and_server_default(tmp_path, he
 
     status = json.loads(provider.handle_slash_command("scope status"))
     assert status["active_scope_id"] == client.default_scope_id
-    assert [key["kind"] for key in client.resolved_binding_keys] == ["session", "workspace"]
-    assert all(key["integration"] == "hermes" for key in client.resolved_binding_keys)
+    assert [(key["integration"], key["kind"]) for key in client.resolved_binding_keys] == [
+        ("hermes", "session"),
+        ("shared", "workspace"),
+        ("hermes", "workspace"),
+    ]
     provider.shutdown()
 
 
@@ -1738,11 +1741,12 @@ def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_ow
     )
     with provider_in(layout.worktree_sub):
         pass
-    # The first workspace key is still the hash of the resolved working directory, so existing bindings keep matching.
-    assert [key["external_id"] for key in client.resolved_binding_keys] == [
-        "session-1",
-        hashlib.sha256(os.fsencode(layout.worktree_sub)).hexdigest(),
-        hashlib.sha256(os.fsencode(layout.checkout_sub)).hexdigest(),
+    assert [(key["integration"], key["external_id"]) for key in client.resolved_binding_keys] == [
+        ("hermes", "session-1"),
+        ("shared", hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()),
+        ("hermes", hashlib.sha256(os.fsencode(layout.worktree_sub)).hexdigest()),
+        ("shared", hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()),
+        ("hermes", hashlib.sha256(os.fsencode(layout.checkout_sub)).hexdigest()),
     ]
 
 
@@ -2332,6 +2336,84 @@ def test_provider_uses_endpoint_bound_persisted_transport_consent(
     provider = provider_module.PowerContextMemoryProvider(config)
     with pytest.raises(ValueError):
         provider.initialize("session-changed", hermes_home=str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ({"SERVER_URL": "https://server.example"}, "https://server.example"),
+        ({"ENDPOINT": "https://endpoint.example"}, "https://endpoint.example"),
+        (
+            {"SERVER_URL": "https://server.example", "ENDPOINT": "https://endpoint.example"},
+            "https://server.example",
+        ),
+        ({"BASE_URL": "https://base.example", "SERVER_URL": "https://server.example"}, "https://base.example"),
+        ({"BASE_URL": " ", "SERVER_URL": "https://server.example"}, "https://server.example"),
+        ({"SERVER_URL": " ", "ENDPOINT": ""}, "https://saved.example"),
+    ],
+)
+def test_provider_connects_to_the_server_url_aliases(hermes_modules, monkeypatch, tmp_path, environment, expected):
+    provider_module, _cli_module = hermes_modules
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://common.example")
+    for name in ("BASE_URL", "SERVER_URL", "ENDPOINT"):
+        monkeypatch.delenv(f"POWERCONTEXT_HERMES_{name}", raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(f"POWERCONTEXT_HERMES_{name}", value)
+    requests = []
+
+    def request(client, *_args, **_kwargs):
+        requests.append(client.base_url)
+        return {"scope_id": "scp_00000000000000000000000000"}
+
+    monkeypatch.setattr(provider_module.PowerContextClient, "_request", request)
+    provider = provider_module.PowerContextMemoryProvider({
+        "base_url": "https://saved.example",
+        "flush_on_session_end": False,
+    })
+    try:
+        provider.initialize("session-alias", hermes_home=str(tmp_path))
+        assert set(requests) == {expected}
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.parametrize("name", ["SERVER_URL", "ENDPOINT"])
+@pytest.mark.parametrize("saved_in_native_config", [True, False])
+def test_provider_url_aliases_do_not_inherit_saved_http_consent(
+    hermes_modules, monkeypatch, tmp_path, name, saved_in_native_config
+):
+    provider_module, _cli_module = hermes_modules
+    url = "http://memory.example:8000"
+    clients = tmp_path / "clients.json"
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(clients))
+    config = {"flush_on_session_end": False}
+    if saved_in_native_config:
+        config.update({"base_url": url, "allow_insecure_http": True})
+    else:
+        clients.write_text(
+            json.dumps({"version": 1, "hosts": {"hermes": {"server_url": url, "allow_insecure_http": True}}})
+        )
+    requests = []
+
+    def request(client, *_args, **_kwargs):
+        requests.append(client.base_url)
+        return {"scope_id": "scp_00000000000000000000000000"}
+
+    monkeypatch.setattr(provider_module.PowerContextClient, "_request", request)
+    monkeypatch.setenv(f"POWERCONTEXT_HERMES_{name}", "http://another.example:8000")
+    with pytest.raises(ValueError, match="unencrypted"):
+        provider_module.PowerContextMemoryProvider(config).initialize("session-refused", hermes_home=str(tmp_path))
+    assert requests == []
+
+    # The same address keeps the consent that was saved for it.
+    monkeypatch.setenv(f"POWERCONTEXT_HERMES_{name}", f"{url}/mcp/")
+    provider = provider_module.PowerContextMemoryProvider(config)
+    try:
+        provider.initialize("session-allowed", hermes_home=str(tmp_path))
+        assert set(requests) == {url}
+    finally:
+        provider.shutdown()
 
 
 def test_provider_common_false_overrides_native_http_consent(hermes_modules, monkeypatch, tmp_path):

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import (
@@ -29,11 +30,13 @@ from sqlalchemy import (
     UniqueConstraint,
     bindparam,
     case,
+    column,
     delete,
     desc,
     func,
     insert,
     literal,
+    null,
     select,
     text,
     union_all,
@@ -41,12 +44,15 @@ from sqlalchemy import (
 from sqlalchemy.dialects.mysql import match
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.sql import CompoundSelect, Select, Subquery
+from typing_extensions import override
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.search import fts_query_requirements
 from powercontext.builtin.artifacts.topic_memory import (
+    MAX_TOPIC_MEMORY_QUERY_TERMS,
     TopicMemoryCapabilities,
     TopicMemoryCapabilityError,
     TopicMemoryChannelHit,
@@ -63,6 +69,7 @@ from powercontext.builtin.persistence.tables import (
     identity_string,
 )
 from powercontext.builtin.persistence.topic_memory_index import (
+    CompositeTopicMemoryIndex,
     topic_memory_embedding_profile_fingerprint,
     validate_current_topic_vectors,
 )
@@ -100,7 +107,6 @@ SELECT n.scope_id, n.artifact_id, n.revision, a.revision AS active_revision,
 FROM candidates AS n
 LEFT JOIN pc_topic_memory_active_topics AS a
   ON a.scope_id = n.scope_id AND a.artifact_id = n.artifact_id AND a.revision = n.revision
-ORDER BY distance, artifact_id, revision DESC
 """
 _CHUNK_VECTOR_SEARCH = """
 WITH distances AS (
@@ -132,7 +138,6 @@ LEFT JOIN pc_topic_memory_active_topics AS a
 LEFT JOIN pc_topic_memory_active_chunks AS c
   ON c.scope_id = n.scope_id AND c.artifact_id = n.artifact_id
  AND c.revision = n.revision AND c.chunk_ordinal = n.chunk_ordinal
-ORDER BY n.distance, n.artifact_id, n.revision DESC, n.chunk_ordinal
 """
 
 
@@ -176,151 +181,159 @@ class OceanBaseTopicMemoryFTSIndex:
         request: TopicMemorySearchRequest,
         /,
     ) -> TopicMemorySearchChannels:
-        if request.mode not in {"fts", "hybrid"} or not request.analyzed_query:
+        lexical = _fts_parameters(scope_id, request)
+        if lexical is None:
             return TopicMemorySearchChannels()
-        query_terms, coverage_required = fts_query_requirements(request.query, floor=request.admission)
-        if coverage_required > len(query_terms):
-            return TopicMemorySearchChannels()
-        topic_score = match(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.searchable_text, against=request.analyzed_query)
-        topic_coverage = _coverage_expression(
-            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.searchable_text,
-            query_terms,
-            coverage_required,
+        term_count, parameters = lexical
+        topic, detail = _fts_statements(term_count)
+        topic_rows = tuple((await connection.execute(topic, parameters)).mappings())
+        chunk_rows = tuple((await connection.execute(detail, parameters)).mappings())
+        return _fts_channels(topic_rows, chunk_rows)
+
+
+def _fts_parameters(scope_id: str, request: TopicMemorySearchRequest) -> tuple[int, dict[str, Any]] | None:
+    if request.mode not in {"fts", "hybrid"} or not request.analyzed_query:
+        return None
+    query_terms, required = fts_query_requirements(request.query, floor=request.admission)
+    if required > len(query_terms):
+        return None
+    return len(query_terms), {
+        "scope_id": scope_id,
+        "candidate_limit": request.candidate_limit,
+        "analyzed_query": request.analyzed_query,
+        "coverage_required": required,
+        **{f"term_{i}": f" {term} " for i, term in enumerate(query_terms)},
+    }
+
+
+# Only the number of terms changes the SQL structure. Never retain query,
+# Scope, vector, limits or admission values in the cached statements.
+@lru_cache(maxsize=MAX_TOPIC_MEMORY_QUERY_TERMS)
+def _fts_statements(term_count: int) -> tuple[CompoundSelect[Any], CompoundSelect[Any]]:
+    topic_score = match(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.searchable_text, against=bindparam("analyzed_query"))
+    topic_coverage = _coverage_expression(
+        TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.searchable_text,
+        term_count,
+    )
+    topic_matches = (
+        select(
+            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id,
+            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision,
+            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.title,
+            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.summary,
+            topic_score.label("raw_score"),
+            topic_coverage.label("coverage"),
         )
-        topic_matches = (
-            select(
-                TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id,
-                TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision,
-                TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.title,
-                TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.summary,
-                topic_score.label("raw_score"),
-                topic_coverage.label("coverage"),
-            )
-            .where(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.scope_id == scope_id, topic_score)
-            .cte("topic_matches")
-        )
-        topic_candidates = (
-            select(*(topic_matches.c[name] for name in ("artifact_id", "revision", "title", "summary", "raw_score")))
-            .where(topic_matches.c.coverage)
-            .order_by(topic_matches.c.raw_score.desc(), topic_matches.c.artifact_id, topic_matches.c.revision.desc())
-            .limit(request.candidate_limit)
-            .cte("topic_candidates")
-        )
-        topic_rejected = (
-            select(literal(1))
-            .select_from(topic_matches)
-            .where(~topic_matches.c.coverage)
-            .limit(1)
-            .cte("topic_rejected")
-        )
-        topic_rows = tuple(
-            (
-                await connection.execute(
-                    union_all(
-                        select(topic_candidates, literal(0).label("is_rejected")),
-                        select(*(literal(None) for _ in range(5)), literal(1)).select_from(topic_rejected),
-                    ).order_by("is_rejected", desc("raw_score"), "artifact_id", desc("revision"))
-                )
-            ).mappings()
-        )
-        chunk_score = match(TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.searchable_text, against=request.analyzed_query)
-        chunk_coverage = _coverage_expression(
-            TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.searchable_text,
-            query_terms,
-            coverage_required,
-        )
-        chunk_candidates = (
-            select(
-                TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id.label("artifact_id"),
-                TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision.label("revision"),
-                TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.title.label("title"),
-                TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.summary.label("summary"),
-                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.chunk_ordinal.label("chunk_ordinal"),
-                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.start_offset.label("start_offset"),
-                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.chunk_text.label("chunk_text"),
-                chunk_score.label("score"),
-                chunk_coverage.label("coverage"),
-                func
-                .row_number()
-                .over(
-                    partition_by=(
-                        TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id,
-                        TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision,
-                    ),
-                    order_by=(
-                        chunk_coverage.desc(),
-                        chunk_score.desc(),
-                        TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.chunk_ordinal,
-                    ),
-                )
-                .label("topic_rank"),
-            )
-            .join(
-                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE,
-                (TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.scope_id == TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.scope_id)
-                & (TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.artifact_id == TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id)
-                & (TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.revision == TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision),
-            )
-            .where(
-                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.scope_id == scope_id,
-                chunk_score,
-            )
-            .subquery()
-        )
-        chunk_matches = select(chunk_candidates).where(chunk_candidates.c.topic_rank == 1).cte("chunk_matches")
-        chunk_selected = (
-            select(
-                *(
-                    chunk_matches.c[name]
-                    for name in (
-                        "artifact_id",
-                        "revision",
-                        "title",
-                        "summary",
-                        "chunk_ordinal",
-                        "start_offset",
-                        "chunk_text",
-                    )
+        .where(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.scope_id == bindparam("scope_id"), topic_score)
+        .cte("topic_matches")
+    )
+    topic_candidates = (
+        select(*(topic_matches.c[name] for name in ("artifact_id", "revision", "title", "summary", "raw_score")))
+        .where(topic_matches.c.coverage)
+        .order_by(topic_matches.c.raw_score.desc(), topic_matches.c.artifact_id, topic_matches.c.revision.desc())
+        .limit(bindparam("candidate_limit"))
+        .cte("topic_candidates")
+    )
+    topic_rejected = (
+        select(literal(1)).select_from(topic_matches).where(~topic_matches.c.coverage).limit(1).cte("topic_rejected")
+    )
+    topic_search = union_all(
+        select(topic_candidates, literal(0).label("is_rejected")),
+        select(*(literal(None) for _ in range(5)), literal(1)).select_from(topic_rejected),
+    ).order_by("is_rejected", desc("raw_score"), "artifact_id", desc("revision"))
+    chunk_score = match(TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.searchable_text, against=bindparam("analyzed_query"))
+    chunk_coverage = _coverage_expression(
+        TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.searchable_text,
+        term_count,
+    )
+    chunk_candidates = (
+        select(
+            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id.label("artifact_id"),
+            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision.label("revision"),
+            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.title.label("title"),
+            TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.summary.label("summary"),
+            TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.chunk_ordinal.label("chunk_ordinal"),
+            TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.start_offset.label("start_offset"),
+            TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.chunk_text.label("chunk_text"),
+            chunk_score.label("score"),
+            chunk_coverage.label("coverage"),
+            func
+            .row_number()
+            .over(
+                partition_by=(
+                    TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id,
+                    TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision,
                 ),
-                chunk_matches.c.score.label("raw_score"),
+                order_by=(
+                    chunk_coverage.desc(),
+                    chunk_score.desc(),
+                    TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.chunk_ordinal,
+                ),
             )
-            .where(chunk_matches.c.coverage)
-            .order_by(
-                chunk_matches.c.score.desc(),
-                chunk_matches.c.artifact_id,
-                chunk_matches.c.revision.desc(),
-                chunk_matches.c.chunk_ordinal,
-            )
-            .limit(request.candidate_limit)
-            .cte("chunk_candidates")
+            .label("topic_rank"),
         )
-        chunk_rejected = (
-            select(literal(1))
-            .select_from(chunk_matches)
-            .where(~chunk_matches.c.coverage)
-            .limit(1)
-            .cte("chunk_rejected")
+        .join(
+            TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE,
+            (TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.scope_id == TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.scope_id)
+            & (TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.artifact_id == TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id)
+            & (TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.revision == TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision),
         )
-        chunk_rows = tuple(
-            (
-                await connection.execute(
-                    union_all(
-                        select(chunk_selected, literal(0).label("is_rejected")),
-                        select(*(literal(None) for _ in range(8)), literal(1)).select_from(chunk_rejected),
-                    ).order_by("is_rejected", desc("raw_score"), "artifact_id", desc("revision"), "chunk_ordinal")
+        .where(
+            TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.scope_id == bindparam("scope_id"),
+            chunk_score,
+        )
+        .subquery()
+    )
+    chunk_matches = select(chunk_candidates).where(chunk_candidates.c.topic_rank == 1).cte("chunk_matches")
+    chunk_selected = (
+        select(
+            *(
+                chunk_matches.c[name]
+                for name in (
+                    "artifact_id",
+                    "revision",
+                    "title",
+                    "summary",
+                    "chunk_ordinal",
+                    "start_offset",
+                    "chunk_text",
                 )
-            ).mappings()
+            ),
+            chunk_matches.c.score.label("raw_score"),
         )
-        topic_hits = tuple(_channel_hit(row, "topic_fts") for row in topic_rows if not row["is_rejected"])
-        chunk_hits = tuple(_channel_hit(row, "detail_fts") for row in chunk_rows if not row["is_rejected"])
-        return TopicMemorySearchChannels(
-            topic_fts=topic_hits,
-            detail_fts=chunk_hits,
-            topic_fts_retrieved=len(topic_rows),
-            detail_fts_retrieved=len(chunk_rows),
-            topic_fts_eligible=len(topic_hits),
-            detail_fts_eligible=len(chunk_hits),
+        .where(chunk_matches.c.coverage)
+        .order_by(
+            chunk_matches.c.score.desc(),
+            chunk_matches.c.artifact_id,
+            chunk_matches.c.revision.desc(),
+            chunk_matches.c.chunk_ordinal,
         )
+        .limit(bindparam("candidate_limit"))
+        .cte("chunk_candidates")
+    )
+    chunk_rejected = (
+        select(literal(1)).select_from(chunk_matches).where(~chunk_matches.c.coverage).limit(1).cte("chunk_rejected")
+    )
+    chunk_search = union_all(
+        select(chunk_selected, literal(0).label("is_rejected")),
+        select(*(literal(None) for _ in range(8)), literal(1)).select_from(chunk_rejected),
+    ).order_by("is_rejected", desc("raw_score"), "artifact_id", desc("revision"), "chunk_ordinal")
+    return topic_search, chunk_search
+
+
+def _fts_channels(
+    topic_rows: Sequence[Mapping[Any, Any]], chunk_rows: Sequence[Mapping[Any, Any]]
+) -> TopicMemorySearchChannels:
+    topic_hits = tuple(_channel_hit(row, "topic_fts") for row in topic_rows if not row["is_rejected"])
+    chunk_hits = tuple(_channel_hit(row, "detail_fts") for row in chunk_rows if not row["is_rejected"])
+    return TopicMemorySearchChannels(
+        topic_fts=topic_hits,
+        detail_fts=chunk_hits,
+        topic_fts_retrieved=len(topic_rows),
+        detail_fts_retrieved=len(chunk_rows),
+        topic_fts_eligible=len(topic_hits),
+        detail_fts_eligible=len(chunk_hits),
+    )
 
 
 class OceanBaseTopicMemoryVectorIndex:
@@ -375,8 +388,12 @@ class OceanBaseTopicMemoryVectorIndex:
             params="distance=l2,type=hnsw",
         )
         vector_type = OceanBaseVector(profile.dimension)
-        self._topic_search = text(_TOPIC_VECTOR_SEARCH).bindparams(bindparam("query_vector", type_=vector_type))
-        self._chunk_search = text(_CHUNK_VECTOR_SEARCH).bindparams(bindparam("query_vector", type_=vector_type))
+        self._topic_search = text(_TOPIC_VECTOR_SEARCH + "ORDER BY distance, artifact_id, revision DESC").bindparams(
+            bindparam("query_vector", type_=vector_type)
+        )
+        self._chunk_search = text(
+            _CHUNK_VECTOR_SEARCH + "ORDER BY n.distance, n.artifact_id, n.revision DESC, n.chunk_ordinal"
+        ).bindparams(bindparam("query_vector", type_=vector_type))
 
     async def initialize(self, connection: AsyncConnection, /) -> None:
         if connection.dialect.name != "mysql":
@@ -476,9 +493,18 @@ class OceanBaseTopicMemoryVectorIndex:
     ) -> TopicMemorySearchChannels:
         if request.mode not in {"vector", "hybrid"}:
             return TopicMemorySearchChannels()
+        parameters = self.parameters(scope_id, request)
+        topic_rows = (await connection.execute(self._topic_search, parameters)).mappings()
+        chunk_rows = (await connection.execute(self._chunk_search, parameters)).mappings()
+        return TopicMemorySearchChannels(
+            topic_vector=tuple(_channel_hit(row, "topic_vector") for row in topic_rows),
+            detail_vector=tuple(_channel_hit(row, "detail_vector") for row in chunk_rows),
+        )
+
+    def parameters(self, scope_id: str, request: TopicMemorySearchRequest) -> dict[str, Any]:
         if request.embedding_profile != self.profile or request.query_vector is None:
             raise TopicMemoryCapabilityError("embedding-profile")
-        parameters = {
+        return {
             "scope_id": scope_id,
             "profile_fingerprint": self._fingerprint,
             "query_vector": canonical_embedding(
@@ -488,26 +514,111 @@ class OceanBaseTopicMemoryVectorIndex:
             ),
             "candidate_limit": request.candidate_limit,
         }
-        topic_rows = (await connection.execute(self._topic_search, parameters)).mappings()
-        chunk_rows = (await connection.execute(self._chunk_search, parameters)).mappings()
-        return TopicMemorySearchChannels(
-            topic_vector=tuple(_channel_hit(row, "topic_vector") for row in topic_rows),
-            detail_vector=tuple(_channel_hit(row, "detail_vector") for row in chunk_rows),
-        )
 
 
-def _coverage_expression(column: Any, terms: tuple[str, ...], required: int) -> Any:
+class OceanBaseTopicMemoryIndex(CompositeTopicMemoryIndex):
+    """Search the four hybrid channels in two statements on the caller's read snapshot."""
+
+    def __init__(self, profile: EmbeddingProfile | None) -> None:
+        self._fts = OceanBaseTopicMemoryFTSIndex()
+        self._vector = OceanBaseTopicMemoryVectorIndex(profile) if profile is not None else None
+        super().__init__(self._fts, *((self._vector,) if self._vector else ()))
+
+    @override
+    async def search(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        request: TopicMemorySearchRequest,
+        /,
+    ) -> TopicMemorySearchChannels:
+        if request.mode == "fts" or self._vector is None:
+            return await self._fts.search(connection, scope_id, request)
+        lexical = _fts_parameters(scope_id, request)
+        if lexical is None:
+            return await self._vector.search(connection, scope_id, request)
+        term_count, parameters = lexical
+        # Wrapping the detail MATCH with another SELECT can change its native
+        # scores on OceanBase CE 4.3.5.4. Run the original detail query intact.
+        _, detail = _fts_statements(term_count)
+        chunk_rows = tuple((await connection.execute(detail, parameters)).mappings())
+        parameters.update(self._vector.parameters(scope_id, request))
+        statement = _hybrid_statement(term_count, self._vector.profile.dimension)
+        rows = (await connection.execute(statement, parameters)).mappings()
+        groups: dict[str, list[Mapping[Any, Any]]] = {
+            "topic_fts": [],
+            "topic_vector": [],
+            "detail_vector": [],
+        }
+        for row in rows:
+            groups[row["channel"]].append(row)
+        channels = _fts_channels(groups["topic_fts"], chunk_rows)
+        channels.topic_vector = tuple(_channel_hit(row, "topic_vector") for row in groups["topic_vector"])
+        channels.detail_vector = tuple(_channel_hit(row, "detail_vector") for row in groups["detail_vector"])
+        return channels
+
+
+@lru_cache(maxsize=MAX_TOPIC_MEMORY_QUERY_TERMS)
+def _hybrid_statement(term_count: int, dimension: int) -> CompoundSelect[Any]:
+    from powercontext.builtin.persistence.oceanbase.vector import OceanBaseVector
+
+    topic, _ = _fts_statements(term_count)
+    vector = bindparam("query_vector", type_=OceanBaseVector(dimension))
+    columns = ("scope_id", "artifact_id", "revision", "active_revision", "title", "summary")
+    chunks = ("chunk_ordinal", "active_chunk_ordinal", "start_offset", "chunk_text")
+    topic_vector = (
+        text(_TOPIC_VECTOR_SEARCH).bindparams(vector).columns(*(column(name) for name in (*columns, "distance")))
+    )
+    detail_vector = (
+        text(_CHUNK_VECTOR_SEARCH)
+        .bindparams(vector)
+        .columns(*(column(name) for name in (*columns, *chunks, "distance")))
+    )
+    # Each branch selects its own top topics. UNION ALL does not preserve
+    # branch order, so reapply native rankings and tie-breaks to the bounded result.
+    return union_all(
+        _channel_select("topic_fts", topic.order_by(None).subquery()),
+        _channel_select("topic_vector", topic_vector.subquery()),
+        _channel_select("detail_vector", detail_vector.subquery()),
+    ).order_by(
+        "channel", "is_rejected", desc("raw_score"), "distance", "artifact_id", desc("revision"), "chunk_ordinal"
+    )
+
+
+def _channel_select(channel: TopicMemoryMatchedBy, source: Subquery) -> Select[Any]:
+    names = (
+        "scope_id",
+        "artifact_id",
+        "revision",
+        "active_revision",
+        "title",
+        "summary",
+        "chunk_ordinal",
+        "active_chunk_ordinal",
+        "start_offset",
+        "chunk_text",
+        "raw_score",
+        "is_rejected",
+        "distance",
+    )
+    return select(
+        literal(channel).label("channel"),
+        *(source.c[name] if name in source.c else null().label(name) for name in names),
+    )
+
+
+def _coverage_expression(column: Any, term_count: int) -> Any:
     matches = (
         case(
             (
-                func.instr(func.concat(literal(" "), column, literal(" ")), f" {term} ") > 0,
+                func.instr(func.concat(literal(" "), column, literal(" ")), bindparam(f"term_{i}")) > 0,
                 1,
             ),
             else_=0,
         )
-        for term in terms
+        for i in range(term_count)
     )
-    return sum(matches, start=literal(0)) >= required
+    return sum(matches, start=literal(0)) >= bindparam("coverage_required")
 
 
 def _channel_hit(row: Mapping[Any, Any], channel: TopicMemoryMatchedBy) -> TopicMemoryChannelHit:
@@ -530,4 +641,4 @@ def _channel_hit(row: Mapping[Any, Any], channel: TopicMemoryMatchedBy) -> Topic
     )
 
 
-__all__ = ["OceanBaseTopicMemoryFTSIndex", "OceanBaseTopicMemoryVectorIndex"]
+__all__ = ["OceanBaseTopicMemoryFTSIndex", "OceanBaseTopicMemoryIndex", "OceanBaseTopicMemoryVectorIndex"]

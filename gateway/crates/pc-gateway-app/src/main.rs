@@ -122,11 +122,19 @@ async fn main() {
     }
     if arguments.len() == 1 && (arguments[0] == "--help" || arguments[0] == "-h") {
         println!(
-            "Usage: pc-gateway [--version | --help | login <copilot|qwen|kimi> <new-credential-file>]\n\
+            "Usage: pc-gateway [--version | --help | subscription-status | login <copilot|qwen|kimi> <new-credential-file>]\n\
+             subscription-status checks local credential files per channel without contacting providers.\n\
              With no arguments, run the Gateway using PC_GATEWAY_* environment variables.\n\
              Configuration: https://powercontext.oceanbase.io/en/docs/operate/deploy-server/"
         );
         return;
+    }
+    if arguments.len() == 1 && arguments[0] == "subscription-status" {
+        std::process::exit(print_subscription_status().unwrap_or_else(|_| {
+            // Channel parser errors can contain arbitrary configuration values.
+            eprintln!("Cannot check credentials. Check the Gateway subscription and channel configuration.");
+            2
+        }));
     }
     if !arguments.is_empty() {
         let result = match arguments.as_slice() {
@@ -260,6 +268,14 @@ async fn main() {
         })
     };
     let legacy_subscription_kind = legacy_subscription.as_ref().map(|auth| auth.kind());
+    let subscription_models = if legacy_subscription.is_some() {
+        channels::subscription_models_from_env().unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        })
+    } else {
+        None
+    };
     // Claude cannot satisfy required binding regardless of Core discovery.
     if target_binding_required
         && (legacy_subscription_kind == Some(pc_gateway_auth::Subscription::Claude)
@@ -488,36 +504,10 @@ async fn main() {
     match configured_channels {
         Some(configs) => {
             for config in configs {
-                let kind = config.subscription().unwrap_or_else(|reason| {
+                let subscription = config.subscription_auth().unwrap_or_else(|reason| {
                     eprintln!("{reason}");
                     std::process::exit(2);
                 });
-                let subscription = match kind {
-                    None => None,
-                    Some(kind) => {
-                        let path = if kind == pc_gateway_auth::Subscription::Claude {
-                            std::path::PathBuf::from("cli-managed")
-                        } else {
-                            match config.subscription_credentials.clone() {
-                                Some(path) => path,
-                                None => {
-                                    eprintln!(
-                                        "channel {:?} requires subscription_credentials",
-                                        config.id
-                                    );
-                                    std::process::exit(2);
-                                }
-                            }
-                        };
-                        match pc_gateway_auth::SubscriptionAuth::new(kind, path) {
-                            Ok(auth) => Some(auth),
-                            Err(error) => {
-                                eprintln!("channel {:?}: {error}", config.id);
-                                std::process::exit(2);
-                            }
-                        }
-                    }
-                };
                 channel_configs.push((config, subscription));
             }
         }
@@ -539,7 +529,7 @@ async fn main() {
                 upstream_api_key_chat: upstream_chat_api_key,
                 upstream_api_key_responses: upstream_responses_api_key,
                 subscription_credentials: None,
-                models: None,
+                models: subscription_models,
                 output_token_ceilings: Default::default(),
             };
             channel_configs.push((config, legacy_subscription));
@@ -570,8 +560,40 @@ async fn main() {
         && channel_configs
             .iter()
             .any(|(_, subscription)| subscription.is_none());
+    let request_timeout = parse_timeout_seconds(
+        "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+        std::env::var_os("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS").as_deref(),
+        connection::DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    )
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
+    let shutdown_drain = parse_timeout_seconds(
+        "PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS",
+        std::env::var_os("PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS").as_deref(),
+        shutdown::DEFAULT_DRAIN_SECONDS,
+    )
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
+    let shutdown_exit = parse_timeout_seconds(
+        "PC_GATEWAY_SHUTDOWN_EXIT_SECONDS",
+        std::env::var_os("PC_GATEWAY_SHUTDOWN_EXIT_SECONDS").as_deref(),
+        shutdown::DEFAULT_EXIT_SECONDS,
+    )
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
+    let shutdown_budgets = shutdown::ShutdownBudgets::new(shutdown_drain, shutdown_exit)
+        .unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        });
     let admission = pc_gateway_core::ModelAdmission::default();
-    let shutdown = shutdown::Shutdown::install(admission.clone())
+    let shutdown = shutdown::Shutdown::install_with_budgets(admission.clone(), shutdown_budgets)
         .expect("install process shutdown watchdog before accepting requests");
     let state = Arc::new(AppState {
         models: OnceLock::new(),
@@ -672,10 +694,6 @@ async fn main() {
                     Some(pc_gateway_auth::Subscription::Codex) => degradation_allowed,
                     Some(_) => false,
                 };
-            let models = config.model_map().unwrap_or_else(|reason| {
-                eprintln!("{reason}");
-                std::process::exit(2);
-            });
             let mut transport = channel_transport(kind, upstream_proxy.clone(), codex_websocket)
                 .with_independent(independent);
             if let Some(budget) = &budget {
@@ -729,7 +747,7 @@ async fn main() {
                 subscription,
                 #[cfg(test)]
                 fixture_subscription: None,
-                models,
+                models: config.models.unwrap_or_default().0,
                 output_token_ceilings: config.output_token_ceilings,
                 prefix_extraction,
                 executor: Arc::new(executor),
@@ -800,13 +818,30 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
     let addr = listener.local_addr().expect("bound listener address");
     tracing::info!(%addr, "pc-gateway listening (port takeover mode)");
-    let serving = connection::serve(listener, app, shutdown.signalled()).await;
+    let serving = connection::serve_with_request_timeout(
+        listener,
+        app,
+        shutdown.signalled(),
+        request_timeout,
+    )
+    .await;
     if let Some(worker) = recovery {
         worker.abort();
         let _ = worker.await;
     }
+    let remaining_shutdown_budget = |cap: Duration| -> Duration {
+        let available = match shutdown.deadlines() {
+            Some(deadlines) => deadlines
+                .exit()
+                .saturating_duration_since(tokio::time::Instant::now())
+                .saturating_sub(Duration::from_millis(250)),
+            None => shutdown_budgets.exit.saturating_sub(shutdown_budgets.drain),
+        };
+        available.clamp(Duration::from_millis(100), cap)
+    };
     if let Some(routes) = state.models.get() {
-        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+        let capture_drain_budget = remaining_shutdown_budget(Duration::from_secs(4));
+        let _ = tokio::time::timeout(capture_drain_budget, async {
             let mut tasks = tokio::task::JoinSet::new();
             for channel in routes.channels.iter() {
                 let executor = channel.executor.clone();
@@ -816,15 +851,16 @@ async fn main() {
         })
         .await;
     }
+    let otlp_shutdown_budget = remaining_shutdown_budget(otlp::SHUTDOWN_TIMEOUT);
     tokio::join!(
         async {
             if let Some(exporter) = exporter {
-                exporter.shutdown().await;
+                exporter.shutdown_with_timeout(otlp_shutdown_budget).await;
             }
         },
         async {
             if let Some(logs) = logs {
-                logs.shutdown().await;
+                logs.shutdown_with_timeout(otlp_shutdown_budget).await;
             }
         },
     );
@@ -853,6 +889,30 @@ async fn main() {
         );
     }
     serving.expect("serve");
+}
+
+const MAX_TIMEOUT_SECONDS: u64 = 86_400;
+
+fn parse_timeout_seconds(
+    name: &str,
+    raw: Option<&std::ffi::OsStr>,
+    default_seconds: u64,
+) -> Result<Duration, String> {
+    let Some(raw) = raw else {
+        return Ok(Duration::from_secs(default_seconds));
+    };
+    let Some(value) = raw.to_str() else {
+        return Err(format!("{name} must be valid UTF-8"));
+    };
+    let seconds = value
+        .parse::<u64>()
+        .map_err(|_| format!("{name} must be an integer between 1 and {MAX_TIMEOUT_SECONDS}"))?;
+    if !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds) {
+        return Err(format!(
+            "{name} must be an integer between 1 and {MAX_TIMEOUT_SECONDS}"
+        ));
+    }
+    Ok(Duration::from_secs(seconds))
 }
 
 fn gateway_credentials(
@@ -1025,6 +1085,51 @@ fn subscription_from_env(
     pc_gateway_auth::SubscriptionAuth::new(kind, path.into()).map(Some)
 }
 
+fn print_subscription_status() -> Result<i32, String> {
+    use pc_gateway_auth::{CredentialStatus, SubscriptionAuth};
+    use serde_json::json;
+
+    let mut channels = Vec::new();
+    let mut exit = 0;
+    let mut check = |id: &str, auth: SubscriptionAuth| {
+        let status = auth.credential_status();
+        let action = match status {
+            CredentialStatus::Missing => {
+                Some("Complete login or check the configured credential file.")
+            }
+            CredentialStatus::Unreadable => {
+                Some("Check the credential file, permissions and login.")
+            }
+            CredentialStatus::Available | CredentialStatus::CliManaged => None,
+        };
+        if action.is_some() {
+            exit = 1;
+        }
+        channels.push(json!({
+            "id": id, "subscription": auth.kind(), "credential_status": status, "action": action,
+        }));
+    };
+    match channels::configs_from_env()? {
+        Some(configs) => {
+            for config in configs {
+                if let Some(auth) = config.subscription_auth()? {
+                    check(&config.id, auth);
+                }
+            }
+        }
+        None => {
+            if let Some(auth) = subscription_from_env().map_err(|error| error.to_string())? {
+                check("default", auth);
+            }
+        }
+    }
+    println!(
+        "{}",
+        json!({"provider_access": "unchecked", "channels": channels})
+    );
+    Ok(exit)
+}
+
 fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
     let mut routes = Router::new().route("/gateway/metrics", get(telemetry::scrape));
     if !proxy_state.forwards_to_core() {
@@ -1103,17 +1208,21 @@ pub enum Injection {
     All,
 }
 
-/// `PC_GATEWAY_INJECTION`：`on` 不要求会话 ID 即注入，`off` 关闭。未设置时，同机组合部署（经 UDS 连接已配置的 Core）
-/// 默认只注入有显式或推导会话 ID 的请求，不会让工具循环的每一步都重新准备；独立部署默认关闭。
-/// 其他取值按关闭处理并告警，拼写错误不会意外开启注入。
+/// `PC_GATEWAY_INJECTION`：`on` 不要求会话 ID 即注入，`conversations` 只注入有显式或推导会话 ID 的请求，`off` 关闭。
+/// 未设置时，同机组合部署（经 UDS 连接已配置的 Core）默认按 `conversations` 处理，不会让工具循环的每一步都重新准备；
+/// 独立部署默认关闭，可显式设置 `conversations` 获得与组合部署相同的注入范围。
+/// 取值精确匹配；其他取值按关闭处理并告警，拼写错误不会意外开启注入。
 fn injection_mode(setting: Option<&str>, combined: bool) -> Injection {
     match setting {
         Some("on") => Injection::All,
+        Some("conversations") => Injection::ConversationsOnly,
         Some("off") => Injection::Off,
         None if combined => Injection::ConversationsOnly,
         None => Injection::Off,
         Some(_) => {
-            tracing::warn!("PC_GATEWAY_INJECTION must be on or off; injection disabled");
+            tracing::warn!(
+                "PC_GATEWAY_INJECTION must be on, conversations or off; injection disabled"
+            );
             Injection::Off
         }
     }
@@ -1183,9 +1292,84 @@ mod injection_default_tests {
     }
 
     #[test]
+    fn conversations_value_selects_conversation_injection_in_any_deployment() {
+        assert_eq!(
+            injection_mode(Some("conversations"), true),
+            Injection::ConversationsOnly
+        );
+        assert_eq!(
+            injection_mode(Some("conversations"), false),
+            Injection::ConversationsOnly
+        );
+    }
+
+    #[test]
+    fn timeout_seconds_parser_keeps_defaults_and_rejects_invalid_values() {
+        use super::parse_timeout_seconds;
+        use std::ffi::OsStr;
+        #[cfg(unix)]
+        use std::os::unix::ffi::OsStrExt;
+        use std::time::Duration;
+
+        assert_eq!(
+            parse_timeout_seconds("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", None, 180).unwrap(),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            parse_timeout_seconds(
+                "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                Some(OsStr::new("4")),
+                180,
+            )
+            .unwrap(),
+            Duration::from_secs(4)
+        );
+        for invalid in ["", "0", "-1", "4.5", " 4", "4 ", "86401", "abc"] {
+            assert!(
+                parse_timeout_seconds(
+                    "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                    Some(OsStr::new(invalid)),
+                    180,
+                )
+                .is_err(),
+                "{invalid:?} should be rejected"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let err = parse_timeout_seconds(
+                "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                Some(OsStr::from_bytes(b"\xff")),
+                180,
+            )
+            .unwrap_err();
+            assert!(err.contains("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS"), "{err}");
+            assert!(err.contains("UTF-8"), "{err}");
+        }
+    }
+
+    #[test]
     fn unknown_values_never_enable_injection() {
-        assert_eq!(injection_mode(Some("true"), true), Injection::Off);
-        assert_eq!(injection_mode(Some(""), true), Injection::Off);
+        for combined in [true, false] {
+            for value in [
+                "true",
+                "",
+                "ON",
+                " on",
+                "Off",
+                "off ",
+                "Conversations",
+                " conversations",
+                "conversations\n",
+                "conversation",
+            ] {
+                assert_eq!(
+                    injection_mode(Some(value), combined),
+                    Injection::Off,
+                    "{value:?} combined={combined}"
+                );
+            }
+        }
     }
 }
 

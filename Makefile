@@ -62,8 +62,8 @@ workflow-actions-check: ## Verify third-party GitHub Actions use immutable commi
 PYTEST_WORKERS ?= auto
 PYTEST_ARGS ?=
 
-# Keep native Hook and live Server startup deadlines isolated from xdist contention.
-SERIAL_E2E_TESTS := tests/e2e/test_zcode_service_chain.py tests/e2e/test_local_model_persistence_e2e.py
+# Keep native Hook, subprocess, and live Server startup deadlines isolated from xdist contention.
+SERIAL_E2E_TESTS := tests/e2e/test_zcode_service_chain.py tests/e2e/test_artifact_supervisor_real.py tests/e2e/test_local_model_persistence_e2e.py
 
 .PHONY: test
 test: ## Test the code with pytest
