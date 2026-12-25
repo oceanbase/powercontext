@@ -30,6 +30,7 @@ from powercontext.builtin.inference.recovery import (
     DependencyInterrupted,
     classify,
     model_call,
+    preflight,
     processing_calls,
     topic_stage,
     topic_window,
@@ -222,6 +223,48 @@ def test_cached_success_and_subthreshold_failures_do_not_touch_leases(tmp_path, 
         assert "generation" in rendered and "retry_delay_seconds" in rendered and "5xx" in rendered
         assert "credential-for-fixture" not in rendered and "shared.test" not in rendered and "dep:v1:" not in rendered
     assert json.loads(payload)["retry_delay_seconds"] >= 30
+
+
+def test_local_cooldown_rejects_before_lease_refresh_but_cannot_authorize_a_trial(tmp_path, monkeypatch):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+
+    async def scenario():
+        async with _database(tmp_path) as db:
+            db.processing_recovery = control = _controller(db)
+            target = control.targets["generation"]
+            async with processing_calls(db):
+                for _ in range(3):
+                    with pytest.raises(DependencyInterrupted):
+                        async with model_call("generation"):
+                            raise exc.ModelHTTPError(503, "fixture")
+                async with db.transaction() as conn:
+                    await conn.execute(update(leases).values(recovery_state='{"v":2}'))
+                monkeypatch.setattr(target, "valid_until", 0)
+                statements = []
+                event.listen(db.engine.sync_engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+                with pytest.raises(DependencyInterrupted) as rejected:
+                    await preflight("probe")
+                assert (rejected.value.reason, rejected.value.capability, rejected.value.stage) == (
+                    "paused",
+                    "generation",
+                    "probe",
+                )
+                assert not statements
+
+                # A failed periodic refresh must not mask an already known local interruption.
+                await control.refresh()
+                assert statements
+                with pytest.raises(DependencyInterrupted) as paused:
+                    async with model_call("generation"):
+                        pytest.fail("local cooldown must prevent sends")
+                assert paused.value.reason == "paused"
+                monkeypatch.setattr(target.model, "until", 0)
+                with pytest.raises(DependencyInterrupted) as unavailable:
+                    async with model_call("generation"):
+                        pytest.fail("expired local cooldown cannot bypass a broken Lease")
+                assert unavailable.value.reason == "control"
+
+    asyncio.run(scenario())
 
 
 def test_malformed_record_neither_allows_sends_nor_overwrites_other_rows(tmp_path):

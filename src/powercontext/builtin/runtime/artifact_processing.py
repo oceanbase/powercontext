@@ -105,6 +105,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     processing_error_code,
 )
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_deferred import DeferredQueue, remember_deferred
 from powercontext.builtin.runtime.processing_queue import (
     ArtifactProcessingQueue,
     InMemoryArtifactProcessingQueue,
@@ -876,6 +877,8 @@ class _WorkerTerminationError(RuntimeError):
 class _RunningWorker:
     assignment: ArtifactProcessingWorkAssignment
     started_at: float
+    report_generation: int
+    pending_sequence: int
     task: asyncio.Task[ArtifactProcessingWorkerCompletion] = field(init=False)
     trace_id: str | None = None
     queue_wait_ms: float | None = None
@@ -898,13 +901,16 @@ class _PendingRelease:
     before: Callable[[AsyncConnection], Awaitable[None]] | None = None
     hold_seconds: float | None = None
     deferred: ArtifactProcessingWorkerCompletion | None = None
+    report_generation: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class _DependencyHint:
     generation: int
-    capability: str
+    report_generation: int
+    capability: str | None
     stage: str | None
+    retry_at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -921,6 +927,7 @@ class ProcessingObservationSnapshot:
 @dataclass(slots=True)
 class _FamilyState:
     binding: ArtifactProcessingBinding
+    deferred: DeferredQueue = field(init=False)
     running: dict[str, _RunningWorker] = field(default_factory=dict)
     # Produce side, meaningful only while this node holds the term.
     queue_size: int = 0
@@ -940,12 +947,15 @@ class _FamilyState:
     next_pop_at: float = 0.0
     # Retry the original settlement after reconnect. A successor's token fences out a late retry.
     unreleased: dict[str, _PendingRelease] = field(default_factory=dict)
-    # Only confirmed interruptions of a particular request establish a dependency.
+    # Local suppression of repeated interruptions, and a standby's own delayed messages.
     hints: OrderedDict[str, _DependencyHint] = field(default_factory=OrderedDict)
+    next_resume_at: float = 0.0
+    queue_turn: bool = False
     next_release_at: float = 0.0
     # The last error of a block recheck per Scope, so this node reports a repeated one once. Bounded.
     recheck_errors: dict[str, tuple[str, str]] = field(default_factory=dict)
     requested_after: int = 0
+    requested_read_ahead: int = 0
     scan_after: int = 0
     scan_generation: int = 0
     scan_in_progress: bool = False
@@ -980,6 +990,9 @@ class _FamilyState:
     admission_blocks: int = 0
     discovered_at: float = 0
     pending_since: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.deferred = DeferredQueue(self.binding.binding_name)
 
     def forget_old_hint(self, scope: str, generation: int | None) -> None:
         hint = self.hints.get(scope)
@@ -1040,6 +1053,7 @@ class ArtifactProcessingSupervisor:
         self._binding_states = binding_states or ArtifactProcessingBindingStateRepository()
         self.holder_id = holder_id or str(uuid4())
         self._tick = oceanbase_tick_seconds
+        self._next_acquire_at = 0.0
         self._lease_seconds = oceanbase_lease_seconds
         self._retry_base = retry_base_seconds
         self._retry_cap = retry_cap_seconds
@@ -1327,7 +1341,7 @@ class ArtifactProcessingSupervisor:
             await self._reconnect()
         if self._lease_lost:
             await self._lose_leadership()
-        if self._fence is None and self._database_ready:
+        if self._fence is None and self._database_ready and asyncio.get_running_loop().time() >= self._next_acquire_at:
             await self._acquire()
 
     async def _reconnect(self) -> None:
@@ -1364,7 +1378,11 @@ class ArtifactProcessingSupervisor:
             return
         async with self._database.transaction() as connection:
             # The same row lock the acquisition takes; this reads the term it is about to replace.
-            replaced = await self._leases.load(connection, self._supervisor_group, for_update=True)
+            replaced = (
+                None
+                if self._queue.shared
+                else await self._leases.load(connection, self._supervisor_group, for_update=True)
+            )
             if self._lease_mode == "single-process":
                 acquired = await self._leases.start_single_process_term(
                     connection, self.holder_id, supervisor_group=self._supervisor_group
@@ -1384,6 +1402,9 @@ class ArtifactProcessingSupervisor:
                     connection, tuple(self._families), plugin_bindings=self._supervisor_group == "global"
                 )
         if acquired is None:
+            # Worker completions wake the consumer, not the election. Otherwise a
+            # busy standby takes the same Lease lock after every batch.
+            self._next_acquire_at = asyncio.get_running_loop().time() + min(self._tick, self._lease_seconds / 3)
             self._status = ArtifactProcessingSupervisorStatus.STANDBY
             return
         fence = acquired.fence(self._lease_mode)
@@ -1392,6 +1413,8 @@ class ArtifactProcessingSupervisor:
         self._lease_lost = False
         self._status = ArtifactProcessingSupervisorStatus.LEADER
         for state in self._families.values():
+            state.deferred = DeferredQueue(state.binding.binding_name)
+            state.next_resume_at = 0
             state.discovery_pending = True
             state.automatic_pending = True
             state.next_pending_observation_at = 0
@@ -1540,14 +1563,13 @@ class ArtifactProcessingSupervisor:
             await self._put_requested(state)
 
     def _blocked(self, state: _FamilyState, scope: str, *, local: bool) -> bool:
-        if self._recovery is None:
+        if self._recovery is None or (hint := state.hints.get(scope)) is None or not hint.capability:
             return False
-        hint = state.hints.get(scope)
         return self._recovery.blocked(
             state.binding.artifact_family,
             local=local,
-            capability=None if hint is None else hint.capability,
-            stage=None if hint is None else hint.stage,
+            capability=hint.capability,
+            stage=hint.stage,
         )
 
     def _due(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime) -> bool:
@@ -1558,6 +1580,18 @@ class ArtifactProcessingSupervisor:
             category = "blocked" if row.report.category == "blocked" else "retry_wait"
             state.round_counts[category] = state.round_counts.get(category, 0) + 1
             return False
+        # A family alone cannot establish that this Scope needs a model.
+        if not state.hints or row.scope_id not in state.hints:
+            if not state.deferred.pages or self._recovery is None:
+                return True
+            gate = state.deferred.overflow_gate(row.pending_sequence, row.requested_generation, row.report_generation)
+            return not (
+                gate
+                and gate[0]
+                and self._recovery.blocked(
+                    state.binding.artifact_family, local=not self._queue.shared, capability=gate[0], stage=gate[1]
+                )
+            )
         state.forget_old_hint(row.scope_id, row.requested_generation)
         return not self._blocked(state, row.scope_id, local=not self._queue.shared)
 
@@ -1570,6 +1604,9 @@ class ArtifactProcessingSupervisor:
         capacity = self._queue_limit - state.queue_size
         if capacity <= 0 or not self._can_dispatch:
             return
+        limit = self._discovery_page_size
+        if state.requested_after:
+            limit = min(limit, capacity + state.requested_read_ahead)
         # A plain read: a stale row only produces a message that the claim rejects.
         async with self._database.transaction() as connection:
             now = await database_utc_now(connection)
@@ -1582,7 +1619,7 @@ class ArtifactProcessingSupervisor:
                 connection,
                 binding.binding_name,
                 after_sequence=state.requested_after,
-                limit=self._discovery_page_size,
+                limit=limit,
                 upper_sequence=upper,
             )
         ready: list[QueuedScope] = []
@@ -1601,10 +1638,17 @@ class ArtifactProcessingSupervisor:
             state.queue_size = await self._queue.size(binding.binding_name)
             state.consume_pending = True
             self._log_queued(binding, ready)
-        if (examined == len(rows) and examined < self._discovery_page_size) or state.requested_after >= upper:
+        # Grow through runs of held Scopes. Decay gradually after a hit so alternating
+        # held and ready Scopes don't force another query per slot.
+        if ready:
+            state.requested_read_ahead = max(examined - len(ready), state.requested_read_ahead // 2)
+        else:
+            state.requested_read_ahead = min(2 * examined, self._discovery_page_size)
+        if (examined == len(rows) and examined < limit) or state.requested_after >= upper:
             # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
             # ended while this pass was beyond its Scope.
             state.requested_after = 0
+            state.requested_read_ahead = 0
             state.round_upper = None
             state.next_discovery_at = min((state.next_discovery_at, *state.conflict_holds))
             state.scan_counts, state.round_counts = state.round_counts, {}
@@ -1741,16 +1785,81 @@ class ArtifactProcessingSupervisor:
         state.forget_old_hint(scope, generation)
         return self._blocked(state, scope, local=True) and not self._blocked(state, scope, local=False)
 
+    async def _resume_one(self, state: _FamilyState, now: float) -> None:
+        if self._fence is not None:
+            # Only the leader pages through durable copies. Shared-queue peers
+            # can still retry their own interruptions without polling that index.
+            item = await state.deferred.next_message(
+                self._database,
+                now,
+                shared=self._queue.shared,
+                blocked=lambda capability, stage: (
+                    self._recovery is not None
+                    and self._recovery.blocked(
+                        state.binding.artifact_family, local=True, capability=capability, stage=stage
+                    )
+                ),
+            )
+            if item is None or self._runs_locally(state, item.scope_id) or not self._can_dispatch:
+                return
+            hint = state.hints.get(item.scope_id)
+            if hint and (hint.retry_at > now or self._blocked(state, item.scope_id, local=True)):
+                return
+            await self._dispatch(state, item)
+            return
+        # No queries while paused. Check each distinct gate at most once per sweep,
+        # even if many Scopes were interrupted by the same dependency.
+        blocked = set()
+        for scope, hint in state.hints.items():
+            if hint.retry_at > now:
+                break
+            key = (hint.capability, hint.stage)
+            if key in blocked or self._runs_locally(state, scope):
+                continue
+            if self._blocked(state, scope, local=True):
+                blocked.add(key)
+                continue
+            # A peer may have completed, failed or blocked the work. Reuse the original
+            # report version so the normal claim rejects stale messages under the row lock.
+            await self._dispatch(state, QueuedScope(scope, hint.report_generation))
+            if (
+                scope not in state.running
+                and state.hints.get(scope) is hint
+                and self._can_dispatch
+                and not self._blocked(state, scope, local=True)
+            ):
+                state.hints.pop(scope)
+            return
+        state.next_resume_at = now + self._pop_interval
+
     async def _consume(self, state: _FamilyState) -> None:
         """Pop pending Scopes, claim each on its intent row, and start a Worker for the claimed ones."""
 
         binding = state.binding
         loop = asyncio.get_running_loop()
         free = binding.max_workers - self._used_workers(state)
-        if free <= 0 or (not state.consume_pending and loop.time() < state.next_pop_at):
+        now = loop.time()
+        if free <= 0 or (not state.consume_pending and now < state.next_pop_at):
             return
         state.consume_pending = False
-        state.next_pop_at = loop.time() + self._pop_interval
+        state.next_pop_at = now + self._pop_interval
+        # Reserve at most one free slot. When only one is free, alternate with
+        # the ordinary FIFO rather than letting either backlog starve the other.
+        resume = state.deferred.due(now) if self._fence is not None else bool(state.hints)
+        if resume and not state.queue_turn and now >= state.next_resume_at:
+            await self._resume_one(state, now)
+            free = binding.max_workers - self._used_workers(state)
+            if free <= 0:
+                state.queue_turn = True
+                return
+            if not self._can_dispatch or loop.time() - now >= self._discovery_timeout_seconds:
+                return
+        state.queue_turn = False
+        await self._consume_queue(state, free)
+
+    async def _consume_queue(self, state: _FamilyState, free: int) -> None:
+        binding = state.binding
+        loop = asyncio.get_running_loop()
         if state.hints and self._recovery is not None and isinstance(self._queue, DatabaseArtifactProcessingQueue):
             items = await self._queue.pop(
                 binding.binding_name,
@@ -1823,6 +1932,7 @@ class ArtifactProcessingSupervisor:
                 # The message is valid only while the report it was put under is unchanged.
                 if row.report_generation != item.report_generation:
                     return None
+                state.forget_old_hint(scope, row.requested_generation)
                 if not self._can_dispatch or self._blocked(state, scope, local=True):
                     return None
                 worker_id = str(uuid4())
@@ -1851,7 +1961,9 @@ class ArtifactProcessingSupervisor:
             self._log_failure(state, None, error, "work_claim")
             return None
         self._observe_pending(state, scope, row.requested_generation)
-        running = _RunningWorker(assignment, asyncio.get_running_loop().time())
+        running = _RunningWorker(
+            assignment, asyncio.get_running_loop().time(), item.report_generation, row.pending_sequence
+        )
         if item.put_at is not None:
             running.queue_wait_ms = max(0.0, (now - item.put_at).total_seconds()) * 1000
         running.previous = row.report
@@ -1908,7 +2020,7 @@ class ArtifactProcessingSupervisor:
         """End the claim after the block check itself failed."""
 
         if (deferred := _deferred(error)) is not None:
-            await self._settle_deferred(state, running.assignment, deferred)
+            await self._settle_deferred(state, running, deferred)
             return
         previous = running.previous
         if previous is None or previous.category != "blocked":
@@ -2021,6 +2133,9 @@ class ArtifactProcessingSupervisor:
             except asyncio.CancelledError:
                 raise
             except ArtifactProcessingClaimLostError:
+                # A prior commit can have succeeded before its response was lost.
+                # Rediscover the durable copy without republishing under a stale token.
+                state.deferred.discover_at = 0
                 return True
             except Exception as failed:
                 error = failed
@@ -2028,6 +2143,12 @@ class ArtifactProcessingSupervisor:
                     self._backoff.fail()
                     break
             else:
+                if pending.deferred is not None:
+                    state.deferred.published(
+                        pending.deferred.capability,
+                        pending.deferred.stage,
+                        asyncio.get_running_loop().time() + self._pop_interval,
+                    )
                 return True
         if self._backoff.blocked:
             state.unreleased[assignment.scope_id] = pending
@@ -2079,24 +2200,46 @@ class ArtifactProcessingSupervisor:
                 assignment.worker_id,
                 report=None if pending.report is None else pending.report(await database_utc_now(connection)),
             )
+            if deferred is not None:
+                await remember_deferred(
+                    connection,
+                    assignment.binding_name,
+                    QueuedScope(assignment.scope_id, pending.report_generation),
+                    deferred.capability,
+                    deferred.stage,
+                )
 
     async def _settle_deferred(
         self,
         state: _FamilyState,
-        assignment: ArtifactProcessingWorkAssignment,
+        running: _RunningWorker,
         completion: ArtifactProcessingWorkerCompletion,
     ) -> None:
+        assignment = running.assignment
         if completion.reason == "database":
             self._backoff.fail()
-        elif completion.capability:
-            hints = state.hints
+        hints = state.hints
+        # The local cache is only an optimization. All waiters are durable.
+        if len(hints) < _PENDING_OBSERVATION_LIMIT or assignment.scope_id in hints:
             hints[assignment.scope_id] = _DependencyHint(
-                assignment.claimed_request_generation, completion.capability, completion.stage
+                assignment.claimed_request_generation,
+                running.report_generation,
+                completion.capability,
+                completion.stage,
+                asyncio.get_running_loop().time() + self._pop_interval,
             )
             hints.move_to_end(assignment.scope_id)
-            if len(hints) > _PENDING_OBSERVATION_LIMIT:
-                hints.popitem(last=False)
-        await self._release(state, _PendingRelease(assignment, deferred=completion))
+        else:
+            state.deferred.mark_overflow(
+                running.pending_sequence,
+                assignment.claimed_request_generation,
+                running.report_generation,
+                completion.capability,
+                completion.stage,
+            )
+        await self._release(
+            state, _PendingRelease(assignment, deferred=completion, report_generation=running.report_generation)
+        )
 
     async def _settle_failure(
         self, state: _FamilyState, running: _RunningWorker, error: BaseException, stage: str
@@ -2388,9 +2531,8 @@ class ArtifactProcessingSupervisor:
                 if completion.outcome is ArtifactProcessingWorkerOutcome.DEFERRED:
                     observed_outcome = "deferred"
                     diagnostic_code = completion.reason
-                    await self._settle_deferred(state, assignment, completion)
+                    await self._settle_deferred(state, running, completion)
                     continue
-                state.hints.pop(scope, None)
                 if completion.outcome in {
                     ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT,
                     ArtifactProcessingWorkerOutcome.HEAD_CONFLICT,
@@ -2490,6 +2632,8 @@ class ArtifactProcessingSupervisor:
                     state.running.pop(scope, None)
                     # A freed slot may take another message, and the Scope may already be due again.
                     state.consume_pending = True
+                    if observed_outcome != "deferred":
+                        state.hints.pop(scope, None)
                     if observed_outcome == "conflict":
                         # Its claim is held briefly: scan for it when that ends, not at once.
                         held_until = asyncio.get_running_loop().time() + _CONTROL_CONFLICT_RETRY_SECONDS
@@ -2525,6 +2669,9 @@ class ArtifactProcessingSupervisor:
         for state in self._families.values():
             await _drain_idle(state.binding)
             if not self._queue.shared:
+                state.hints.clear()
+                state.queue_turn = False
+                state.next_resume_at = 0
                 # Nothing else can pop these messages, and the next term puts pending Scopes again.
                 with suppress(Exception):
                     while await self._queue.pop(state.binding.binding_name, self._discovery_page_size):
@@ -2540,6 +2687,7 @@ class ArtifactProcessingSupervisor:
             state.pending_since.clear()
             state.discovered_at = 0
             state.requested_after = state.scan_after = state.scan_generation = 0
+            state.requested_read_ahead = 0
             state.scan_in_progress = False
             state.automatic_pending = True
             state.discovery_pending = True
@@ -2584,7 +2732,9 @@ class ArtifactProcessingSupervisor:
                     continue
                 ended = task.result() if not task.cancelled() and failed is None else None
                 deferred = ended if ended and ended.outcome is ArtifactProcessingWorkerOutcome.DEFERRED else None
-                pending = _PendingRelease(running.assignment, deferred=deferred)
+                pending = _PendingRelease(
+                    running.assignment, deferred=deferred, report_generation=running.report_generation
+                )
                 released = isinstance(failed, ArtifactProcessingClaimLostError) or await self._release(state, pending)
                 if not released and revoke_unconfirmed:
                     state.unreleased.setdefault(scope, pending)
@@ -2672,6 +2822,8 @@ class ArtifactProcessingSupervisor:
             return min(wait, self._tick) if self._unconfirmed() else wait
         wait = min(self._tick, self._scan_interval, self._pop_interval)
         now = asyncio.get_running_loop().time()
+        if self._fence is None and self._next_acquire_at > now:
+            wait = min(wait, self._next_acquire_at - now)
         for state in self._families.values():
             # A Family with a free Worker slot pops when its interval ends, not at the first wake after it. One
             # without a free slot pops when a Worker ends. A pop time already passed keeps the plain wait, so a

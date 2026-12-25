@@ -301,6 +301,18 @@ class ArtifactProcessingLeaseRepository:
         """Lock and validate the authoritative term inside a publication transaction."""
 
         current = await self.load(connection, fence.supervisor_group, for_update=True)
+        return await self._validate_term(connection, fence, current)
+
+    async def check_read_fence(self, connection: AsyncConnection, fence: ArtifactProcessingFence, /) -> None:
+        """Detect a stale read-only scan. This check never authorizes a write."""
+
+        current = await self.load(connection, fence.supervisor_group)
+        await self._validate_term(connection, fence, current)
+
+    @staticmethod
+    async def _validate_term(
+        connection: AsyncConnection, fence: ArtifactProcessingFence, current: StoredArtifactProcessingLease | None
+    ) -> StoredArtifactProcessingLease:
         if (
             current is None
             or current.holder_id != fence.holder_id

@@ -202,6 +202,9 @@ class _Target:
     def paused(self) -> bool:
         return self.row is not None and self.row.state.phase in ("cooldown", "trial")
 
+    def fresh(self, now: float, revision: int) -> bool:
+        return self.valid_until > now and self.revision == revision
+
     def blocked(self, now: float, *, local: bool, stage: str | None, background: bool, window: str = "") -> bool:
         if self.paused() and (not self.candidate or self.competing or self.valid_until <= now):
             return True
@@ -385,7 +388,7 @@ class RecoveryController:
             return
 
         def valid() -> bool:
-            return target.valid_until > time.monotonic() and target.revision == db.processing_backoff.revision
+            return target.fresh(time.monotonic(), db.processing_backoff.revision)
 
         if target.revision != db.processing_backoff.revision:
             target.candidate = False
@@ -440,16 +443,14 @@ class RecoveryController:
             target = self.targets.get(data.pop("capability"))
             if not target:
                 return {}
-            target.active_until = time.monotonic() + 3
-            await self._ensure(target)
-            return self._prepare(target, check=op == "check", **data)
+            return await self._prepare(target, check=op == "check", **data)
         except DependencyInterrupted:
             raise
         except Exception as exc:
             self._failure(exc)
             raise DependencyInterrupted("database" if is_database_interruption(exc) else "control") from exc
 
-    def _prepare(
+    async def _prepare(
         self,
         target: _Target,
         *,
@@ -460,6 +461,15 @@ class RecoveryController:
         window: str | None = None,
     ) -> dict[str, Any]:
         now = time.monotonic()
+        target.active_until = now + 3
+        backoff = self.database.processing_backoff
+        if backoff.blocked or (target.key and not target.fresh(now, backoff.revision)):
+            # Local cooldown can deny even when the Lease is stale. Keep the periodic poll active.
+            if target.blocked(now, local=True, stage=stage, background=background, window=window or ""):
+                raise DependencyInterrupted("paused", stage=stage, capability=target.capability)
+            await self._ensure(target)
+            now = time.monotonic()
+        # Another call may have closed a gate while we waited for the shared state.
         if target.blocked(now, local=True, stage=stage, background=background, window=window or ""):
             raise DependencyInterrupted("paused", stage=stage, capability=target.capability)
         if check:
