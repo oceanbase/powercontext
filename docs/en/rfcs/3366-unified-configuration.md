@@ -13,7 +13,7 @@ description: "This proposal describes how PowerContext stores and manages shared
 **Design baseline**　PowerContext [`37b924f22`](https://github.com/oceanbase/powercontext/commit/37b924f22497dceedf228a14e244092ca87b79e5)\
 **Scope**　Server, Runtime, Inference, ~~Gateway~~, Desktop
 
-> Chapter 2 and the descriptions of current behavior for each module cover capabilities available at the baseline. This proposal introduces the parameter and version tables, the Core configuration API, configuration initialization at Server startup, and live updates. The proposed background check interval is 5 seconds. The time it takes changes to take effect needs verification in the deployment environment.
+> Chapter 2 and the descriptions of current behavior for each module cover capabilities available at the baseline. This proposal introduces the parameter and version tables, the Core configuration API, configuration initialization at Server startup, and live updates. The proposed interval for checking configuration revisions is 5 seconds. The time it takes changes to take effect needs verification in the deployment environment.
 >
 > Strikethrough indicates that the proposal to manage Gateway settings through Core was not adopted. Gateway keeps its own deployment configuration. Its existing capability discovery, access control, and request handling rules continue to apply.
 
@@ -30,7 +30,7 @@ description: "This proposal describes how PowerContext stores and manages shared
 
 ## 1. Design overview
 
-Administrators can use one interface to see where a setting comes from, which processes a change affects, and when the new value takes effect. For example, one save can change the deployment-wide vector recall weight along with Memory background concurrency and model usage queue capacity for `server-a`. New hybrid searches that use the default weights and newly dispatched tasks that need them read the new weight. Scheduling processes using `server-a` apply the new concurrency limit after a refresh. The new queue capacity takes effect when the relevant processes restart.
+Administrators can use one interface to see where a setting comes from, which processes a change affects, and when the new value takes effect. For example, one save can change the deployment-wide vector recall weight along with Memory background concurrency and model usage queue capacity for `server-a`. Once a process refreshes its dynamic configuration, new hybrid searches and newly dispatched tasks that rely on the default weights use the new weight. Supervisors using `server-a` dispatch tasks under the new limit once they apply the new rules. The new queue capacity takes effect when the relevant processes restart.
 
 The design makes the following choices.
 
@@ -43,11 +43,11 @@ The design makes the following choices.
 | Classification | A separate `section` column identifies the owning module |
 | Scope | The whole deployment shares `global` settings. Each `config_id` has independent `server` settings. Each writable parameter has exactly one scope, with no inheritance or overrides |
 | Update behavior | `dynamic`, `static`, `readonly` |
-| Reads | The API reads the table per request. The scheduling process checks the version once for all Supervisors, which apply their rules independently. New Workers receive the applicable dynamic business settings at dispatch |
+| Reads | In each Server process, ConfigManager refreshes a snapshot of the dynamic configuration. Business requests and task dispatch use that snapshot. Each Supervisor applies scheduling rules independently |
 | Sensitive information | Processes read it as needed from existing protected sources. The unified interface never accepts, stores, or displays it |
 | Compatibility | The shared configuration and each instance configuration initialize independently. Each uses explicit settings on first initialization and product defaults for the rest. Subsequent startups ignore the corresponding deployment inputs and preserve existing records |
 
-All managed writable parameters come from the parameter table. Deployment inputs and credentials retain their existing management interfaces. Domain settings keep the storage and permissions of the modules that own them. Existing request options apply only to that operation.
+The parameter table is the source of truth for all managed writable parameters. Deployment inputs and credentials retain their existing management interfaces. Domain settings keep the storage and permissions of the modules that own them. Existing request options apply only to that operation.
 
 ---
 
@@ -129,12 +129,13 @@ Types, defaults, constraints     Query, validate, modify
                         ├─ pc_config_parameters  Values and explicit assignment flags
                         └─ pc_config_head        Revisions for the shared and individual instance configurations
                                      │
-          ┌──────────────────────────┼──────────────────────────────┐
-          ▼                          ▼                              ▼
-API reads dynamic values    Scheduler checks the version    Processes read static values
-per request                 and refreshes settings          at startup
-                                     ▼
-                       Read task settings at dispatch and pass them to the Worker
+                     ┌───────────────┴───────────────────────────┐
+                     ▼                                           ▼
+  ConfigManager refreshes the dynamic snapshot     Processes load static settings at startup
+                     │
+        ┌────────────┴───┬─────────────────┐
+        ▼                ▼                 ▼
+Business requests    Supervisor      Task dispatch ──► Worker
 ```
 
 ~~Gateway fetches the parameters Core allows it to receive at startup.~~
@@ -261,7 +262,7 @@ First determine whether Core manages a parameter. Then use `edit_level` to descr
 
 #### dynamic
 
-`dynamic` means a change can take effect online. The consuming component determines how to load it, as described in Section 8.3. Candidates include recall weights, context assembly limits, and background concurrency limits. A parameter qualifies as `dynamic` only after passing the checks for loading, switching values, protecting in-flight work, and recovering from failures.
+`dynamic` means a change can take effect online. ConfigManager loads dynamic parameters for all components. Each component applies new values as described in Section 8.3. Candidates include recall weights, context assembly limits, and background concurrency limits. A parameter qualifies as `dynamic` only after passing the checks for loading, switching values, protecting in-flight work, and recovering from failures.
 
 #### static
 
@@ -455,7 +456,7 @@ When initializing a configuration for the first time, Server creates its revisio
 | `software_version` | Only the `global` record stores the PC software version that last initialized the shared configuration or completed a configuration upgrade check. This field is empty in `server` records |
 | `updated_at` | Time of the last update |
 
-All Supervisors in a background process share one query that reads the `revision` of both the shared configuration and the instance configuration for the current `config_id`. Each Supervisor independently tracks the revisions it has successfully applied. Administrators need not supply revision numbers when submitting changes. The numbers do not indicate whether all components have applied the changes.
+In each Server process, ConfigManager reads the `revision` of the shared configuration and the instance configuration for the current `config_id` in one query. The API and all Supervisors in that process share the result. Administrators need not supply revision numbers when submitting changes. The numbers do not indicate whether all components have applied the changes.
 
 - The same transaction saves parameter values, `is_explicit`, and the configuration revision. Even if the value stays the same, the first explicit assignment switches the flag from `false` to `true` and advances the revision.
 - A batch commits in one transaction. Each configuration that actually changes advances by one revision. For example, changing the deployment's recall weights and two parameters for `server-a` advances the shared revision from 10 to 11 and the revision for `server-a` from 4 to 5. The revision for `server-b` stays at 7. Resubmitting identical values and flags, failed validation, and transaction rollbacks leave revisions unchanged.
@@ -501,7 +502,7 @@ The CLI commands `config show --live` and `config set` share this contract with 
 
 ### 7.2 Querying settings
 
-Queries return parameter definitions and configured values. Queries for a single static parameter also report whether a restart is pending, subject to the permissions in Section 7.4 and the rules in Section 8.4.
+Queries return parameter definitions and configured values. `GET /v1/config` reads the saved values of managed writable parameters directly from the primary database. The management API returns newly committed values even if the current process has yet to refresh its dynamic configuration snapshot. Queries for a single static parameter also report whether a restart is pending, subject to the permissions in Section 7.4 and the rules in Section 8.4.
 
 | Query | Filters | Example result |
 |---|---|---|
@@ -549,7 +550,7 @@ A successful save returns the commit result and the `value` saved for each submi
 **A constraint violation returns an error, rejects the entire batch, and leaves the revision unchanged.** The error identifies the parameter, scope, and specific rule violated. Saves and initialization use the same validation rules.
 
 - The two recall weights can be set separately. Validate their resulting values across the whole batch at commit time. Even concurrent changes by different users must never leave both weights at zero. Apply the necessary concurrency controls only to writes subject to the same constraint.
-- If a missed invalid combination surfaces at runtime, new operations that depend on it fail explicitly. Section 8.3 covers background refresh failures. The system must never adjust values on its own or silently fall back to defaults.
+- If a missed invalid combination surfaces at runtime, new operations that depend on it fail explicitly. Section 9.5 covers configuration refresh failures. The system must never adjust values on its own or silently fall back to defaults.
 
 Domain settings such as Prompts and Profile Policy retain their existing conditional write and version rules.
 
@@ -577,7 +578,7 @@ See [Existing Access permission boundaries](https://github.com/oceanbase/powerco
 
 ### 8.1 Where do components read values after a save?
 
-Server uses the shared configuration and the instance configuration for the current `config_id` as described in Section 12.3. Business operations read the unique record specified by each parameter definition. Callers cannot select another `config_id`. If a required record is missing or a read fails at runtime, report an error. Never substitute values from another scope or identifier, product defaults, or old environment variables.
+Server uses the shared configuration and the instance configuration for the current `config_id` as described in Section 12.3. Each parameter takes its value only from its defined scope. Business requests cannot specify a different `config_id`. If configuration loading fails, follow Section 9.5. Never substitute another instance's values, defaults, or old environment variables.
 
 Read-only parameters remain under their original management interfaces. Mirrors serve only for viewing and verification. Existing domain settings continue to take effect under their own rules.
 
@@ -587,32 +588,25 @@ Processes read static parameters when initializing components. For example, a qu
 
 ### 8.3 How do dynamic parameters change at runtime?
 
-**Each component loads new values according to how it uses them.** A request or task uses one set of values throughout an operation. Supervisors use a set of rules across multiple dispatches, so they check periodically for changes to those rules.
+**ConfigManager maintains an immutable snapshot in memory in each Server process.** The snapshot contains only the dynamic parameters that apply to that process. Business requests, Supervisors, and task dispatch share it. Static parameters still take effect as described in Section 8.2.
 
-#### Reading on demand during request handling and task dispatch
+#### How a process refreshes its snapshot
 
-When a request needs dynamic parameters, the API process reads the necessary values from the primary database in a batch and uses them throughout the request. Unrelated requests skip the parameter table. The API process neither caches these values across requests nor polls the configuration revision.
+1. **Initial load.** At startup, ConfigManager reads the applicable dynamic parameters and both revisions from the primary database in one batch. The read covers `global` and the current `config_id`. It creates the first snapshot after validation succeeds.
+2. **Revision check.** The proposed interval for checking the shared and current instance revisions is 5 seconds. If neither revision has changed, the process keeps its current snapshot. Changes to other `config_id` values do not trigger a refresh in this process.
+3. **Snapshot replacement.** If either revision changes, ConfigManager reloads all applicable dynamic parameters in one batch and replaces the entire snapshot. Each load must read the parameters and both revision numbers from the same database snapshot.
 
-For example, the two recall weights cannot both be zero. Section 7.3 covers validation on write. When a request or task needs both weights, it reads them at the same revision in a single transaction and uses that pair throughout the operation.
+#### When components adopt new values
 
-Today, PC fixes the configuration passed to Workers when [assembling background processors](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L1098-L1119). This proposal moves the read of dynamic business parameters to task dispatch. The dispatching process reads the settings needed for that task from the primary database and passes them to the Worker with the task. The Worker uses them for the entire execution without polling.
-
-If reading or validation fails, dependent requests return an error and affected tasks wait for dispatch. Accepted tasks and their remaining retry budgets must be preserved. Section 9.3 covers recovery.
-
-#### Refreshing Supervisor rules by configuration revision
-
-A Supervisor keeps its current rules across dispatches. For example, when dispatching a task that uses default hybrid search, it first uses its loaded concurrency limit to decide whether it can dispatch the task. It then reads the recall weights for that task.
-
-1. **Initial load.** When a background process starts, each Supervisor reads the full set of rules and the corresponding revisions. It starts admitting and dispatching new tasks only after validating and applying those rules.
-2. **Revision check.** The background process periodically reads the shared revision and the instance revision for its current `config_id` in one query. Each Supervisor compares both numbers with the last pair it applied successfully. If both are unchanged, it keeps its current rules. A change confined to another `config_id` requires no refresh in this process.
-3. **Reload.** If either revision changes, read the full set of applicable rules and both revision numbers from the same database snapshot.
-4. **Switch or retry.** After validation, the Supervisor switches the entire set before its next work cycle. It records both revision numbers together only after a successful switch or confirmation that the rules have not changed. If a read fails, a revision record is missing, or the switch fails, the Supervisor keeps the last revisions it applied successfully and retries independently at the next check.
+- **Business requests** use the snapshot held by the process when the request begins, without querying the parameter table. For example, a single `prepare` request uses the same snapshot across Scopes and rounds of recall. If a refresh occurs during the request, only subsequent requests use the new snapshot.
+- **At task dispatch**, the scheduling process reads the required dynamic business parameters from its current snapshot and passes them to the Worker with the task. Later refreshes have no effect on that execution.
+- **Supervisors** start work only after applying their initial rules. After a snapshot refresh, each Supervisor independently applies the new rules before its next scheduling cycle. It updates its recorded revisions only after successfully applying the rules or confirming they are unchanged. A Supervisor that fails to apply the rules keeps retrying even if the snapshot stays the same.
 
 **Refreshing rules affects only subsequent scheduling decisions.** It must preserve queues, in-flight tasks, retry counts and delays, remaining budgets, and processing progress. PC's existing [processing binding replacement procedure](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/artifact_processing.py#L890-L920) terminates in-flight Workers, so it cannot be used directly for rule refreshes.
 
-See Section 9.5 for how to handle failures during initial load or refresh.
+Section 9.5 covers failures during the initial load, snapshot refresh, or application of scheduling rules.
 
-Configuration checks run independently of business scheduling. Each background process checks the revision periodically even while idle. The check itself never triggers a business scan. This adds idle revision queries to [the current SQLite scheduling behavior](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/rfcs/1515_artifact_processing_supervisor.md#L464-L474). Section 14.1 covers the interval and overhead.
+Configuration checks run independently of business scheduling. Each Server process checks configuration revisions periodically even while idle. The check itself never triggers a business scan. This adds idle revision queries to [the current SQLite scheduling behavior](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/rfcs/1515_artifact_processing_supervisor.md#L464-L474). Section 14.1 covers the interval and overhead.
 
 ### 8.4 How does Server determine whether a restart is pending for a static parameter?
 
@@ -630,9 +624,9 @@ For example, a process starts with instance configuration revision 4. The queue 
 
 ### 9.1 Configuration synchronization
 
-**Replicas connected to the same primary database share the `global` configuration. Replicas using the same `config_id` also share the same `server` configuration.** Each process applies new values independently as described in Chapter 8.
+**Replicas connected to the same primary database share the `global` configuration. Replicas using the same `config_id` also share the same `server` configuration.** Dynamic configuration is eventually consistent. Each process refreshes its own snapshot from the primary database without having to notify other processes.
 
-SQLite and embedded SeekDB use a single host with the `all` role. The same Server process handles API requests and background scheduling. OceanBase also supports separate `api` and `background` processes. Splitting these responsibilities across processes leaves parameter scopes unchanged. Process roles are independent of the `global` and `dedicated` scheduling modes.
+SQLite and embedded SeekDB use a single host with the `all` role. API requests and background scheduling share a single snapshot in that process. OceanBase also supports separate `api` and `background` processes, each with its own snapshot. Splitting these responsibilities across processes leaves parameter scopes unchanged. Process roles are independent of the `global` and `dedicated` scheduling modes.
 
 When multiple replicas start concurrently, only one can commit the full set of initial values for each configuration. Database transactions and uniqueness constraints prevent duplicate initialization. If another replica commits first, the current replica reads and validates the committed values again. If only the shared configuration has been initialized, the replica still needs to initialize its selected instance configuration.
 
@@ -642,7 +636,7 @@ Subsequent changes go through the unified management interface.
 
 **TODO　Verify upgrade inputs for deployments with separate processes.** When API and Background use different identifiers, each initializes its own instance parameters. Determine which deployment-wide parameters might be explicitly set on only one side. If the other side commits shared defaults first, the replica starting later will not automatically add its explicit settings.
 
-For example, an administrator changes Runtime's global recall weights once. After the commit, new hybrid searches using default weights read the new values from the primary database regardless of which API replica handles the request. Background processes read the same settings when dispatching tasks that need the weights and pass them to Workers. In-flight requests and tasks keep the values they already obtained.
+For example, after an administrator changes the global recall weights, API replicas that have refreshed their snapshots use the new weights for hybrid searches that rely on defaults. Replicas still awaiting a refresh use the old weights. Once all processes have refreshed, new requests and newly dispatched tasks that rely on those defaults use the same weights.
 
 For example, once per-instance model selection is available, changing the Generation model for `server-a` affects only processes using that configuration. Each API and background process using the model adopts it after restarting and passing validation. During a rolling restart, even replicas with the same identifier may use different models. Model selections for other `config_id` values remain unchanged.
 
@@ -650,15 +644,21 @@ Dashboard and Desktop submit changes through Core and query parameter values and
 
 ### 9.2 Configuration revision and effective values
 
-Each Supervisor independently tracks the two revision numbers it has successfully applied. The examples use `(shared revision, instance revision)`. The API keeps no dynamic configuration revisions across requests. For static parameters, assess pending restarts separately for each process. The revision number of the entire configuration cannot establish whether a restart is pending.
+We write the shared and instance configuration revisions as `(shared revision, instance revision)`. A single process can have three different revision pairs.
 
-In the example from Section 6.2, the revisions for `server-a` change from `(10, 4)` to `(11, 5)` and those for `server-b` from `(10, 7)` to `(11, 7)`. New requests on both replicas can use the new weights. Only the queue capacity setting for `server-a` changes. In `dedicated` mode, the Supervisors for `server-a` might be in the following states.
+| Revisions | Purpose |
+|---|---|
+| Revisions loaded at process startup | Determine whether static parameters require a restart under Section 8.4. Dynamic refreshes leave these revisions unchanged |
+| Revisions of the last snapshot ConfigManager successfully loaded | Determine which version of the dynamic business parameters new requests and newly dispatched tasks use |
+| Revisions each Supervisor last applied successfully | Identify the rules each Supervisor currently uses. These revisions can lag behind the process's snapshot |
+
+In the example from Section 6.2, the revisions for `server-a` change from `(10, 4)` to `(11, 5)` and those for `server-b` from `(10, 7)` to `(11, 7)`. Each replica can use the new weights for new requests once it refreshes its snapshot. Only the queue capacity change for `server-a` requires a restart. In `dedicated` mode, the Supervisors for `server-a` might be in the following states.
 
 | Supervisor | Last successfully applied scheduling revision | Next cycle |
 |---|---:|---|
 | Memory | `(11, 5)` | Continue dispatching under the new concurrency limit |
 | Profile | `(11, 5)` | The rules are unchanged. Continue checking on the original schedule |
-| Topic Memory | `(10, 4)` | Refresh failed. Keep the old rules and retry at the next check |
+| Topic Memory | `(10, 4)` | The Supervisor could not apply the new rules. Keep the old rules and retry before the next scheduling cycle |
 
 In `global` background processing mode, one Supervisor manages all bindings. It switches the entire set of scheduling rules together or retains all the old values. Neither mode requires a database revision record for each Family.
 
@@ -666,17 +666,17 @@ Replicas using the same `config_id` may restart at different times. Each process
 
 ### 9.3 Worker consistency
 
-A newly dispatched Worker may retrieve historical candidates for Topic Memory or run other tasks that depend on the recall policy. Updating the API request path alone could leave background work using weights fixed at startup.
+PC currently sets the Worker configuration when [assembling background processors](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L1098-L1119). To let background tasks pick up new values, the dispatching process must determine the dynamic business parameters for each task at dispatch. Workers do not poll configuration revisions.
 
 | Required settings | Value used at dispatch |
 |---|---|
 | Scheduling limits and Worker timeouts | Instance parameters applied by the dispatching process's Supervisor. For example, Memory concurrency comes from `memory_max_workers` for the current `config_id` |
-| Dynamic business parameters such as recall weights | The scheduling process reads the applicable committed values from the primary database in one batch at dispatch according to the task's needs. Recall weights come only from the `global` configuration |
+| Dynamic business parameters such as recall weights | The dispatching process takes the values the task needs from its current snapshot. Recall weights come only from the `global` configuration |
 | Static parameters such as queue capacity and model selection | The values actually in use by the dispatching process. Values pending restart cannot be used early. Workers never select a `config_id` or initialize configurations themselves |
 
-In the example from Section 7.3, a new Topic Memory task that needs default hybrid search uses a vector weight of 1.5 if it reads that new value at dispatch. It need not wait for the next scheduling revision check. Previously dispatched tasks keep their original values. Even if scheduling rules are temporarily behind, the process cannot substitute old startup settings for the dynamic business parameters needed by this task.
+In the example from Section 7.3, the default vector weight for hybrid search becomes 1.5 for Topic Memory tasks dispatched after the process refreshes its snapshot. Previously dispatched tasks keep their original values. The relevant Supervisor independently applies the Memory concurrency limit changed in the same batch.
 
-The Worker keeps its settings stable throughout that execution. Even when reusing a Worker process, the dispatching process obtains the settings for each task at dispatch as described in the table above. Retries, recovery, and takeover across processes must first honor persisted inputs, budgets, progress, and task commitments. Only dynamic parameters left open by the task contract are read again at redispatch. A failed read or validation suspends dispatch and preserves the task and its existing budget. The failed read does not count as a Worker execution.
+The Worker keeps its settings stable throughout that execution. Even when reusing a Worker process, the dispatching process obtains the settings for each task at dispatch as described in the table above. Retries, recovery, and takeover across processes must first honor persisted inputs, budgets, progress, and task commitments. At redispatch, only dynamic parameters left open by the task contract take their values from the current snapshot.
 
 See [Topic Memory background processing](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/topic_memory_processing.py) and [Search fusion rules](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/persistence/topic_memory.py).
 
@@ -686,7 +686,7 @@ Both `global` and `dedicated` background processing modes reuse the existing Lea
 
 Each background process loads and refreshes its configuration independently. The Leader scans for work and adds it to the queue. With the default `memory` queue, the Leader dispatches tasks. With a `database` or `redis` [shared queue](https://github.com/oceanbase/powercontext/blob/8ce80944f27e3622f902bb17ce3a024eaa5969c8/docs/zh/docs/operate/configuration.md#L309-L316), both the Leader and Standby processes can consume tasks. Each process uses its own instance configuration for Worker concurrency limits and timeouts.
 
-When leadership changes, the new Leader confirms that it has applied the latest scheduling rules before resuming scans from persisted progress. Tasks already claimed continue under the existing rules.
+When leadership changes, the new Leader checks the configuration revisions in the primary database and refreshes its snapshot if needed. It confirms that it has applied the latest scheduling rules before resuming scanning and queueing from persisted progress. Tasks already claimed continue under the existing rules.
 
 `config_id` leaves the scope of Lease contention unchanged. Changes to processing mode, capabilities, and bindings remain subject to existing maintenance requirements.
 
@@ -694,9 +694,10 @@ See [Background processing and scheduling contract](https://github.com/oceanbase
 
 ### 9.5 Failures when applying parameters
 
-- If the API cannot read the table, operations that depend on those settings fail. The read failure does not directly affect other requests.
-- If a Supervisor fails to load its initial rules, it suspends scanning, queueing, and dispatch. If a subsequent refresh fails, it keeps the last rules it loaded successfully and retries independently. Other Supervisors are unaffected.
-- If the system cannot read dynamic business parameters required for dispatch, affected tasks wait for a retry. Defaults cannot substitute for settings that failed to load.
+- If ConfigManager fails to load the initial dynamic configuration, Server cannot become ready.
+- If a revision check fails, a required record is missing, or a parameter read fails at runtime, ConfigManager keeps the last successfully loaded snapshot and its revisions. It retries periodically and reports the problem until it recovers. New requests and newly dispatched tasks continue to use that snapshot.
+- If a Supervisor fails to apply its initial rules, it suspends scanning, queueing, and dispatch. If it fails to apply subsequent changes, it keeps its existing rules and applied revisions and retries independently. Other Supervisors are unaffected. A new Leader must still meet the requirements in Section 9.4.
+- If the snapshot cannot supply the valid parameters a task requires, suspend dispatch and preserve the task and its remaining budget. This does not count as a Worker execution.
 - If static parameters required at startup cannot load, the relevant components cannot become ready.
 - Each component reports the causes and status it can establish. A failure in one component must never write its old local values back to the database or roll back other replicas.
 
@@ -1062,7 +1063,7 @@ When reusing an initialized `config_id`, Server ignores legacy environment varia
 
 For example, the environment may still contain `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=0`. On first initialization of the current instance configuration, 0 fails validation. Once the instance configuration for that identifier has been initialized, Server ignores the environment variable. If the table contains 3, Server keeps using 3.
 
-Startup retains existing checks for storage readiness, vector space compatibility, and processing ownership. Processes read static parameters from the table to initialize resources. The API reads dynamic parameters per request, long-running background processes load and refresh settings under Section 8.3, and Workers receive dynamic business parameters at dispatch under Section 9.3.
+Startup retains existing checks for storage readiness, vector space compatibility, and processing ownership. Processes read static parameters from the table to initialize resources. Each Server process loads and refreshes its dynamic configuration snapshot under Section 8.3. Workers receive dynamic business parameters at dispatch under Section 9.3.
 
 For an initialized managed vector database, the stored Embedding Profile is authoritative. Server still checks that the vector index is compatible with the declaration. If an external application supplies a model, Server also compares that model's Profile with the declaration. Server refuses to start if the required declaration is missing or invalid, or if a compatibility check fails.
 
@@ -1097,10 +1098,9 @@ The initial scope covers only failures that explicit rules can identify and that
 | Proposed values or combinations violate existing constraints | Report the parameter, visible scope, and rule directly and reject the batch. For example, the two recall weights cannot both be zero |
 | Transaction failure during a save | Roll back the parameter records and configuration revision together |
 | Revision lookup, initial setup, or the configuration upgrade check fails at startup | Report the error and keep Server from becoming ready. A failed lookup does not mean a configuration is uninitialized. On the next startup, follow Section 12.3 to determine whether to initialize or upgrade the configuration |
-| Required record missing or read failed during normal operation | Report an error without substituting defaults. Requests that depend on the read fail. The rules below apply to background refresh failures |
+| Failure to load or refresh dynamic configuration, including missing required records | An initial load failure prevents readiness. If a refresh fails, keep the last valid snapshot and retry as described in Section 9.5 |
 | Invalid combination discovered at runtime | Fail dependent operations explicitly without silently switching to defaults |
-| Failure to load or refresh scheduling rules | See Section 9.5 |
-| Failed business parameter read before Worker dispatch | Preserve the task and wait for a retry. Never dispatch a Worker without required settings |
+| A Supervisor cannot apply its rules or a task lacks required parameters | See Section 9.5 |
 | A managed static parameter prevents startup | Stop the service and correct the configuration records directly in the primary database, as described in Section 13.1 |
 
 Configuration changes follow existing parameter constraints. The modules responsible for storage, models, and processing ownership continue to perform their established checks.
@@ -1128,20 +1128,20 @@ This proposal draws on how OceanBase parameter management separates parameter de
 | Parameter names | Flat, globally unique names with distinct names for each Family | Query directly by existing names without a separate Family identifier |
 | Scope | Each writable parameter has a fixed scope of `global` or `server`. The latter uses `config_id` | No inheritance or override precedence. Revisit storage if Scope-specific assignments become necessary |
 | Independent instance settings | Operators specify a stable `config_id`. Omitting it selects the shared `default` instance configuration | Support individual settings and sharing within groups. Assign identifiers to distinct instance configurations before upgrading |
-| Reads | API reads per request. Background processes refresh scheduling rules by revision and read required dynamic business parameters at dispatch | Supervisors share revision queries and check progress independently. Workers never poll |
+| Reads | Each Server process refreshes its dynamic configuration snapshot when revisions change. Business requests and task dispatch read directly from that snapshot | Avoid a database query for each request or task. Replicas may briefly use different revisions |
 | History | No separate history table for now | Limit the complexity of storage and recovery |
 | Sensitive credentials | Excluded entirely from unified management | Reuse existing deployment and local credential paths |
 | Live updates | Enable one parameter at a time | Manage resource lifecycles and operational risks |
 | Domain settings | Reuse existing domain management mechanisms | Preserve existing version and permission contracts |
 
-### 14.1 Why keep a version table for background processes?
+### 14.1 Why keep a configuration version table?
 
-Settings change infrequently, but background scheduling processes need to keep checking. Consider one process responsible for 24 scheduling records. It checks every 5 seconds, detects one change relevant to that process per day, and needs just one extra query to refresh. The table compares only periodic checks and scheduling rule refreshes. It excludes startup, takeover, failure retries, and reads of business parameters during actual dispatch.
+Settings change infrequently, but each Server process still checks for changes periodically. Consider a process that uses 24 dynamic parameter records, checks every 5 seconds, and detects one change per day. A refresh takes one extra query to retrieve the parameters and their revisions. The table compares only periodic checks and refreshes. It excludes startup, Leader takeover, and retries after failures.
 
 | Approach | Read per check without changes | Daily queries | Records returned per day |
 |---|---|---:|---|
-| A. Read `pc_config_head` first | 1 shared revision and 1 instance revision | 17,281 | 34,560 revision records plus 24 scheduling records |
-| B. Read scheduling parameters directly | 24 scheduling records | 17,280 | 414,720 scheduling records |
+| A. Read `pc_config_head` first | 1 shared revision and 1 instance revision | 17,281 | 34,560 revision records from periodic checks, plus 24 dynamic parameter records and their revisions at refresh |
+| B. Read dynamic parameters directly | 24 dynamic parameter records | 17,280 | 414,720 dynamic parameter records |
 
 **The design adopts approach A.** A single query retrieves both revision records. Both approaches have the same regular polling frequency. A reduces the volume of data usually returned and parsed at the cost of one extra read per relevant revision change detected and maintaining revisions in the write transaction. The difference in record counts cannot be translated directly into a latency improvement.
 
@@ -1154,9 +1154,11 @@ A local comparison used persistent databases and simulated configuration tables.
 
 A had lower median latency on both backends, with no consistent advantage in tail latency. For example, SQLite P95 was 11.37 ms for A and 9.29 ms for B. This small sample illustrates the tradeoff only. It does not cover cold caches, a real OceanBase cluster, or concurrent production workloads. Actual overhead still needs verification under the deployment's connection and storage conditions. The test used simulated tables. It was not rerun with the three-column unique key in this proposal.
 
-### 14.2 Why does the API query the table directly?
+### 14.2 Why use a snapshot for business requests and task dispatch?
 
-The API reads dynamic parameters in a batch only when an operation needs them. Cost scales with the number of requests that actually use those parameters. Direct reads make it easier to give new requests consistent results after a commit and avoid in-process cache invalidation and synchronization across replicas. The tradeoff is dependence on database availability. If deployments show significant overhead, use measurements to evaluate caching.
+Business requests and task dispatch share a snapshot within each process. This avoids querying the parameter table for each parameter, request, or task. The number of routine revision queries depends on the process count and the check interval, regardless of request or task volume.
+
+The tradeoff is that processes still check revisions while idle, and new requests that arrive after a save may briefly use the previous values. The proposed 5-second check interval does not guarantee that all replicas will apply a change within 5 seconds. This refresh mechanism is unsuitable for parameters that every replica must apply immediately after a commit.
 
 ---
 
@@ -1176,4 +1178,4 @@ All onboarded parameters use consistent names and a single management interface.
 
 Prompts, Profile Policy, collection targets, and access control retain their existing persistence, permission, and version mechanisms.
 
-Each managed Server primary database gains only two configuration tables. The API reads parameters per request. Each background process retrieves the shared revision and its instance revision in one query. Each Supervisor applies its rules independently. New Workers receive the business parameters they need at dispatch. Recall weights can be set only in the `global` scope. Model and vector space changes remain subject to existing compatibility constraints.
+Each managed Server primary database gains only two configuration tables. ConfigManager refreshes a dynamic configuration snapshot in each Server process. Business requests and task dispatch share the snapshot within that process. Each Supervisor applies its scheduling rules independently. Recall weights can be set only in the `global` scope. Model and vector space changes remain subject to existing compatibility constraints.
