@@ -19,7 +19,7 @@
 use super::*;
 use axum::{routing::post, Router};
 use futures_util::{SinkExt, StreamExt};
-use pc_gateway_core::{DegradePolicy, Executor, HttpGateClient};
+use pc_gateway_core::{Executor, HttpGateClient};
 use pc_gateway_evidence::{BufferedEvidenceSink, EvidenceEvent};
 use pc_gateway_protocol::{GatewayRenderer, SseFramer, SubscriptionProtocol, SubscriptionRenderer};
 use pc_gateway_transport::{LiveOutput, ReqwestTransport};
@@ -114,21 +114,18 @@ fn managed_call(target: &str, turn: &str, input: Value, output: LiveOutput) -> M
     ]);
     ManagedCall {
         live: Some(output),
-        target_protocol: "openai-responses".into(),
         target_url: target.into(),
         credential_target: Some(target.into()),
         scope_id: "test".into(),
         target_profile: "test".into(),
         request,
         headers,
-        degrade_policy: DegradePolicy::Pause,
         inject_context: true,
         include_code: false,
         capture_prefix: true,
         conversation_id: Some("codex-thread:thread-a".into()),
         sediment: true,
         internal: false,
-        prepared_contexts: vec![],
     }
 }
 
@@ -174,8 +171,7 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
             .with_codex_websocket(true),
         NonZeroU32::new(1).unwrap(),
     )
-    .with_core_enforcement(false)
-    .with_independent(true);
+    .with_protection_mode(pc_gateway_types::ProtectionMode::Disabled);
     let renderer = SubscriptionRenderer {
         inner: GatewayRenderer::Responses(Default::default()),
         subscription: Some(SubscriptionProtocol::Codex),

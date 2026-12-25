@@ -368,61 +368,37 @@ def test_prepare_client_omits_the_receipt_flag_a_server_may_not_know() -> None:
     asyncio.run(scenario())
 
 
-def test_prepare_client_rejects_a_silently_ignored_reuse_request() -> None:
-    async def scenario() -> None:
-        def respond(request: httpx.Request) -> httpx.Response:
-            assert json.loads(request.content)["include_reuse"] is True
-            return httpx.Response(
-                200,
-                json={
-                    "schema": "powercontext.prepared-context.v1",
-                    "status": "empty",
-                    "content": None,
-                    "content_bytes": 0,
-                },
-            )
-
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
-            client = PowerContextClient("https://memory.example", http_client=http_client)
-            with pytest.raises(InvalidResponseError):
-                await client.prepare_context(PrepareContextRequest(scope_id="scope", query="task", include_reuse=True))
-
-    asyncio.run(scenario())
+def test_prepare_client_rejects_removed_reuse_option() -> None:
+    with pytest.raises(ValidationError):
+        PrepareContextRequest.model_validate({"scope_id": "scope", "query": "task", "include_reuse": True})
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {},
-        {"phase": "before_release"},
-        {"binding": None},
-        {"coverage": {"profile": "text-and-tools.v1", "complete": False}},
-    ],
-)
-def test_check_client_requires_matching_phase_and_complete_allow(change) -> None:
+@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
+@pytest.mark.parametrize("complete", [False, True])
+@pytest.mark.parametrize("matching_phase", [False, True])
+def test_check_client_validates_phase_and_enforcing_coverage(mode, complete, matching_phase) -> None:
     async def scenario() -> None:
         def respond(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/v1/context/check"
+            assert "X-PowerContext-Resolve-Target" not in request.headers
+            assert json.loads(request.content)["protocol"] == "openai-chat"
             return httpx.Response(
                 200,
                 json={
-                    "schema": "powercontext.context-check.v1",
-                    "phase": "before_send",
+                    "schema": "powercontext.context-check.v2",
+                    "phase": "before_send" if matching_phase else "before_release",
                     "decision": "allow",
                     "reason_codes": [],
-                    "coverage": {"profile": "text-and-tools.v1", "complete": True},
+                    "coverage": {"profile": "text-and-tools.v1", "complete": complete},
                     "policy_version": "test",
-                    "valid_until": "2026-10-26T12:00:00Z",
-                    "binding": "opaque",
-                    **change,
+                    "mode": mode,
                 },
             )
 
         request = CheckContextRequest.model_validate({
             "scope_id": "scope",
             "phase": "before_send",
-            "target_profile": "model",
-            "prepared_contexts": [],
+            "protocol": "openai-chat",
             "payload": {
                 "schema": "powercontext.model-json-payload.v1",
                 "headers": {"content-type": "application/json"},
@@ -431,78 +407,12 @@ def test_check_client_requires_matching_phase_and_complete_allow(change) -> None
         })
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
             client = PowerContextClient("https://memory.example", http_client=http_client)
-            if change:
+            if not matching_phase or (mode == "enforcing" and not complete):
                 with pytest.raises(InvalidResponseError):
                     await client.check_context(request)
             else:
                 result = await client.check_context(request)
-                assert result.decision == "allow" and result.binding == "opaque"
-
-    asyncio.run(scenario())
-
-
-def test_check_client_opt_in_uses_a_header_and_requires_the_core_target_on_allow() -> None:
-    async def scenario() -> None:
-        requests: list[httpx.Request] = []
-        include_target = True
-        decision = "allow"
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            requests.append(request)
-            payload = {
-                "schema": "powercontext.context-check.v1",
-                "phase": "before_send",
-                "decision": decision,
-                "reason_codes": [],
-                "coverage": {"profile": "text-and-tools.v1", "complete": True},
-                "policy_version": "test",
-                "valid_until": "2026-10-26T12:00:00Z",
-            }
-            if decision == "allow":
-                payload["binding"] = "opaque"
-            if include_target and decision == "allow":
-                payload.update({"target_endpoint": "https://model.example/v1/chat", "target_protocol": "openai-chat"})
-            return httpx.Response(200, json=payload)
-
-        request = CheckContextRequest.model_validate({
-            "scope_id": "scope",
-            "phase": "before_send",
-            "target_profile": "model",
-            "prepared_contexts": [],
-            "payload": {
-                "schema": "powercontext.model-json-payload.v1",
-                "headers": {"content-type": "application/json"},
-                "body": "{}",
-            },
-        })
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
-            client = PowerContextClient("https://memory.example", http_client=http_client)
-            ordinary = await client.check_context(request)
-            assert ordinary.decision == "allow"
-            assert "X-PowerContext-Resolve-Target" not in requests[-1].headers
-            privileged = await client.check_context(request, resolve_target=True)
-            assert requests[-1].headers["X-PowerContext-Resolve-Target"] == "true"
-            assert json.loads(requests[-1].content) == json.loads(requests[-2].content)
-            assert privileged.target_endpoint == "https://model.example/v1/chat"
-            include_target = False
-            with pytest.raises(InvalidResponseError):
-                await client.check_context(request, resolve_target=True)
-            assert requests[-1].headers["X-PowerContext-Resolve-Target"] == "true"
-            decision = "block"
-            blocked = await client.check_context(request, resolve_target=True)
-            assert blocked.decision == "block" and blocked.target_endpoint is None
-            before_release = CheckContextRequest.model_validate({
-                "scope_id": "scope",
-                "phase": "before_release",
-                "target_profile": "model",
-                "request_binding": "opaque",
-                "completion": "complete",
-                "payload": request.root.payload.model_dump(by_alias=True),
-            })
-            count = len(requests)
-            with pytest.raises(ValueError, match="before_send"):
-                await client.check_context(before_release, resolve_target=True)
-            assert len(requests) == count
+                assert result.decision == "allow" and result.mode == mode
 
     asyncio.run(scenario())
 

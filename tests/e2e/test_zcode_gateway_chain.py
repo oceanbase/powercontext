@@ -55,7 +55,6 @@ pytestmark = pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason=
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GATEWAY_KEY = "synthetic-zcode-gateway-key"
-PROFILE = "zcode-gateway"
 MODEL = "zcode-fixture"
 FACT = "In the synthetic heron project, the release color is amber-264."
 PREPARED_MARKERS = ("BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1", "BEGIN_POWERCONTEXT_PREPARED_TEXT_V1")
@@ -288,7 +287,6 @@ def zcode_gateway(request: pytest.FixtureRequest, tmp_path: Path, short_tmp_path
             "protection": {
                 "mode": getattr(request, "param", "advisory"),
                 "policy_version": "zcode-gateway.v1",
-                "targets": {PROFILE: {"endpoint": upstream, "model": MODEL, "protocol": "openai-responses"}},
             }
         })
         _, core = stack.enter_context(_running_server(tmp_path, short_tmp_path / "core.sock", server_environment))
@@ -312,7 +310,6 @@ def zcode_gateway(request: pytest.FixtureRequest, tmp_path: Path, short_tmp_path
                     "PC_GATEWAY_CORE_TOKEN": _TOKEN,
                     "PC_GATEWAY_API_KEY": GATEWAY_KEY,
                     "PC_GATEWAY_UPSTREAM_API_KEY": "synthetic-provider-key",
-                    "PC_GATEWAY_UPSTREAM_PROFILE": PROFILE,
                     "PC_GATEWAY_UPSTREAM_URL_RESPONSES": upstream,
                     # ZCode's provider header selects the Scope; the default must not receive its turns.
                     "PC_GATEWAY_DEFAULT_SCOPE": default_scope_id,
@@ -539,8 +536,7 @@ def test_a_session_that_ran_with_prompt_recall_can_continue_behind_the_gateway(
         record["body"]["query"] for record in zcode_gateway.recorder.records if record["path"] == "/v1/context/prepare"
     ]
     assert plugin == zcode_gateway.prepare_queries() == [first]
-    # ZCode does not send a turn's hook context again with later turns, so the resumed session carries no block the
-    # gateway did not prepare, and Core admits it.
+    # ZCode does not resend a turn's hook context, so the resumed session has only the Gateway block.
     resumed = "Repeat the heron release color."
     assert zcode_gateway.run(resumed, resume=session) == session
     behind = zcode_gateway.model.texts(zcode_gateway.model.requests[-1])
@@ -550,35 +546,22 @@ def test_a_session_that_ran_with_prompt_recall_can_continue_behind_the_gateway(
     assert [record["status"] for record in zcode_gateway.model_requests()] == [200]
 
 
-def test_the_plugins_prompt_recall_behind_the_gateway_is_rejected(zcode_gateway: ZCodeGatewayStack) -> None:
+def test_plugin_recall_can_duplicate_gateway_recall(zcode_gateway: ZCodeGatewayStack) -> None:
     prompt = "What is the heron release color?"
-    # ZCode does not retry a 400. Short retry settings make an unexpected retry fail this test quickly instead of
-    # waiting through ZCode's default ten retries.
-    completed = zcode_gateway.process(
-        prompt,
-        POWERCONTEXT_ZCODE_PROMPT_RECALL="true",
-        ZCODE_MODEL_RETRY_MAX_RETRIES="2",
-        ZCODE_MODEL_RETRY_BASE_DELAY_MS="100",
-    )
-    # The plugin prepared through the combined deployment's Core API and put its block in the prompt.
+    zcode_gateway.run(prompt, POWERCONTEXT_ZCODE_PROMPT_RECALL="true")
+    # The plugin and the Gateway both prepare context. The advisory input scan observes the plugin block.
     plugin = [
         record["body"]["query"] for record in zcode_gateway.recorder.records if record["path"] == "/v1/context/prepare"
     ]
     assert plugin == [prompt]
-    # Core refuses a block the gateway did not bind, so the gateway rejects the request with Core's reason, and the
-    # turn fails after one attempt.
-    sent = zcode_gateway.model_requests()
-    assert [record["status"] for record in sent] == [400]
-    body = json.loads(sent[0]["error"])
-    assert body["decision"] == "gate_rejected", body
-    assert body["code"] == "invalid_request", body
-    assert body["reason_codes"] == ["context-binding-required"], body
-    checks = [
-        record["status"] for record in zcode_gateway.core_recorder.records if record["path"] == "/v1/context/check"
-    ]
-    assert checks == [422]
-    assert not zcode_gateway.model.requests
-    assert completed.returncode != 0
+    assert zcode_gateway.prepare_queries() == [prompt, prompt]
+    assert [record["status"] for record in zcode_gateway.model_requests()] == [200]
+    assert len(zcode_gateway.model.requests) == 1
+    text = zcode_gateway.model.texts(zcode_gateway.model.requests[0])
+    assert PLUGIN_BINDING in text
+    assert sum(text.count(marker) for marker in PREPARED_MARKERS) == 2
+    checks = [record for record in zcode_gateway.core_recorder.records if record["path"] == "/v1/context/check"]
+    assert [(record["status"], record["body"]["phase"]) for record in checks] == [(200, "before_send")]
 
 
 @pytest.mark.parametrize("zcode_gateway", ["enforcing"], indirect=True)

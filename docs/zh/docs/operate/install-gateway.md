@@ -84,25 +84,24 @@ export PATH="$HOME/.local/bin:$PATH"
 
 先按[部署 Server](deploy-server.md) 启动 Core。Gateway 连接 Core 的内部 HTTP RPC 默认忽略 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写变量，避免 Core 凭据经过环境代理；发往上游模型服务的请求仍正常使用环境代理。
 
-独立模式下通过 HTTP 连接 Core，配置可访问的 Scope 与已批准的上游 profile 后启动：
+独立模式下通过 HTTP 连接 Core，在 Gateway 配置可访问的 Scope 与上游后启动。
 
 ```bash
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:8000 \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
-PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
 PC_GATEWAY_UPSTREAM_URL_CHAT=https://provider.example/v1/chat/completions \
 PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 pc-gateway
 ```
 
 - **同机组合部署**：将 `PC_GATEWAY_CORE_BASE` 替换为 `PC_GATEWAY_CORE_UDS=/path/to/core.sock`（要求 Core 已监听该私有 socket）。
-- **认证边界**：Gateway 默认监听回环地址；监听非回环地址时必须设置 `PC_GATEWAY_API_KEY` 保护两个模型路由。转发 Core API、MCP 与 Dashboard 路由仍需独立的 Core 凭据。详见[网关认证边界](deploy-server.md#网关认证边界)。
-- **连通性检查**：`curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 监听状态；同机 UDS 部署时，携带认证通过 Gateway 请求 `/v1/server-info` 应返回与 Core 一致的 Server 身份（独立 HTTP 模式不转发 Core 路由）。上游供应商与模型连通性需另行验证。
+- **认证边界**：Gateway 默认监听回环地址；监听非回环地址时必须设置 `PC_GATEWAY_API_KEY` 保护模型请求和模型列表接口。转发 Core API、MCP 与 Dashboard 路由仍需独立的 Core 凭据。详见[网关认证边界](deploy-server.md#网关认证边界)。
+- **连通性检查**：`curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 监听状态，返回的 `model_ready` 表示模型路由是否就绪。同机 UDS 部署时，携带认证通过 Gateway 请求 `/v1/server-info` 应返回与 Core 一致的 Server 身份（独立 HTTP 模式不转发 Core 路由）。上游供应商与模型连通性需另行验证。
 
 ## 升级与回退
 
-升级时先停止 Gateway，下载并校验与 Core 匹配的新版本，替换可执行文件后使用原配置重启；Core 的数据库迁移需按 Server 规范单独执行。建议保留旧版二进制以便回退进程；回退 Gateway 二进制不会回退 Core 数据库状态。
+升级时先停止 Gateway，下载并校验与 Core 匹配的新版本，替换可执行文件后按[配套的 Server 和 SDK 升级要求](context-protection.md#升级要求)重启。Core 的数据库迁移需按 Server 规范单独执行。建议保留旧版二进制以便回退进程；回退 Gateway 二进制不会回退 Core 数据库状态。
 
 ## 从源码构建
 
@@ -116,21 +115,20 @@ cargo build --locked --manifest-path gateway/Cargo.toml --release -p pc-gateway-
 
 开发与测试细节参见 [Gateway README](https://github.com/oceanbase/powercontext/blob/master/gateway/README.md)。
 
-## 可选的 Core 目标绑定
+## Gateway 路由与 Core 权限
 
-默认的 `PC_GATEWAY_TARGET_BINDING=compatible` 保留已配置的上游 URL 和现有两阶段检查。未配置订阅及任一 Chat URL 设置时，Chat 保留默认地址 `http://127.0.0.1:9000/v1/chat/completions`；显式设置空 Chat URL 会禁用该路由。不设置该项时行为相同。仅升级 Core 不会改变目标，也不会要求新增服务角色。启动告警会说明实际发送尚未与 Core 配置的目标绑定。该告警属于运行日志，不是逐次调用的 evidence 标记。
+在 Gateway 上配置供应商地址与凭据。Core 的推理配置仅用于自己发起的调用。Gateway 不从内容检查、客户端请求头或上游重定向获取发送目标。未配置订阅、命名渠道及任一 Chat URL 时，Chat 默认使用 `http://127.0.0.1:9000/v1/chat/completions`。显式将 Chat URL 设为空会禁用该路由。订阅适配器仍限制可用的固定端点。Claude CLI 要求确认 Core 处于非 `enforcing` 模式。
 
-发送目标来源由部署模式决定：
+Core 开启访问控制后，为 `PC_GATEWAY_CORE_TOKEN` 对应的身份授予以下权限。
 
-| 模式 | 发送目标来源 | 启动后 Core 不可用 |
+| 操作 | 所需权限 | 角色示例 |
 | --- | --- | --- |
-| 未设置或 `compatible` | Gateway 配置的 URL；Core 检查不证明它与 Core profile 一致 | 默认暂停；仅显式配置 `passthrough` 且启动时确认 Core 不强制保护，才允许带标记的无记忆降级 |
-| `required` | 每次 Core 发送准入返回的 endpoint 和匹配协议，包括每次重试；不回退到 Gateway URL | 暂停，不进行降级发送 |
+| 读取 `/v1/capabilities` | 部署上的 `server.observe` | `server.observer` |
+| 准备上下文或检查内容 | 所选 Scope 上的 `scope.read`，召回时还需有权读取用到的引用 Scope | `scope.viewer` |
+| 采集已完成的回合 | 目标 Scope 上的 `scope.contribute` | `scope.contributor` |
 
-兼容告警不证明目标一致。`required` 模式将每次获准发送绑定到 Core 解析的 endpoint；这不证明经代理时仅该目标收到数据，也不证明服务商账号或区域身份。完整契约见[目标绑定要求](https://github.com/oceanbase/powercontext/issues/2460)。
+配置了 `PC_GATEWAY_TARGET_BINDING=required` 的部署，升级前需核对发送目标改由 Gateway 管理的影响。保留此设置时 Gateway 会拒绝启动。先在 Gateway 配好允许的路由，再移除该设置。不设置或设为 `compatible` 均使用 Gateway 配置。请移除 `PC_GATEWAY_DEGRADE`。启动发现成功后，`disabled` 无需内容检查，观察模式不阻断交付，必需检查不可用时会停止对应操作。详见[启动确认与独立模型调用](deploy-server.md#启动确认与独立模型调用)。
 
-- **`required` 模式准入与权限**：设置 `PC_GATEWAY_TARGET_BINDING=required` 后，Core 成为发送目标来源。Core 必须声明 `powercontext.context-target.v1`，在推理保护配置中具备目标 profile，并启用强制访问控制。`PC_GATEWAY_CORE_TOKEN` 必须认证强制模式下的 service principal，且在 Server 上拥有 `server.observe`（`server.observer`）、在每个请求 Scope 上拥有 `gateway.invoke`（`gateway.user`）；检查还要求在每个请求 Scope 上具备 `scope.read`（例如通过 `scope.viewer` 获得），捕获还需要 `scope.contribute`（例如通过 `scope.contributor` 获得）。在每个 Core profile 中配置匹配的 endpoint、model 和 protocol：Chat 使用 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）；Responses 使用 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`（未设置时复用 Chat profile 名称）；服务不同协议时应使用独立 profile。
-- **传输校验与路由边界**：`required` 模式在探测前校验实际使用的 Core 传输：仅允许私有 UDS、HTTPS，或主机为 `127.0.0.1`、`[::1]` 等字面量回环 IP 的 HTTP，普通 HTTP 主机名（包括 `localhost`）会在监听前被拒绝（此限制不适用于 `compatible` 模式）。无法确认能力或身份时（含超时、探测被拒与响应格式错误）拒绝启动。首次发送与重试的每次准入都必须返回有效 endpoint 和匹配的渲染协议，缺少目标信息时绝不回退到 Gateway URL，且忽略普通 `PC_GATEWAY_UPSTREAM_URL*` 配置。订阅凭据仍受固定目标约束。Claude CLI 仅在 `compatible` 模式且已确认 Core 不强制保护时可用，其不可观察的内部发送无法满足 `required` 绑定。
-- **降级策略**：`PC_GATEWAY_DEGRADE=passthrough` 仅在 `compatible` 模式、且启动发现确认 Core 不强制保护时保留现有无记忆降级（不会绕过 Core 的明确拒绝或格式错误的裁决），启动告警会明确说明本次是否允许降级或配置未生效；`required` 模式将其按 `pause` 处理并告警。未知或空的目标绑定配置属于配置错误。
-- **代理行为**：模型 HTTP 请求继续继承环境代理（含绕过规则）。`PC_GATEWAY_UPSTREAM_PROXY=direct` 禁止继承；显式 HTTP/HTTPS 代理 URL 则选择一个受信代理；其他显式代理协议（包括当前构建未启用的 SOCKS）会在监听前被拒绝。存在代理配置时启动会告警但不记录配置值（存在配置不证明某次请求实际经过代理，目标绑定也不批准代理或证明仅 endpoint 收到数据：HTTP 代理可接收模型正文与服务商凭据，HTTPS CONNECT 代理通常观察目标元数据，拦截式代理可观察解密流量）。Core HTTP RPC 继续直连。
-- **监听密钥与凭据隔离**：loopback 监听未配置 `PC_GATEWAY_API_KEY` 时保留现有行为并告警本机进程可调用模型路由；显式空密钥或非法密钥会在监听前被拒绝，非 loopback 监听仍需要有效密钥。Core token 保留请求头安全的格式（包括冒号），不套用 Gateway 密钥的字符限制。`required` 模式要求 Core 和 Gateway 凭据不同；`compatible` 模式保留共用凭据行为并在启动时告警。健康检查只证明监听可用，不证明模型就绪或目标绑定生效。
+模型 HTTP 请求继承环境代理和绕过规则。设置 `PC_GATEWAY_UPSTREAM_PROXY=direct` 可禁用继承，也可显式填写可信 HTTP/HTTPS 代理 URL。显式配置 SOCKS 等其他协议时会在监听前报错。存在代理配置时，启动告警不会打印配置值，也不证明请求实际使用了代理。HTTP 代理可见模型正文和凭据，HTTPS CONNECT 代理通常可见目标元数据，拦截式代理可见解密流量。Core HTTP RPC 保持直连。
+
+回环监听未设置 `PC_GATEWAY_API_KEY` 时，Gateway 会提示本机进程可调用模型路由。显式空值或非法密钥会在监听前报错。Core 令牌可以包含冒号等允许用于请求头的字符。建议为 Gateway 和 Core 分别配置凭据，共用凭据会触发启动告警。

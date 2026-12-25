@@ -775,6 +775,8 @@ from powercontext.http import (
 from powercontext.http import (
     PreparedHandoff as TransportPreparedHandoff,
 )
+from powercontext.http import RecordedAccessAction as TransportRecordedAccessAction
+from powercontext.http import RecordedAccessRole as TransportRecordedAccessRole
 from powercontext.http._generated.models import (
     AccessControlMode as TransportAccessControlMode,
 )
@@ -1137,7 +1139,6 @@ class _ScopedContextApplication(Protocol):
         *,
         authorize_scopes: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
         atomic_context=None,
-        binding_identity: str = "local",
         diagnostic_sink: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> RuntimePrepareContextResult: ...
 
@@ -1147,9 +1148,6 @@ class _ScopedContextApplication(Protocol):
         /,
         *,
         authorize_scopes: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
-        atomic_context=None,
-        binding_identity: str = "local",
-        resolve_target: bool = False,
     ) -> RuntimeContextCheckResult: ...
 
 
@@ -2356,7 +2354,7 @@ async def list_access_roles(payload: ListAccessRolesRequest, request: Request) -
             raise AccessInvalidRequestError("artifact-family-disabled")
     roles = [
         role
-        for role in AccessRole
+        for role in ROLE_RESOURCE_TYPES
         if (resource_type is None or ROLE_RESOURCE_TYPES[role] is resource_type)
         and (
             ROLE_RESOURCE_TYPES[role] is not AccessResourceType.ARTIFACT
@@ -4782,18 +4780,15 @@ async def prepare_context(
         http_request, request.scope_id, mapping.prepare_context_request(request)
     )
     scoped = application.context.for_scope(request.scope_id)
-    reuse_arguments = {"binding_identity": _context_binding_identity()} if request.include_reuse else {}
     from powercontext.server.context_diagnostics import diagnostic_sink
 
     sink = diagnostic_sink(application)
-    if sink is not None:
-        reuse_arguments["diagnostic_sink"] = sink
     access = access_control_for_mode(
         http_request.app.state.access_control,
         mode=http_request.app.state.access_mode,
     )
     if access is None:
-        result = await scoped.prepare(prepared_request, **reuse_arguments)
+        result = await scoped.prepare(prepared_request, diagnostic_sink=sink)
     else:
 
         async def authorize_scopes(scope_ids: tuple[str, ...]) -> None:
@@ -4808,7 +4803,7 @@ async def prepare_context(
                 prepared_request,
                 authorize_scopes=authorize_scopes,
                 atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
-                **reuse_arguments,
+                diagnostic_sink=sink,
             )
     return mapping.prepare_context_result_response(result)
 
@@ -4865,24 +4860,11 @@ async def check_context(
     request: CheckContextRequest,
     application: Annotated[ServerApplication, Depends(_require_application)],
     http_request: Request,
-    x_powercontext_resolve_target: Annotated[bool, Header()] = False,
 ) -> ContextCheckResult:
     value = request.root
     checked_request = CHECK_CONTEXT_REQUEST.validate_json(value.model_dump_json(by_alias=True, exclude={"scope_id"}))
     scoped = application.context.for_scope(value.scope_id)
     access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
-
-    # An endpoint is privileged deployment metadata, not a scope.read response. UDS is not authentication.
-    if x_powercontext_resolve_target:
-        principal = _require_principal()
-        if principal.type != "service" or access is None or value.phase != "before_send":
-            raise AccessDeniedError
-        await access.require(
-            principal,
-            AccessAction.GATEWAY_INVOKE,
-            ResourceRef.scope(value.scope_id),
-            context=_access_audit_context(CHECK_CONTEXT.operation_id),
-        )
 
     async def authorize_scopes(scope_ids: tuple[str, ...]) -> None:
         if access is not None:
@@ -4895,29 +4877,9 @@ async def check_context(
     async with _context_decision_audit(access):
         result = await scoped.check(
             checked_request,
-            binding_identity=_context_binding_identity(),
-            resolve_target=x_powercontext_resolve_target,
-            atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
             authorize_scopes=authorize_scopes,
         )
     return ContextCheckResult.model_validate_json(result.model_dump_json(by_alias=True, exclude_none=True))
-
-
-def _context_binding_identity() -> str:
-    """Partition short-lived bindings using current trusted authentication only."""
-    authentication = current_authentication()
-    principal = current_principal()
-    facts = {
-        "subject": None if principal is None else (principal.type, principal.id),
-        "actor": (
-            None
-            if authentication is None or authentication.actor is None
-            else (authentication.actor.type, authentication.actor.id)
-        ),
-        "groups": [] if authentication is None else sorted(group.id for group in authentication.subject_groups),
-        "credential_id": None if authentication is None else authentication.credential_id,
-    }
-    return sha256(json.dumps(facts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 async def prepare_bootstrap_context(
@@ -6498,7 +6460,7 @@ def _access_binding_response(value: AccessBinding) -> TransportAccessBinding:
         binding_id=value.binding_id,
         subject=_access_subject_response(value.subject),
         resource=_access_resource_response(value.resource),
-        role=TransportAccessRole(value.role.value),
+        role=TransportRecordedAccessRole(value.role.value),
         granted_by=_access_principal_response(value.granted_by),
         reason=value.reason,
         created_at=value.created_at,
@@ -6524,7 +6486,7 @@ def _access_audit_response(value: AccessAuditEvent) -> TransportAccessAuditEvent
         operation=value.operation,
         principal=_access_principal_response(value.principal),
         actor=None if value.actor is None else _access_principal_response(value.actor),
-        action=TransportAccessAction(value.action.value),
+        action=TransportRecordedAccessAction(value.action.value),
         resource=_access_resource_response(value.resource),
         allowed=value.allowed,
         reason_code=value.reason_code,
@@ -6532,7 +6494,7 @@ def _access_audit_response(value: AccessAuditEvent) -> TransportAccessAuditEvent
         matched_subject=(None if value.matched_subject is None else _access_subject_response(value.matched_subject)),
         binding_id=value.binding_id,
         target=None if value.target is None else _access_subject_response(value.target),
-        role=None if value.role is None else TransportAccessRole(value.role.value),
+        role=None if value.role is None else TransportRecordedAccessRole(value.role.value),
         expected_version=value.expected_version,
         result_version=value.result_version,
     )

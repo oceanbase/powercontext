@@ -174,7 +174,7 @@ pub struct CallEvidence {
     /// Elapsed from call start (monotonic milliseconds).
     pub duration_ms: u64,
     pub release_decision_ms: Option<u64>,
-    pub release_authorized_ms: Option<u64>,
+    pub response_ready_ms: Option<u64>,
     /// Unavailable with the current fully buffered transport, including non-streaming Responses.
     pub upstream_ttft_ms: Option<u64>,
     /// Canonical tail classification of the inbound request, when the executor classified it.
@@ -186,8 +186,8 @@ pub struct CallEvidence {
     /// participates in preparation, injection, replay or conversation capture.
     #[serde(default)]
     pub internal: bool,
-    /// With Core's permission, the response was handed to the client while it arrived. `terminal` and the
-    /// release timestamps then describe the release record made after delivery, not a gate before it.
+    /// The Gateway started forwarding the response as it arrived. Check the delivery
+    /// records separately for the outcome of the client transfer.
     #[serde(default)]
     pub early_release: bool,
     /// HTTP status Core returned when it rejected the context check.
@@ -402,8 +402,7 @@ pub trait EvidenceSink: Send + Sync {
     fn record_delivery(&self, _evidence: &DeliveryEvidence) {}
     fn record_stage(&self, _stage: CallStage, _started: std::time::Instant) {}
     fn record_prepare(&self, _result: PrepareResult) {}
-    fn record_context_refresh(&self) {}
-    fn record_admission(&self, _contexts: usize, _bytes: u64) {}
+    fn record_injection(&self, _contexts: usize, _bytes: u64) {}
     fn record_withhold(&self, _retryable: bool) {}
     fn record_core_block(&self) {}
     fn evidence_stats(&self) -> Option<EvidenceStats> {

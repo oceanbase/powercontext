@@ -17,7 +17,7 @@
 //! Location 指向的第二个地址（未经 Core 准入）。禁用自动跟随后：
 //! 第二地址必须收到零字节；307 响应原样透传（Delivered status=307）。
 
-use pc_gateway_transport::{AdmittedSend, ReqwestTransport, SendOutcome, Transport};
+use pc_gateway_transport::{ModelSend, ReqwestTransport, SendOutcome, Transport};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -81,9 +81,9 @@ async fn redirect_target_receives_nothing_and_307_surfaces() {
     });
 
     let transport = ReqwestTransport::default();
-    let send = AdmittedSend {
+    let send = ModelSend {
         live: None,
-        binding: "b".into(),
+
         payload: bytes::Bytes::from_static(br#"{"model":"m","messages":[]}"#),
         target_url: format!("http://127.0.0.1:{approved_port}/v1/chat/completions"),
         headers: vec![],

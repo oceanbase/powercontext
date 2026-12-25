@@ -332,11 +332,10 @@ This adds inference latency to each prompt and is not the normal interactive set
 
 ## Leave prompt-time context to the gateway
 
-When Codex sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Codex stores the plugin's prepared context in
-developer messages and resends it with the thread history. The gateway omits complete PowerContext prepared-context
-blocks before preparing the model request. Managed routes retain Core's normal checks. When Core confirms
-independent execution at startup, the Gateway contacts Core for memory operations without per-request checks.
+The Gateway prepares context once per user turn and reuses it for tool continuations. With `PC_GATEWAY_SEDIMENT=on`
+it also captures completed turns. Codex stores plugin context in developer messages and resends it with the thread
+history. The Gateway omits complete, recognized PowerContext hook blocks before preparing the model request. Other
+content follows the configured privacy mode.
 
 Keep the plugin defaults where Codex calls its model directly, because the gateway does not carry that traffic. With a
 ChatGPT subscription, the gateway can reuse the Codex CLI sign-in through an
@@ -348,35 +347,15 @@ new tool results to Codex over an upstream WebSocket when the rendered prefix, p
 match. After a disconnect, the next request sends full history. The Gateway never automatically resends an
 uncertain model write. See [Gateway OAuth subscriptions](../operate/deploy-server.md#gateway-oauth-subscriptions).
 
-### Run Core in a non-enforcing mode
+### Choose a privacy mode
 
-Codex does not send an output limit (`max_output_tokens`). An enforcing Core requires a token budget on the target and
-an output limit on every generation request, so it withholds each Codex request (for example with
-`output_limit_required`), the gateway returns HTTP 400, and the turn fails before the model receives it. Run Core with
-inference protection in `disabled`, `shadow`, or `advisory` mode, with a target for the profile that
-`PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set). Core withholds a check for an unknown target in every
-mode. For example:
+Set the upstream URL and credentials on the Gateway. Core checks Scope access during recall. Its [privacy
+mode](../operate/context-protection.md) controls content scans. Restart the Gateway after changing the mode. For
+Responses, `enforcing` requires `store: false`.
 
 ```bash
-export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
-  "mode": "advisory",
-  "targets": {
-    "default": {
-      "endpoint": "https://models.example/v1/responses",
-      "model": "approved-model",
-      "protocol": "openai-responses"
-    }
-  }
-}'
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 ```
-
-None of these modes stops delivery for a privacy rule. Core reports incomplete privacy coverage, which the gateway
-accepts only when it discovered a non-enforcing Core at startup, so restart the gateway after changing the mode. See
-[Context reuse and final admission](../operate/context-protection.md) and
-[Inference privacy protection](../operate/inference-protection.md) before choosing a mode.
-
-Codex sends `prompt_cache_key` with every request. A non-enforcing Core does not withhold the request for it, so
-adding `provider-default` to the target's `allowed_cache_retention` is optional.
 
 ### Point Codex at the gateway
 
@@ -430,7 +409,7 @@ context, MCP tools, and diagnostics keep their own settings.
 Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects requests that carry a conversation by
 default. Set:
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the target's `endpoint`, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the provider's Responses endpoint, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
   provider key. The gateway sends to this URL itself, and without it the Responses route returns HTTP 501
   `responses_route_disabled`.
 - `PC_GATEWAY_API_KEY` to the key that Codex sends as `PC_GATEWAY_KEY`. A non-loopback listener requires it.
@@ -442,8 +421,8 @@ default. Set:
   to print that Scope.
 
 The gateway reads these settings at startup. For its authentication and injection settings, see
-[Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries). A model request body through the
-gateway is limited to at most 1 MiB, so a long thread can be refused before it is sent; see
+[Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries). With privacy checks the model request body is limited
+to at most 1 MiB. The limit in `disabled` mode depends on memory or `PC_GATEWAY_MAX_BODY_BYTES`. See
 [Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity).
 
 With recall off, prompt-time context comes only from the gateway, with two differences:

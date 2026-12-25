@@ -226,29 +226,20 @@ $env:POWERCONTEXT_ZCODE_CAPTURE_PROMPTS = 'false'
 
 ## 把提示词时上下文交给 gateway
 
-当 ZCode 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会采集完成轮次。Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（若保留插件提示词 Hook，Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。直连模型时请保留默认设置。
+网关为每个用户回合准备一次上下文，后续工具调用沿用相同内容。设置 `PC_GATEWAY_SEDIMENT=on` 后，网关也会采集已完成的回合。为避免重复召回和采集，请关闭插件的提示词召回和采集。ZCode 直连模型时保留插件默认值。
 
 > [!NOTE]
 > 在较长的工具循环中，ZCode 会在工具结果后追加自身提醒消息（例如连续三次相同调用或连续十条 assistant 消息未使用 TodoWrite）。gateway 在选择本轮提示词时会自动跳过这些提醒，将其原样转发给模型，仅针对真实提示词准备、注入并在工具循环各步重放上下文。以上行为已在开源 ZCode CLI 0.16.9 与真实 Server/gateway 上实测验证。
 
 ### 1. 让 Core 运行在非 enforcing 模式
 
-ZCode 在 Responses 路由上不发送 `store: false`（provider 配置亦无法添加该字段），而 enforcing 模式的 Core 会以 `provider_state_unsupported` 拒收请求并返回 HTTP 400。请将 Core 推理保护设为 `disabled`、`shadow` 或 `advisory` 模式，并为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置目标（否则返回 `target_unsupported` / HTTP 400），详见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)、[上下文复用与最终准入](../operate/context-protection.md)与[推理隐私保护](../operate/inference-protection.md)：
+ZCode 在 Responses 路由上不发送 `store: false`（provider 配置亦无法添加该字段），而 enforcing 模式的 Core 会以 `provider_state_unsupported` 拒收请求并返回 HTTP 400。请将 Core 推理保护设为 `disabled`、`shadow` 或 `advisory` 模式。
 
 ```bash
-export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
-  "mode": "advisory",
-  "targets": {
-    "default": {
-      "endpoint": "https://models.example/v1/responses",
-      "model": "approved-model",
-      "protocol": "openai-responses"
-    }
-  }
-}'
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 ```
 
-修改模式后请重启 gateway（gateway 仅在启动时检查 Core 是否处于非 enforcing 模式）。
+修改[隐私模式](../operate/context-protection.md)后请重启网关。这三种模式均不会因内容检查而阻止交付。
 
 ### 2. 让 ZCode 指向 gateway
 
@@ -295,8 +286,8 @@ ZCode 0.16.9 仅首次将 `~/.zcode/cli/config.json` 复制到 `~/.zcode/v2/prov
 }
 ```
 
-- **流式与 Responses API**：ZCode 始终发起流式请求，请使用 Responses 路由（gateway 以非流式调用上游模型后再重放流式响应）。
-- **容量与压缩阈值**：gateway 单请求上限为 1 MiB（包含注入上下文与成本指引，无法通过配置调高；到达即超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`），见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。ZCode 0.16.9 会在 `contextWindow - 34000`（示例 `128000` 约为 `94000` token）时触发压缩，为注入内容留出充足余量。
+- **流式与 Responses API**。ZCode 始终发起流式请求，请使用 Responses API。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
+- **容量与压缩阈值**。在 `disabled` 模式下，输入上限取决于可用内存或 `PC_GATEWAY_MAX_BODY_BYTES`。开启隐私检查后，包含注入上下文与指引的完整请求受 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量) 限制，最多 1 MiB。到达时超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`。ZCode 每次发送完整历史。ZCode 0.16.9 会在 `contextWindow - 34000`（示例 `128000` 约为 `94000` token）时触发压缩。
 - **Scope 请求头**：`X-PowerContext-Scope-ID` 应设为 `node ~/.zcode/cli/plugins/powercontext/scripts/scope.mjs resolve --cwd /absolute/project` 输出的 `scope_id`（并在启动环境同步设置 `POWERCONTEXT_ZCODE_SCOPE_ID`）；未发送该头时 gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`（默认 `gateway:default`）。注意任何可调用 gateway 的客户端均能使用凭据有权访问的任意 Scope，见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。在组合部署（`PC_GATEWAY_CORE_UDS`）中，插件的 Server URL 可直接指向 gateway 地址。
 
 ### 3. 关闭插件的提示词时召回和采集
@@ -319,7 +310,7 @@ $env:POWERCONTEXT_ZCODE_CAPTURE_PROMPTS = 'false'
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway（独立部署 `PC_GATEWAY_CORE_BASE` 仅在 `PC_GATEWAY_INJECTION=on` 时注入）：
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为供应商的 Responses 端点 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
 - `PC_GATEWAY_API_KEY`：设为 ZCode provider 中的 key（监听非环回地址时必填）。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
 - `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`；开启采集须用 `scope.contributor` 而非 `scope.viewer`）。

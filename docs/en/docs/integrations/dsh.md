@@ -683,62 +683,23 @@ This adds inference latency to each prompt and is not the normal interactive set
 
 ## Leave prompt-time context to the gateway
 
-When DeepSeek Harness sends its model requests through the PowerContext gateway, the gateway prepares and injects
-context for each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway
-forwards and rejects a prepared-context block that the gateway did not inject, even in a non-enforcing mode. The
-plugin's recall adds such a block to the session as a snapshot message, and DSH sends the session's history with
-every later request. Core rejects that request with HTTP 422, the Gateway returns a non-retryable HTTP 400
-`gate_rejected` with `reason_codes: ["context-binding-required"]`, and the turn
-fails before the model receives it.
+The Gateway prepares context once per user turn and reuses it for tool continuations. With `PC_GATEWAY_SEDIMENT=on`
+it also captures completed turns. Disable plugin recall and capture to avoid duplicate blocks and turns.
 
 Keep the plugin defaults where DSH calls its model directly, because the gateway does not carry that traffic. To route
 DSH through the gateway, configure Core, DSH, the plugin, and the gateway as follows. These steps apply to DSH
 `0.2.2-rc.1` and later 0.2.2 prereleases, which reach the gateway through a custom `llm-pi-ai` provider. DSH 0.2.1
 and earlier do not let the plugin send the gateway headers described below.
 
-### Choose the Core target
+### Choose a privacy mode
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-mode, including `disabled`. Without one, Core withholds each request with `target_unsupported`, and the gateway returns
-HTTP 400 for every turn. See
-[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
-
-DSH sends an output limit (`max_output_tokens`, from the model's `maxTokens`), `store: false`, and, unless the
-provider sets `cacheRetention: "none"`, its session ID as `prompt_cache_key`. An enforcing Core admits its requests
-when the target:
-
-- declares `context_window_tokens`, `max_output_tokens` at least the DSH model's `maxTokens`, and
-  `validated_utf8_token_bound`;
-- lists `provider-default` in `allowed_cache_retention`, and also `24h` when the provider sets
-  `cacheRetention: "long"`. Otherwise Core withholds each request with `cache_retention_unapproved`;
-- lists in `response_models` the model names the provider returns when they differ from `model`. Otherwise Core
-  withholds each response with `response_model_mismatch`.
-
-The window check counts each UTF-8 byte of the request as a token. DSH's tool definitions and system prompt make even
-the first request of a session large, so a small `context_window_tokens` withholds every turn with
-`context_window_exceeded`. For example:
+Set the upstream URL and credentials on the Gateway. Core checks Scope access during recall. Its [privacy
+mode](../operate/context-protection.md) controls content scans. Restart the Gateway after changing the mode. For
+Responses, `enforcing` requires `store: false`.
 
 ```bash
-export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
-  "mode": "enforcing",
-  "targets": {
-    "default": {
-      "endpoint": "https://models.example/v1/responses",
-      "model": "approved-model",
-      "protocol": "openai-responses",
-      "context_window_tokens": 400000,
-      "max_output_tokens": 32000,
-      "validated_utf8_token_bound": true,
-      "allowed_cache_retention": ["provider-default"]
-    }
-  }
-}'
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 ```
-
-The endpoint, model, and limits are illustrative. Set `validated_utf8_token_bound` only after checking the bound for
-your model, and restart the gateway after changing Core's mode, because it discovers the mode at startup. See
-[Context reuse and final admission](../operate/context-protection.md) and
-[Inference privacy protection](../operate/inference-protection.md) before choosing a mode.
 
 ### Point DSH at the gateway
 
@@ -774,12 +735,12 @@ adding a second entry. Export the gateway's `PC_GATEWAY_API_KEY` value as `PC_GA
 `strict: false`. The gateway forwards tool definitions as DSH sends them, so without the switch the upstream fails as
 described in [Use a custom Responses API provider](#use-a-custom-responses-api-provider).
 
-Use the Responses API. DSH always streams. On the Responses route, the gateway calls the model without streaming and
-replays the checked response to DSH as a stream, so the turn completes and is captured. On the Chat Completions route
-(`api: openai-completions`), the gateway forwards DSH's streamed request. An enforcing Core withholds the streamed
-response, and the gateway returns HTTP 400. With a non-enforcing Core, including the default `disabled` mode, the
-gateway releases the stream unchanged. With `PC_GATEWAY_SEDIMENT=on`, it also assembles the assistant's text from a
-terminal stream and captures the completed turn.
+DSH always streams. Use the Responses API. In `disabled` mode the Gateway forwards supported streams as they arrive.
+In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for
+replay.
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model
+(HTTP 400 `streaming_unsupported`). For streaming Responses, the Gateway buffers the full reply and replays it
+only after the output check passes.
 
 ### Turn the plugin's prompt recall and capture off
 
@@ -831,7 +792,7 @@ provider sets `cacheRetention: "none"`.
 `providers`. While recall is off, the plugin sends the Scope it resolves for the session's workspace, the one `/pc`
 prints, as `X-PowerContext-Scope-ID` on every request to that provider, compaction, session-title, and auto-review
 requests included. The gateway then prepares and captures turns in that Scope instead of `PC_GATEWAY_DEFAULT_SCOPE`,
-and Core checks each request in it. Requests to any other provider carry no Scope header, except requests on the
+and configured privacy scans use that Scope. Requests to any other provider carry no Scope header, except requests on the
 [model route](#choose-the-gateway-per-session-the-model-route). The plugin resolves the Scope once per prompt, before
 the prompt's first model request, so a changed binding applies from the next prompt. Every request of the prompt uses
 that result, even when an MCP tool call resolves the Scope again later in the prompt. While the variable is unset and
@@ -842,17 +803,15 @@ header when the session's latest prompt resolved no Scope, when it resolved a Sc
 which can happen with a Scope from an early release, or when the request cannot be matched to a resolved prompt: it
 has no session ID, or no prompt of its session has resolved the Scope yet.
 The gateway neither prepares, injects nor captures an internal request, so it gives such a turn no recall and does
-not capture it, instead of preparing and capturing it in `PC_GATEWAY_DEFAULT_SCOPE`. Core still checks the request
-before the gateway sends it and before the gateway releases the response, in `PC_GATEWAY_DEFAULT_SCOPE`. The plugin
+not capture it, instead of preparing and capturing it in `PC_GATEWAY_DEFAULT_SCOPE`. Configured privacy scans use
+`PC_GATEWAY_DEFAULT_SCOPE`. The plugin
 logs one `gateway_scope` diagnostic for such a prompt, with `reason: scope_unresolved` or
 `reason: scope_id_unsupported`. For a Scope whose ID the header cannot carry, the plugin's own prompt capture and MCP
 tools still use that Scope. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope) for the IDs
 the header can carry.
 
-Restart DSH after changing these settings, then start a new session. A session in which the plugin recalled context
-keeps that context in its history, and DSH resends it with later requests, so Core rejects them. The gateway removes
-a plugin block only from a tool result, and on the Responses route also from a developer message; the plugin's
-snapshot is a user message.
+Restart DSH after changing these settings. Start a new session if you want to avoid duplicate context. DSH replays
+snapshots in earlier user messages, which the Gateway keeps as ordinary input.
 
 ### Choose the gateway per session: the model route
 
@@ -913,7 +872,7 @@ resolved, the one `/pc` prints, as `X-PowerContext-Scope-ID`, so the gateway pre
 the `/pc` commands instead of `PC_GATEWAY_DEFAULT_SCOPE`. The plugin still resolves the Scope in each prompt's pre-step
 on the route, with its own recall and capture off. When that resolution fails, times out, finds nothing, or returns a
 Scope whose ID the header cannot carry, the request carries `X-PowerContext-Turn: internal` and no Scope or
-conversation header: the gateway only forwards it, the turn uses no memory and is not captured, and Core checks it in
+conversation header: the gateway only forwards it, the turn uses no memory and is not captured, and configured privacy scans use
 `PC_GATEWAY_DEFAULT_SCOPE`.
 
 Known limits:
@@ -933,7 +892,7 @@ Known limits:
 Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects requests that carry a conversation by
 default. Set:
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the target's `endpoint`, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the provider's Responses endpoint, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
   provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`.
 - `PC_GATEWAY_API_KEY` to the key that DSH sends through `apiKeyEnv`. A non-loopback listener requires it.
 - When Core enforces authentication, `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
@@ -950,7 +909,7 @@ default. Set:
 
 Requests on the model route and requests to the provider that `POWERCONTEXT_DSH_GATEWAY_PROVIDER` names carry the
 Scope that their prompt resolved. When the prompt has no usable Scope, they carry `X-PowerContext-Turn: internal`
-instead: the gateway neither prepares nor captures them, and Core checks them in `PC_GATEWAY_DEFAULT_SCOPE`. When
+instead: the gateway neither prepares nor captures them, and configured privacy scans use `PC_GATEWAY_DEFAULT_SCOPE`. When
 neither is configured, no request carries a Scope header, so the gateway prepares and captures every conversation in
 `PC_GATEWAY_DEFAULT_SCOPE`, not in the Scope this plugin resolves for each workspace.
 

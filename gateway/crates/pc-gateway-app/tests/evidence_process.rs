@@ -47,15 +47,14 @@ async fn evidence_fixture() -> (String, Arc<Mutex<Vec<usize>>>, tokio::task::Joi
     let sizes = captured_sizes.clone();
     let fixture = Router::new()
         .route("/v1/capabilities", get(|| async { Json(json!({"context_protection": {
-            "check_versions": ["powercontext.context-check.v1"], "payload_versions": ["powercontext.model-json-payload.v1"], "enforcing":true,
-            "reuse_versions": [], "reuse_families": [],
-            "limits": {"payload_bytes": 1048576, "binding_bytes": 8192, "prepared_contexts": 16,
-                "dependencies": 256, "send_seconds": 60, "correlate_seconds": 300}
+            "check_versions": ["powercontext.context-check.v2"], "payload_versions": ["powercontext.model-json-payload.v1"], "enforcing":true,
+            "mode": "enforcing",
+            "limits": {"payload_bytes": 1048576}
         }})) }))
         .route("/v1/context/check", post(|Json(request): Json<Value>| async move { Json(json!({
-            "schema":"powercontext.context-check.v1", "phase":request["phase"], "decision":"allow",
+            "schema":"powercontext.context-check.v2", "phase":request["phase"], "decision":"allow",
             "reason_codes":[], "coverage":{"profile":"text-and-tools.v1", "complete":true},
-            "policy_version":"fixture", "valid_until":"2999-01-01T00:00:00Z", "binding":"fixture-binding"
+            "policy_version":"fixture", "mode":"enforcing"
         })) }))
         .route("/v1/chat/completions", post(move |body: axum::body::Bytes| async move {
             sizes.lock().unwrap().push(body.len());
@@ -232,7 +231,7 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
                     assert_eq!(record["unit"], "call");
                     assert_eq!(record["outcome"], "success");
                     assert_eq!(record["duration_ms"], evidence["duration_ms"]);
-                    assert_eq!(evidence["terminal"], "release_authorized");
+                    assert_eq!(evidence["terminal"], "released");
                     assert_eq!(evidence["usage"]["input"]["tokens"], 101);
                     assert_eq!(evidence["usage"]["output"]["tokens"], 13);
                     assert_eq!(

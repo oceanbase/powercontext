@@ -652,7 +652,7 @@ export interface paths {
         put?: never;
         /**
          * Check a final model request or complete raw response
-         * @description Read-only privacy and current context-reuse admission. This operation does not retrieve, rewrite, call a model, or grant model execution authority. Only allow with complete coverage permits the corresponding phase. The execution adapter must send or release exactly the approved bytes before their deadline.
+         * @description Stateless content scanning for a complete model request or response. The configured privacy mode determines whether findings block execution or remain observations. The result is diagnostic for these bytes: it carries no execution permit, context reuse credential, target approval, or expiration deadline.
          */
         post: operations["check_context"];
         delete?: never;
@@ -4596,11 +4596,7 @@ export interface components {
         /** @enum {string} */
         HandoffPromptKey: "handoff.generate";
         PreparedContext: {
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            schema: "powercontext.prepared-context.v1";
+            schema: components["schemas"]["PreparedContextSchema"];
             status: components["schemas"]["PreparedContextStatus"];
             content: string | null;
             content_bytes: number;
@@ -4715,28 +4711,7 @@ export interface components {
             duration_ms: number;
             count: number;
         };
-        PrepareContextResult: components["schemas"]["PreparedContext"] | components["schemas"]["PreparedContextWithReuse"];
-        PreparedContextWithReuse: {
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            schema: "powercontext.prepared-context-with-reuse.v1";
-            context: components["schemas"]["PreparedContext"];
-            reuse: components["schemas"]["ContextReuse"];
-        };
-        ContextReuse: {
-            /** @enum {string} */
-            schema: "powercontext.context-reuse.v1";
-            constraints: components["schemas"]["ContextReuseConstraints"];
-            /** Format: date-time */
-            expires_at: string;
-            binding: string;
-        };
-        ContextReuseConstraints: {
-            preserve: ("content" | "citations" | "trust" | "order")[];
-            refresh_on: ("permission_change" | "source_ineligible" | "context_boundary")[];
-        };
+        PrepareContextResult: components["schemas"]["PreparedContext"];
         ModelJsonPayload: {
             /** @enum {string} */
             schema: "powercontext.model-json-payload.v1";
@@ -4752,17 +4727,6 @@ export interface components {
             /** @description Complete raw UTF-8 provider JSON or Responses SSE before conversion. */
             body: string;
         };
-        ModelJsonTextLocation: {
-            /** @enum {string} */
-            schema: "powercontext.model-json-text-location.v1";
-            pointer: string;
-            start_byte: number;
-            end_byte: number;
-        };
-        PreparedContextLocation: {
-            binding: string;
-            location: components["schemas"]["ModelJsonTextLocation"];
-        };
         CheckContextBeforeSend: {
             scope_id: string;
             /**
@@ -4770,9 +4734,9 @@ export interface components {
              * @enum {string}
              */
             phase: "before_send";
-            target_profile: string;
+            /** @enum {string} */
+            protocol: "openai-chat" | "openai-responses" | "anthropic-messages" | "openai-embeddings" | "minimax-embeddings" | "jev-rerank" | "google-codeassist" | "google-codeassist-chat" | "claude-cli-prompt";
             payload: components["schemas"]["ModelJsonPayload"];
-            prepared_contexts: components["schemas"]["PreparedContextLocation"][];
         };
         CheckContextBeforeRelease: {
             scope_id: string;
@@ -4781,8 +4745,8 @@ export interface components {
              * @enum {string}
              */
             phase: "before_release";
-            target_profile: string;
-            request_binding: string;
+            /** @enum {string} */
+            protocol: "openai-chat" | "openai-responses" | "anthropic-messages" | "openai-embeddings" | "minimax-embeddings" | "jev-rerank" | "google-codeassist" | "google-codeassist-chat" | "claude-cli-prompt";
             payload: components["schemas"]["ModelJsonPayload"];
             /** @description Optional pre-conversion response evidence. Core inspects it in addition to the final payload; both bodies share the response byte limit. */
             upstream_payload?: components["schemas"]["UpstreamResponsePayload"];
@@ -4797,7 +4761,7 @@ export interface components {
         };
         ContextCheckResult: {
             /** @enum {string} */
-            schema: "powercontext.context-check.v1";
+            schema: "powercontext.context-check.v2";
             /** @enum {string} */
             phase: "before_send" | "before_release";
             /** @enum {string} */
@@ -4805,40 +4769,19 @@ export interface components {
             reason_codes: string[];
             coverage: components["schemas"]["ContextCheckCoverage"];
             policy_version: string;
-            /** Format: date-time */
-            valid_until: string;
-            /**
-             * Format: date-time
-             * @description Present only for a before_send allow; this deadline never permits a new send.
-             */
-            correlate_until?: string;
-            /** @description Present only for allow, bound to this phase, identity, target, policy, and exact payload. */
-            binding?: string;
-            /** @description Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding. */
-            early_release?: boolean;
-            /** @description Exact Core-configured endpoint, present only on an allow for before_send when X-PowerContext-Resolve-Target was authorized for a service principal. */
-            target_endpoint?: string;
-            /**
-             * @description Protocol of the Core-configured endpoint; present under the same condition as target_endpoint.
-             * @enum {string}
-             */
-            target_protocol?: "openai-chat" | "openai-responses" | "anthropic-messages" | "openai-embeddings" | "minimax-embeddings" | "jev-rerank" | "google-codeassist" | "google-codeassist-chat" | "claude-cli-prompt";
+            /** @enum {string} */
+            mode: "disabled" | "shadow" | "advisory" | "enforcing";
         };
         ContextProtectionCapabilities: {
             check_versions: string[];
             payload_versions: string[];
-            reuse_versions: string[];
-            reuse_families: string[];
+            /** @enum {string} */
+            mode: "disabled" | "shadow" | "advisory" | "enforcing";
             enforcing: boolean;
             limits: components["schemas"]["ContextProtectionCapabilitiesLimits"];
         };
         ContextProtectionCapabilitiesLimits: {
             payload_bytes: number;
-            binding_bytes: number;
-            prepared_contexts: number;
-            dependencies: number;
-            send_seconds: number;
-            correlate_seconds: number;
             /** @description The effective estimated-token limit of one Atomic Memory model input, including a deployment override. A gateway sizes each captured Source against it. Absent when the runtime does not report the limit. */
             atomic_memory_input_tokens?: number;
             /** @description The most Sources one batch ContentSource capture request accepts. Absent when the Server does not offer the batch capture operation. */
@@ -5595,11 +5538,6 @@ export interface components {
              * @default false
              */
             include_code: boolean;
-            /**
-             * @description Return a versioned context and reuse envelope. Supported for single-Scope Atomic Memory with complete bounded dependencies; unsupported selected families, code, or references are rejected explicitly.
-             * @default false
-             */
-            include_reuse: boolean;
             /**
              * @description Opt into a bounded, content-free PreparedContext Receipt.
              * @default false
@@ -6385,7 +6323,12 @@ export interface components {
             artifact_families: components["schemas"]["ArtifactFamilyAccessCapability"][];
         };
         /** @enum {string} */
-        AccessAction: "server.observe" | "server.admin" | "scope.read" | "scope.contribute" | "scope.review" | "scope.delegate" | "scope.admin" | "gateway.invoke" | "artifact.read" | "artifact.write" | "artifact.share" | "handoff.evidence.inspect" | "handoff.acknowledge" | "prompt.use";
+        AccessAction: "server.observe" | "server.admin" | "scope.read" | "scope.contribute" | "scope.review" | "scope.delegate" | "scope.admin" | "artifact.read" | "artifact.write" | "artifact.share" | "handoff.evidence.inspect" | "handoff.acknowledge" | "prompt.use";
+        /**
+         * @description Recorded values include retired gateway.invoke entries; this type is read-only.
+         * @enum {string}
+         */
+        RecordedAccessAction: "gateway.invoke" | "server.observe" | "server.admin" | "scope.read" | "scope.contribute" | "scope.review" | "scope.delegate" | "scope.admin" | "artifact.read" | "artifact.write" | "artifact.share" | "handoff.evidence.inspect" | "handoff.acknowledge" | "prompt.use";
         /** @enum {string} */
         AccessResourceType: "server" | "scope" | "artifact";
         ServerAccessResource: {
@@ -6458,7 +6401,12 @@ export interface components {
             next_cursor: string | null;
         };
         /** @enum {string} */
-        AccessRole: "handoff.viewer" | "handoff.receiver" | "artifact.viewer" | "prompt.user" | "artifact.owner" | "scope.viewer" | "scope.contributor" | "scope.reviewer" | "scope.delegator" | "scope.admin" | "gateway.user" | "server.observer" | "server.admin";
+        AccessRole: "handoff.viewer" | "handoff.receiver" | "artifact.viewer" | "prompt.user" | "artifact.owner" | "scope.viewer" | "scope.contributor" | "scope.reviewer" | "scope.delegator" | "scope.admin" | "server.observer" | "server.admin";
+        /**
+         * @description Recorded values include retired gateway.user entries; this type is read-only.
+         * @enum {string}
+         */
+        RecordedAccessRole: "gateway.user" | "handoff.viewer" | "handoff.receiver" | "artifact.viewer" | "prompt.user" | "artifact.owner" | "scope.viewer" | "scope.contributor" | "scope.reviewer" | "scope.delegator" | "scope.admin" | "server.observer" | "server.admin";
         /** @enum {string} */
         AccessRoleCardinality: "many_per_resource" | "one_per_resource";
         ListAccessRolesRequest: {
@@ -6483,7 +6431,7 @@ export interface components {
             binding_id: string;
             subject: components["schemas"]["AccessSubject"];
             resource: components["schemas"]["AccessResource"];
-            role: components["schemas"]["AccessRole"];
+            role: components["schemas"]["RecordedAccessRole"];
             granted_by: components["schemas"]["AccessPrincipal"];
             reason: string | null;
             /** Format: date-time */
@@ -6568,7 +6516,7 @@ export interface components {
             operation: string;
             principal: components["schemas"]["AccessPrincipal"];
             actor: components["schemas"]["AccessPrincipal"] | null;
-            action: components["schemas"]["AccessAction"];
+            action: components["schemas"]["RecordedAccessAction"];
             resource: components["schemas"]["AccessResource"];
             allowed: boolean;
             reason_code: string;
@@ -6576,7 +6524,7 @@ export interface components {
             matched_subject: Omit<components["schemas"]["AccessSubject"], "type"> | null;
             binding_id: string | null;
             target: Omit<components["schemas"]["AccessSubject"], "type"> | null;
-            role: components["schemas"]["AccessRole"] | null;
+            role: components["schemas"]["RecordedAccessRole"] | null;
             expected_version: number | null;
             result_version: number | null;
         };
@@ -7956,10 +7904,7 @@ export interface operations {
     check_context: {
         parameters: {
             query?: never;
-            header?: {
-                /** @description Only for before_send by an authenticated service principal authorized for gateway.invoke on this Scope as well as scope.read. Neither scope.read nor server.admin implies invocation. */
-                "X-PowerContext-Resolve-Target"?: boolean;
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };
@@ -7969,7 +7914,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A phase-specific allow, block, or withhold decision; HTTP success alone is not approval. */
+            /** @description A phase-specific scan result; enforcing requires allow with complete coverage. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -7981,7 +7926,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description The complete payload exceeds the configured admission limit. */
+            /** @description The complete payload exceeds the configured content scan limit. */
             413: {
                 headers: {
                     [name: string]: unknown;

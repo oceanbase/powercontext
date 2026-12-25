@@ -728,7 +728,7 @@ def test_scalar_reference_embeds_the_canonical_openapi_contract() -> None:
 
 
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-def test_gateway_independence_requires_explicitly_disabled_checks(mode: PrivacyMode) -> None:
+def test_gateway_capabilities_report_content_scan_mode(mode: PrivacyMode) -> None:
     settings = ServerSettings(
         database=SQLiteConfig(),
         mcp=McpConfig(enabled=False),
@@ -739,8 +739,9 @@ def test_gateway_independence_requires_explicitly_disabled_checks(mode: PrivacyM
         assert response.status_code == 200
         protection = Capabilities.model_validate(response.json()).context_protection
         assert protection is not None
-        assert "powercontext.context-check.v1" in protection.check_versions
-        assert ("powercontext.gateway-independent.v1" in protection.check_versions) == (mode == "disabled")
+        assert protection.check_versions == ["powercontext.context-check.v2"]
+        assert protection.mode == mode
+        assert protection.enforcing is (mode == "enforcing")
 
 
 def test_server_factory_optionally_requires_bearer_authentication() -> None:
@@ -775,7 +776,8 @@ def test_server_factory_optionally_requires_bearer_authentication() -> None:
     }
     assert invalid.status_code == 401
     assert accepted.status_code == 200
-    assert "powercontext.gateway-independent.v1" not in accepted.json()["context_protection"]["check_versions"]
+    assert accepted.json()["context_protection"]["check_versions"] == ["powercontext.context-check.v2"]
+    assert accepted.json()["context_protection"]["mode"] == "disabled"
     assert protected_server_info.status_code == 401
     assert accepted_server_info.status_code == 200
     assert protected_metrics.status_code == 401

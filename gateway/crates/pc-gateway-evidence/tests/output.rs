@@ -197,29 +197,11 @@ fn operational_fields_preserve_domain_facts_and_do_not_infer_interruption_causes
     let sink = JsonEvidenceSink::new(output.clone(), NonZeroUsize::new(64).unwrap()).unwrap();
     let mut expected = Vec::new();
     for (terminal, status, interruption, outcome) in [
-        (
-            Terminal::ReleaseAuthorized,
-            Some(200),
-            None,
-            json!("success"),
-        ),
-        (
-            Terminal::ReleaseAuthorized,
-            Some(500),
-            None,
-            json!("failure"),
-        ),
-        (Terminal::ReleaseAuthorized, None, None, json!(null)),
-        (Terminal::Degraded, Some(200), None, json!("success")),
-        (Terminal::Degraded, Some(429), None, json!("failure")),
+        (Terminal::Released, Some(200), None, json!("success")),
+        (Terminal::Released, Some(500), None, json!("failure")),
+        (Terminal::Released, None, None, json!(null)),
         (Terminal::Blocked, None, None, json!("blocked")),
         (Terminal::Withheld, Some(200), None, json!("blocked")),
-        (
-            Terminal::AdmissionExpired,
-            Some(200),
-            None,
-            json!("blocked"),
-        ),
         (Terminal::SendIndeterminate, None, None, json!("failure")),
         (Terminal::NotSent, None, None, json!("failure")),
         (Terminal::GatePaused, None, None, json!("failure")),

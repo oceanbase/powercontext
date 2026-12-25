@@ -15,7 +15,7 @@
 
 use super::*;
 use axum::{routing::post, Router};
-use pc_gateway_core::{DegradePolicy, Executor, HttpGateClient};
+use pc_gateway_core::{Executor, HttpGateClient};
 use pc_gateway_evidence::NoopEvidenceSink;
 use pc_gateway_protocol::{GatewayRenderer, SubscriptionProtocol, SubscriptionRenderer};
 use pc_gateway_transport::ReqwestTransport;
@@ -59,10 +59,10 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
                         request["payload"]["body"].as_str().is_some_and(|text| text.as_bytes() == body.as_ref())
                     });
                     peers.checks.lock().unwrap().push(request);
-                    Json(json!({"schema":"powercontext.context-check.v1", "phase":phase,
+                    Json(json!({"schema":"powercontext.context-check.v2", "phase":phase,
                 "decision":if blocked {"block"} else {"allow"}, "reason_codes":if blocked {vec!["forbidden_content"]} else {vec![]},
                 "coverage":{"profile":"text-and-tools.v1","complete":true},
-                "policy_version":"test", "valid_until":"2999-01-01T00:00:00Z", "binding":"test"
+                "policy_version":"test", "mode":"enforcing"
             })).into_response()
                 },
             ),
@@ -71,28 +71,32 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    // Port zero cannot host Core; its connection failure exercises permitted degradation.
+    // Disabled mode executes successfully even when no Core check endpoint is reachable.
     let executors = [base.as_str(), "http://127.0.0.1:0"].map(|core| {
         Executor::new(
             HttpGateClient::with_token(core, None),
             ReqwestTransport::new(Duration::from_secs(10)),
             NonZeroU32::new(1).unwrap(),
         )
-        .with_core_enforcement(false)
+        .with_protection_mode(if core == base {
+            pc_gateway_types::ProtectionMode::Enforcing
+        } else {
+            pc_gateway_types::ProtectionMode::Disabled
+        })
     });
     let renderer = SubscriptionRenderer {
         inner: GatewayRenderer::Responses(Default::default()),
         subscription: Some(SubscriptionProtocol::Grok),
     };
     for case in fixture["cases"].as_array().unwrap() {
-        for (stream, degraded, upstream_error) in [
+        for (stream, disabled, upstream_error) in [
             (false, false, None),
             (true, false, None),
             (true, true, None),
             (false, false, Some(StatusCode::TOO_MANY_REQUESTS)),
             (true, true, Some(StatusCode::BAD_GATEWAY)),
         ] {
-            if (degraded || upstream_error.is_some()) && case["id"] != "namespaced-calls" {
+            if (disabled || upstream_error.is_some()) && case["id"] != "namespaced-calls" {
                 continue;
             }
             *peers.reply_error.lock().unwrap() = upstream_error;
@@ -105,27 +109,20 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
                 to_canonical_responses(serde_json::from_value(request).unwrap()).unwrap();
             let call = ManagedCall {
                 live: None,
-                target_protocol: "openai-responses".into(),
                 credential_target: None,
                 scope_id: "test".into(),
                 target_profile: "test".into(),
                 request: canonical,
                 target_url: format!("{base}/v1/responses"),
                 headers: vec![],
-                degrade_policy: if degraded {
-                    DegradePolicy::PassthroughWithoutMemory
-                } else {
-                    DegradePolicy::Pause
-                },
                 inject_context: false,
                 include_code: false,
                 capture_prefix: false,
                 conversation_id: None,
                 sediment: false,
                 internal: false,
-                prepared_contexts: vec![],
             };
-            let outcome = executors[usize::from(degraded)]
+            let outcome = executors[usize::from(disabled)]
                 .run(
                     RequestControl::new(
                         tokio::time::Instant::now() + Duration::from_secs(10),
@@ -152,12 +149,7 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
                 assert_eq!(peers.sent.lock().unwrap().len(), 1);
                 continue;
             }
-            if degraded && status == StatusCode::OK {
-                assert_eq!(
-                    response.headers()["x-pc-degraded"],
-                    "passthrough_without_memory"
-                );
-            }
+            assert!(response.headers().get("x-pc-degraded").is_none());
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .unwrap();
@@ -169,7 +161,7 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
             assert_eq!(
                 status,
                 StatusCode::OK,
-                "{} / {stream} / {degraded}: {body:?}",
+                "{} / {stream} / {disabled}: {body:?}",
                 case["id"]
             );
             let client: Value = if stream {
@@ -210,7 +202,7 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
                 assert!(wire["input"][1].get("namespace").is_none());
                 assert_eq!(wire["input"][1]["call_id"], wire["input"][2]["call_id"]);
             }
-            if !degraded {
+            if !disabled {
                 let checks = peers.checks.lock().unwrap();
                 assert_eq!(
                     checks[0]["payload"]["body"].as_str().unwrap().as_bytes(),
@@ -243,8 +235,8 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
         (duplicate_arguments.as_slice(), false),
         (duplicate_metadata.as_slice(), false),
     ] {
-        for degraded in [false, true] {
-            if block_original && degraded {
+        for disabled in [false, true] {
+            if block_original && disabled {
                 continue;
             }
             peers.sent.lock().unwrap().clear();
@@ -255,27 +247,20 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
             let request = fixture["cases"][0]["request"].clone();
             let call = ManagedCall {
                 live: None,
-                target_protocol: "openai-responses".into(),
                 credential_target: None,
                 scope_id: "test".into(),
                 target_profile: "test".into(),
                 request: to_canonical_responses(serde_json::from_value(request).unwrap()).unwrap(),
                 target_url: format!("{base}/v1/responses"),
                 headers: vec![],
-                degrade_policy: if degraded {
-                    DegradePolicy::PassthroughWithoutMemory
-                } else {
-                    DegradePolicy::Pause
-                },
                 inject_context: false,
                 include_code: false,
                 capture_prefix: false,
                 conversation_id: None,
                 sediment: false,
                 internal: false,
-                prepared_contexts: vec![],
             };
-            let outcome = executors[usize::from(degraded)]
+            let outcome = executors[usize::from(disabled)]
                 .run(
                     RequestControl::new(
                         tokio::time::Instant::now() + Duration::from_secs(10),

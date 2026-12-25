@@ -70,7 +70,6 @@ pub(crate) struct Metrics {
     pub(crate) provider_cache_tokens: Family<Labels<2>, Counter<u64, SaturatingAtomic>>,
     pub(crate) cache_reuse_tokens: Family<Labels<1>, Counter<u64, SaturatingAtomic>>,
     pub(crate) blocked: Counters<1>,
-    pub(crate) degraded: Counter,
     pub(crate) send_indeterminate: Counter,
     pub(crate) prepare: Counters<1>,
     pub(crate) recall_enabled: Gauge,
@@ -85,7 +84,6 @@ pub(crate) struct Metrics {
     pub(crate) recall_aux_cache_coverage: Counters<2>,
     pub(crate) rewritten_prepare: Counters<2>,
     pub(crate) rewritten_context_bytes: RouteHistograms,
-    pub(crate) context_refresh: Counter,
     pub(crate) injected_contexts: Counter,
     pub(crate) injected_bytes: Counter,
     pub(crate) withheld: Counters<1>,
@@ -97,7 +95,7 @@ pub(crate) struct Metrics {
     pub(crate) response_first_byte: Histogram,
     pub(crate) response_complete: Histogram,
     pub(crate) release_decision: Histogram,
-    pub(crate) release_authorized: Histogram,
+    pub(crate) response_ready: Histogram,
     pub(crate) prepare_duration: Histogram,
     pub(crate) check_before_send_duration: Histogram,
     pub(crate) check_before_release_duration: Histogram,
@@ -196,7 +194,7 @@ impl Metrics {
             in_flight: metric!("in_flight", "Model calls in flight", Gauge::default()),
             admitted: metric!(
                 "admitted_in_flight",
-                "Admitted model calls in flight",
+                "Model calls in flight after first transport handoff",
                 Gauge::default(),
             ),
             calls: metric!("calls", "Completed model calls", Counters::default()),
@@ -268,7 +266,6 @@ impl Metrics {
                 Family::default(),
             ),
             blocked: metric!("blocked", "Blocked model calls", Counters::default()),
-            degraded: metric!("degraded", "Degraded model calls", Counter::default()),
             send_indeterminate: metric!(
                 "send_indeterminate",
                 "Model calls with indeterminate send",
@@ -279,15 +276,14 @@ impl Metrics {
                 "Context preparation results",
                 Counters::default(),
             ),
-            context_refresh: metric!("context_refresh", "Context refreshes", Counter::default()),
             injected_contexts: metric!(
                 "injected_contexts",
-                "Admitted injected contexts",
+                "Injected contexts",
                 Counter::default(),
             ),
             injected_bytes: metric!(
                 "injected_bytes",
-                "Admitted injected context bytes",
+                "Injected context bytes",
                 Counter::default(),
             ),
             withheld: metric!("withheld", "Withheld model calls", Counters::default()),
@@ -331,9 +327,9 @@ impl Metrics {
                 "Time to release decision in milliseconds",
                 Histogram::new(buckets()),
             ),
-            release_authorized: metric!(
-                "release_authorized_ms",
-                "Time to release authorization in milliseconds",
+            response_ready: metric!(
+                "response_ready_ms",
+                "Time until the model response is ready for delivery in milliseconds",
                 Histogram::new(buckets()),
             ),
             prepare_duration: metric!(

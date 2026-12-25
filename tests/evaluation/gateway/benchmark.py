@@ -31,7 +31,6 @@ import time
 from collections import Counter
 from contextlib import suppress
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +44,7 @@ from tests.e2e.gateway_process_fixture import PROVIDER_KEY
 from tests.evaluation.gateway.fixture_contract import fixture_arguments, load_fixture_class
 
 ROOT = Path(__file__).resolve().parents[3]
-PROFILE = "bench"
+CHECK_SCHEMA = "powercontext.context-check.v2"
 BUDGETS = {"S": (20.0, 0.90), "L": (50.0, 0.80)}
 SIZES = {"S": 8 * 1024, "L": 256 * 1024}
 CONCURRENCY = {"S": (1, 8), "L": (1, 4)}
@@ -141,27 +140,11 @@ def payload(body: bytes) -> dict[str, Any]:
     }
 
 
-async def check(
-    client: httpx.AsyncClient,
-    scope: str,
-    phase: str,
-    body: bytes,
-    binding: str | None = None,
-    expected_target: str | None = None,
-) -> dict[str, Any]:
-    data = {"scope_id": scope, "phase": phase, "target_profile": PROFILE, "payload": payload(body)}
-    if phase == "before_send":
-        data["prepared_contexts"] = []
-    else:
-        data.update(request_binding=binding, completion="complete")
-    response = await client.post(
-        "/v1/context/check",
-        json=data,
-        headers={
-            "x-powercontext-scope-mode": "current",
-            "x-powercontext-resolve-target": str(phase == "before_send").lower(),
-        },
-    )
+async def check(client: httpx.AsyncClient, scope: str, phase: str, body: bytes) -> None:
+    data = {"scope_id": scope, "phase": phase, "protocol": "openai-chat", "payload": payload(body)}
+    if phase == "before_release":
+        data["completion"] = "complete"
+    response = await client.post("/v1/context/check", json=data, headers={"x-powercontext-scope-mode": "current"})
     response.raise_for_status()
     try:
         decision = response.json()
@@ -177,30 +160,13 @@ async def check(
     # Mirror the production Gateway's fail-closed allow contract, not just the decision label.
     coverage = decision.get("coverage")
     if (
-        decision.get("schema") != "powercontext.context-check.v1"
+        decision.get("schema") != CHECK_SCHEMA
+        or decision.get("mode") != "enforcing"
         or decision.get("phase") != phase
         or not isinstance(coverage, dict)
         or coverage.get("complete") is not True
-        or not isinstance(decision.get("binding"), str)
-        or not decision["binding"]
     ):
         raise BenchmarkError(f"Core {phase} returned an incomplete allow verdict")
-    if (
-        phase == "before_send"
-        and expected_target is not None
-        and (decision.get("target_endpoint") != expected_target or decision.get("target_protocol") != "openai-chat")
-    ):
-        raise BenchmarkError("Core-approved target does not match the local provider; refusing direct send")
-    valid_until = decision.get("valid_until")
-    try:
-        expires = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
-    except (AttributeError, TypeError, ValueError) as error:
-        raise BenchmarkError(f"Core {phase} returned an invalid approval deadline") from error
-    if expires.utcoffset() is None:
-        raise BenchmarkError(f"Core {phase} returned an approval deadline without timezone")
-    if datetime.now(UTC) >= expires:
-        raise BenchmarkError(f"Core {phase} approval expired before use", outcome=f"{phase}_expired")
-    return decision
 
 
 async def _call(
@@ -216,21 +182,10 @@ async def _call(
     start = time.perf_counter()
     if arm == "gateway":
         client, url, wire_body = gateway, "/gateway/v1/chat/completions", client_body
-        binding = None
     else:
         if rendered_body is None:
             raise BenchmarkError("Gateway preflight must establish the final rendered request bytes")
-        admission = await check(
-            core,
-            scope,
-            "before_send",
-            rendered_body,
-            expected_target=str(upstream.base_url).rstrip("/") + "/v1/chat/completions",
-        )
-        binding = admission.get("binding")
-        expires = datetime.fromisoformat(admission["valid_until"].replace("Z", "+00:00"))
-        if expires <= datetime.now(UTC):
-            raise BenchmarkError("before_send approval expired before upstream send")
+        await check(core, scope, "before_send", rendered_body)
         client, url, wire_body = upstream, "/v1/chat/completions", rendered_body
     first_byte = None
     chunks: list[bytes] = []
@@ -245,7 +200,7 @@ async def _call(
         status = result.status_code
     body = b"".join(chunks)  # strict: complete upstream body retained until release check
     if arm == "direct":
-        await check(core, scope, "before_release", body, binding)
+        await check(core, scope, "before_release", body)
     first_release = (time.perf_counter() - start) * 1000 if arm == "direct" else first_byte
     if status != 200 or body != response:
         reason = None
@@ -277,7 +232,7 @@ async def call(
     response: bytes,
     timeout_seconds: float = 30,
 ) -> tuple[int, float | None, float | None, float | None, float | None]:
-    """Apply one end-to-end deadline to admission, provider I/O and release."""
+    """Apply one end-to-end deadline to input scan, provider I/O and output scan."""
     try:
         async with asyncio.timeout(timeout_seconds):
             return await _call(arm, core, gateway, upstream, scope, client_body, rendered_body, response)
@@ -346,7 +301,7 @@ async def verify_direct_input_rejection(
     blocked_rendered: bytes,
     response: bytes,
 ) -> None:
-    """Exercise direct admission through the same request path as timed samples."""
+    """Exercise the direct input scan through the same request path as timed samples."""
     before = provider_probe.received_count
     try:
         await call("direct", core, gateway, upstream, scope, blocked_request, blocked_rendered, response)
@@ -657,7 +612,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             "protocol": "openai-chat",
             "deployment": "loopback TCP",
             "fixture": "shared_2466_gateway_process_fixture",
-            "target_binding": "required",
+            "context_check_schema": CHECK_SCHEMA,
             "protection": "enforcing",
             "enhancement": "off",
             "usage": "unknown",
@@ -699,7 +654,6 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                 response_bytes=len(response),
                 provider_delay_ms=20,
                 timeout_seconds=args.timeout,
-                target_binding_required=True,
             )
         )
         async with fixture:

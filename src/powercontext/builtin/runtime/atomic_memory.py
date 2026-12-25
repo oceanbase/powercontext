@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
@@ -25,11 +24,10 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from hashlib import sha256
 from time import perf_counter
-from typing import Any, Literal, cast
+from typing import cast
 from uuid import uuid4
 
 import rfc8785
-from pydantic import BaseModel
 from sqlalchemy import LargeBinary, Text, and_, bindparam, func, literal, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -37,7 +35,6 @@ from typing_extensions import override
 
 from powercontext._logging import log_safely
 from powercontext.artifacts import (
-    ArtifactAddress,
     ArtifactLineage,
     ArtifactRef,
     ArtifactSearchContractError,
@@ -105,31 +102,11 @@ from powercontext.builtin.persistence.tags import tag_predicate
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, merge_artifact_tags
 from powercontext.builtin.runtime.diagnostic_text import memory_text
-from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.runtime.receipt_capture import current_receipt_evidence
-from powercontext.builtin.source_eligibility import (
-    ArtifactLineageTarget,
-    SourceNotEligibleError,
-    require_source_eligible,
-)
 from powercontext.builtin.tags import TagFilter
 from powercontext.limits import MAX_QUERY_TAG_LABELS, MAX_TARGET_TAGS
 
 logger = logging.getLogger(__name__)
-
-MAX_ATOMIC_MEMORY_DEPENDENCIES = 64
-MAX_ATOMIC_MEMORY_DEPENDENCY_DEPTH = 8
-AtomicMemoryDependencySnapshot = list[dict[str, Any]]
-AtomicMemoryRootChange = Literal["revised", "forgotten", "merged", "retired"]
-
-# An active root fails only when its head moved; a lifecycle change outranks the revision it may also have written.
-_ROOT_CHANGES: dict[AtomicMemoryStateValue, AtomicMemoryRootChange] = {
-    AtomicMemoryStateValue.ACTIVE: "revised",
-    AtomicMemoryStateValue.FORGOTTEN: "forgotten",
-    AtomicMemoryStateValue.MERGED: "merged",
-    AtomicMemoryStateValue.RETIRED: "retired",
-}
-
 
 _SEARCH_HIT_COLUMNS = (
     "artifact_id",
@@ -163,44 +140,6 @@ def _search_hit_query(table):
         table.c.scope_id == bindparam("scope_id"),
         table.c.artifact_id.in_(bindparam("artifact_ids", expanding=True)),
     )
-
-
-class AtomicMemoryDependencyError(InvalidRuntimeRequestError):
-    """Exact current roots or their bounded historical evidence cannot be validated.
-
-    ``root`` and ``root_change`` are set only when the authorized read found that a requested root is no longer
-    the active head it was bound at; every other failure leaves them unset.
-    """
-
-    def __init__(
-        self, reason: str, *, root: ArtifactRef | None = None, root_change: AtomicMemoryRootChange | None = None
-    ) -> None:
-        self.reason = reason
-        self.root = root
-        self.root_change = root_change
-        super().__init__(f"atomic-memory-{reason}")
-
-
-@dataclass(frozen=True)
-class AtomicMemoryDependencySelection:
-    """Selected root content and lifecycle observed before authoritative validation."""
-
-    address: ArtifactAddress
-    state_version: int
-    kind: str
-    text_digest: str
-
-
-def _dependency_digest(value: BaseModel) -> str:
-    return sha256(
-        json.dumps(
-            value.model_dump(mode="json", by_alias=True),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
 
 
 def _fallback_reason(error: Exception) -> str:
@@ -514,120 +453,6 @@ class ScopedAtomicMemory:
         ) is not None:
             raise RepositoryNotFoundError("artifact", (self.scope_id, "atomic-memory", missing))
         return tuple(by_id[artifact_id] for artifact_id in artifact_ids)
-
-    async def read_dependency_snapshot(  # noqa: C901 - validate one bounded ancestry in one read snapshot
-        self,
-        roots: tuple[ArtifactRef, ...],
-        *,
-        selected: tuple[AtomicMemoryDependencySelection, ...] | None = None,
-        context: ArtifactSearchExecutionContext | None = None,
-    ) -> AtomicMemoryDependencySnapshot:
-        """Reauthorize exact roots, lifecycle and Source ancestry in one snapshot.
-
-        Roots must still be active at the selected revision. Historical ancestors keep
-        their original revisions, including inactive inputs of a merge. Optional
-        selections bind this read to the content and lifecycle used by preparation.
-        No partial snapshot is returned when evidence is unavailable or exceeds the
-        64 dependency / 8 ancestor-depth bounds.
-        """
-        if len(roots) > MAX_ATOMIC_MEMORY_DEPENDENCIES or (
-            selected is not None and len(selected) > MAX_ATOMIC_MEMORY_DEPENDENCIES
-        ):
-            raise AtomicMemoryDependencyError("dependency-limit")
-        selected_by_ref = (
-            {}
-            if selected is None
-            else {(item.address.artifact.artifact_id, item.address.artifact.revision): item for item in selected}
-        )
-        root_keys = {(ref.artifact_id, ref.revision) for ref in roots}
-        seen: dict[tuple[str, str, int], dict[str, Any]] = {}
-        visiting: set[tuple[str, str, int]] = set()
-        source_values: dict[tuple[str, str], dict[str, Any]] = {}
-        snapshots: list[dict[str, Any]] = []
-        async with self._read(context) as connection:
-            await self.application.security.authorize(connection, self.scope_id, context, "read")
-
-            async def visit(ref: ArtifactRef, depth: int) -> None:  # noqa: C901 - distinguish root freshness from historical ancestry
-                key = (ref.family, ref.artifact_id, ref.revision)
-                if ref.family != "atomic-memory":
-                    raise AtomicMemoryDependencyError("family-unsupported")
-                if key in visiting:
-                    raise AtomicMemoryDependencyError("dependency-cycle")
-                if key in seen:
-                    return
-                if depth > MAX_ATOMIC_MEMORY_DEPENDENCY_DEPTH or len(snapshots) >= MAX_ATOMIC_MEMORY_DEPENDENCIES:
-                    raise AtomicMemoryDependencyError("dependency-limit")
-                record = await self.application.service.get(
-                    connection, self.scope_id, ref.artifact_id, context, revision=ref.revision
-                )
-                if (ref.artifact_id, ref.revision) in root_keys:
-                    current = await self.application.service.read_state(
-                        connection, self.scope_id, ref.artifact_id, context
-                    )
-                    if current.ref != ref or current.state is not AtomicMemoryStateValue.ACTIVE:
-                        raise AtomicMemoryDependencyError(
-                            "source-changed", root=ref, root_change=_ROOT_CHANGES.get(current.state)
-                        )
-                    expected = selected_by_ref.get((ref.artifact_id, ref.revision))
-                    if selected is not None and (
-                        expected is None
-                        or expected.address.scope_id != self.scope_id
-                        or expected.address.artifact != ref
-                        or expected.state_version != current.state_version
-                        or expected.kind != record.artifact.content.kind
-                        or expected.text_digest != sha256(record.artifact.content.text.encode("utf-8")).hexdigest()
-                    ):
-                        raise AtomicMemoryDependencyError("source-changed")
-                lineage = record.artifact.lineage
-                if lineage.publication_source is not None:
-                    raise AtomicMemoryDependencyError("publication-unsupported")
-                snapshot = {
-                    "kind": "artifact",
-                    "ref": ref.model_dump(mode="json"),
-                    "digest": _dependency_digest(record.artifact),
-                    "state": record.state.model_dump(mode="json"),
-                }
-                seen[key] = snapshot
-                visiting.add(key)
-                snapshots.append(snapshot)
-                source_repository = self.application.artifacts.source_repository
-                if len(lineage.sources) + len(lineage.artifacts) > MAX_ATOMIC_MEMORY_DEPENDENCIES:
-                    raise AtomicMemoryDependencyError("dependency-limit")
-                if lineage.sources:
-                    if source_repository is None:
-                        raise AtomicMemoryDependencyError("evidence-unavailable")
-                    await self.application.security.authorize_sources(
-                        connection, self.scope_id, context, lineage.sources
-                    )
-                    sources = await source_repository.get_many(connection, self.scope_id, lineage.sources)
-                    for stored in sources:
-                        require_source_eligible(
-                            stored.ref,
-                            stored.value,
-                            target=ArtifactLineageTarget(self.scope_id, ref.family, ref.artifact_id, ref.revision),
-                        )
-                        source_key = (stored.ref.source_type, stored.ref.source_id)
-                        if source_key not in source_values:
-                            if len(snapshots) >= MAX_ATOMIC_MEMORY_DEPENDENCIES:
-                                raise AtomicMemoryDependencyError("dependency-limit")
-                            source_snapshot = {
-                                "kind": "source",
-                                "ref": stored.ref.model_dump(mode="json"),
-                                "digest": _dependency_digest(stored.value),
-                                "journal_position": stored.journal_position,
-                            }
-                            source_values[source_key] = source_snapshot
-                            snapshots.append(source_snapshot)
-                for ancestor in lineage.artifacts:
-                    await visit(ancestor, depth + 1)
-                visiting.remove(key)
-
-            try:
-                for root in roots:
-                    await visit(root, 0)
-            except (RepositoryNotFoundError, SourceNotEligibleError) as error:
-                raise AtomicMemoryDependencyError("evidence-unavailable") from error
-        return snapshots
 
     async def manifest(
         self,

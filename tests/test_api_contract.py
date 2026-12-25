@@ -212,6 +212,8 @@ def test_access_and_capability_boundaries_reject_removed_legacy_surfaces() -> No
     assert "ProjectedSource" not in schemas
     assert "access.self" not in schemas["AccessAction"]["enum"]
     assert not {"memory", "mode", "selection"} & set(schemas["PreparedContext"]["properties"])
+    assert "include_reuse" not in schemas["PrepareContextRequest"]["properties"]
+    assert schemas["PrepareContextResult"] == {"$ref": "#/components/schemas/PreparedContext"}
     assert not any("search-results" in path for path in paths)
     all_operation_ids = {operation["operationId"] for path_item in paths.values() for operation in path_item.values()}
     assert not ({"search_sources", "delete_artifact"} & all_operation_ids)
@@ -552,3 +554,27 @@ def test_gateway_lifecycle_error_keeps_stop_decision_separate_from_sending_facts
         GatewayLifecycleError.model_validate({"decision": "allow", "model_send": "no_send"})
     with pytest.raises(ValidationError):
         GatewayLifecycleError.model_validate({"decision": "deadline_exceeded"})
+
+
+def test_context_check_contract_is_stateless_content_scanning() -> None:
+    schemas = CONTRACT["components"]["schemas"]
+    for name in ("CheckContextBeforeSend", "CheckContextBeforeRelease"):
+        fields = schemas[name]["properties"]
+        assert {"scope_id", "phase", "protocol", "payload"} <= set(fields)
+        assert not {"target_profile", "prepared_contexts", "request_binding"} & set(fields)
+    result = schemas["ContextCheckResult"]["properties"]
+    assert set(result) == {"schema", "phase", "decision", "reason_codes", "coverage", "policy_version", "mode"}
+    assert result["schema"]["enum"] == ["powercontext.context-check.v2"]
+    assert result["mode"]["enum"] == ["disabled", "shadow", "advisory", "enforcing"]
+    assert "parameters" not in CONTRACT["paths"]["/v1/context/check"]["post"]
+    capabilities = schemas["ContextProtectionCapabilities"]["properties"]
+    assert set(capabilities) == {"check_versions", "payload_versions", "mode", "enforcing", "limits"}
+    limits = schemas["ContextProtectionCapabilitiesLimits"]["properties"]
+    assert set(limits) == {"payload_bytes", "atomic_memory_input_tokens", "capture_batch_sources"}
+    assert not {
+        "PreparedContextWithReuse",
+        "ContextReuse",
+        "ContextReuseConstraints",
+        "PreparedContextLocation",
+        "ModelJsonTextLocation",
+    } & set(schemas)

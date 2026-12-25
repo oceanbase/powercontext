@@ -132,7 +132,7 @@ On the Gateway path, the Gateway owns each turn's context and capture. Keep the 
 - Codex: existing threads can continue. The Gateway omits complete, recognizable plugin prepared-context blocks from retained developer messages before forwarding the history. See the [Codex guide](../integrations/codex.md#leave-prompt-time-context-to-the-gateway).
 - OpenCode: existing sessions can continue, including sessions with a complete, successful `pc_prepare_context` result. The Gateway replaces that result with an omission marker and keeps the tool call ID. See the [OpenCode guide](../integrations/opencode.md#leave-prompt-time-context-to-the-gateway).
 
-Malformed or unrecognized context still goes through Core's normal admission checks.
+Malformed or unrecognized context remains ordinary input and follows the configured privacy mode.
 
 ### Configure and start the Server
 
@@ -356,7 +356,7 @@ Ask these questions at once, and state the defaults:
 | Feature | Default | When to enable | Requirements and costs |
 | --- | --- | --- | --- |
 | Gateway | Not deployed | Members' Agents can send compatible Responses or Chat Completions requests, and you want automatic capture, context injection and token savings | Members point their model address at the Gateway. This example uses Responses, one shared Gateway key and one default Scope. Clients can select another Scope with `X-PowerContext-Scope-ID`, subject to the Gateway's Core credentials and access rules. For this example, ask for the upstream model's Responses address and model name |
-| Context injection | On with the Gateway | You want the Gateway to add relevant memory to each turn automatically | Disable the plugin's prompt-time recall when the Gateway owns context. Complete, recognizable plugin context in supported history positions is omitted; other unbound context can still be rejected by Core |
+| Context injection | On with the Gateway | You want the Gateway to add relevant memory to each turn automatically | Disable the plugin's prompt-time recall when the Gateway owns context. Complete, recognizable plugin context in supported history positions is omitted. Other context can remain in history and duplicate the Gateway’s recall |
 | Capture | On with the Gateway | You want completed user turns to become Sources | Captures completed turns, including tool calls and their output, but excludes injected context and provider reasoning ciphertext. Blocked or degraded requests are not captured |
 | Cost guidance (Steering) | On | You want the model to avoid repeated reads and calls | Applies to both Responses and Chat Completions. It can be replaced with the team's own instruction file of up to 4096 bytes |
 | Prefix extraction | On with the Gateway | You want memory generation to reuse the prefix the Agent has already cached, so less input is paid for twice | Requires capture, with the Gateway and the Server on the same host. Extraction requests go to the Gateway's upstream account and are billed; when reuse is not cheaper, normal generation is used. See [Memory extraction over the cached prefix](../operate/deploy-server.md#memory-extraction-over-the-cached-prefix) |

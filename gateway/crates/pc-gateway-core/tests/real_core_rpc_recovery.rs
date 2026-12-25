@@ -314,7 +314,7 @@ async fn real_core_capture_commit_loss_recovers_same_record_and_prepare_is_not_r
             scope_id: scope.clone(),
             query: "hello".into(),
             max_bytes: 1024,
-            include_reuse: false,
+
             include_code: false,
             assembly: Some(pc_gateway_types::ContextAssembly::memory_only()),
         })
@@ -333,7 +333,7 @@ async fn real_core_capture_commit_loss_recovers_same_record_and_prepare_is_not_r
 #[tokio::test]
 async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() {
     use axum::{http::Uri, routing::post as route_post, Router};
-    use pc_gateway_core::{DegradePolicy, Executor, ManagedCall, ManagedOutcome, RequestControl};
+    use pc_gateway_core::{Executor, ManagedCall, ManagedOutcome, RequestControl};
     use pc_gateway_evidence::NoopEvidenceSink;
     use pc_gateway_protocol::{
         CanonicalRequest, GatewayRenderer, SubscriptionProtocol, SubscriptionRenderer,
@@ -422,20 +422,10 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
     let peer = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    let mut targets = serde_json::Map::new();
-    for (provider, path, protocol) in [
-        ("copilot", "/copilot/chat/completions", "openai-chat"),
-        (
-            "gemini",
-            "/gemini/v1internal:generateContent",
-            "google-codeassist-chat",
-        ),
-        ("responses", "/responses", "openai-responses"),
-    ] {
-        targets.insert(provider.into(), json!({"endpoint":format!("{base}{path}"),"model":"test","protocol":protocol,
-            "context_window_tokens":65536,"max_output_tokens":64,"validated_utf8_token_bound":true}));
-    }
-    let (_process, admin, socket) = start_core(Some(json!({"protection":{"mode":"enforcing","forbidden_values":["1.2300e+20"],"targets":targets}}))).await;
+    let (_process, admin, socket) = start_core(Some(
+        json!({"protection":{"mode":"enforcing","forbidden_values":["1.2300e+20"]}}),
+    ))
+    .await;
     let scope = post(
         &admin,
         "/v1/scopes",
@@ -445,7 +435,7 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
         .as_str()
         .unwrap()
         .to_owned();
-    for role in ["scope.viewer", "gateway.user"] {
+    for role in ["scope.viewer"] {
         post(&admin, "/v1/access/bindings/create", json!({"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":scope},"role":role,"idempotency_key":role})).await;
     }
     for (provider, path) in [
@@ -480,21 +470,19 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
             let request: CanonicalRequest = serde_json::from_value(json!({"model":"test","messages":[{"role":"user","content":["safe"],"content_null":false}],"output_limits":{"max_output_tokens":64},"store":if provider == "responses" { json!(false) } else { Value::Null }})).unwrap();
             let call = ManagedCall {
                 live: None,
-                target_protocol: "openai-responses".into(),
                 credential_target: None,
                 scope_id: scope.clone(),
                 target_profile: provider.into(),
                 request,
                 target_url: format!("{base}{path}"),
                 headers: vec![],
-                degrade_policy: DegradePolicy::Pause,
+
                 inject_context: false,
                 include_code: false,
                 capture_prefix: false,
                 conversation_id: None,
                 sediment: false,
                 internal: false,
-                prepared_contexts: vec![],
             };
             let outcome = executor
                 .run(

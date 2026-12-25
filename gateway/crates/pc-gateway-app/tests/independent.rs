@@ -45,13 +45,16 @@ use tokio::{
 
 #[derive(Default)]
 struct Peer {
+    mode: &'static str,
     ready: AtomicBool,
     discoveries: AtomicUsize,
     wait_for_discovery: Option<Notify>,
     checks: AtomicUsize,
+    input_checks: AtomicUsize,
     prepares: AtomicUsize,
+    empty_next: AtomicBool,
     next_tool: Mutex<Option<&'static str>>,
-    chat_stream: Mutex<Option<&'static str>>,
+    chat_stream: Mutex<Option<String>>,
     truncate_chat: AtomicBool,
     chat_json: Mutex<Option<Value>>,
     requests: Mutex<Vec<Value>>,
@@ -72,12 +75,12 @@ async fn capabilities(State(peer): State<Arc<Peer>>) -> Response {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     Json(json!({"context_protection":{
-        "check_versions":["powercontext.context-check.v1","powercontext.gateway-independent.v1"],
+        "check_versions":["powercontext.context-check.v2"],
         "payload_versions":["powercontext.model-json-payload.v1"],
-        "reuse_versions":[],"reuse_families":[], "enforcing":false,
-        "limits":{"payload_bytes":1024,"binding_bytes":8192,"prepared_contexts":16,
-            "dependencies":256,"send_seconds":60,"correlate_seconds":300,"capture_batch_sources":128}
-    }})).into_response()
+        "mode":peer.mode, "enforcing":false,
+        "limits":{"payload_bytes":1024,"capture_batch_sources":128}
+    }}))
+    .into_response()
 }
 
 struct Frames(mpsc::Receiver<Bytes>);
@@ -105,12 +108,13 @@ async fn chat_provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -
     let stream = body["stream"] == true;
     peer.requests.lock().unwrap().push(body);
     if let Some(stream) = peer.chat_stream.lock().unwrap().take() {
-        let mut response = chat_stream(peer.clone(), stream.to_owned());
+        let len = stream.len();
+        let mut response = chat_stream(peer.clone(), stream);
         if peer.truncate_chat.load(Ordering::SeqCst) {
             // Close the HTTP body short of its advertised length after [DONE].
             response
                 .headers_mut()
-                .insert(header::CONTENT_LENGTH, (stream.len() + 1).into());
+                .insert(header::CONTENT_LENGTH, (len + 1).into());
         }
         return response;
     }
@@ -223,7 +227,19 @@ impl Gateway {
         injection: &str,
         pending: bool,
     ) -> Self {
+        Self::with_mode(limit, proxy, steering, injection, pending, "disabled").await
+    }
+
+    async fn with_mode(
+        limit: Option<usize>,
+        proxy: &str,
+        steering: &str,
+        injection: &str,
+        pending: bool,
+        mode: &'static str,
+    ) -> Self {
         let peer = Arc::new(Peer {
+            mode,
             wait_for_discovery: pending.then(Notify::new),
             ..Default::default()
         });
@@ -235,9 +251,32 @@ impl Gateway {
             .route("/responses", post(provider))
             .route("/chat", post(chat_provider))
             .route(
+                "/v1/context/check",
+                post(
+                    |State(s): State<Arc<Peer>>, Json(request): Json<Value>| async move {
+                        s.checks.fetch_add(1, Ordering::SeqCst);
+                        if request["phase"] == "before_send" {
+                            s.input_checks.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Json(json!({
+                            "schema":"powercontext.context-check.v2", "phase":request["phase"],
+                            "decision":"allow", "reason_codes":[], "mode":s.mode,
+                            "coverage":{"profile":"text-and-tools.v1","complete":true},
+                            "policy_version":"test"
+                        }))
+                    },
+                ),
+            )
+            .route(
                 "/v1/context/prepare",
                 post(|State(s): State<Arc<Peer>>| async move {
                     let content = format!("memo-{}", s.prepares.fetch_add(1, Ordering::SeqCst) + 1);
+                    if s.empty_next.swap(false, Ordering::SeqCst) {
+                        return Json(json!({
+                            "schema":"powercontext.prepared-context.v1", "status":"empty",
+                            "content":null, "content_bytes":0
+                        }));
+                    }
                     Json(json!({
                         "schema":"powercontext.prepared-context.v1", "status":"ready",
                         "content":content, "content_bytes":content.len()
@@ -274,7 +313,10 @@ impl Gateway {
             )
             .env("PC_GATEWAY_EVIDENCE", "off")
             .env("PC_GATEWAY_INJECTION", injection)
-            .env("PC_GATEWAY_SEDIMENT", "on")
+            .env(
+                "PC_GATEWAY_SEDIMENT",
+                if mode == "disabled" { "on" } else { "off" },
+            )
             .env("PC_GATEWAY_STEERING", steering)
             .stdout(Stdio::null());
         if let Some(limit) = limit {
@@ -770,7 +812,7 @@ async fn a_secondary_chat_tool_replays_the_prefix_and_captures_only_the_complete
                 "data: {\"choices\":[{\"index\":1,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"b\",\"type\":\"function\",",
                 "\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}\n\n",
                 "data: {\"choices\":[{\"index\":1,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
-            ));
+            ).to_owned());
         } else {
             *gw.peer.chat_json.lock().unwrap() = Some(json!({"choices":[
                 {"index":1,"message":chat_tool("b"),"finish_reason":"tool_calls"},
@@ -818,7 +860,7 @@ async fn two_chat_tools(gw: &Gateway) -> reqwest::Response {
         "{\"index\":1,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"b\"}]},\"finish_reason\":\"tool_calls\"},",
         "{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\"}]},\"finish_reason\":\"tool_calls\"}",
         "]}\n\ndata: [DONE]\n\n"
-    ));
+    ).to_owned());
     gw.send_chat(json!({"model":"x","stream":true,"n":2,
         "messages":[{"role":"user","content":"question"}]}))
         .await
@@ -863,6 +905,77 @@ async fn a_disconnect_after_done_keeps_both_delivered_tool_choices_replayable() 
         );
     }
     assert_eq!(requests.len(), 4);
+}
+
+#[tokio::test]
+async fn observation_modes_retire_chat_sse_recall_after_the_last_tool_result() {
+    for mode in ["shadow", "advisory"] {
+        for (order, empty) in [
+            (&["a"][..], false),
+            (&["a", "b"][..], false),
+            (&["b", "a"][..], false),
+            (&["a"][..], true),
+        ] {
+            let gw = Gateway::with_mode(Some(4096), "direct", "off", "on", false, mode).await;
+            gw.peer.empty_next.store(empty, Ordering::SeqCst);
+            let ask = || async {
+                if order.len() == 1 {
+                    gw.chat_step(&[], Some("a"), true).await
+                } else {
+                    two_chat_tools(&gw).await
+                }
+            };
+            let parent = ask().await;
+            gw.peer.eof.notify_one();
+            parent.bytes().await.unwrap();
+            for id in order {
+                let answer = gw.chat_step(&[(id, 4)], None, true).await;
+                gw.peer.eof.notify_one();
+                answer.bytes().await.unwrap();
+            }
+            // Same conversation and identical input, now starting a new user turn.
+            let next = ask().await;
+            gw.peer.eof.notify_one();
+            next.bytes().await.unwrap();
+
+            let requests = gw.peer.requests.lock().unwrap();
+            assert_eq!(requests.len(), order.len() + 2);
+            let (next, previous) = requests.split_last().unwrap();
+            let first = if empty {
+                "question"
+            } else {
+                "memo-1\n\nquestion"
+            };
+            for request in previous {
+                assert_eq!(request["messages"][0]["content"], first, "{mode} {order:?}");
+            }
+            assert_eq!(
+                next["messages"][0]["content"], "memo-2\n\nquestion",
+                "{mode} {order:?}, empty={empty}"
+            );
+            assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
+            assert_eq!(gw.peer.input_checks.load(Ordering::SeqCst), requests.len());
+            assert_eq!(gw.peer.checks.load(Ordering::SeqCst), requests.len());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_delivered_observation_stream_retires_recall_even_when_capture_overflows() {
+    let gw = Gateway::with_mode(Some(4096), "direct", "off", "on", false, "shadow").await;
+    gw.chat_step(&[], Some("a"), false).await;
+    let delta = json!({"choices":[{"index":0,"delta":{"content":"x".repeat(1024)}}]});
+    let mut wire = format!("data: {delta}\n\n").repeat(1024);
+    wire.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+    *gw.peer.chat_stream.lock().unwrap() = Some(wire);
+    let answer = gw.chat_step(&[("a", 4)], None, true).await;
+    // The client received the final answer, but the provider has not closed HTTP.
+    gw.chat_step(&[], None, false).await;
+    gw.peer.eof.notify_one();
+    answer.bytes().await.unwrap();
+    let requests = gw.peer.requests.lock().unwrap();
+    assert_eq!(requests[1]["messages"][0]["content"], "memo-1\n\nquestion");
+    assert_eq!(requests[2]["messages"][0]["content"], "memo-2\n\nquestion");
 }
 
 #[tokio::test]
@@ -986,17 +1099,19 @@ async fn delivered_answers_retire_replay_before_http_eof() {
 
 #[tokio::test]
 async fn a_flushed_chat_error_after_stop_does_not_retire_replay() {
-    let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
-    *gw.peer.chat_stream.lock().unwrap() = Some(concat!(
+    for mode in ["disabled", "shadow", "advisory"] {
+        let gw = Gateway::with_mode(Some(4096), "direct", "off", "on", false, mode).await;
+        *gw.peer.chat_stream.lock().unwrap() = Some(concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"draft\"},\"finish_reason\":\"stop\"}]}\n\n",
         "event: error\ndata: failed\n\ndata: [DONE]\n\n"
-    ));
-    let failed = gw.chat_step(&[], None, true).await;
-    gw.chat_step(&[], None, false).await;
-    gw.peer.eof.notify_one();
-    failed.bytes().await.unwrap();
-    let requests = gw.peer.requests.lock().unwrap();
-    assert_eq!(requests[1]["messages"][0]["content"], "memo-1\n\nquestion");
+    ).to_owned());
+        let failed = gw.chat_step(&[], None, true).await;
+        gw.chat_step(&[], None, false).await;
+        gw.peer.eof.notify_one();
+        failed.bytes().await.unwrap();
+        let requests = gw.peer.requests.lock().unwrap();
+        assert_eq!(requests[1]["messages"][0]["content"], "memo-1\n\nquestion");
+    }
 }
 
 #[tokio::test]
@@ -1299,7 +1414,7 @@ async fn clean_http_eof_without_a_chat_terminal_keeps_usage_out_of_cache_hit_rat
         "\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n",
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n"
     );
-    *gw.peer.chat_stream.lock().unwrap() = Some(wire);
+    *gw.peer.chat_stream.lock().unwrap() = Some(wire.to_owned());
     let mut response = gw
         .request("chat/completions")
         .json(&json!({"model":"x","messages":[{"role":"user","content":"question"}],"stream":true}))
@@ -1350,7 +1465,7 @@ async fn a_missing_requested_chat_choice_is_incomplete_even_after_done() {
         "data: [DONE]\n\n"
     );
     for n in [2, 1] {
-        *gw.peer.chat_stream.lock().unwrap() = Some(stream);
+        *gw.peer.chat_stream.lock().unwrap() = Some(stream.to_owned());
         let mut response = gw.request("chat/completions")
             .json(&json!({"model":"x", "messages":[{"role":"user","content":"question"}], "stream":true,"n":n}))
             .send().await.unwrap();
@@ -1399,7 +1514,7 @@ async fn chat_capture_preserves_spoken_text_without_replaying_a_partial_answer()
     // Writes for this conversation are ordered. A partial write would appear
     // before the complete answer and block it until explicitly acknowledged.
     for (question, stream) in [("first", missing), ("second", spoken), ("third", refusal)] {
-        *gw.peer.chat_stream.lock().unwrap() = Some(stream);
+        *gw.peer.chat_stream.lock().unwrap() = Some(stream.to_owned());
         let response = gw
             .request("chat/completions")
             .header("x-powercontext-conversation-id", "audio")

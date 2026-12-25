@@ -24,8 +24,8 @@ pub enum SubscriptionProtocol {
     Claude,
 }
 
-/// Provider adaptation occurs on every render, including prepare refresh and degraded rendering.
-/// The executor therefore checks exactly the bytes that the HTTP transport sends.
+/// Provider adaptation occurs before the original-input content scan.
+/// Recall insertion afterwards only changes its designated text slot.
 pub struct SubscriptionRenderer {
     pub inner: GatewayRenderer,
     pub subscription: Option<SubscriptionProtocol>,
@@ -34,6 +34,14 @@ pub struct SubscriptionRenderer {
 impl WireRenderer for SubscriptionRenderer {
     fn name(&self) -> &'static str {
         self.inner.name()
+    }
+
+    fn check_protocol(&self) -> &'static str {
+        match self.subscription {
+            Some(SubscriptionProtocol::Gemini { .. }) => "google-codeassist-chat",
+            Some(SubscriptionProtocol::Claude) => "claude-cli-prompt",
+            _ => self.inner.check_protocol(),
+        }
     }
 
     fn message_list_key(&self) -> &'static str {

@@ -417,31 +417,27 @@ fn has_reported_usage(usage: &pc_gateway_evidence::UsageEvidence) -> bool {
 
 fn terminal_label(terminal: Terminal) -> &'static str {
     match terminal {
-        Terminal::ReleaseAuthorized => "release_authorized",
+        Terminal::Released => "released",
         Terminal::Blocked => "blocked",
         Terminal::Withheld => "withheld",
         Terminal::SendIndeterminate => "send_indeterminate",
         Terminal::NotSent => "not_sent",
         Terminal::GatePaused => "gate_paused",
         Terminal::GateRejected => "gate_rejected",
-        Terminal::Degraded => "degraded",
-        Terminal::AdmissionExpired => "admission_expired",
         Terminal::Stopped(_) => "stopped",
         Terminal::Abandoned => "abandoned",
     }
 }
 
 /// Every label `terminal_label` can produce, used to seed bounded series.
-pub(crate) const TERMINAL_LABELS: [&str; 11] = [
-    "release_authorized",
+pub(crate) const TERMINAL_LABELS: [&str; 9] = [
+    "released",
     "blocked",
     "withheld",
     "send_indeterminate",
     "not_sent",
     "gate_paused",
     "gate_rejected",
-    "degraded",
-    "admission_expired",
     "stopped",
     "abandoned",
 ];
@@ -497,10 +493,7 @@ impl EvidenceSink for ModelCall {
         if call.attempts == 0
             && matches!(
                 call.terminal,
-                Terminal::Blocked
-                    | Terminal::Withheld
-                    | Terminal::AdmissionExpired
-                    | Terminal::GateRejected
+                Terminal::Blocked | Terminal::Withheld | Terminal::GateRejected
             )
         {
             metrics
@@ -534,27 +527,21 @@ impl EvidenceSink for ModelCall {
         if let Some(value) = call.release_decision_ms {
             metrics.release_decision.observe(value as f64);
         }
-        if let Some(value) = call.release_authorized_ms {
-            metrics.release_authorized.observe(value as f64);
+        if let Some(value) = call.response_ready_ms {
+            metrics.response_ready.observe(value as f64);
         }
-        match call.terminal {
-            Terminal::Blocked | Terminal::GateRejected => {
-                let class = if call.release_decision_ms.is_some() {
-                    "core_release"
-                } else if self.blocked_by_core.load(Ordering::Relaxed) {
-                    "core_send"
-                } else {
-                    "local"
-                };
-                metrics
-                    .blocked
-                    .get_or_create(&[("reason_class", class)])
-                    .inc();
-            }
-            Terminal::Degraded => {
-                metrics.degraded.inc();
-            }
-            _ => {}
+        if matches!(call.terminal, Terminal::Blocked | Terminal::GateRejected) {
+            let class = if call.release_decision_ms.is_some() {
+                "core_release"
+            } else if self.blocked_by_core.load(Ordering::Relaxed) {
+                "core_send"
+            } else {
+                "local"
+            };
+            metrics
+                .blocked
+                .get_or_create(&[("reason_class", class)])
+                .inc();
         }
         if call.sending == Sending::PossiblySent {
             metrics.send_indeterminate.inc();
@@ -659,6 +646,9 @@ impl EvidenceSink for ModelCall {
     }
 
     fn record_transport_handoff(&self, attempt: u32, has_context: bool) {
+        if !self.admitted.swap(true, Ordering::Relaxed) {
+            self.telemetry.metrics.admitted.inc();
+        }
         let result = if has_context {
             "with_context"
         } else {
@@ -961,17 +951,10 @@ impl EvidenceSink for ModelCall {
             .inc();
     }
 
-    fn record_context_refresh(&self) {
-        self.telemetry.metrics.context_refresh.inc();
-    }
-
-    fn record_admission(&self, contexts: usize, bytes: u64) {
-        if !self.admitted.swap(true, Ordering::Relaxed) {
-            let metrics = &self.telemetry.metrics;
-            metrics.admitted.inc();
-            metrics.injected_contexts.inc_by(contexts as u64);
-            metrics.injected_bytes.inc_by(bytes);
-        }
+    fn record_injection(&self, contexts: usize, bytes: u64) {
+        let metrics = &self.telemetry.metrics;
+        metrics.injected_contexts.inc_by(contexts as u64);
+        metrics.injected_bytes.inc_by(bytes);
     }
 
     fn record_core_block(&self) {

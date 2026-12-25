@@ -147,13 +147,13 @@ powercontext observability check --exercise
 设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on`，配置 Gateway 抓取目标，然后打开 **PowerContext · Gateway Recall**（`pc-gateway-recall`）。
 
 - **Initial recall paths**：按首次路径统计符合条件的外部用户回合，每轮计一次。原文包含回退；复用可以沿用此前的跳过结果。
-- **Prepare after a changed query**：按已记录的 Core 结果统计。同一轮刷新可能再增加一次结果。没有复用绑定也计为空。
+- **Prepare after a changed query** 按已记录的 Core 结果统计。Empty 表示 Core 返回空上下文。复用同一回合的内容不会新增准备结果。
 - **读数**：次数由 Prometheus 估算，分母为零时留空。配置卡片显示所选时间范围结束时的配置。Gateway 配置采集不完整或没有抓取目标时，显示 Unknown。
 
 在 **Searchable requests** 里按 Session、首次路径或任一次 prepare 结果筛选已采样的 Gateway trace：
 
 - Session 筛选作用于请求明细。设置 `PC_GATEWAY_SESSION_EVIDENCE=on` 可得到进程内指纹。Session 选择全部时，可以看到未绑定指纹的请求。
-- Trace 按顺序展示准备结果、发送前检查和传输交接。携带上下文的交接表示 Gateway 已把该请求交给传输层；发送结果记录是否观测到完整上游响应。
+- Trace 按顺序展示已启用的输入检查、上下文准备和传输交接。携带上下文的交接表示 Gateway 已把该请求交给传输层。发送结果记录是否观测到完整上游响应。
 - 采样和导出是否可用会影响明细覆盖率。打开 trace 详情需要 Grafana Explore 权限。
 
 展开 **Recall diagnostics** 查看上游尝试、辅助调用延迟、缓存复用和上报覆盖率。这些面板描述运行时的处理过程。按标注核对相关性时，使用[合成样本召回评估](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall)。运行遥测不包含查询和召回正文。

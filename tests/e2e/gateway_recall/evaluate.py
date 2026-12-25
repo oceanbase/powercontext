@@ -77,9 +77,9 @@ def process(command, env, directory, name, health, client):
 
 
 @contextmanager
-def observe_core(core_base, client):
+def observe(core_base, client, upstream, provider, observer_token):
     # All observations are kept in memory and contain only the synthetic evaluation data.
-    checks = []
+    exchanges = []
     preparations = []
 
     class Proxy(BaseHTTPRequestHandler):
@@ -88,26 +88,35 @@ def observe_core(core_base, client):
 
         def forward(self):
             body = self.rfile.read(int(self.headers.get("content-length", "0")))
-            headers = {
-                name: self.headers[name]
-                for name in (
-                    "authorization",
-                    "content-type",
-                    "x-powercontext-scope-mode",
-                )
-                if name in self.headers
-            }
-            response = client.request(self.command, core_base + self.path, content=body, headers=headers)
-            if self.path == "/v1/context/prepare":
-                preparations.append((json.loads(body), response.json()))
-            if self.path == "/v1/context/check":
-                check = json.loads(body)
-                checks.append((
-                    check["phase"],
-                    json.loads(check["payload"]["body"]),
-                    response.json(),
-                    check.get("prepared_contexts", []),
-                ))
+            if self.path == "/model":
+                if self.command != "POST" or self.headers.get("authorization") != f"Bearer {observer_token}":
+                    self.send_error(403)
+                    return
+                # Never forward local authorization or allow the caller to choose a destination.
+                try:
+                    response = provider.post(upstream, content=body, headers={"content-type": "application/json"})
+                except httpx.TransportError:
+                    self.send_error(502)
+                    return
+                try:
+                    reply = response.json()
+                except ValueError:
+                    reply = {}
+                exchanges.append((last_user_text(json.loads(body)), reply, {}))
+            else:
+                if self.headers.get("authorization") != client.headers["authorization"]:
+                    self.send_error(403)
+                    return
+                headers = {
+                    name: self.headers[name]
+                    for name in ("content-type", "x-powercontext-scope-mode")
+                    if name in self.headers
+                }
+                response = client.request(self.command, core_base + self.path, content=body, headers=headers)
+                if self.path == "/v1/context/prepare":
+                    preparations.append((json.loads(body), response.json()))
+                if self.path == "/v1/context/check" and json.loads(body)["phase"] == "before_release" and exchanges:
+                    exchanges[-1][2].update(response.json())
             self.send_response(response.status_code)
             self.send_header("content-type", response.headers.get("content-type", "application/json"))
             self.send_header("content-length", str(len(response.content)))
@@ -121,7 +130,7 @@ def observe_core(core_base, client):
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}", checks, preparations
+            yield f"http://127.0.0.1:{server.server_port}", exchanges, preparations
         finally:
             server.shutdown()
             worker.join()
@@ -133,16 +142,15 @@ def seed_memories(client, base, fixture):
         json={"title": "Recall evaluation", "summary": "Synthetic fixtures", "idempotency_key": "recall-evaluation"},
     )
     scope = response.raise_for_status().json()["scope_id"]
-    for role in ("scope.contributor", "gateway.user"):
-        client.post(
-            base + "/v1/access/bindings/create",
-            json={
-                "subject": {"type": "service", "id": "server-token"},
-                "resource": {"type": "scope", "scope_id": scope},
-                "role": role,
-                "idempotency_key": f"recall-evaluation-{role}",
-            },
-        ).raise_for_status()
+    client.post(
+        base + "/v1/access/bindings/create",
+        json={
+            "subject": {"type": "service", "id": "server-token"},
+            "resource": {"type": "scope", "scope_id": scope},
+            "role": "scope.contributor",
+            "idempotency_key": "recall-evaluation-scope.contributor",
+        },
+    ).raise_for_status()
     records = {}
     for memory in fixture["memories"]:
         response = client.post(
@@ -199,23 +207,16 @@ def model_request(case, model, prefix, deepseek, route):
     return request
 
 
-def input_tail(payload):
+def last_user_text(payload):
     messages = payload.get("messages") or payload["input"]
-    content = messages[-1].get("content")
+    content = next(message["content"] for message in reversed(messages) if message.get("role") == "user")
     if isinstance(content, str):
         return content
     return "".join(part.get("text", "") for part in (content or []) if isinstance(part, dict))
 
 
-def prepared_text(payload, location):
-    value = payload
-    for segment in location["pointer"].split("/")[1:]:
-        key = segment.replace("~1", "/").replace("~0", "~")
-        value = value[int(key)] if isinstance(value, list) else value[key]
-    return value.encode("utf-8")[location["start_byte"] : location["end_byte"]].decode("utf-8")
-
-
-def call_result(payload, verdict, purpose, route):
+def call_result(payload, verdict, purpose, args):
+    route = args.route
     usage = payload.get("usage") or {}
     input_key, output_key = (
         ("input_tokens", "output_tokens") if route == "responses" else ("prompt_tokens", "completion_tokens")
@@ -230,7 +231,7 @@ def call_result(payload, verdict, purpose, route):
         "output_tokens": usage.get(output_key),
         "cached_tokens": cache,
     }
-    if purpose == "auxiliary" and verdict.get("decision") == "allow":
+    if purpose == "auxiliary" and (not args.enforce or verdict.get("decision") == "allow"):
         if route == "responses":
             result["output"] = "".join(
                 part["text"]
@@ -246,9 +247,10 @@ def call_result(payload, verdict, purpose, route):
     return result
 
 
-def run_case(client, base, arm, case, iteration, prefix, args, checks, preparations, memories, gateway_token):
-    checks.clear()
+def run_case(client, base, arm, case, iteration, prefix, args, exchanges, preparations, memories, gateway_token):
+    exchanges.clear()
     preparations.clear()
+    request = model_request(case, args.model, prefix, args.deepseek, args.route)
     started = time.perf_counter()
     response = client.post(
         f"{base}/gateway/v1/{args.route}",
@@ -256,24 +258,19 @@ def run_case(client, base, arm, case, iteration, prefix, args, checks, preparati
             "authorization": f"Bearer {gateway_token}",
             "x-powercontext-conversation-id": str(uuid.uuid4()),
         },
-        json=model_request(case, args.model, prefix, args.deepseek, args.route),
+        json=request,
     )
     elapsed_ms = (time.perf_counter() - started) * 1000
     if response.status_code == 402:
         response.raise_for_status()
     calls = []
     injected = []
-    current_purpose = "main"
-    for phase, payload, verdict, prepared_contexts in checks:
-        if phase == "before_send":
-            last = input_tail(payload)
-            auxiliary = last.startswith(INSTRUCTION_PREFIXES)
-            current_purpose = "auxiliary" if auxiliary else "main"
-            if not auxiliary and verdict.get("decision") == "allow":
-                injected = [prepared_text(payload, prepared["location"]) for prepared in prepared_contexts]
-        if phase == "before_release":
-            calls.append(call_result(payload, verdict, current_purpose, args.route))
-    content = "\n".join((result.get("context") or {}).get("content") or "" for _, result in preparations)
+    for last, payload, verdict in exchanges:
+        auxiliary = last.startswith(INSTRUCTION_PREFIXES)
+        if not auxiliary:
+            injected.append(last.removesuffix(last_user_text(request)))
+        calls.append(call_result(payload, verdict, "auxiliary" if auxiliary else "main", args))
+    content = "\n".join(result.get("content") or "" for _, result in preparations)
     returned = [memory["id"] for memory in memories if memory["text"] in content]
     occurrences = [
         memory["id"] for memory in memories for block in injected for _ in range(block.count(memory["text"]))
@@ -287,7 +284,7 @@ def run_case(client, base, arm, case, iteration, prefix, args, checks, preparati
         "category": case["category"],
         "latency_ms": round(elapsed_ms, 2),
         "status": response.status_code,
-        "error": response.json() if response.is_error else None,
+        "error": response.reason_phrase if response.is_error else None,
         "expected_recall": case["recall"],
         "queries": [request["query"] for request, _ in preparations],
         "returned_memory_ids": returned,
@@ -311,7 +308,7 @@ def summarize(rows, rates):
     latency = sorted(row["latency_ms"] for row in rows)
     return {
         "requests": len(rows),
-        "model_calls_observed_at_release": len(calls),
+        "model_calls_observed_at_provider": len(calls),
         "failed_requests": sum(row["status"] >= 300 for row in rows),
         "recall_hits": sum(row["hit"] is True for row in rows),
         "recall_expected": sum(row["expected_recall"] for row in rows),
@@ -361,22 +358,9 @@ def main():
     if not key or args.runs < 1 or not 1 <= args.cases <= 24:
         parser.error("Set PC_GATEWAY_UPSTREAM_API_KEY, use at least one run, and choose 1-24 cases")
     responses = args.route == "responses"
-    protocol = "openai-responses" if responses else "openai-chat"
     upstream_env = "PC_GATEWAY_UPSTREAM_URL_RESPONSES" if responses else "PC_GATEWAY_UPSTREAM_URL_CHAT"
     fixture = json.loads(FIXTURE.read_text())
-    protection = {
-        "mode": "enforcing" if args.enforce else "disabled",
-        "targets": {
-            "default": {
-                "endpoint": args.upstream,
-                "model": args.model,
-                "protocol": protocol,
-                "context_window_tokens": 65536,
-                "max_output_tokens": 512,
-                "validated_utf8_token_bound": True,
-            }
-        },
-    }
+    protection = {"mode": "enforcing" if args.enforce else "disabled"}
     run_id = uuid.uuid4().hex
     rows = []
     with TemporaryDirectory(prefix="pc-gateway-recall-") as temp, ExitStack() as stack:
@@ -425,7 +409,11 @@ def main():
             )
         )
         scope, records = seed_memories(client, core_base, fixture)
-        proxy, checks, preparations = stack.enter_context(observe_core(core_base, client))
+        observer_token = secrets.token_urlsafe(32)
+        provider = stack.enter_context(httpx.Client(headers={"authorization": f"Bearer {key}"}, timeout=client.timeout))
+        proxy, exchanges, preparations = stack.enter_context(
+            observe(core_base, client, args.upstream, provider, observer_token)
+        )
         gateways = {}
         baseline_binary = args.baseline_gateway or args.gateway
         baseline_setting = "on" if args.baseline_gateway else "off"
@@ -444,12 +432,12 @@ def main():
                         PC_GATEWAY_CORE_BASE=proxy,
                         PC_GATEWAY_CORE_TOKEN=core_token,
                         PC_GATEWAY_API_KEY=gateway_token,
-                        PC_GATEWAY_UPSTREAM_API_KEY=key,
+                        PC_GATEWAY_UPSTREAM_API_KEY=observer_token,
                         PC_GATEWAY_DEFAULT_SCOPE=scope,
                         PC_GATEWAY_INJECTION="on",
                         PC_GATEWAY_STEERING="off",
                         PC_GATEWAY_CONTEXT_DISAMBIGUATION=setting,
-                        **{upstream_env: args.upstream},
+                        **{upstream_env: proxy + "/model"},
                     ),
                     directory,
                     arm,
@@ -471,7 +459,7 @@ def main():
                             iteration,
                             prefix,
                             args,
-                            checks,
+                            exchanges,
                             preparations,
                             fixture["memories"],
                             gateway_token,

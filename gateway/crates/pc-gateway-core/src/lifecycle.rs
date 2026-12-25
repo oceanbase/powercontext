@@ -14,6 +14,7 @@
 
 use crate::ManagedOutcome;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -50,6 +51,7 @@ struct Shared {
     request_id: Option<String>,
     call_id: String,
     started: std::time::Instant,
+    reply_handed_off: AtomicBool,
     snapshot: Mutex<ExecutionSnapshot>,
 }
 
@@ -84,6 +86,7 @@ impl RequestControl {
                     request_id,
                     call_id: pc_gateway_evidence::new_call_id(),
                     started: std::time::Instant::now(),
+                    reply_handed_off: AtomicBool::new(false),
                     snapshot: Mutex::new(ExecutionSnapshot {
                         model_send: ModelSendState::NoSend,
                         execution: ExecutionState::NotStarted,
@@ -149,7 +152,12 @@ impl RequestLifecycle {
         }
     }
 
-    /// Call after normal HTTP completion, or after flushing the complete independent protocol terminator to the local socket.
+    /// The live body handed its protocol end to HTTP. The socket may still be flushing.
+    pub fn hand_off_reply_end(&self) {
+        self.shared.reply_handed_off.store(true, Ordering::Release);
+    }
+
+    /// Call after normal HTTP completion or after flushing the live protocol terminator to the local socket.
     /// This does not claim the client application read or accepted the response.
     pub fn complete_local_delivery(&self) {
         let mut snapshot = self.shared.snapshot();
@@ -281,6 +289,10 @@ pub struct ExecutionObservation {
 }
 
 impl ExecutionObservation {
+    pub fn reply_handed_off(&self) -> bool {
+        self.shared.reply_handed_off.load(Ordering::Acquire)
+    }
+
     /// Process-local logical call identity; contains no host-provided values.
     pub fn call_id(&self) -> &str {
         &self.shared.call_id

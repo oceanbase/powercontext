@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Exercise the Core-owned destination through real Core, Gateway and upstream TCP listeners."""
+"""Exercise Gateway-owned routing and privacy through real Core, Gateway and upstream TCP listeners."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 from tests.builtin.artifacts.atomic_memory.test_prefixed_extraction import CANDIDATE, ENTRIES, OPERATIONS
 from tests.e2e.server_storage import prepare_server_database
-from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
+from tests.e2e.test_context_protection_transports import _ADMIN, _OTHER, _Authentication, _create_scope, _settings
 
 _ROOT = Path(__file__).resolve().parents[2]
 GATEWAY_BINARY = Path(os.environ.get("CARGO_TARGET_DIR", _ROOT / "gateway/target")) / "debug/pc-gateway"
@@ -78,7 +78,7 @@ def _free_port() -> int:
 @pytest.mark.anyio
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):  # noqa: C901
+async def test_real_gateway_sends_only_to_local_destination_and_never_to_core_target(tmp_path, route, mode):  # noqa: C901
     received_a: list[bytes] = []
     received_b: list[bytes] = []
 
@@ -97,14 +97,6 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
             )
             payload = await reader.readexactly(length)
             received[-1] += payload
-            if b"redirect-me" in payload and received is received_a:
-                writer.write(
-                    b"HTTP/1.1 307 Temporary Redirect\r\nLocation: "
-                    + f"http://127.0.0.1:{port_b}/v1/{route}".encode()
-                    + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                await writer.drain()
-                return
             body = json.dumps(
                 {
                     "model": "test",
@@ -125,8 +117,15 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                     ],
                 }
             ).encode()
+            status = b"HTTP/1.1 200 OK\r\n"
+            if b"redirect-me" in payload and received is received_a:
+                status = (
+                    b"HTTP/1.1 307 Temporary Redirect\r\n"
+                    + f"Location: http://127.0.0.1:{port_b}/v1/{route}\r\n".encode()
+                )
             writer.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                status
+                + b"Content-Type: application/json\r\nContent-Length: "
                 + str(len(body)).encode()
                 + b"\r\nConnection: close\r\n\r\n"
                 + body
@@ -145,10 +144,11 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
             "inference": InferenceConfig(
                 protection=InferenceProtectionConfig(
                     mode=mode,
+                    forbidden_values=(SecretStr("synthetic-transport-secret"),),
                     targets={
                         "model": UpstreamProfile(
-                            endpoint=f"http://127.0.0.1:{port_a}/v1/{route}",
-                            model="test",
+                            endpoint=f"http://127.0.0.1:{port_b}/v1/{route}",
+                            model="core-internal",
                             protocol="openai-chat" if route == "chat/completions" else "openai-responses",
                             max_output_tokens=64,
                             context_window_tokens=65536,
@@ -181,18 +181,27 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 await asyncio.sleep(0.05)
             assert core.started
             scope = await _create_scope(client, "gateway-real-target")
-            for role in ("scope.viewer", "gateway.user"):
-                grant = await client.post(
-                    "/v1/access/bindings/create",
-                    json={
-                        "subject": {"type": "service", "id": _ADMIN.id},
-                        "resource": {"type": "scope", "scope_id": scope},
-                        "role": role,
-                        "idempotency_key": f"gateway-real-{role}",
-                    },
-                )
-                assert grant.status_code == 201, grant.text
-            invocation_grant = grant.json()
+            observer = await client.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": _OTHER.type, "id": _OTHER.id},
+                    "resource": {"type": "server", "deployment_id": "context-transports"},
+                    "role": "server.observer",
+                    "idempotency_key": "gateway-real-observer",
+                },
+            )
+            assert observer.status_code == 201, observer.text
+            grant = await client.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": _OTHER.type, "id": _OTHER.id},
+                    "resource": {"type": "scope", "scope_id": scope},
+                    "role": "scope.viewer",
+                    "idempotency_key": "gateway-real-viewer",
+                },
+            )
+            assert grant.status_code == 201, grant.text
+            viewer_grant = grant.json()
             environment = {
                 key: value
                 for key, value in os.environ.items()
@@ -200,8 +209,10 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
             }
             environment.update({
                 "PC_GATEWAY_CORE_BASE": f"http://127.0.0.1:{core_port}",
-                "PC_GATEWAY_CORE_TOKEN": "transport-admin",
-                "PC_GATEWAY_TARGET_BINDING": "required",
+                "PC_GATEWAY_CORE_TOKEN": "transport-other",
+                "PC_GATEWAY_UPSTREAM_URL_CHAT": f"http://127.0.0.1:{port_a}/v1/chat/completions",
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"http://127.0.0.1:{port_a}/v1/responses",
+                "PC_GATEWAY_STEERING": "off",
                 "PC_GATEWAY_LISTEN": f"127.0.0.1:{gateway_port}",
                 "PC_GATEWAY_UPSTREAM_PROFILE": "model",
                 "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "model",
@@ -220,12 +231,14 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                         assert process.stderr is not None
                         pytest.fail(f"Gateway exited before ready: {(await process.stderr.read()).decode()}")
                     try:
-                        if (await gateway.get("/healthz")).status_code == 200:
+                        health = await gateway.get("/healthz")
+                        if health.status_code == 200 and health.json()["model_ready"]:
                             break
                     except httpx.ConnectError:
-                        await asyncio.sleep(0.05)
+                        pass
+                    await asyncio.sleep(0.05)
                 else:
-                    pytest.fail("Gateway listener did not start")
+                    pytest.fail("Gateway model routes did not become ready")
                 path = f"/gateway/v1/{route}"
                 payload = {"model": "test"} | (
                     {"max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]}
@@ -235,14 +248,14 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 unauthorized = await gateway.post(path, json=payload)
                 assert unauthorized.status_code == 401
                 assert received_a == received_b == []
-                wrong_model = await gateway.post(
-                    path,
-                    headers={"Authorization": "Bearer gateway-key"},
-                    json=payload | {"model": "unapproved-model"},
-                )
-                assert wrong_model.status_code == 400, wrong_model.text
-                assert wrong_model.json()["reason_codes"] == ["model_mismatch"]
-                assert received_a == received_b == []
+                if mode == "enforcing":
+                    blocked = await gateway.post(
+                        path,
+                        headers={"Authorization": "Bearer gateway-key"},
+                        json=json.loads(json.dumps(payload).replace("hello", "synthetic-transport-secret")),
+                    )
+                    assert blocked.status_code == 403, blocked.text
+                    assert received_a == received_b == []
                 response = await gateway.post(
                     path,
                     headers={
@@ -261,31 +274,33 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 assert text == "ok"
                 assert len(received_a) == 1
                 assert b'"hello"' in received_a[0]
-                assert received_b == [], "Core profile A must not send any bytes to listener B"
+                assert received_b == [], "Neither Core configuration nor a client header can reroute this call"
                 redirect_payload = json.loads(json.dumps(payload).replace("hello", "redirect-me"))
                 redirected = await gateway.post(
                     path,
                     headers={"Authorization": "Bearer gateway-key"},
                     json=redirect_payload,
                 )
-                # The empty redirect body cannot form a valid release-check payload in any mode.
-                assert redirected.status_code == 503, redirected.text
-                assert redirected.json()["decision"] == "gate_paused"
+                assert redirected.status_code == 307, redirected.text
                 assert len(received_a) == 2
                 assert received_b == [], "An upstream redirect must not reach listener B"
                 revoked = await client.post(
                     "/v1/access/bindings/revoke",
                     json={
-                        "binding_id": invocation_grant["binding_id"],
-                        "expected_version": invocation_grant["version"],
-                        "idempotency_key": "revoke-gateway-invocation",
+                        "binding_id": viewer_grant["binding_id"],
+                        "expected_version": viewer_grant["version"],
+                        "idempotency_key": "revoke-gateway-viewer",
                     },
                 )
                 assert revoked.status_code == 200, revoked.text
-                denied = await gateway.post(path, headers={"Authorization": "Bearer gateway-key"}, json=payload)
-                assert denied.status_code == 503, denied.text
-                assert denied.json()["decision"] == "gate_paused"
-                assert len(received_a) == 2, "A new send must observe revoked Gateway invocation authority"
+                after_revoke = await gateway.post(path, headers={"Authorization": "Bearer gateway-key"}, json=payload)
+                if mode == "enforcing":
+                    assert after_revoke.status_code == 503, after_revoke.text
+                    assert after_revoke.json()["decision"] == "gate_paused"
+                    assert len(received_a) == 2, "A required scan can no longer read the Scope"
+                else:
+                    assert after_revoke.status_code == 200, after_revoke.text
+                    assert len(received_a) == 3, "Calls without a required scan use the Gateway's own credentials"
                 assert received_b == []
     finally:
         if process is not None:
@@ -325,7 +340,7 @@ async def _wait_until_listening(process, port):
 
 @pytest.mark.anyio
 async def test_legacy_gateway_destination_configuration_still_starts():
-    """Legacy URL settings remain accepted without opting in to target binding."""
+    """Legacy URL settings still configure the local Gateway destination."""
     port = _free_port()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"
@@ -349,23 +364,21 @@ async def test_legacy_gateway_destination_configuration_still_starts():
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("gateway_key", "core_token", "listen_host", "reason"),
+    ("binding", "listen_host", "reason"),
     [
         # A non-loopback listener must carry a client key (1.6.0 semantics).
-        (None, "core-token", "0.0.0.0", "PC_GATEWAY_API_KEY is required"),  # noqa: S104 - non-loopback listener is the point
-        # Required mode rejects shared credentials; compatible mode retains them.
-        ("same-token", "same-token", "127.0.0.1", "must differ"),
+        (None, "0.0.0.0", "PC_GATEWAY_API_KEY is required"),  # noqa: S104 - non-loopback listener is the point
+        # Never silently downgrade a deployment that requires Core target approval.
+        ("required", "127.0.0.1", "PC_GATEWAY_TARGET_BINDING"),
     ],
 )
-async def test_gateway_rejects_unsafe_credentials_before_listening(gateway_key, core_token, listen_host, reason):
+async def test_gateway_rejects_unsupported_configuration_before_listening(binding, listen_host, reason):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"{listen_host}:{_free_port()}"
-    if gateway_key == core_token and gateway_key is not None:
-        environment["PC_GATEWAY_TARGET_BINDING"] = "required"
-    if gateway_key is not None:
-        environment["PC_GATEWAY_API_KEY"] = gateway_key
-    if core_token is not None:
-        environment["PC_GATEWAY_CORE_TOKEN"] = core_token
+    environment["PC_GATEWAY_CORE_TOKEN"] = "core-token"  # noqa: S105 - synthetic test token
+    if binding is not None:
+        environment["PC_GATEWAY_TARGET_BINDING"] = binding
+        environment["PC_GATEWAY_API_KEY"] = "gateway-key"
     process = await asyncio.create_subprocess_exec(
         str(GATEWAY_BINARY), env=environment, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
@@ -520,7 +533,7 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
                     "/v1/capabilities", headers={"Authorization": f"Bearer {core_token}"} if core_token else {}
                 )
                 assert forwarded.status_code == 200, forwarded.text
-                assert "powercontext.context-target.v1" not in forwarded.json()["context_protection"]["check_versions"]
+                assert forwarded.json()["context_protection"]["check_versions"] == ["powercontext.context-check.v2"]
                 assert (await client.get("/healthz")).status_code == 200
             assert len(received) == (1 if default_chat else 2)
             assert received[0].startswith(b"POST /v1/chat/completions HTTP/1.1")

@@ -1439,20 +1439,12 @@ paths:
       tags: [context]
       summary: Check a final model request or complete raw response
       description: >-
-        Read-only privacy and current context-reuse admission. This operation does not retrieve, rewrite, call a
-        model, or grant model execution authority. Only allow with complete coverage permits the corresponding
-        phase. The execution adapter must send or release exactly the approved bytes before their deadline.
+        Stateless content scanning for a complete model request or response. The configured privacy mode determines
+        whether findings block execution or remain observations. The result is diagnostic for these bytes: it carries
+        no execution permit, context reuse credential, target approval, or expiration deadline.
       operationId: check_context
       x-powercontext-access: {action: scope.read, resource: {type: scope, scope-id-from: scope_id}}
       x-powercontext-scope-mode: current
-      parameters:
-        - name: X-PowerContext-Resolve-Target
-          in: header
-          required: false
-          schema: {type: boolean, default: false}
-          description: >-
-            Only for before_send by an authenticated service principal authorized for gateway.invoke
-            on this Scope as well as scope.read. Neither scope.read nor server.admin implies invocation.
       requestBody:
         required: true
         content:
@@ -1461,7 +1453,7 @@ paths:
               $ref: '#/components/schemas/CheckContextRequest'
       responses:
         '200':
-          description: A phase-specific allow, block, or withhold decision; HTTP success alone is not approval.
+          description: A phase-specific scan result; enforcing requires allow with complete coverage.
           headers:
             X-PowerContext-Request-ID:
               $ref: '#/components/headers/RequestId'
@@ -1474,7 +1466,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '413':
-          description: The complete payload exceeds the configured admission limit.
+          description: The complete payload exceeds the configured content scan limit.
           content:
             application/json:
               schema:
@@ -10823,51 +10815,7 @@ components:
         duration_ms: {type: number, minimum: 0}
         count: {type: integer, minimum: 1}
     PrepareContextResult:
-      oneOf:
-        - $ref: '#/components/schemas/PreparedContext'
-        - $ref: '#/components/schemas/PreparedContextWithReuse'
-      discriminator:
-        propertyName: schema
-        mapping:
-          powercontext.prepared-context.v1: '#/components/schemas/PreparedContext'
-          powercontext.prepared-context-with-reuse.v1: '#/components/schemas/PreparedContextWithReuse'
-    PreparedContextWithReuse:
-      type: object
-      additionalProperties: false
-      required: [schema, context, reuse]
-      properties:
-        schema: {type: string, enum: [powercontext.prepared-context-with-reuse.v1]}
-        context:
-          $ref: '#/components/schemas/PreparedContext'
-        reuse:
-          $ref: '#/components/schemas/ContextReuse'
-    ContextReuse:
-      type: object
-      additionalProperties: false
-      required: [schema, constraints, expires_at, binding]
-      properties:
-        schema: {type: string, enum: [powercontext.context-reuse.v1]}
-        constraints:
-          $ref: '#/components/schemas/ContextReuseConstraints'
-        expires_at: {type: string, format: date-time}
-        binding: {type: string, minLength: 1, maxLength: 65536}
-    ContextReuseConstraints:
-      type: object
-      additionalProperties: false
-      required: [preserve, refresh_on]
-      properties:
-        preserve:
-          type: array
-          minItems: 4
-          maxItems: 4
-          uniqueItems: true
-          items: {type: string, enum: [content, citations, trust, order]}
-        refresh_on:
-          type: array
-          minItems: 3
-          maxItems: 3
-          uniqueItems: true
-          items: {type: string, enum: [permission_change, source_ineligible, context_boundary]}
+      $ref: '#/components/schemas/PreparedContext'
     ModelJsonPayload:
       type: object
       additionalProperties: false
@@ -10896,47 +10844,28 @@ components:
           minLength: 2
           maxLength: 1048576
           description: Complete raw UTF-8 provider JSON or Responses SSE before conversion.
-    ModelJsonTextLocation:
-      type: object
-      additionalProperties: false
-      required: [schema, pointer, start_byte, end_byte]
-      properties:
-        schema: {type: string, enum: [powercontext.model-json-text-location.v1]}
-        pointer: {type: string, minLength: 1, maxLength: 256}
-        start_byte: {type: integer, minimum: 0}
-        end_byte: {type: integer, minimum: 1}
-    PreparedContextLocation:
-      type: object
-      additionalProperties: false
-      required: [binding, location]
-      properties:
-        binding: {type: string, minLength: 1, maxLength: 65536}
-        location:
-          $ref: '#/components/schemas/ModelJsonTextLocation'
     CheckContextBeforeSend:
       type: object
       additionalProperties: false
-      required: [scope_id, phase, target_profile, payload, prepared_contexts]
+      required: [scope_id, phase, protocol, payload]
       properties:
         scope_id: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*'}
         phase: {type: string, enum: [before_send]}
-        target_profile: {type: string, minLength: 1, maxLength: 128}
+        protocol:
+          type: string
+          enum: [openai-chat, openai-responses, anthropic-messages, openai-embeddings, minimax-embeddings, jev-rerank, google-codeassist, google-codeassist-chat, claude-cli-prompt]
         payload:
           $ref: '#/components/schemas/ModelJsonPayload'
-        prepared_contexts:
-          type: array
-          maxItems: 16
-          items:
-            $ref: '#/components/schemas/PreparedContextLocation'
     CheckContextBeforeRelease:
       type: object
       additionalProperties: false
-      required: [scope_id, phase, target_profile, request_binding, payload, completion]
+      required: [scope_id, phase, protocol, payload, completion]
       properties:
         scope_id: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*'}
         phase: {type: string, enum: [before_release]}
-        target_profile: {type: string, minLength: 1, maxLength: 128}
-        request_binding: {type: string, minLength: 1, maxLength: 65536}
+        protocol:
+          type: string
+          enum: [openai-chat, openai-responses, anthropic-messages, openai-embeddings, minimax-embeddings, jev-rerank, google-codeassist, google-codeassist-chat, claude-cli-prompt]
         payload:
           $ref: '#/components/schemas/ModelJsonPayload'
         upstream_payload:
@@ -10963,9 +10892,9 @@ components:
     ContextCheckResult:
       type: object
       additionalProperties: false
-      required: [schema, phase, decision, reason_codes, coverage, policy_version, valid_until]
+      required: [schema, phase, decision, reason_codes, coverage, policy_version, mode]
       properties:
-        schema: {type: string, enum: [powercontext.context-check.v1]}
+        schema: {type: string, enum: [powercontext.context-check.v2]}
         phase: {type: string, enum: [before_send, before_release]}
         decision: {type: string, enum: [allow, block, withhold]}
         reason_codes:
@@ -10975,55 +10904,24 @@ components:
         coverage:
           $ref: '#/components/schemas/ContextCheckCoverage'
         policy_version: {type: string, minLength: 1, maxLength: 128}
-        valid_until: {type: string, format: date-time}
-        correlate_until:
-          type: string
-          format: date-time
-          description: Present only for a before_send allow; this deadline never permits a new send.
-        binding:
-          type: string
-          minLength: 1
-          maxLength: 65536
-          description: Present only for allow, bound to this phase, identity, target, policy, and exact payload.
-        early_release:
-          type: boolean
-          description: >-
-            Present and true only on a before_send allow issued while protection is disabled. The
-            executor may forward the response of this request to its caller while it arrives. The
-            completed response still requires before_release with this request's binding.
-        target_endpoint:
-          type: string
-          maxLength: 2048
-          description: >-
-            Exact Core-configured endpoint, present only on an allow for before_send when
-            X-PowerContext-Resolve-Target was authorized for a service principal.
-        target_protocol:
-          type: string
-          enum: [openai-chat, openai-responses, anthropic-messages, openai-embeddings, minimax-embeddings, jev-rerank, google-codeassist, google-codeassist-chat, claude-cli-prompt]
-          description: Protocol of the Core-configured endpoint; present under the same condition as target_endpoint.
+        mode: {type: string, enum: [disabled, shadow, advisory, enforcing]}
     ContextProtectionCapabilities:
       type: object
       additionalProperties: false
-      required: [check_versions, payload_versions, reuse_versions, reuse_families, enforcing, limits]
+      required: [check_versions, payload_versions, mode, enforcing, limits]
       properties:
         check_versions: {type: array, items: {type: string}}
         payload_versions: {type: array, items: {type: string}}
-        reuse_versions: {type: array, items: {type: string}}
-        reuse_families: {type: array, items: {type: string}}
+        mode: {type: string, enum: [disabled, shadow, advisory, enforcing]}
         enforcing: {type: boolean}
         limits:
           $ref: '#/components/schemas/ContextProtectionCapabilitiesLimits'
     ContextProtectionCapabilitiesLimits:
       type: object
       additionalProperties: false
-      required: [payload_bytes, binding_bytes, prepared_contexts, dependencies, send_seconds, correlate_seconds]
+      required: [payload_bytes]
       properties:
         payload_bytes: {type: integer, minimum: 1}
-        binding_bytes: {type: integer, minimum: 1}
-        prepared_contexts: {type: integer, minimum: 1}
-        dependencies: {type: integer, minimum: 1}
-        send_seconds: {type: integer, minimum: 1}
-        correlate_seconds: {type: integer, minimum: 1}
         atomic_memory_input_tokens:
           type: integer
           minimum: 1
@@ -13074,12 +12972,6 @@ components:
           type: boolean
           default: false
           description: Opt into current-Scope native code evidence. No index is built during preparation.
-        include_reuse:
-          type: boolean
-          default: false
-          description: >-
-            Return a versioned context and reuse envelope. Supported for single-Scope Atomic Memory with complete
-            bounded dependencies; unsupported selected families, code, or references are rejected explicitly.
         include_receipt:
           type: boolean
           default: false
@@ -14874,7 +14766,24 @@ components:
         - scope.review
         - scope.delegate
         - scope.admin
+        - artifact.read
+        - artifact.write
+        - artifact.share
+        - handoff.evidence.inspect
+        - handoff.acknowledge
+        - prompt.use
+    RecordedAccessAction:
+      type: string
+      description: Recorded values include retired gateway.invoke entries; this type is read-only.
+      enum:
         - gateway.invoke
+        - server.observe
+        - server.admin
+        - scope.read
+        - scope.contribute
+        - scope.review
+        - scope.delegate
+        - scope.admin
         - artifact.read
         - artifact.write
         - artifact.share
@@ -15019,7 +14928,23 @@ components:
         - scope.reviewer
         - scope.delegator
         - scope.admin
+        - server.observer
+        - server.admin
+    RecordedAccessRole:
+      type: string
+      description: Recorded values include retired gateway.user entries; this type is read-only.
+      enum:
         - gateway.user
+        - handoff.viewer
+        - handoff.receiver
+        - artifact.viewer
+        - prompt.user
+        - artifact.owner
+        - scope.viewer
+        - scope.contributor
+        - scope.reviewer
+        - scope.delegator
+        - scope.admin
         - server.observer
         - server.admin
     AccessRoleCardinality:
@@ -15101,7 +15026,7 @@ components:
         resource:
           $ref: "#/components/schemas/AccessResource"
         role:
-          $ref: "#/components/schemas/AccessRole"
+          $ref: "#/components/schemas/RecordedAccessRole"
         granted_by:
           $ref: "#/components/schemas/AccessPrincipal"
         reason: {type: string, maxLength: 1024, nullable: true}
@@ -15269,7 +15194,7 @@ components:
             - $ref: "#/components/schemas/AccessPrincipal"
           nullable: true
         action:
-          $ref: "#/components/schemas/AccessAction"
+          $ref: "#/components/schemas/RecordedAccessAction"
         resource:
           $ref: "#/components/schemas/AccessResource"
         allowed: {type: boolean}
@@ -15286,7 +15211,7 @@ components:
           nullable: true
         role:
           allOf:
-            - $ref: "#/components/schemas/AccessRole"
+            - $ref: "#/components/schemas/RecordedAccessRole"
           nullable: true
         expected_version: {type: integer, minimum: 1, nullable: true}
         result_version: {type: integer, minimum: 1, nullable: true}
