@@ -45,7 +45,7 @@ from powercontext.cli.guidance import (
 )
 from powercontext.cli.installation import publish, write_json
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, SetupError
-from powercontext.cli.transport import configure_connection, remove_connection
+from powercontext.cli.transport import configure_connection, reject_shared_server_url, remove_connection
 from powercontext.client.transport_policy import load_client_settings, normalize_client_url
 from powercontext.paths import powercontext_data_dir
 
@@ -105,6 +105,18 @@ def _install_hook_files(plugin_dir: Path, hooks_dir: Path) -> None:
         shutil.copy2(plugin_dir / "scripts" / "workspace_scope.py", hooks_dir / WORKBUDDY_SCOPE_RESOLVER)
     except OSError as error:
         raise SetupError(f"Cannot install PowerContext WorkBuddy hooks at {hooks_dir}: {error}") from error  # noqa: TRY003
+
+
+def hook_uses_saved_connection(hooks_dir: Path) -> bool:
+    """Return whether this copy of the Hook reads the saved credential, and the saved Server before the shared variable.
+
+    Older copies do neither and declare nothing, so a missing declaration means an older Hook.
+    """
+    try:
+        settings = (hooks_dir / "workbuddy_settings.py").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return "USES_SAVED_CONNECTION = True" in settings.splitlines()
 
 
 def _merge_workbuddy_settings(settings_file: Path, hooks_dir: Path) -> None:
@@ -480,11 +492,16 @@ __all__ = ["WORKBUDDY_PLUGIN_NAME", "require_workbuddy_plugin", "workbuddy_home"
 
 
 class WorkBuddyInstaller:
-    def install(self, source):
+    # The Hook decides whether POWERCONTEXT_CLIENT_SERVER_URL overrides the saved Server, so the installer checks it.
+    checks_shared_server_url = True
+
+    def install(self, source, *, connection=None):
         root = workbuddy_home()
         require_replaceable_workbuddy_skill(root / WORKBUDDY_SKILLS_DIRNAME / WORKBUDDY_SKILL_NAME)
         with source.package("workbuddy") as package:
             require_workbuddy_plugin(package)
+            if connection is not None and not hook_uses_saved_connection(package / WORKBUDDY_HOOKS_DIRNAME):
+                reject_shared_server_url(connection.server_url)
             hooks = root / WORKBUDDY_HOOKS_DIRNAME
             skill = root / WORKBUDDY_SKILLS_DIRNAME / WORKBUDDY_SKILL_NAME
             root.mkdir(parents=True, exist_ok=True)
@@ -517,6 +534,8 @@ class WorkBuddyInstaller:
         if not (workbuddy_home() / "hooks" / WORKBUDDY_HOOK_MODULES[0]).is_file():
             raise SetupError("PowerContext is not installed in workbuddy; run powercontext setup workbuddy")  # noqa: TRY003
         root = workbuddy_home()
+        if not hook_uses_saved_connection(root / WORKBUDDY_HOOKS_DIRNAME):
+            reject_shared_server_url(connection.server_url)
         path = root / "mcp.json"
         with tempfile.TemporaryDirectory(prefix=".powercontext-", dir=root) as temporary:
             candidate = Path(temporary) / "mcp.json"
@@ -583,5 +602,15 @@ class WorkBuddyInstaller:
                 DiagnosticStatus.FAILED,
                 f"the Hook ignores the saved credential ({saved.status}); "
                 "run powercontext setup workbuddy again with the token",
+            )
+        elif (
+            saved.authorization is not None
+            and checks["hooks"].ok
+            and not hook_uses_saved_connection(hooks_dir)
+            and not os.environ.get(WORKBUDDY_AUTHORIZATION_ENV, "").strip()
+        ):
+            checks["authorization"] = Diagnostic(
+                DiagnosticStatus.FAILED,
+                "the installed Hook is too old to read the saved credential; run powercontext setup workbuddy again",
             )
         return checks

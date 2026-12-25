@@ -29,6 +29,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from powercontext_client_config import load_client_settings, load_stored_authorization, resolve_allow_insecure_http
 
+# Setup and doctor look for this line. A copy of this file without it ignores the credential that setup saved, and reads
+# POWERCONTEXT_CLIENT_SERVER_URL before the address that setup saved.
+USES_SAVED_CONNECTION = True
 # Setup installs this file in the hooks directory of the WorkBuddy home and saves the credential below that home.
 _WORKBUDDY_HOME = Path(__file__).resolve().parents[1]
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})

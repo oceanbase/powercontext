@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,8 @@ def test_workbuddy_native_mcp_template_matches_hook_endpoint(tmp_path, monkeypat
 
 
 def test_workbuddy_saved_url_precedes_common_url(tmp_path, monkeypatch):
+    hooks = "integrations/workbuddy/plugins/powercontext/hooks"
+    shutil.copytree(Path(__file__).parents[1] / hooks, tmp_path / "WORKBUDDY_HOME/hooks")
     monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://common.example")
     assert _resolve("workbuddy") == ("https://common.example", False)
     _save_shared(tmp_path, "workbuddy", "https://saved.example", False)

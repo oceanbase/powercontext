@@ -46,17 +46,20 @@ _HOOK_MODULES = (
     "prompt_privacy.py",
     "git_worktree.py",
 )
+_PLUGIN = Path("integrations/workbuddy/plugins/powercontext")
 _SERVER = "https://memory.example"
 _OTHER_SERVER = "https://other.example"
 _AUTHORIZATION_TEMPLATE = "${POWERCONTEXT_WORKBUDDY_AUTHORIZATION:-}"
 
 
 def _write_plugin(root: Path) -> Path:
-    plugin = root / "integrations" / "workbuddy" / "plugins" / "powercontext"
+    plugin = root / _PLUGIN
     hooks = plugin / "hooks"
     hooks.mkdir(parents=True)
     for name in _HOOK_MODULES:
         (hooks / name).write_text(f"# {name}\n", encoding="utf-8")
+    # Setup and doctor read from this module which connection the Hook uses.
+    shutil.copy2(Path(__file__).parents[1] / _PLUGIN / "hooks/workbuddy_settings.py", hooks)
     scripts = plugin / "scripts"
     scripts.mkdir()
     (scripts / "__init__.py").write_text('"""PowerContext helper scripts."""\n', encoding="utf-8")
@@ -633,6 +636,53 @@ def test_doctor_workbuddy_reports_a_credential_that_the_hook_ignores(run_setup) 
     assert (report["ok"], report["checks"]["authorization"]["status"]) == (False, "failed")
     assert "unsafe_permissions" in report["checks"]["authorization"]["detail"]
     assert "saved-token" not in json.dumps(report)
+
+
+def _replace_with_an_older_hook(hooks: Path) -> None:
+    """Hooks up to v1.6.4 declare nothing, ignore the saved credential, and read the shared variable first."""
+
+    (hooks / "workbuddy_settings.py").write_text("# workbuddy_settings.py\n", encoding="utf-8")
+
+
+def test_setup_workbuddy_refuses_a_variable_that_the_selected_hook_reads_first(
+    run_setup, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", _OTHER_SERVER)
+    assert run_setup()["ok"]
+
+    _replace_with_an_older_hook(tmp_path / "checkout" / _PLUGIN / "hooks")
+    monkeypatch.setenv("WORKBUDDY_HOME", str(tmp_path / "another workbuddy"))
+    assert "Unset POWERCONTEXT_CLIENT_SERVER_URL" in run_setup(completes=False)["error"]
+    assert not workbuddy_cli.workbuddy_home().exists()
+
+    monkeypatch.setenv("POWERCONTEXT_WORKBUDDY_SERVER_URL", _OTHER_SERVER)
+    assert "Unset POWERCONTEXT_WORKBUDDY_SERVER_URL" in run_setup(completes=False)["error"]
+
+
+def test_older_workbuddy_hook_keeps_the_conflict_diagnostics(run_setup, monkeypatch) -> None:
+    run_setup()
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", _OTHER_SERVER)
+    assert _run_doctor()["ok"] is True
+
+    _replace_with_an_older_hook(workbuddy_cli.workbuddy_home() / "hooks")
+
+    assert "WorkBuddy Hook and MCP URLs differ" in _run_doctor()["checks"]["transport"]["detail"]
+    configured = CliRunner().invoke(create_cli(), ["config", "agent", "workbuddy", "--server-url", _SERVER, "--json"])
+    assert configured.exit_code == 1
+    assert "Unset POWERCONTEXT_CLIENT_SERVER_URL" in json.loads(configured.output)["hosts"]["workbuddy"]["error"]
+
+
+def test_doctor_workbuddy_reports_a_hook_that_cannot_read_the_saved_credential(run_setup, monkeypatch) -> None:
+    run_setup(bearer="saved-token")
+    _replace_with_an_older_hook(workbuddy_cli.workbuddy_home() / "hooks")
+
+    report = _run_doctor()
+
+    assert (report["ok"], report["checks"]["authorization"]["status"]) == (False, "failed")
+    assert "too old to read the saved credential" in report["checks"]["authorization"]["detail"]
+
+    monkeypatch.setenv("POWERCONTEXT_WORKBUDDY_AUTHORIZATION", "Bearer saved-token")
+    assert _run_doctor()["ok"] is True
 
 
 def test_setup_workbuddy_preserves_other_hooks_shared_scripts(

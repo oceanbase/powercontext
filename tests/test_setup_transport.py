@@ -218,19 +218,6 @@ def test_explicit_claude_endpoint_rejects_conflicting_runtime_plugin_option(monk
     assert selected.server_url == "https://selected.example"
 
 
-def test_explicit_workbuddy_endpoint_conflicts_only_with_its_own_variable(monkeypatch):
-    """The shared variable cannot override the endpoint that setup saves for WorkBuddy."""
-    from powercontext.cli.transport import prepare_setup_transport
-
-    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://shared.example")
-    selected = prepare_setup_transport("workbuddy", server_url="https://selected.example", json_output=True)
-    assert selected.server_url == "https://selected.example"
-
-    monkeypatch.setenv("POWERCONTEXT_WORKBUDDY_SERVER_URL", "https://old.example")
-    with pytest.raises(RuntimeError, match="Unset POWERCONTEXT_WORKBUDDY_SERVER_URL"):
-        prepare_setup_transport("workbuddy", server_url="https://selected.example", json_output=True)
-
-
 def test_saved_native_remote_endpoint_is_not_replaced_by_local_port(tmp_path, monkeypatch):
     """Local deployment settings never replace an existing proxy endpoint."""
     from powercontext.cli.transport import prepare_setup_transport
