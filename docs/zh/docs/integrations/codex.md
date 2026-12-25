@@ -27,7 +27,8 @@ powercontext doctor codex
 
 ### 运行环境与启动超时配置
 
-- **Python 与 `uv` 环境**：插件 Hook 与 MCP 凭据助手均通过 `PATH` 中的 `uv` 运行。在 `setup` 时构建环境可避免首次会话延迟；请使用与启动 Codex 时一致的 `UV_PYTHON` 运行 `setup`（或在启动 Codex 时不设置 `UV_PYTHON`），避免首轮 `SessionStart` 重建环境导致首轮缺少 MCP 工具。若插件通过其他方式修改过，`doctor codex` 会将 `plugin_runtime` 报告为 `degraded`，重跑 `setup` 即可恢复。
+- **Python 与 `uv` 环境**：插件 Hook 通过 `PATH` 中的 `uv` 运行。setup 会在首次会话前构建 Python 环境，可能需要访问软件包索引。请使用与 Codex 相同的 `UV_PYTHON` 运行 setup，或在启动 Codex 时不设置该变量，避免 `SessionStart` 重建环境。插件更新后，若 `powercontext doctor codex` 将 `plugin_runtime` 报告为 `degraded`，请重新运行 setup 准备 Hook 环境。
+- **MCP 凭据助手**使用 PowerContext CLI 的 Python 环境。插件升级或缓存重建后，助手仍然可用。若将 CLI 移动或重装到其他环境，请重新运行 setup 并重启 Codex。
 - **可选 MCP 启动等待**：由于 PowerContext MCP 对 Codex 为可选服务，Server 不可用时不会阻塞会话。Codex 默认仅等待可选服务 1 秒（`mcp_optional_startup_grace_ms`）；在较慢环境或 `codex exec` 单轮运行中，可在 Codex `config.toml` 顶层设置 `mcp_optional_startup_grace_ms = 0`，使其最多等待 `startup_timeout_sec`（默认 10 秒）。
 - **地址覆盖规则**：重新运行 `setup` 时，`.env` 或进程环境中新声明的客户端地址会覆盖已保存设置（省略时沿用已有设置；若文件与环境声明冲突，请显式传入 `--server-url` 统一）。`--source` 仅指定插件代码来源，不修改 Server 地址。
 - **Windows 路径处理**：在 Windows 上，安装与诊断按 `PATH` 顺序解析 Codex 入口（包括 `.cmd` 脚本）；`PATH` 未设置时使用系统标准搜索路径。对于 `.cmd`/`.bat` 入口，PowerContext 会拒绝包含批处理元字符（`& | < > ( ) ^ % ! "`）或 ASCII 控制字符的路径与参数，建议直接使用原生可执行文件。
@@ -67,8 +68,8 @@ powercontext doctor codex
 approval_mode = "approve"
 ```
 
-setup 后，Codex 使用用户级 MCP 策略。请检查原来在 `[plugins."powercontext@powercontext".mcp_servers.powercontext]` 下设置的工具限制和审批规则，并在 `[mcp_servers.powercontext]` 下重新配置。
-setup 不会自动授权。所有使用该配置的会话都可以直接调用已批准的工具。将服务表中的 `default_tools_approval_mode` 设为 `"approve"` 会批准包括未来新增工具在内的全部工具。只有已启用且受信任的插件 Hook 才会将调用绑定到会话 Scope。
+首次创建 `[mcp_servers.powercontext]` 时，setup 会从 `[plugins."powercontext@powercontext".mcp_servers.powercontext]` 复制兼容的工具限制和审批设置。无法安全继承策略时，setup 会停止。此后请在 `[mcp_servers.powercontext]` 下修改规则。重新运行 setup 会保留这些用户级规则。
+setup 不会新增授权。所有使用该配置的会话都可以直接调用已批准的工具。将服务表中的 `default_tools_approval_mode` 设为 `"approve"` 会批准包括未来新增工具在内的全部工具。只有已启用且受信任的插件 Hook 才会将调用绑定到会话 Scope。
 
 ## 一句话交接当前工作
 
@@ -294,7 +295,7 @@ powercontext setup codex
 powercontext doctor codex
 ```
 
-- **凭据落盘与校验**：`setup` 将与 URL 绑定的凭据写入 `$CODEX_HOME/powercontext/credentials.json`（默认 `~/.codex/powercontext/credentials.json`），并配置原生 MCP 的 `http_headers_helper` 读取该文件（命令中仅含本地路径和 Server 地址），各平台新会话无需重复导出变量。若 URL 不匹配、格式损坏或 POSIX 权限过宽，helper 拒绝发送；Prompt Hook 读取同一记录（`POWERCONTEXT_CODEX_AUTHORIZATION` 优先但不改写文件）。切勿将 token 写入 `.mcp.json`、Server URL 或静态 MCP header。
+- **凭据落盘与校验**：`setup` 将与 URL 绑定的凭据写入 `$CODEX_HOME/powercontext/credentials.json`（默认 `~/.codex/powercontext/credentials.json`），并配置原生 MCP 的 `http_headers_helper` 读取该文件（命令中仅含本地路径和 Server 地址），各平台新会话无需重复导出变量。若 URL 不匹配、格式损坏或 POSIX 权限过宽，helper 拒绝发送；Prompt Hook 读取同一记录（`POWERCONTEXT_CODEX_AUTHORIZATION` 优先但不改写文件）。切勿将 token 写入 `config.toml`、`.mcp.json`、Server URL 或静态 MCP header。
 - **Windows 与凭据轮换**：Windows 上 `setup` 同步维护当前用户的授权环境以兼容 Codex Desktop（变更后需重启 Codex）。不带 token 重跑 `setup` 保留已有凭据，传入新 token 则轮换；切换 Server 地址且未提供新 token 时，旧凭据仅绑定原地址，不发往新地址。
 
 在 Linux 或 macOS 上验证新会话不依赖进程环境变量：
@@ -330,14 +331,16 @@ powercontext setup codex
 
 ## 核对 Hook 和 MCP 连接
 
-更换地址时，运行 `powercontext setup codex --server-url <server-url>`，然后打开新会话。
-setup 将地址保存到 `~/.config/powercontext/clients.json` 的 `hosts.codex`，并同步写入
-`$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）的 `[mcp_servers.powercontext]`。
-Codex 读取自己的配置。Hook 和认证助手读取已保存的客户端地址。认证助手确认该地址与 MCP 地址一致后才提供已保存的凭据。
+更换地址时，运行 `powercontext setup codex --server-url <server-url>`，然后重启 Codex。
+原生 MCP 与 Hook 共用 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）中 `[mcp_servers.powercontext]` 下的 `url`。凭据助手会先核对该 URL，再提供已保存的凭据。
+使用多个 Codex 目录时，请为每个 `CODEX_HOME` 分别指定对应的 Server URL 运行 setup。
+CLI 还会将地址及针对该地址的 HTTP 授权保存到 `~/.config/powercontext/clients.json` 的 `hosts.codex` 中。各 Codex 目录默认共享此文件。已保存的明文 HTTP 授权仅对匹配的地址生效。连接不同的远程 Server 时，建议使用 HTTPS。
 
-setup 保留原安装源和插件的 `.mcp.json`。重建同版本的插件缓存后，连接配置仍然有效。
-更换插件版本后请重新运行 setup，更新认证助手路径。如果已有自行维护的同名 MCP 配置，请先检查并移走该配置。
-未保存客户端地址时，Hook 回退到插件的 `.mcp.json`。Hook 为 MCP 数据操作绑定 Scope。
+setup 保留原安装源和插件的 `.mcp.json`。仅当用户级 MCP 条目不存在时，Hook 才回退到 `.mcp.json`。
+如果已有自行维护的同名 MCP 配置，请先检查并移走该配置。Hook 为 MCP 数据操作绑定 Scope。
+
+重新启用插件后，已禁用的用户级 MCP 仍处于禁用状态。setup 会保留显式设置的 `enabled = false`。
+如需恢复 MCP，请在 Codex 的 MCP 设置中启用 `powercontext`，重新运行 setup，重启 Codex 后运行 `powercontext doctor codex`。
 
 - **重启 Desktop**：桌面端不继承终端环境变量变更，Windows 上请重启 Desktop 继承更新后的用户环境。
 - **验收流程**：运行 `powercontext doctor codex` 检查安装状态后，分别确认 Hook 采集记录与 MCP 工具可用性，并完成[Source、主题演进与新会话召回验收](../get-started/quickstart.md#4-按所选模式验收记忆)。

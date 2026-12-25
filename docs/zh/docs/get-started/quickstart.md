@@ -166,7 +166,7 @@ codex
 
 补充说明：
 
-- **非默认地址与桌面 App**：非默认地址请按 `.env.next-steps.md` 核对 `.mcp.json`，确保 MCP 与 Hook 指向同一 Server 和凭据。桌面 App 不一定继承终端环境变量，验收前请确认 App 的 Hook 与 MCP 已获取正确地址、Scope 和凭据（详见[Codex](../integrations/codex.md)与[Claude Code](../integrations/claude-code.md)）。
+- **非默认地址与桌面 App**：非默认地址请按 `.env.next-steps.md` 核对 `$CODEX_HOME/config.toml` 中的 `[mcp_servers.powercontext]`。Codex Hook 与原生 MCP 共用此 URL。若 Server 启用了认证，请配置凭据。桌面 App 不一定继承终端环境变量，验收前请确认 App 的 Hook 与 MCP 已获取正确地址、Scope 和凭据（详见[Codex](../integrations/codex.md)与[Claude Code](../integrations/claude-code.md)）。
 - **启用 Profile 策略**：完整记忆中的 Profile 需单独为该 Scope 启用策略，按[Profile 策略步骤](configure-models.md#为-scope-启用-profile-策略)读取版本并更新。
 
 ### 4. 按所选模式验收记忆

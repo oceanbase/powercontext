@@ -20,11 +20,12 @@ import ipaddress
 import json
 import os
 import stat
+import tomllib
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from powercontext_lifecycle.client_config import load_client_settings, parse_boolean, resolve_allow_insecure_http
+from powercontext_lifecycle.client_config import parse_boolean, resolve_allow_insecure_http
 from powercontext_lifecycle.scope_binding import ScopeBindingSettings
 from powercontext_lifecycle.user_prompt_submit import PromptSettings
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -99,7 +100,7 @@ class BootstrapHandoff(BaseModel):
 
 
 class _McpEndpointSettingsSource(PydanticBaseSettingsSource):
-    """Use the saved connection across cache rebuilds, with the plugin default for manual installs."""
+    """Follow Codex's user MCP override, even when multiple Codex homes share clients.json."""
 
     @override
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
@@ -109,7 +110,18 @@ class _McpEndpointSettingsSource(PydanticBaseSettingsSource):
 
     @override
     def __call__(self) -> dict[str, Any]:
-        return {"server_url": load_client_settings("codex").get("server_url") or _server_url_from_mcp_configuration()}
+        try:
+            with (_codex_home() / "config.toml").open("rb") as stream:
+                servers = tomllib.load(stream).get("mcp_servers", {})
+        except FileNotFoundError:
+            servers = {}
+        if isinstance(servers, dict):
+            if "powercontext" not in servers:
+                return {"server_url": _server_url_from_mcp_configuration()}
+            entry = servers["powercontext"]
+            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+                return {"server_url": _http_base_url(entry["url"], allow_insecure_http=True)}
+        raise ValueError("Invalid Codex PowerContext MCP configuration")  # noqa: TRY003
 
 
 class _StoredAuthorizationSettingsSource(PydanticBaseSettingsSource):
@@ -256,15 +268,17 @@ def host_bounded_http_budget(configured_seconds: float) -> float:
     return min(configured_seconds, _HOOK_HOST_TIMEOUT_SECONDS - _HOOK_STARTUP_AND_OUTPUT_MARGIN_SECONDS)
 
 
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+
+
 def _server_url_from_mcp_configuration() -> str:
     configuration = _McpConfiguration.model_validate_json(_MCP_CONFIGURATION_PATH.read_text())
     return _http_base_url(configuration.mcp_servers["powercontext"].url, allow_insecure_http=True)
 
 
 def _stored_authorization(server_url: str, *, credential_file: Path | None = None) -> str | None:
-    path = credential_file or (
-        Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser() / "powercontext" / "credentials.json"
-    )
+    path = credential_file or _codex_home() / "powercontext" / "credentials.json"
     try:
         if path.is_symlink() or not path.is_file() or (os.name != "nt" and stat.S_IMODE(path.stat().st_mode) & 0o077):
             return None

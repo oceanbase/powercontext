@@ -336,7 +336,8 @@ def test_codex_diagnostics_fail_when_required_native_tools_are_missing(monkeypat
     assert "POWERCONTEXT_CODEX_AUTHORIZATION" in diagnostics["mcp_tools"].detail
 
 
-def test_codex_diagnostics_reject_native_mcp_without_authorization_environment(monkeypatch) -> None:
+@pytest.mark.parametrize("enabled", [False, True])
+def test_codex_diagnostics_reject_disabled_or_unconfigured_mcp(monkeypatch, enabled) -> None:
     monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
     monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
     monkeypatch.setattr(
@@ -361,7 +362,7 @@ def test_codex_diagnostics_reject_native_mcp_without_authorization_environment(m
         lambda: [
             {
                 "name": "powercontext",
-                "enabled": True,
+                "enabled": enabled,
                 "transport": {"type": "streamable_http", "url": "http://127.0.0.1:8000/mcp"},
             }
         ],
@@ -372,7 +373,9 @@ def test_codex_diagnostics_reject_native_mcp_without_authorization_environment(m
     diagnostics = system_cli.CodexInstaller().verify()
 
     assert diagnostics["mcp_configuration"].status is DiagnosticStatus.FAILED
-    assert "reinstall the current plugin" in diagnostics["mcp_configuration"].detail
+    assert "powercontext setup codex" in diagnostics["mcp_configuration"].detail
+    if not enabled:
+        assert "Enable [mcp_servers.powercontext]" in diagnostics["mcp_configuration"].detail
     assert diagnostics["authorization"].status is DiagnosticStatus.SKIPPED
     probe.assert_not_called()
 
@@ -561,8 +564,8 @@ def test_setup_codex_persists_setup_only_token_in_codex_owned_storage(
     configure_desktop.assert_called_once_with("Bearer setup-token")
     mcp = tomllib.loads((tmp_path / "codex/config.toml").read_text())
     helper = mcp["mcp_servers"]["powercontext"]["http_headers_helper"]
-    assert "mcp_headers.py" in helper
-    assert str(tmp_path / "codex/powercontext/credentials.json") in helper
+    assert "powercontext.cli.codex_headers" in helper
+    assert str(tmp_path / "codex/config.toml") in helper
     assert "setup-token" not in json.dumps(mcp)
 
 
@@ -611,8 +614,7 @@ def test_setup_codex_prepares_the_plugin_runtime_before_codex_starts_it(
 
     mcp = tmp_path / "codex/config.toml"
     helper = tomllib.loads(mcp.read_text())["mcp_servers"]["powercontext"]["http_headers_helper"]
-    # Codex passes the helper only a few variables. UV_NO_SYNC stands for the first session: uv must find the
-    # environment ready rather than build it.
+    # The helper must work with Codex's restricted environment.
     environment = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"], "UV_NO_SYNC": "1"}
     completed = subprocess.run(
         shlex.split(helper), env=environment, capture_output=True, text=True, check=False, timeout=60
@@ -623,19 +625,22 @@ def test_setup_codex_prepares_the_plugin_runtime_before_codex_starts_it(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the helper command is parsed with POSIX shell rules")
+@pytest.mark.parametrize("upgrade", [False, True])
 def test_codex_cache_rebuild_preserves_endpoint_and_bound_credential(
-    tmp_path, real_codex_plugin, installed_agent_checks
+    tmp_path, real_codex_plugin, installed_agent_checks, upgrade
 ):
     url = "http://127.0.0.1:17429"
     install_plugin("codex", source="oceanbase/powercontext", ref="master", server_url=url)
     root = real_codex_plugin["root"]
     shutil.rmtree(root)
+    if upgrade:
+        real_codex_plugin.update(version="1.2.0", root=root.parent / "1.2.0")
     system_cli._run_codex_json("plugin", "add", "powercontext@powercontext")
     user = tmp_path / "codex/config.toml"
     entry = tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]
     assert entry["url"] == url + "/mcp/"
     helper = shlex.split(entry["http_headers_helper"])
-    env = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"]}
+    env = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"], "UV_OFFLINE": "1"}
     result = subprocess.run(helper, env=env, capture_output=True, check=True, timeout=60)
     assert json.loads(result.stdout) == {"Authorization": "Bearer setup-token"}
     user.write_text(user.read_text().replace(url + "/mcp/", "http://127.0.0.1:18080/mcp/"))

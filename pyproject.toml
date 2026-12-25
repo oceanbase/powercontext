@@ -123,6 +123,7 @@ cli = [
     "powercontext[builtin]",
     "powercontext[client]",
     "pyyaml>=6,<7",
+    "tomlkit>=0.13,<1",
     "typer>=0.16,<1",
 ]
 source-images = [

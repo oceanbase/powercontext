@@ -98,10 +98,11 @@ clears any stale saved receipt and injects nothing.
 
 Set `POWERCONTEXT_CODEX_SCOPE_ID` only when the host must explicitly bind every
 request to one known Scope.
-Setup writes `[mcp_servers.powercontext]` in `$CODEX_HOME/config.toml` for native MCP.
-Hooks and the credential helper use the saved Codex address in `clients.json`.
-Hooks fall back to the bundled `.mcp.json` for manual installs without a saved address.
-Rerun setup after a plugin version change to refresh the helper path.
+Setup writes the URL for native MCP and hooks under `[mcp_servers.powercontext]`
+in `$CODEX_HOME/config.toml`. Hooks fall back to the bundled `.mcp.json` only
+when that entry is absent. The credential helper runs in the PowerContext CLI's
+Python environment and checks the configured URL. Plugin updates and cache rebuilds
+preserve this connection. Rerun setup if the CLI moves to a different environment.
 Use `powercontext setup codex --remove` to remove the generated entry.
 Uninstalling the plugin directly in Codex leaves user-level MCP settings in place.
 Review any remaining entry before running `codex mcp remove powercontext` to delete it.
@@ -122,10 +123,9 @@ only to that endpoint, ignoring trailing slashes and the `/mcp` suffix.
 `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP`, including an explicit `false`; both
 override saved consent. Invalid boolean values are rejected. A direct
 `CodexPluginSettings(allow_insecure_http=...)` argument has highest priority.
-The MCP file remains authoritative for the URL; a URL environment variable
-does not redirect the hook independently of MCP.
+A URL environment variable does not redirect the hook independently of MCP.
 
-This setting governs PowerContext's hook HTTP requests. Codex owns the native
+The hook and credential helper check consent for non-loopback HTTP. Codex owns the native
 MCP transport and its policy. HTTP sends request content and any authorization
 header without encryption; this opt-in does not disable HTTPS certificate
 verification.
@@ -142,11 +142,11 @@ codex` saves a URL-bound credential under
 and adds a native `http_headers_helper` to the user MCP configuration. The helper
 and Hook read the same URL-bound record, so new sessions do not need an authorization
 export. Codex must support `http_headers_helper` (verified with CLI 0.153.4).
-The generated command contains the Server URL and absolute paths, including the credential
-path because Codex filters the helper environment. An explicit process authorization
+The generated command contains the Server URL and absolute paths because Codex
+filters the helper environment. An explicit process authorization
 overrides the saved credential. On Windows, setup also maintains the user environment
 for Desktop compatibility. Restart Codex after setup. Missing credentials preserve the default unauthenticated
-flow. Never put the token in `.mcp.json`, the Server URL, or a static MCP header.
+flow. Keep the token out of `config.toml`, `.mcp.json`, the Server URL, and static MCP headers.
 
 Prompt-time recall is enabled by default. Set `POWERCONTEXT_CODEX_PROMPT_RECALL=false`
 when Codex's model traffic goes through the PowerContext gateway, which prepares and

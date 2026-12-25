@@ -26,14 +26,13 @@ The command adds the repository as a Codex marketplace, installs the PowerContex
 environment, and creates the user data directory. It is safe to run again. Pass the same `--ref` used to install the
 PowerContext tool.
 
-The plugin's hooks and its MCP credential helper run through `uv` from `PATH`, so setup needs `uv` and, on a first
-install, access to the package index. Building the environment at setup keeps the first session from building it
-while Codex starts the hooks and MCP together. uv rebuilds the environment when `UV_PYTHON` names a different
-interpreter from the one setup built it with: if Codex starts with such a `UV_PYTHON`, the first session's
-`SessionStart` hook rebuilds it, and that session can start without PowerContext's MCP tools. Later sessions reuse the
-rebuilt environment. To avoid this, run setup with the same `UV_PYTHON` as Codex, or leave it unset when starting
-Codex. If the plugin is installed or updated by other means, `powercontext doctor codex` reports `plugin_runtime` as
-degraded until you rerun setup.
+Plugin hooks use `uv` from `PATH`. Setup builds their Python environment before the first session and may need
+access to the package index. Use the same `UV_PYTHON` as Codex, or leave it unset when starting Codex, to avoid
+rebuilding the environment on `SessionStart`. If `powercontext doctor codex` reports `plugin_runtime` as degraded
+after a plugin update, rerun setup to prepare the new hook environment.
+
+The MCP credential helper runs in the PowerContext CLI's Python environment. Plugin updates and cache rebuilds
+keep the helper available. If you move or reinstall the CLI in a different environment, rerun setup and restart Codex.
 
 PowerContext's MCP server is optional to Codex, so an unavailable Server never blocks a session. Codex waits for
 optional servers for one second by default (`mcp_optional_startup_grace_ms`) before it lists a session's first tools;
@@ -116,9 +115,10 @@ policy is never" and nothing reaches the Server. For unattended runs, approve th
 approval_mode = "approve"
 ```
 
-After setup, Codex uses user-level MCP policies. Review any tool restrictions and approvals previously set under
-`[plugins."powercontext@powercontext".mcp_servers.powercontext]` and reapply them under `[mcp_servers.powercontext]`.
-Setup grants no approvals. An approved tool runs without prompting in all sessions using this configuration.
+When creating `[mcp_servers.powercontext]`, setup copies compatible tool restrictions and approval settings from
+`[plugins."powercontext@powercontext".mcp_servers.powercontext]`. If setup cannot safely copy the policy, it stops.
+Make subsequent changes under `[mcp_servers.powercontext]`. Rerunning setup preserves those user-level rules.
+Setup grants no new approvals. An approved tool runs without prompting in all sessions using this configuration.
 Setting `default_tools_approval_mode = "approve"` in the server table approves every tool, including future ones.
 Only enabled, trusted plugin hooks bind calls to the session's Scope.
 
@@ -488,7 +488,7 @@ New Codex sessions on Linux, macOS, and Windows do not need an authorization exp
 `http_headers_helper`. The helper command contains local paths and the Server URL,
 and saved credentials are rejected for a different endpoint, malformed storage, or unsafe POSIX permissions.
 The prompt Hook reads the same record. An explicit `POWERCONTEXT_CODEX_AUTHORIZATION` value overrides saved
-authorization without changing it. Do not put the token in `.mcp.json`, the Server URL, or a static MCP header.
+authorization without changing it. Keep the token out of `config.toml`, `.mcp.json`, the Server URL, and static MCP headers.
 
 On Windows, setup also maintains the current user's authorization environment for Desktop compatibility. Existing
 processes do not receive environment changes. Restart Codex after setup to load the updated plugin configuration.
@@ -545,16 +545,21 @@ The Server Scheduler processes new Sources at the configured interval.
 
 ## Check both Hook and MCP connections
 
-Run `powercontext setup codex --server-url <server-url>` to change the address, then open a new session.
-Setup saves the address under `hosts.codex` in `~/.config/powercontext/clients.json` and writes the matching
-`[mcp_servers.powercontext]` entry in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`).
-Codex reads its own configuration. Hooks and the credential helper read the saved client address.
-The helper checks the configured MCP URL before supplying a saved credential.
+Run `powercontext setup codex --server-url <server-url>` to change the address, then restart Codex.
+Native MCP and hooks use the `url` in `[mcp_servers.powercontext]` in `$CODEX_HOME/config.toml`
+(default `~/.codex/config.toml`). The credential helper checks that URL before supplying a saved credential.
+If you use multiple Codex homes, run setup separately with each `CODEX_HOME` and its intended Server URL.
+The CLI also saves the address and any endpoint-specific HTTP consent under `hosts.codex` in
+`~/.config/powercontext/clients.json`. Codex homes share this file by default. Saved consent for unencrypted HTTP
+applies only to the matching address. For different remote Servers, prefer HTTPS.
 
-Setup keeps the marketplace source and the plugin's `.mcp.json` intact. Rebuilding the same plugin version
-preserves the connection. Rerun setup after changing plugin versions to refresh the helper path.
-If you already manage a same-name MCP entry, review and move it before setup. Without a saved client address,
-Hooks fall back to the plugin's `.mcp.json`. The Hook binds the Scope for MCP data operations.
+Setup keeps the marketplace source and the plugin's `.mcp.json` intact. Hooks fall back to `.mcp.json` only
+when the user-level MCP entry is absent. If you manage a same-name entry yourself, review and move it before setup.
+The Hook binds the Scope for MCP data operations.
+
+Re-enabling the plugin does not re-enable a disabled user-level MCP entry. Setup preserves an explicit
+`enabled = false`. To restore MCP, enable `powercontext` in Codex's MCP settings, rerun setup, restart Codex,
+and run `powercontext doctor codex`.
 
 Desktop apps do not inherit changes made inside an already running terminal. On Windows, setup persists the value in
 the current user's environment, but an already running Desktop instance must still be restarted. Run `powercontext

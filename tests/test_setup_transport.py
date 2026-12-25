@@ -565,6 +565,86 @@ def test_codex_keeps_user_tool_policy_when_switching_ports(tmp_path, monkeypatch
     assert tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]["url"] == "http://127.0.0.1:18080/mcp/"
 
 
+def test_codex_inherits_plugin_policy_once_and_handles_native_edits(tmp_path, monkeypatch):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        system, "_installed_codex_plugin", lambda: {"version": "1.1.0", "marketplaceName": "example", "enabled": True}
+    )
+    monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
+    user = tmp_path / "config.toml"
+    original = (
+        '[plugins."powercontext@example".mcp_servers.powercontext]\n'
+        'disabled_tools = ["remember_memory"]\n'
+        'default_tools_approval_mode = "prompt"\n'
+        '[plugins."powercontext@example".mcp_servers.powercontext.tools.search_memory]\n'
+        'approval_mode = "approve"\n'
+    )
+    user.write_text(original)
+    installer = system.CodexInstaller()
+    installer.configure(SetupTransport("codex", "http://127.0.0.1:17429", False))
+    config = tomllib.loads(user.read_text())
+    entry = config["mcp_servers"]["powercontext"]
+    assert entry["disabled_tools"] == ["remember_memory"]
+    assert entry["default_tools_approval_mode"] == "prompt"
+    assert entry["tools"]["search_memory"] == {"approval_mode": "approve"}
+
+    # Codex can reserialize the table without comments, move headers into their own table and write enabled.
+    user.write_text(
+        original + '\n[mcp_servers.other]\ncommand = "keep" # unrelated\n'
+        "[mcp_servers.powercontext]\nenabled = true\n"
+        'disabled_tools = ["capture_content_source"]\n'
+        'default_tools_approval_mode = "prompt"\n'
+        f"url = {json.dumps(entry['url'])}\n"
+        f"http_headers_helper = {json.dumps(entry['http_headers_helper'])}\n"
+        '[mcp_servers.powercontext.env_http_headers]\nAuthorization = "POWERCONTEXT_CODEX_AUTHORIZATION"\n'
+        '[mcp_servers.powercontext.tools.search_memory]\napproval_mode = "prompt"\n'
+    )
+    installer.configure(SetupTransport("codex", "http://127.0.0.1:18080", False))
+    changed = tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]
+    assert changed["url"] == "http://127.0.0.1:18080/mcp/"
+    assert changed["disabled_tools"] == ["capture_content_source"]
+    assert changed["tools"]["search_memory"] == {"approval_mode": "prompt"}
+    assert changed["enabled"] is True
+    installer.remove()
+    assert tomllib.loads(user.read_text())["mcp_servers"] == {"other": {"command": "keep"}}
+    assert user.read_text().startswith(original)
+    assert "# unrelated" in user.read_text()
+
+
+def test_codex_refuses_unsupported_plugin_override_before_shadowing_it(tmp_path, monkeypatch):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        system, "_installed_codex_plugin", lambda: {"version": "1.1.0", "marketplaceName": "powercontext"}
+    )
+    user = tmp_path / "config.toml"
+    original = '[plugins."powercontext@powercontext".mcp_servers.powercontext]\ncustom_policy = "restrict"\n'
+    user.write_text(original)
+    with pytest.raises(system.SetupError, match="policy"):
+        system.CodexInstaller().configure(SetupTransport("codex", "http://127.0.0.1:17429", False))
+    assert user.read_text() == original
+    assert not (tmp_path / "clients.json").exists()
+
+
+def test_codex_setup_preserves_disabled_server_after_reenabling_plugin(tmp_path, monkeypatch):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    record = {"version": "1.1.0", "marketplaceName": "powercontext", "enabled": False}
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: record)
+    installer = system.CodexInstaller()
+    installer.configure(SetupTransport("codex", "http://127.0.0.1:17429", False))
+    record["enabled"] = True
+    installer.configure(SetupTransport("codex", "http://127.0.0.1:18080", False))
+    assert tomllib.loads((tmp_path / "config.toml").read_text())["mcp_servers"]["powercontext"]["enabled"] is False
+
+
 def test_workbuddy_setup_aligns_mcp_with_selected_endpoint(tmp_path):
     from powercontext.cli.workbuddy import _merge_workbuddy_mcp
 

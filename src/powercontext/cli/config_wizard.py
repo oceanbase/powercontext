@@ -1667,28 +1667,15 @@ def _openclaw_configuration_steps(state: Wizard) -> list[str]:
 
 
 def _codex_endpoint_steps(state: Wizard) -> list[str]:
-    address = state.agent_addresses["codex"]
-    configuration = {
-        "mcpServers": {
-            "powercontext": {
-                "type": "http",
-                "url": address + "/mcp",
-                "required": False,
-                "env_http_headers": {"Authorization": "POWERCONTEXT_CODEX_AUTHORIZATION"},
-            },
-        },
-    }
+    endpoint = state.agent_addresses["codex"].rstrip("/") + "/mcp/"
     return [
         state.ui.text(
-            "Codex: setup codex applies the following connection and installs a credential helper so new sessions "
-            "can use saved authorization without exporting it. If you change the connection manually, rerun setup "
-            "codex to update clients.json and the user MCP entry in config.toml, then restart Codex.",
-            "Codex：setup codex 会应用下方连接并安装凭据 helper，新会话无需重复导出授权变量。"
-            "更换地址请重新运行 setup codex，同步更新 clients.json 和 config.toml 中的用户级 MCP 配置，然后重启 Codex。",
+            f"After `powercontext setup codex`, check that `url` is `{endpoint}` under `[mcp_servers.powercontext]` "
+            "in `$CODEX_HOME/config.toml`. Hooks and native MCP use this address. To change it, rerun setup with "
+            "`--server-url`, then restart Codex.",
+            f"运行 `powercontext setup codex` 后，请核对 `$CODEX_HOME/config.toml` 中 "
+            f"`[mcp_servers.powercontext]` 下的 `url` 是否为 `{endpoint}`。Hook 与原生 MCP 共用此地址。"
+            "如需更换地址，请使用 `--server-url` 重新运行 setup，然后重启 Codex。",
         ),
-        "",
-        "```json",
-        json.dumps(configuration, indent=2, ensure_ascii=False),
-        "```",
         "",
     ]
