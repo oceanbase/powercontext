@@ -229,6 +229,60 @@ def test_cropbox_preserves_a_stroke_extending_past_the_fill_bounds():
     assert isinstance(locator, PageLocator) and locator.page == 1
 
 
+@pytest.mark.parametrize("mode,rotation", [(1, 0), (2, 90)])
+def test_cropbox_preserves_visible_strokes_outside_the_character_advance(mode, rotation):
+    glyph = text("X", 30, 100, 24)
+    source = pdf_bytes(
+        [text("Heading", 80, 250), f"q {mode} Tr 2 w {glyph} Q", f"q {mode} Tr 12 w {glyph} Q"],
+        cropbox=(47, 0, 300, 300),
+        rotation=rotation,
+    )
+    with (
+        closing(pdfium.PdfDocument(source)) as doc,
+        closing(doc[1]) as thin,
+        closing(doc[2]) as thick,
+        closing(thin.render(scale=3)) as empty,
+        closing(thick.render(scale=3)) as visible,
+    ):
+        assert empty.to_numpy().min() == 255
+        assert visible.to_numpy().min() < 255
+
+    document = parse_pdf(source)
+
+    assert document.pages[1].method == "blank"
+    assert [block.text for block in document.blocks] == ["Heading", "X"]
+    locator = document.blocks[1].locator
+    assert isinstance(locator, PageLocator) and locator.page == 2
+    assert min(x for x, _ in page_geometry(document.blocks[1]).native_polygon) == 47
+    assert document.coverage.covered == 3
+
+
+def test_cropbox_at_an_unpainted_stroke_corner_is_blank():
+    # The stroke bounds reach the page, but the curve of the O does not.
+    source = pdf_bytes(
+        [text("Heading", 80, 50), "q 1 Tr 12 w " + text("O", 30, 100, 24) + " Q"], cropbox=(51, 0, 300, 96)
+    )
+    with closing(pdfium.PdfDocument(source)) as doc, closing(doc[1]) as page, closing(page.render(scale=3)) as bitmap:
+        assert bitmap.to_numpy().min() == 255
+
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == ["Heading"]
+    assert document.pages[1].method == "blank" and document.coverage.covered == 2
+
+
+def test_cropped_stroke_shared_with_an_adjacent_glyph_leaves_a_gap_when_ocr_misses_it(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: ())
+    commands = text("Heading", 80, 250) + "q 1 Tr 9 w " + text("XX", 30, 100, 24) + " Q"
+    document = parse_pdf(pdf_bytes([commands], cropbox=(47, 0, 300, 300)))
+
+    assert [block.text for block in document.blocks] == ["Heading"]
+    assert document.coverage.covered == 0
+    assert {w.feature for w in document.pages[0].warnings} == {"pdf_unrepresented_text"}
+
+
 def test_cropbox_keeps_both_stroked_glyphs_with_separate_visible_ink(monkeypatch):
     from pc_knowledge_base.pdf_ocr import PdfOcr
 
@@ -327,6 +381,28 @@ def test_deterministic_failures_are_structured(case):
     assert caught.value.report.source_digest
     assert caught.value.report is not None
     assert "private-password" not in caught.value.report.model_dump_json()
+
+
+def test_native_line_end_hyphen_preserves_visible_punctuation_and_line_break():
+    source = pdf_bytes([text("A half-way hyphen-", 30, 450) + text("ation", 30, 430)])
+
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == ["A half-way hyphen-\nation"]
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_unmarked_control_character_is_not_a_line_end_hyphen():
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def "
+        b"/CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange "
+        b"1 beginbfchar <58> <0002> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(pdf_bytes([text("AXB", 30, 450)], to_unicode=cmap))
+    assert caught.value.report is not None and caught.value.report.code == "pdf_layout_ambiguous"
 
 
 def test_utf16_pdfium_indices_do_not_drop_supplementary_unicode():
@@ -1031,6 +1107,28 @@ def test_broken_native_character_mapping_does_not_suppress_scanned_text():
     value = "\n".join(b.text for b in result.blocks)
     assert "Visible heading" in value and "Scanned maintenance body." in value
     assert "�" not in value
+
+
+@pytest.mark.parametrize("drawing", ["", "100 200 20 80 re f"], ids=["native", "mixed"])
+def test_printable_unmapped_code_invalidates_only_its_own_text_object(monkeypatch, drawing):
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: ())
+    builder = PdfBuilder()
+    font = builder.add(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [67 /nosuchglyph] >> >>"
+    )
+    builder.page(
+        text("Visible heading", 30, 450) + "BT /F2 18 Tf 30 350 Td (ABCDE) Tj ET\n" + drawing,
+        resources=b"<< /Font << /F1 %d 0 R /F2 %d 0 R >> >>" % (builder.font, font),
+    )
+
+    document = parse_pdf(builder.build())
+
+    assert [block.text for block in document.blocks] == ["Visible heading"]
+    assert document.coverage.covered == 0
+    assert "pdf_unrepresented_text" in {w.feature for w in document.pages[0].warnings}
 
 
 def test_partially_broken_native_object_cannot_override_complete_real_ocr():

@@ -25,7 +25,7 @@ import math
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from importlib.metadata import version
@@ -409,25 +409,31 @@ def _unicode_characters(textpage, *, allow_unreliable=False):
     while index < textpage.count_chars():
         first = index
         codepoint = raw.FPDFText_GetUnicode(textpage, index)
+        # PDFium can return a printable font code even when Unicode lookup failed.
+        mapping_error = raw.FPDFText_HasUnicodeMapError(textpage, index) != 0
         index += 1
         if 0xD800 <= codepoint <= 0xDBFF and index < textpage.count_chars():
             low = raw.FPDFText_GetUnicode(textpage, index)
             if 0xDC00 <= low <= 0xDFFF:
+                mapping_error = mapping_error or raw.FPDFText_HasUnicodeMapError(textpage, index) != 0
                 codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + low - 0xDC00
                 index += 1
-        if codepoint in (0, 0xFFFD) or codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+        if mapping_error or codepoint in (0, 0xFFFD) or codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
             if allow_unreliable:
                 yield first, None
                 continue
             raise NativeOcrRequired("Unusable character mapping")  # noqa: TRY003
+        # PDFium substitutes U+0002 for a visible hyphen at the end of a line.
+        if codepoint == 0x02 and raw.FPDFText_IsHyphen(textpage, first) == 1:
+            codepoint = ord("-")
         yield first, chr(codepoint)
 
 
-def _clip_character_box(box, bounds):
+def _clip_character_box(box, bounds, *, padding=0.0):
     if not all(math.isfinite(v) for v in box):
         raise ValueError("Invalid text geometry")  # noqa: TRY003
-    left, bottom = max(box[0], bounds[0]), max(box[1], bounds[1])
-    right, top = min(box[2], bounds[2]), min(box[3], bounds[3])
+    left, bottom = max(box[0] - padding, bounds[0]), max(box[1] - padding, bounds[1])
+    right, top = min(box[2] + padding, bounds[2]), min(box[3] + padding, bounds[3])
     return (left, bottom, right, top) if left < right and bottom < top else None
 
 
@@ -443,6 +449,31 @@ def _text_stroke_padding(obj):
     # Include stroke and join paint beyond the glyph's fill bounds.
     padding = stroke_width.value * max(1.0, math.hypot(matrix.a, matrix.c), math.hypot(matrix.b, matrix.d))
     return padding if math.isfinite(padding) and padding >= 0 else None
+
+
+def _character_boxes(textpage, index, obj, value, bounds):
+    """Keep layout advances separate from the paint to verify at a crop edge."""
+    import pypdfium2.raw as raw
+
+    loose = textpage.get_charbox(index, loose=True)
+    clipped = _clip_character_box(loose, bounds)
+    if clipped == loose or value.isspace():
+        return (clipped, clipped, False) if clipped is not None else None
+    if raw.FPDFTextObj_GetTextRenderMode(obj) == raw.FPDF_TEXTRENDERMODE_FILL:
+        # The advance can contain a neighbor's ink. Check the glyph itself.
+        if clipped is None:
+            return None
+        glyph = textpage.get_charbox(index)
+        ink = _clip_character_box(glyph, bounds)
+        return (clipped, ink, ink != glyph) if ink is not None else None
+
+    # PDFium can paint a stroke inside the page even when the entire advance
+    # is outside. Only use the stroke for layout if no advance remains.
+    padding = _text_stroke_padding(obj)
+    if padding is None:
+        raise NativeOcrRequired("Unknown text stroke extent")  # noqa: TRY003
+    ink = _clip_character_box(loose, bounds, padding=padding)
+    return (clipped or ink, ink, True) if ink is not None else None
 
 
 def _glyph_ink_is_ambiguous(textpage, geometry, text_pixels, indices, boxes_to_verify):
@@ -467,8 +498,7 @@ def _glyph_ink_is_ambiguous(textpage, geometry, text_pixels, indices, boxes_to_v
     starts_and_ends = np.zeros(length + 1, dtype=np.int32)
     projected_bounds = {}
     for index in indices:
-        left, bottom, right, top = textpage.get_charbox(index, loose=stroked)
-        box = _clip_character_box((left - padding, bottom - padding, right + padding, top + padding), geometry.bounds)
+        box = _clip_character_box(textpage.get_charbox(index, loose=stroked), geometry.bounds, padding=padding)
         if box is not None:
             raster = geometry.raster_bounds((box[:2], box[2:]), width, height)
             start, end = max(0, raster[axis] - 1), min(length, raster[axis + 2] + 1)
@@ -573,25 +603,12 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
             object_id = ctypes.cast(obj.raw, ctypes.c_void_p).value
             if text_pixels is not None and not value.isspace():
                 glyph_indices[object_id].append(index)
-            loose = textpage.get_charbox(index, loose=True)
-            clipped = _clip_character_box(loose, geometry.bounds)
-            if clipped is None:
+            boxes = _character_boxes(textpage, index, obj, value, geometry.bounds)
+            if boxes is None:
                 continue
-            ink_box = clipped
-            partial_glyph = False
-            if clipped != loose and not value.isspace():
-                # Use the glyph itself to check fill pixels. The font's advance
-                # can include ink from a neighbor, while strokes can extend past the glyph.
-                glyph = textpage.get_charbox(index)
-                visible_box = _clip_character_box(glyph, geometry.bounds)
-                if raw.FPDFTextObj_GetTextRenderMode(obj) == raw.FPDF_TEXTRENDERMODE_FILL:
-                    if visible_box is None:
-                        continue
-                    ink_box = visible_box
-                partial_glyph = visible_box != glyph
-                if partial_glyph and text_pixels is None:
-                    raise NativeOcrRequired("Cropped glyph requires visual verification")  # noqa: TRY003
-            left, bottom, right, top = clipped
+            (left, bottom, right, top), ink_box, partial_glyph = boxes
+            if partial_glyph and text_pixels is None:
+                raise NativeOcrRequired("Cropped glyph requires visual verification")  # noqa: TRY003
             polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
             if text_pixels is not None and not value.isspace():
                 height, width = text_pixels.shape
@@ -920,6 +937,7 @@ class PdfSession:
                     or annotations
                     or self.metadata.optional_content
                 )
+                regions = None
                 if visual:
                     # A painted vector obscuring existing visible text is not a
                     # reliable native/OCR correspondence, even if OCR finds labels.
@@ -938,15 +956,18 @@ class PdfSession:
                             for other in objects[ordinal + 1 :]
                         ):
                             raise self.fail("pdf_fusion_ambiguous", "fusion", page=index)  # noqa: TRY301
-                    result = self.ocr_page(page, geometry, index, include_native=bool(native_count))
-                    self.assembly.add(result)
-                    return result
-                try:
-                    regions = native_regions(page, geometry)
-                except NativeOcrRequired:
-                    result = self.ocr_page(page, geometry, index, include_native=True)
-                    self.assembly.add(result)
-                    return result
+                else:
+                    with suppress(NativeOcrRequired):
+                        regions = native_regions(page, geometry)
+                if regions is None:
+                    image, size = self.render(page, geometry, index)
+                    # A crop can touch conservative stroke bounds without any
+                    # paint. Only a text-only page can be confirmed blank here.
+                    if visual or image.min() < 255:
+                        result = self.ocr_page(page, geometry, index, image, size, include_native=bool(native_count))
+                        self.assembly.add(result)
+                        return result
+                    regions = []
                 blocks = paragraph_blocks(regions, geometry, index)
                 from pc_knowledge_base.pdf_coverage import structural_warnings, unique_warnings
 
@@ -1075,10 +1096,9 @@ class PdfSession:
         except Exception:
             raise self.fail("pdf_render_failed", "render", page=index) from None
 
-    def ocr_page(self, page, geometry, index, *, include_native=False):
+    def ocr_page(self, page, geometry, index, image, size, *, include_native=False):
         from pc_knowledge_base.pdf_ocr import OcrError
 
-        image, size = self.render(page, geometry, index)
         text_pixels = self.text_visibility(page, geometry, index, image)
         try:
             native = (
