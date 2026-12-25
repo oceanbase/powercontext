@@ -177,6 +177,10 @@ def _selected_url(host: str, prefix: str, native_url: str | None) -> str:
     if host == "claude-code":
         return _environment_url(prefix + "_SERVER_URL") or native_url or common_url or fallback
     if host == "hermes":
+        from powercontext.cli.hermes import plugin_reads_server_url_aliases
+
+        if not plugin_reads_server_url_aliases():
+            environment_url = _environment_url(prefix + "_BASE_URL")
         return environment_url or native_url or common_url or fallback
     if host == "workbuddy":
         return _environment_url(prefix + "_SERVER_URL") or common_url or fallback

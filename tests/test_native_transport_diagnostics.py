@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -126,6 +127,11 @@ def test_hermes_url_aliases_precede_native_url_without_its_consent(tmp_path, mon
     )
     monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://common.example")
     monkeypatch.setenv("POWERCONTEXT_HERMES_ENDPOINT", "http://endpoint.example")
+    installed = tmp_path / "HERMES_HOME/plugins/powercontext/provider.py"
+    installed.parent.mkdir(parents=True)
+    installed.write_text('os.environ.get("POWERCONTEXT_HERMES_BASE_URL")', encoding="utf-8")  # Like v1.6.4.
+    assert _resolve("hermes") == ("http://memory.example", True)
+    shutil.copy2(Path(__file__).parents[1] / "integrations/hermes/plugins/powercontext/provider.py", installed)
     assert _resolve("hermes") == ("http://endpoint.example", False)
     monkeypatch.setenv("POWERCONTEXT_HERMES_SERVER_URL", "http://server.example")
     assert _resolve("hermes") == ("http://server.example", False)
