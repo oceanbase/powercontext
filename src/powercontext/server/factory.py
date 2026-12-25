@@ -504,6 +504,7 @@ def create_server_app(  # noqa: C901
     app.state.builtin_readiness_probe = readiness_probe
     app.state.readiness_probe = readiness_probe
     app.state.source_content_max_chars = resolved.source_content_max_chars
+    app.state.recall_query_max_chars = resolved.recall_query_max_chars
     # Admission must see the outward send; only non-buffering instrumentation
     # wraps it so early rejections retain the same correlation and observations.
     app.add_middleware(HttpAdmissionMiddleware, max_concurrent_requests=resolved.http.max_concurrent_requests)

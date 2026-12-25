@@ -369,7 +369,7 @@ class ContextAssembly(_PreparedContextModel):
 class PrepareContextRequest(_PreparedContextModel):
     """Prepare bounded context for one Agent turn."""
 
-    query: Annotated[str, Field(min_length=1, max_length=8192)]
+    query: Annotated[str, Field(min_length=1)]
     max_bytes: Annotated[int, Field(ge=512, le=32768)] = 8000
     assembly: ContextAssembly | None = None
     bootstrap_receipt_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None

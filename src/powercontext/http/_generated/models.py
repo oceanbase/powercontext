@@ -6169,7 +6169,13 @@ class SearchMemoryRequest(BaseModel):
     )
     tag_filter: TagFilter | None = None
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
-    query: Annotated[StrictStr, Field(max_length=8192, min_length=1)]
+    query: Annotated[
+        StrictStr,
+        Field(
+            description="The Server limits query length to the configured number of Unicode code points (8192 by default), including leading and trailing whitespace.",
+            min_length=1,
+        ),
+    ]
     limit: Annotated[StrictInt, Field(ge=1, le=50)] = 10
     mode: MemorySearchMode = MemorySearchMode.AUTO
 
@@ -6514,7 +6520,14 @@ class PrepareContextRequest(BaseModel):
         extra="forbid",
     )
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
-    query: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
+    query: Annotated[
+        StrictStr,
+        Field(
+            description="The Server limits query length to the configured number of Unicode code points (8192 by default), including leading and trailing whitespace.",
+            min_length=1,
+            pattern=".*\\S.*",
+        ),
+    ]
     max_bytes: Annotated[StrictInt, Field(ge=512, le=32768)] = 8000
     include_code: Annotated[
         StrictBool,

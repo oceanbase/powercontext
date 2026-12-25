@@ -26,6 +26,7 @@ FINGERPRINT = "a" * 64
         {"operation": {"kind": "impact_changes", "paths": ["a.py"]}, "expected_fingerprint": FINGERPRINT},
         {"operation": {"kind": "status"}, "before_fingerprint": FINGERPRINT},
         {"operation": {"kind": "symbols", "query": "  \n"}},
+        {"operation": {"kind": "explore", "query": "界" * 8193}},
         {"operation": {"kind": "map", "path_prefix": "../outside"}},
         {"operation": {"kind": "symbols", "query": "name", "path_prefix": "/outside"}},
         {

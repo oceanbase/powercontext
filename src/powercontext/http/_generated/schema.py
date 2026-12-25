@@ -14214,7 +14214,32 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "PrepareContextRequest": {
                 "properties": {
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
-                    "query": {"type": "string", "maxLength": 8192, "minLength": 1, "pattern": ".*\\S.*"},
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": ".*\\S.*",
+                        "description": "The "
+                        "Server "
+                        "limits "
+                        "query "
+                        "length "
+                        "to "
+                        "the "
+                        "configured "
+                        "number "
+                        "of "
+                        "Unicode "
+                        "code "
+                        "points "
+                        "(8192 "
+                        "by "
+                        "default), "
+                        "including "
+                        "leading "
+                        "and "
+                        "trailing "
+                        "whitespace.",
+                    },
                     "max_bytes": {"type": "integer", "maximum": 32768.0, "minimum": 512.0, "default": 8000},
                     "include_code": {
                         "type": "boolean",
@@ -15209,7 +15234,31 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "properties": {
                     "tag_filter": {"$ref": "#/components/schemas/TagFilter"},
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
-                    "query": {"type": "string", "maxLength": 8192, "minLength": 1},
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The "
+                        "Server "
+                        "limits "
+                        "query "
+                        "length "
+                        "to "
+                        "the "
+                        "configured "
+                        "number "
+                        "of "
+                        "Unicode "
+                        "code "
+                        "points "
+                        "(8192 "
+                        "by "
+                        "default), "
+                        "including "
+                        "leading "
+                        "and "
+                        "trailing "
+                        "whitespace.",
+                    },
                     "limit": {"type": "integer", "maximum": 50.0, "minimum": 1.0, "default": 10},
                     "mode": {"$ref": "#/components/schemas/MemorySearchMode", "default": "auto"},
                 },

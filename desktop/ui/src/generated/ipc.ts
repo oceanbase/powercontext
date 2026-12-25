@@ -456,7 +456,11 @@ export type ScopeStats = { scope_id: string, inventory: InventoryStatistics, usa
  */
 processing?: Array<ProcessingObservation>, bootstrap_delivery?: BootstrapDeliveryStatistics, };
 export type ScopedStats = { selection: ScopeSelection, scope_ids: Array<string>, as_of: string, inventory: InventoryStatistics, usage: UsageStatistics, recall: RecallTokenStatistics, by_scope: Array<ScopeStats>, };
-export type SearchMemoryRequest = { tag_filter?: TagFilter, scope_id: string, query: string, limit?: number, mode?: MemorySearchMode, };
+export type SearchMemoryRequest = { tag_filter?: TagFilter, scope_id: string,
+/**
+ * The Server limits query length to the configured number of Unicode code points (8192 by default), including leading and trailing whitespace.
+ */
+query: string, limit?: number, mode?: MemorySearchMode, };
 export type SearchMemoryResponse = { mode: AtomicMemorySearchMode, hits: Array<AtomicMemorySearchHit>, };
 export type Selection = "built_in" | "artifact";
 export type ServerInfo = {

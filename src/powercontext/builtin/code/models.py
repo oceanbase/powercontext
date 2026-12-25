@@ -103,6 +103,13 @@ class SearchOperation(PathOperation):
     query: str = Field(min_length=1, max_length=8192, strict=True)
 
 
+class ContextExploreOperation(SearchOperation):
+    """Explore an admitted context query without applying the standalone Code limit."""
+
+    kind: Literal["explore"] = "explore"
+    query: str = Field(min_length=1, strict=True)
+
+
 class RelationOperation(PathOperation):
     kind: Literal["callers", "callees", "impact"]
     symbol_id: str = Field(min_length=1, max_length=128, strict=True)

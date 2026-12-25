@@ -102,6 +102,14 @@ curl --fail \
   "$POWERCONTEXT_URL/v1/memory/search"
 ```
 
+`POST /v1/memory/search` and `POST /v1/context/prepare` accept up to 8192 Unicode code points in `query` by default,
+including leading and trailing whitespace. The Server returns HTTP `422` before retrieval if the query exceeds
+[the configured limit](../operate/configuration.md) (`POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS`).
+OpenAPI and the generated SDK impose no fixed `maxLength` on these queries. Upgrade older SDKs that enforce a lower limit.
+The HTTP body limit (`POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES`) applies to the entire request body before parsing.
+Oversized bodies return HTTP `413`. The embedding model’s input token limit, host prompt limits, stored Memory text limits,
+and the `max_bytes` response budget remain independent.
+
 ## Scope-owned operational Prompts
 
 Operational Prompts use `family=prompt` and the same Scope access boundary as other Artifacts. Under enforced Access,

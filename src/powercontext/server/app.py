@@ -964,6 +964,7 @@ from powercontext.http._generated.operations import (
 )
 from powercontext.http._generated.schema import OPENAPI_SCHEMA
 from powercontext.limits import (
+    DEFAULT_RECALL_QUERY_MAX_CHARS,
     MAX_QUERY_TAG_LABELS_CEILING,
     MAX_SOURCE_CONTENT_CHARS,
     MAX_SOURCE_CONTENT_CHARS_CEILING,
@@ -1546,6 +1547,7 @@ def create_app(
     app.state.plugin_manager = None
     app.state.plugin_api_max_body_bytes = 32 * 1024 * 1024
     app.state.source_content_max_chars = MAX_SOURCE_CONTENT_CHARS
+    app.state.recall_query_max_chars = DEFAULT_RECALL_QUERY_MAX_CHARS
     app.state.tag_limits = tag_limits or TagLimits()
     app.state.application = application
     app.state.capability_provider = capability_provider
@@ -4730,11 +4732,24 @@ async def remember_memory(
     return mapping.mutation_response(result)
 
 
+def _require_recall_query_length(request: Request, query: str) -> None:
+    limit = request.app.state.recall_query_max_chars
+    if len(query) > limit:
+        raise RequestValidationError([
+            {
+                "type": "string_too_long",
+                "loc": ("body", "query"),
+                "msg": f"Query must not exceed the deployment's {limit}-character limit.",
+            }
+        ])
+
+
 async def search_memory(
     request: SearchMemoryRequest,
     application: Annotated[ServerApplication, Depends(_require_application)],
     http_request: Request,
 ) -> SearchMemoryResponse:
+    _require_recall_query_length(http_request, request.query)
     if request.tag_filter is not None:
         _require_tag_admission(
             http_request, len(request.tag_filter.tags), write=False, location=("body", "tag_filter", "tags")
@@ -4778,6 +4793,7 @@ async def prepare_context(
     application: Annotated[ServerApplication, Depends(_require_application)],
     http_request: Request,
 ) -> PrepareContextResult:
+    _require_recall_query_length(http_request, request.query)
     prepared_request = await _with_plugin_sections(
         http_request, request.scope_id, mapping.prepare_context_request(request)
     )
