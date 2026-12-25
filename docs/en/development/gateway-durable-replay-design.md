@@ -82,6 +82,8 @@ Negotiate a complete-request budget covering block count, serialized bytes, depe
 
 For [#3047](https://github.com/oceanbase/powercontext/issues/3047), advance the clock past the send deadline during generation. Within the negotiated response correlation deadline, require release only if Core validates the original attempt and all blocks remain eligible. Repeat past the correlation deadline and require zero released bytes and no resend. Deployments without separate deadlines cannot enable this durable profile.
 
+The retained turn history proposed in [#3367](https://github.com/oceanbase/powercontext/pull/3367) does not authorize durable replay. Test a mixed deployment with a Core that authorizes only at preparation. Negotiation must leave durable enhancement unavailable, identify the missing send and release checks to the host, and make zero provider calls for a request requiring durable replay. With both checks available, revocation after send still withholds the entire response.
+
 ### From readback to the actual send
 
 1. Verify the active epoch, original history prefix, reply association, and actual model target. Batch-read verified anchors and restore historical Recall in message order. For a new user anchor, apply the current-turn Recall budget before committing the selected result. Tool continuations reuse the existing result.
