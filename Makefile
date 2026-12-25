@@ -101,12 +101,13 @@ EVALUATION_PROJECT_TESTS := evaluation/artifact_evolution/tests \
 	evaluation/memory/longmemeval_v2/tests evaluation/memory/capture_ownership/tests
 EVALUATION_SPECIAL_TESTS := evaluation/skills/skill-up/tests evaluation/zcode_guidance/tests
 EVALUATION_RUNTIME_TESTS := $(filter-out $(patsubst %/tests/unit,%/tests,$(EVALUATION_PROJECT_TESTS)) \
-	$(EVALUATION_SPECIAL_TESTS),$(wildcard evaluation/*/tests evaluation/*/*/tests))
+	$(EVALUATION_SPECIAL_TESTS),$(patsubst %/,%,$(wildcard evaluation/*/tests/ evaluation/*/*/tests/)))
 
 .PHONY: evaluation-scope-check
 evaluation-scope-check: ## Report offline tests without a suite, including tests under legacy paths.
 	@unowned=$$(git ls-files --cached --others --exclude-standard -- \
-		':(glob)evaluation/**/test_*.py' ':(glob)tests/evaluation/**/test_*.py' \
+		':(glob)evaluation/**/test_*.py' ':(glob)evaluation/**/*_test.py' \
+		':(glob)tests/evaluation/**/test_*.py' ':(glob)tests/evaluation/**/*_test.py' \
 		$(addprefix :!,$(EVALUATION_PROJECT_TESTS) $(EVALUATION_RUNTIME_TESTS) $(EVALUATION_SPECIAL_TESTS)) \
 		':!evaluation/coding/swebench_pro/tests/contract' ':!evaluation/coding/swebench_pro/tests/web' \
 		':!tests/evaluation/gateway/test_benchmark.py') || exit 1; \
@@ -120,8 +121,8 @@ evaluation-unit-test: evaluation-scope-check ## Run offline evaluation tests in 
 	@python3 scripts/ci_python_mirror.py sync --project evaluation --frozen --extra capture-ownership
 	@uv run --project evaluation --frozen --extra capture-ownership pytest -c evaluation/pyproject.toml \
 		$(EVALUATION_PROJECT_TESTS) -m "not live" -q
-	@uv run --frozen python -m pytest -c pyproject.toml --import-mode=importlib \
-		-p tests.conftest $(EVALUATION_RUNTIME_TESTS) -m "not live" -q
+	@uv run --frozen python -m pytest -c pyproject.toml -n $(PYTEST_WORKERS) --import-mode=importlib \
+		-p tests.conftest $(EVALUATION_RUNTIME_TESTS) -m "not live" -q $(PYTEST_ARGS)
 
 .PHONY: code-seekdb-test
 code-seekdb-test: ## Exercise native code indexing against a real embedded seekdb instance.
