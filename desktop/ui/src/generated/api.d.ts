@@ -2918,7 +2918,7 @@ export interface components {
             tag_match?: components["schemas"]["TagMatch"];
             /** @default 20 */
             limit: number;
-            /** @description Minimum cosine similarity for vector matches in this request. Omit it to use the default (0.3). Vector matches must meet the floor. With approximate vector search, coverage depends on the candidates found by the index. The floor does not affect text matching, and the final limit and any configured reranker still apply. */
+            /** @description Minimum cosine similarity for vector matches. Set mode to vector or hybrid to apply it. The default text mode ignores it. In vector and hybrid modes, omit it or pass null to use the default (0.3). With approximate vector search, coverage depends on the candidates found by the index. Text matching, the final limit, and any configured reranker still apply. */
             min_similarity?: number | null;
         };
         AtomicMemorySearchHit: {
@@ -2949,9 +2949,9 @@ export interface components {
         };
         SearchAtomicMemoryResponse: {
             mode: components["schemas"]["AtomicMemorySearchMode"];
-            fusion: components["schemas"]["AtomicMemorySearchFusion"];
+            fusion?: components["schemas"]["AtomicMemorySearchFusion"];
             /** @description True when a reranker decided the order of hits. score is the RRF value of each hit before that step, so it does not follow the order. */
-            reranked: boolean;
+            reranked?: boolean;
             hits: components["schemas"]["AtomicMemorySearchHit"][];
         };
         /**

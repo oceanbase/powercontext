@@ -5123,7 +5123,7 @@ class SearchAtomicMemoryRequest(BaseModel):
     min_similarity: Annotated[
         StrictFloat | None,
         Field(
-            description="Minimum cosine similarity for vector matches in this request. Omit it to use the default (0.3). Vector matches must meet the floor. With approximate vector search, coverage depends on the candidates found by the index. The floor does not affect text matching, and the final limit and any configured reranker still apply.",
+            description="Minimum cosine similarity for vector matches. Set mode to vector or hybrid to apply it. The default text mode ignores it. In vector and hybrid modes, omit it or pass null to use the default (0.3). With approximate vector search, coverage depends on the candidates found by the index. Text matching, the final limit, and any configured reranker still apply.",
             ge=0.0,
             le=1.0,
         ),
@@ -6360,13 +6360,13 @@ class SearchAtomicMemoryResponse(BaseModel):
         extra="forbid",
     )
     mode: AtomicMemorySearchMode
-    fusion: AtomicMemorySearchFusion
+    fusion: AtomicMemorySearchFusion | None = None
     reranked: Annotated[
-        StrictBool,
+        StrictBool | None,
         Field(
             description="True when a reranker decided the order of hits. score is the RRF value of each hit before that step, so it does not follow the order."
         ),
-    ]
+    ] = None
     hits: list[AtomicMemorySearchHit]
 
 
