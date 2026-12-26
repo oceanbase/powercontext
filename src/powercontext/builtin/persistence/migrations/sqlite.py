@@ -304,6 +304,7 @@ class SQLiteMigrationRunner:
                 connection.commit()
                 self._upgrade(connection)
                 self._begin(connection)
+                self._provision_replay(connection)
                 self._verify_schema(connection, self.bundle.head)
                 connection.commit()
                 evidence["state"] = "complete"
@@ -396,6 +397,21 @@ class SQLiteMigrationRunner:
         finally:
             engine.dispose()
 
+    def _provision_replay(self, connection: Connection) -> None:
+        if not self.configuration.get("gateway_replay"):
+            return
+        # A deployment can opt in after the Server has reached this revision.
+        statements = self._replay_statements(sqlite_inventory(connection))
+        for statement in statements:
+            connection.exec_driver_sql(statement)
+        if statements and self._replay_statements(sqlite_inventory(connection)):
+            raise MigrationError("verification_failed", "Gateway replay storage is missing.")
+
+    def _replay_statements(self, inventory: list[list[Any]]) -> tuple[str, ...]:
+        if not self.configuration.get("gateway_replay"):
+            return ()
+        return self.bundle.sqlite_replay_statements(inventory)
+
     def _inspect(self, connection: Connection, **options: Any) -> MigrationPlan:  # noqa: C901 -- Ordered source and recovery checks.
         self._compatibility_steps = ()
         inventory = sqlite_inventory(connection)
@@ -454,7 +470,7 @@ class SQLiteMigrationRunner:
             revision = None
         if not self._compatibility_steps:
             self.bundle.domains.preflight(connection, revision, backend="sqlite", configuration=self.configuration)
-        return self._plan(revision, fingerprint, initialized=initialized, **options)
+        return self._plan(revision, fingerprint, initialized=initialized, inventory=inventory, **options)
 
     def _plan(  # noqa: C901 -- Bind source, recovery and backup choices to one plan.
         self,
@@ -462,6 +478,7 @@ class SQLiteMigrationRunner:
         fingerprint: str,
         *,
         initialized: bool,
+        inventory: list[list[Any]] | None = None,
         backup_policy: BackupPolicy,
         service: dict[str, Any] | None,
         shared_database: bool,
@@ -469,7 +486,12 @@ class SQLiteMigrationRunner:
         pending = self.bundle.pending(revision)
         domain_steps = self.bundle.domains.pending(revision, "sqlite")
         adopt = not initialized and revision is not None
-        state = "migration_required" if pending or adopt else "ready"
+        replay = self._replay_statements(inventory or [])
+        if replay and revision == self.bundle.head and not self.configuration.get("gateway_explicit_provision"):
+            raise MigrationError(
+                "incompatible_schema", "missing table pc_gateway_conversations: apply --bundle gateway-state"
+            )
+        state = "migration_required" if pending or adopt or replay else "ready"
         if not initialized and revision is None:
             state = "uninitialized"
         evidence = self._evidence()
@@ -522,6 +544,9 @@ class SQLiteMigrationRunner:
             "service": service,
             "shared_database": shared_database,
         }
+        if replay:
+            fields["domain_steps"] = (*fields["domain_steps"], "gateway_replay")
+            fields["affected_objects"] = (*self.bundle.affected_objects, *self.bundle.gateway_replay["objects"])
         if self._compatibility_steps:
             from .historical import checksum
 
@@ -684,8 +709,11 @@ class SQLiteMigrationRunner:
             if self.bundle.readiness_scope == "server":
                 from .sqlite_compatibility import adopt_existing_tables
 
+                config = self._config(connection)
+                if self.configuration.get("gateway_replay") and revision == self.bundle.gateway_replay["revision"]:
+                    config.attributes["gateway_replay"] = bool(self._replay_statements(sqlite_inventory(connection)))
                 with adopt_existing_tables(connection, self.bundle, revision), ALEMBIC_CONTEXT_LOCK:
-                    command.upgrade(self._config(connection), revision)
+                    command.upgrade(config, revision)
             else:
                 with ALEMBIC_CONTEXT_LOCK:
                     command.upgrade(self._config(connection), revision)

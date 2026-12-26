@@ -677,8 +677,8 @@ Persistent replay registers two optional component tables through Server's unifi
 
 | Table | Key and required contents | Mutation contract |
 | --- | --- | --- |
-| `pc_gateway_conversations` | deployment/Principal/Scope/conversation/epoch; config/renderer/target profiles; history digest/latest reply anchor; latest attempt state, last transition identity/hash, version and expiry. | CAS updates; no complete transcript/response or full attempt ledger. |
-| `pc_gateway_replay_blocks` | Complete conversation partition plus message anchor; exact injection/native position, reuse binding, content digest and expiry. | Put-if-absent, exact same-value readback, conflicting values fail; this gateway's injections only. |
+| `pc_gateway_conversations` | Epoch `handle`, session and active keys, execution state, version and snapshot revision. | Bind the session to the deployment, Principal, Scope and Harness conversation. |
+| `pc_gateway_replay_blocks` | Epoch handle and message anchor, exact injection, native position and reuse binding. | Insert once per anchor. Identical retries are idempotent. Conflicting values fail. |
 
 The same database means Server's exact configured identity: the same SQLite file, embedded SeekDB instance/database,
 or OceanBase tenant/database. No Gateway database URL, second SQLite file, separate schema service or migration history.
@@ -722,7 +722,8 @@ Automatic multi-host failover and distributed exactly-once execution are outside
 ### 10.3 Unified migration and compatibility
 
 Reuse [RFC 1771](1771-unified-database-migrations.md) and the existing migration entry point.
-Register optional component bundle `gateway-state`; this is a proposed addition, not an existing CLI choice.
+Select `--bundle gateway-state` to provision and verify both tables. Replay uses the Epoch handle from [#3454](https://github.com/oceanbase/powercontext/pull/3454). In a single transaction, validate the active session, process generation, owner, version, expiry and `preparing` state, then insert the block and increment `snapshot_revision` without changing the execution version. A new Epoch starts empty. Expired Epoch cleanup cascades to its blocks.
+Epoch transitions still require CAS on the version, with the deployment and conversation partition, configuration, renderer and target profiles, history digest, latest reply anchor, attempt state, transition identity and hash, and expiry bound to the Epoch. Do not retain a full attempt ledger.
 SQLite, SeekDB and OceanBase need verified migration resources/adapters. Rust starts no second migrator.
 Existing database upgrades use explicit plan/apply/verify and existing control tables; unknown versions/missing required
 structure fail enhancement readiness. Coordinate shared-database writers through the existing deployment contract;

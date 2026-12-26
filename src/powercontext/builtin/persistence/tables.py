@@ -1537,6 +1537,64 @@ RECURRENCE_OBSERVATION_TABLE = Table(
 
 RECURRENCE_TABLES = (RECURRENCE_MATCH_TABLE, RECURRENCE_OBSERVATION_TABLE)
 
+GATEWAY_CONVERSATIONS_TABLE = Table(
+    "pc_gateway_conversations",
+    SHARED_METADATA,
+    Column("handle", identity_string(64), primary_key=True),
+    Column("session_key", identity_string(64), nullable=False),
+    Column("active_key", identity_string(64)),
+    Column("establishment_reference", identity_string(128), nullable=False),
+    Column("compatibility", identity_string(1024), nullable=False),
+    Column("lifecycle", identity_string(16), nullable=False),
+    Column("expires_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("execution_state", identity_string(24), nullable=False),
+    Column("owner", identity_string(128)),
+    Column("process_generation", identity_string(64), nullable=False),
+    Column("version", BigInteger, nullable=False),
+    Column("snapshot_revision", BigInteger, nullable=False, server_default="0"),
+    Column("last_transition_id", identity_string(128)),
+    Column("request_hash", identity_string(64)),
+    Column("result_version", BigInteger),
+    UniqueConstraint("active_key", name="uq_pc_gateway_active"),
+    UniqueConstraint("session_key", "establishment_reference", name="uq_pc_gateway_establishment"),
+    UniqueConstraint("session_key", "last_transition_id", name="uq_pc_gateway_transition"),
+    Index("ix_pc_gateway_expiry", "owner", "expires_at"),
+)
+
+GATEWAY_REPLAY_BLOCKS_TABLE = Table(
+    "pc_gateway_replay_blocks",
+    SHARED_METADATA,
+    Column("epoch_handle", identity_string(64), primary_key=True),
+    Column("message_anchor", identity_string(255), primary_key=True),
+    Column("ordinal", BigInteger, nullable=False),
+    Column("message_position", BigInteger, nullable=False),
+    Column("insertion_position", Integer, nullable=False),
+    Column("content", LargeBinary().with_variant(MEDIUMBLOB(), "mysql"), nullable=False),
+    Column("core_binding", LargeBinary().with_variant(MEDIUMBLOB(), "mysql")),
+    Column("metadata", LargeBinary().with_variant(MEDIUMBLOB(), "mysql")),
+    Column("format_version", Integer, nullable=False, default=1),
+    ForeignKeyConstraint(
+        ("epoch_handle",),
+        ("pc_gateway_conversations.handle",),
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("epoch_handle", "ordinal", name="uq_pc_gateway_replay_blocks_ordinal"),
+    Index(
+        "ix_pc_gateway_replay_blocks_order",
+        "epoch_handle",
+        "message_position",
+        "insertion_position",
+        "ordinal",
+    ),
+    CheckConstraint("ordinal >= 0", name="ck_pc_gateway_replay_blocks_ordinal"),
+    CheckConstraint("message_position >= 0", name="ck_pc_gateway_replay_blocks_message_position"),
+    CheckConstraint("insertion_position >= 0", name="ck_pc_gateway_replay_blocks_insertion_position"),
+    CheckConstraint("format_version > 0", name="ck_pc_gateway_replay_blocks_format_version"),
+)
+
+GATEWAY_PERSISTENCE_TABLES = (GATEWAY_CONVERSATIONS_TABLE, GATEWAY_REPLAY_BLOCKS_TABLE)
+
 LEXICAL_PROJECTION_VERSIONS_TABLE = Table(
     "pc_lexical_projection_versions",
     SHARED_METADATA,
