@@ -366,3 +366,36 @@ def test_reacquired_epoch_rejects_old_execution_and_cleans_up_blocks(tmp_path):
                 assert await conn.scalar(select(GATEWAY_REPLAY_BLOCKS_TABLE.c.epoch_handle)) is None
 
     asyncio.run(scenario())
+
+
+def test_caller_owned_transition_rolls_back_then_replays_without_replacing_successor(tmp_path):
+    async def scenario():
+        async with _open(tmp_path / "handoff.db") as profile:
+            session = Session("deployment", "api_key:client", "scope", "conversation")
+            repo, first = await _acquire(profile, session)
+            store = repo.epochs
+            block = GatewayReplayBlock("anchor", 0, 0, 0, b"old")
+            async with profile.database.transaction() as conn:
+                await repo.put_block(conn, session, first, block)
+            await store.advance(session, first, "failed")
+            spec = EpochSpec(establishment_reference="second", expires_at=2000, compatibility="chat")
+            args = (session, first.handle, first.version, "handoff", spec)
+            with pytest.raises(RuntimeError, match="handoff aborted"):
+                async with profile.database.transaction() as conn:
+                    successor, created = await store.transition_in_transaction(conn, *args)
+                    assert created and await repo.blocks(conn, session, successor.handle) == ()
+                    raise RuntimeError("handoff aborted")  # noqa: TRY003
+            async with profile.database.transaction() as conn:
+                assert await repo.blocks(conn, session, first.handle) == (block,)
+                successor, created = await store.transition_in_transaction(conn, *args)
+                assert created
+            current = await store.acquire(session, successor.handle, successor.version, "next")
+            new_block = replace(block, content=b"new")
+            async with profile.database.transaction() as conn:
+                assert await repo.put_block(conn, session, current, new_block)
+            async with profile.database.transaction() as conn:
+                recovered, created = await store.transition_in_transaction(conn, *args)
+                assert not created and recovered.handle == successor.handle
+                assert await repo.blocks(conn, session, recovered.handle) == (new_block,)
+
+    asyncio.run(scenario())

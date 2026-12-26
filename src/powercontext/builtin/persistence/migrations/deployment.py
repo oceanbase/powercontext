@@ -136,7 +136,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
         configuration["gateway_explicit_provision"] = bundle == "gateway-state"
     server_chain = bundle in {"server", "gateway-state", "processing", "atomic-projection"}
     if server_chain:
-        if profile is not None and bundle not in {"server", "gateway-state"}:
+        if profile is not None and bundle == "atomic-projection":
             raise MigrationError(
                 "unsupported_upgrade_configuration",
                 "This partial maintenance bundle has no registered vector configuration path.",
