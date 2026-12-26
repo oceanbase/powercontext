@@ -924,6 +924,9 @@ def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end)
                     assert stopped.is_set()
                 if end == "replacement":
                     await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                    async with asyncio.timeout(5):
+                        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
+                            await asyncio.sleep(0.005)
                     assert [work.scope_id for work in successor.assignments] == ["pending"]
                 assert not launcher.assignments
                 assert await queue.size(BINDING) == 0
@@ -1398,10 +1401,7 @@ def test_pops_follow_their_interval_when_scans_wake_the_node_in_between(tmp_path
 
 
 @pytest.mark.parametrize("shared", [False, True])
-def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path, monkeypatch, shared):
-    # Longer than a scheduling cycle, so the loop waits for the delay instead of finding it already passed.
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_DELAY_SECONDS", 0.2)
-
+def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path, shared):
     async def scenario():
         async with _profile(tmp_path, "popped-queue") as profile:
             for index in range(5):
@@ -1417,7 +1417,10 @@ def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path, monkeyp
             binding = ArtifactProcessingBinding(BINDING, "memory", launcher, work_block=block)
             started = asyncio.get_running_loop().time()
             queue = DatabaseArtifactProcessingQueue(profile.database) if shared else None
-            async with _default_intervals(profile, launcher, binding=binding, queue_limit=1, queue=queue) as supervisor:
+            # Longer than a scheduling cycle, so the loop waits for the delay instead of finding it already passed.
+            async with _default_intervals(
+                profile, launcher, binding=binding, queue_limit=1, queue=queue, discovery_page_delay_seconds=0.2
+            ) as supervisor:
                 # Each message is popped and found blocked. The queue then has room again, so the next page
                 # follows its short delay instead of the one-second intervals.
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=10)
@@ -1454,10 +1457,7 @@ def test_conflict_retry_keeps_its_short_delay_through_an_earlier_scan(tmp_path):
     asyncio.run(scenario())
 
 
-def test_conflict_retry_after_a_scan_that_outlasts_its_delay_does_not_wait_for_the_scan_interval(tmp_path, monkeypatch):
-    # Five pages take longer than the conflict delay, so the delay ends while the scan is on a later page.
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_DELAY_SECONDS", 0.05)
-
+def test_conflict_retry_after_a_scan_that_outlasts_its_delay_does_not_wait_for_the_scan_interval(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "conflict-long-scan") as profile:
             await _request(profile.database, BINDING, "conflicting")
@@ -1471,7 +1471,8 @@ def test_conflict_retry_after_a_scan_that_outlasts_its_delay_does_not_wait_for_t
                 return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
 
             launcher = _Launcher(profile.database, on_work=work)
-            async with _default_intervals(profile, launcher) as supervisor:
+            # Five pages take longer than the conflict delay, so the delay ends while the scan is on a later page.
+            async with _default_intervals(profile, launcher, discovery_page_delay_seconds=0.05) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=10)
                 # The scan comes back to the Scope once it wraps, not one scan interval after that.
                 assert attempts[1] - attempts[0] < 0.8
@@ -1480,7 +1481,6 @@ def test_conflict_retry_after_a_scan_that_outlasts_its_delay_does_not_wait_for_t
 
 
 def test_failing_scan_on_a_later_page_is_retried_at_its_interval_after_a_conflict_hold_ends(tmp_path, monkeypatch):
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_DELAY_SECONDS", 0.05)
     failing = asyncio.Event()
     failed_scans = []
     scan_schedule = ArtifactProcessingIntentRepository.scan_schedule
@@ -1504,7 +1504,7 @@ def test_failing_scan_on_a_later_page_is_retried_at_its_interval_after_a_conflic
                 return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
 
             launcher = _Launcher(profile.database, on_work=work)
-            async with _default_intervals(profile, launcher):
+            async with _default_intervals(profile, launcher, discovery_page_delay_seconds=0.05):
                 await _wait(lambda: failed_scans)
                 await asyncio.sleep(1)
                 # A failed pass is retried at the scan interval, also once the conflict hold has ended.
@@ -1563,9 +1563,7 @@ def test_ready_counts_each_queued_scope_once_across_scans(tmp_path):
     asyncio.run(scenario())
 
 
-def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path, monkeypatch):
-    monkeypatch.setattr(processing, "_DISCOVERY_TIMEOUT_SECONDS", 0.05)
-
+def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path):
     async def scenario():
         in_cleanup = asyncio.Event()
         release_cleanup = asyncio.Event()
@@ -1595,6 +1593,7 @@ def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path,
                 queue=queue,
                 lease_mode="oceanbase",
                 oceanbase_lease_seconds=1.2,
+                discovery_timeout_seconds=0.05,
             )
             await _request(profile.database, BINDING, "pending")
             try:

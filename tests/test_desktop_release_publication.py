@@ -123,6 +123,11 @@ def draft_handoff(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
                 "binding_mode": "managed_catalog",
                 "catalog_sha256": catalog.sha256,
                 "bundle_manifest_sha256": Asset.from_file(root / names["ops_bundle_manifest"]).sha256,
+                **(
+                    {"bundle_archive_sha256": Asset.from_file(root / names["ops_archive"]).sha256}
+                    if os_name == "windows"
+                    else {}
+                ),
             },
         )
         records = {role: asdict(Asset.from_file(root / name)) for role, name in names.items()}
