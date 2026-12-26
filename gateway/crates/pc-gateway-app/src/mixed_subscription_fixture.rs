@@ -427,7 +427,11 @@ fn fixture_router(routes: crate::ModelRoutes, target_posture: TargetPosture) -> 
         target_posture,
         degrade: DegradePolicy::Pause,
     };
-    crate::router(Arc::new(state), crate::proxy::ProxyState::from_env())
+    crate::router(
+        Arc::new(state),
+        crate::proxy::ProxyState::from_config(None, 1024 * 1024),
+        crate::Readiness::disabled(),
+    )
 }
 
 async fn subscription_stream(

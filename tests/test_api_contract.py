@@ -552,3 +552,46 @@ def test_gateway_lifecycle_error_keeps_stop_decision_separate_from_sending_facts
         GatewayLifecycleError.model_validate({"decision": "allow", "model_send": "no_send"})
     with pytest.raises(ValidationError):
         GatewayLifecycleError.model_validate({"decision": "deadline_exceeded"})
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["PrepareContextRequest", "CheckContextBeforeSend", "CheckContextBeforeRelease", "CaptureContentSourcesRequest"],
+)
+def test_gateway_identity_can_be_omitted_but_is_not_nullable(name: str) -> None:
+    schemas = CONTRACT["components"]["schemas"]
+    assert "expected_gateway_identity" not in schemas[name]["required"]
+    assert schemas[name]["properties"]["expected_gateway_identity"] == {
+        "$ref": "#/components/schemas/ExpectedGatewayIdentity",
+    }
+    assert not schemas["ExpectedGatewayIdentity"].get("nullable", False)
+
+
+def test_gateway_readiness_is_not_a_core_operation_and_keeps_scope_diagnostic_separate() -> None:
+    from powercontext.http import GatewayNotReady, GatewayReady
+
+    assert "/readyz" not in CONTRACT["paths"]
+    readiness = CONTRACT["x-powercontext-gateway-readiness"]["/readyz"]["get"]
+    assert readiness["security"] == []
+    for status, name in (("200", "GatewayReady"), ("503", "GatewayNotReady")):
+        schema = readiness["responses"][status]["content"]["application/json"]["schema"]
+        assert schema["$ref"] == f"#/components/schemas/{name}"
+    ready = {
+        "status": "ready",
+        "restart_required": False,
+        "default_scope": {"status": "not_ready", "reason": "scope_not_found"},
+    }
+    not_ready = {
+        "status": "not_ready",
+        "reason": "core_unavailable",
+        "restart_required": True,
+        "default_scope": {"status": "not_checked"},
+    }
+    assert GatewayReady.model_validate(ready).model_dump(mode="json") == ready
+    unchecked = ready | {"default_scope": {"status": "not_checked"}}
+    assert GatewayReady.model_validate(unchecked).model_dump(mode="json") == unchecked
+    assert GatewayNotReady.model_validate(not_ready).model_dump(mode="json") == not_ready
+    with pytest.raises(ValidationError):
+        GatewayReady.model_validate(ready | {"reason": "core_unavailable"})
+    with pytest.raises(ValidationError):
+        GatewayNotReady.model_validate(not_ready | {"default_scope": {"status": "ready"}})

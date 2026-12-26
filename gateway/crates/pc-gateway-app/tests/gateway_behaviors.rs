@@ -23,6 +23,9 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
+
+#[path = "support/core_discovery.rs"]
+mod core_discovery;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::Path,
@@ -81,6 +84,7 @@ struct Peers {
     send_verdict_overrides: Mutex<VecDeque<Value>>,
     queries: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
+    prepare_rejection: Mutex<Option<u16>>,
     recall_fixture: Mutex<Option<Value>>,
     check_overrides: Mutex<BTreeMap<usize, (&'static str, &'static str)>>,
     stall_next: AtomicBool,
@@ -210,7 +214,12 @@ async fn check(
 
 const PREPARED_BLOCK: &str = "Recall: température";
 
-async fn prepare(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) -> Json<Value> {
+async fn prepare(
+    State(peers): State<Arc<Peers>>,
+    Json(request): Json<Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
     let query = request["query"].clone();
     peers.queries.lock().unwrap().push(query.clone());
     let preparation = {
@@ -218,6 +227,11 @@ async fn prepare(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) ->
         prepares.push(request);
         prepares.len()
     };
+    if let Some(status) = *peers.prepare_rejection.lock().unwrap() {
+        return axum::http::StatusCode::from_u16(status)
+            .unwrap()
+            .into_response();
+    }
     let (content, binding) = if *peers.fixed_preparation.lock().unwrap() {
         (PREPARED_BLOCK.to_owned(), "test-reuse".to_owned())
     } else {
@@ -249,6 +263,7 @@ async fn prepare(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) ->
         "reuse": {"schema": "powercontext.context-reuse.v1",
             "expires_at": "2999-01-01T00:00:00Z", "binding": binding}
     }))
+    .into_response()
 }
 
 async fn capture(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) -> Json<Value> {
@@ -344,12 +359,7 @@ impl Gateway {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_base = format!("http://{}", listener.local_addr().unwrap());
-        let router = Router::new()
-            .route("/v1/access/me", axum::routing::get(|| async {
-                Json(json!({"principal": {"type": "service", "id": "behavior-fixture"},
-                    "mode": "enforced",
-                    "resource_kinds": [], "provider_capabilities": [], "artifact_families": []}))
-            }))
+        let router = core_discovery::discovery(Router::new())
             .route("/v1/context/check", post(check))
             .route("/v1/context/prepare", post(prepare))
             .route("/v1/sources/content/batch", post(capture))
@@ -376,6 +386,7 @@ impl Gateway {
             .route("/v1/chat/completions", post(upstream))
             .route("/v1/responses", post(upstream))
             .route("/v1/models", axum::routing::get(models))
+            .layer(axum::middleware::from_fn(core_discovery::acknowledge))
             .with_state(peers.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = reqwest::Client::builder()
@@ -2066,7 +2077,7 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
 }
 
 #[tokio::test]
-async fn chat_prefix_extraction_works_without_a_responses_profile() {
+async fn chat_prefix_extraction_works_without_a_responses_endpoint() {
     let terminal = Reply::fixture("fantasy_chat_simple", 0);
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
@@ -2090,9 +2101,8 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
         &[
             ("PC_GATEWAY_SEDIMENT", "on"),
             ("PC_GATEWAY_INJECTION", "on"),
-            // The harness normally enables both profiles. An empty Responses value models a
-            // Chat-only deployment, where extraction must continue to use the Chat profile.
-            ("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", ""),
+            ("PC_GATEWAY_UPSTREAM_URL_RESPONSES", ""),
+            ("PC_GATEWAY_UPSTREAM_PROFILE", "  "),
         ],
         true,
     )
@@ -2133,7 +2143,8 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
     );
 
     let checks = gateway.peers.checks.lock().unwrap();
-    assert_eq!(checks[2]["target_profile"], "chat");
+    assert_eq!(checks[0]["target_profile"], "  ");
+    assert_eq!(checks[2]["target_profile"], "  ");
     assert_eq!(gateway.peers.sent.lock().unwrap().len(), 2);
 }
 
@@ -2211,6 +2222,79 @@ async fn default_steering_and_overrides_reach_both_routes() {
         assert_eq!(chat["messages"], messages, "settings: {settings:?}");
     }
     std::fs::remove_file(custom).unwrap();
+}
+
+#[tokio::test]
+async fn legacy_optional_settings_preserve_model_behavior() {
+    let reply = Reply::fixture("fantasy_chat_simple", 0);
+    let expected = reply.body.clone();
+    let body = request("chat", "simple", false);
+    let gateway = Gateway::start_with_env(
+        vec![reply],
+        None,
+        &[
+            ("PC_GATEWAY_INJECTION", "false"),
+            ("PC_GATEWAY_INJECTION_CODE", "0"),
+            ("PC_GATEWAY_INJECTION_RESPONSES", "0"),
+            ("PC_GATEWAY_SEDIMENT", "0"),
+            ("PC_GATEWAY_EVIDENCE", "1"),
+            ("PC_GATEWAY_MAX_CONCURRENT", "0"),
+            ("PC_GATEWAY_MAX_ATTEMPTS", "invalid"),
+            ("PC_GATEWAY_MAX_BODY_BYTES", ""),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        true,
+    )
+    .await;
+
+    let response = gateway.post("chat/completions", &body).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+    gateway.assert_forwarded(&[body], &[expected]);
+    assert!(gateway.peers.prepares.lock().unwrap().is_empty());
+    assert!(gateway.peers.captures.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn configured_scope_is_opaque_and_unused_provider_keys_are_ignored() {
+    let scope = " project:with-padding ";
+    let gateway = Gateway::start_with_binding(
+        vec![Reply::fixture("fantasy_chat_simple", 0)],
+        None,
+        &[
+            ("PC_GATEWAY_DEFAULT_SCOPE", scope),
+            ("PC_GATEWAY_INJECTION", "on"),
+            ("PC_GATEWAY_ASSEMBLY_LIMIT", "0"),
+            ("PC_GATEWAY_UPSTREAM_URL_RESPONSES", ""),
+            ("PC_GATEWAY_UPSTREAM_API_KEY", "unused\nkey"),
+            ("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES", "unused\nkey"),
+            ("PC_GATEWAY_UPSTREAM_API_KEY_CHAT", "selected-chat-key"),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        true,
+        false,
+        false,
+    )
+    .await;
+
+    let responses = gateway
+        .post("responses", &request("responses", "simple", false))
+        .await;
+    assert_eq!(responses.status(), 501);
+    let chat = gateway
+        .post("chat/completions", &request("chat", "simple", false))
+        .await;
+    assert_eq!(chat.status(), 200);
+    chat.bytes().await.unwrap();
+
+    let prepares = gateway.peers.prepares.lock().unwrap();
+    assert_eq!(prepares[0]["scope_id"], scope);
+    assert_eq!(prepares[0]["assembly"]["sections"][0]["limit"], 8);
+    let checks = gateway.peers.checks.lock().unwrap();
+    assert_eq!(checks.len(), 2);
+    assert!(checks.iter().all(|check| check["scope_id"] == scope));
+    let sent = gateway.peers.sent.lock().unwrap();
+    assert_eq!(sent[0].0["authorization"], "Bearer selected-chat-key");
 }
 
 #[tokio::test]
@@ -2522,27 +2606,34 @@ fn degrade_setting_is_accepted_for_backward_compatibility() {
     }
 }
 
-#[test]
-fn required_target_binding_rejects_unbound_startup() {
-    // requirement 模式是显式 fail-closed：Core 不能确认目标解析时必须启动失败，
-    // 而不是启动后在运行时才发现。
-    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-        .env_clear()
-        .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
-        .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:9")
-        .env("PC_GATEWAY_API_KEY", "gateway-test-key")
-        .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
-        .env("PC_GATEWAY_TARGET_BINDING", "required")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
+#[tokio::test]
+async fn required_target_binding_pauses_model_routes_when_core_is_unavailable() {
+    let gateway = Gateway::start_with_env(
+        vec![],
+        None,
+        &[("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:9")],
+        true,
+    )
+    .await;
+    let base = gateway.base.trim_end_matches("/gateway/v1");
+    let readiness = gateway
+        .client
+        .get(format!("{base}/readyz"))
+        .send()
+        .await
         .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("PC_GATEWAY_TARGET_BINDING=required"),
-        "{stderr}"
-    );
+    assert_eq!(readiness.status(), 503);
+    let report = readiness.json::<Value>().await.unwrap();
+    assert_eq!(report["reason"], "core_unavailable");
+    assert_eq!(report["restart_required"], false);
+    let reply = gateway
+        .post(
+            "chat/completions",
+            &json!({"model":"fixture", "messages":[{"role":"user","content":"hi"}]}),
+        )
+        .await;
+    assert_eq!(reply.status(), 503);
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -2730,13 +2821,38 @@ async fn labeled_recall_decisions_reach_prepare_on_both_routes() {
             let before_sends = gateway.peers.sent.lock().unwrap().len();
             let before_prepares = gateway.peers.prepares.lock().unwrap().len();
             let before_checks = gateway.peers.checks.lock().unwrap().len();
-            let response = gateway.post(route, &request).await;
+            let response = gateway
+                .client
+                .post(format!("{}/{route}", gateway.base))
+                .bearer_auth("gateway-test-key")
+                .header("X-PowerContext-Scope-ID", "project:recall")
+                .json(&request)
+                .send()
+                .await
+                .unwrap();
             assert_eq!(response.status(), 200, "{}", case["id"]);
             assert!(response.text().await.unwrap().contains("Done."));
             let sends = gateway.peers.sent.lock().unwrap();
             let checks = gateway.peers.checks.lock().unwrap();
             let prepares = gateway.peers.prepares.lock().unwrap();
             let auxiliary = case["category"] != "tool-continuation";
+            for request in checks[before_checks..]
+                .iter()
+                .chain(&prepares[before_prepares..])
+            {
+                assert_eq!(request["scope_id"], "project:recall");
+                assert_eq!(
+                    request["expected_gateway_identity"],
+                    json!({
+                        "server_id": "scripted-core",
+                        "principal": {"type": "service", "id": "scripted-service"}
+                    })
+                );
+            }
+            for (_, body) in &sends[before_sends..] {
+                let payload: Value = serde_json::from_slice(body).unwrap();
+                assert!(payload.get("expected_gateway_identity").is_none());
+            }
             assert_eq!(sends.len() - before_sends, 1 + usize::from(auxiliary));
             assert_eq!(
                 checks.len() - before_checks,
@@ -2806,6 +2922,43 @@ async fn labeled_recall_decisions_reach_prepare_on_both_routes() {
                 metrics.lines().any(|line| line == sample),
                 "missing {sample}"
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn disambiguation_preserves_fail_closed_preparation() {
+    for (route, list) in [("chat/completions", "messages"), ("responses", "input")] {
+        for status in [401, 403] {
+            let gateway = Gateway::start_with_env(
+                vec![decision_reply(
+                    route,
+                    r#"{"recall":true,"query":"Login timeout requirements"}"#,
+                )],
+                None,
+                DISAMBIGUATION_ENV,
+                true,
+            )
+            .await;
+            *gateway.peers.prepare_rejection.lock().unwrap() = Some(status);
+            let mut request = json!({"model": "fixture-model"});
+            request[list] = json!([{"role": "user", "content": "Continue."}]);
+            let response = gateway.post(route, &request).await;
+            assert_eq!(response.status(), 503);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["decision"],
+                "gate_paused"
+            );
+            assert_eq!(
+                gateway.peers.prepares.lock().unwrap()[0]["query"],
+                "Login timeout requirements"
+            );
+            assert_eq!(
+                gateway.peers.sent.lock().unwrap().len(),
+                1,
+                "only the auxiliary request may be sent"
+            );
+            assert_eq!(gateway.peers.checks.lock().unwrap().len(), 2);
         }
     }
 }
@@ -3384,6 +3537,17 @@ async fn models_route_proxies_to_the_configured_upstream_with_its_credential() {
     let gateway = Gateway::start_with_binding(Vec::new(), None, &[], true, true, false).await;
     let origin = gateway.base.trim_end_matches("/gateway/v1");
     for path in ["/gateway/v1/models", "/v1/models", "/models"] {
+        let rejected = gateway
+            .client
+            .get(format!("{origin}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            rejected.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
         let response = gateway
             .client
             .get(format!("{origin}{path}"))
@@ -3554,6 +3718,32 @@ async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
 }
 
 #[tokio::test]
+async fn models_route_keeps_discovery_local_when_model_traffic_is_disabled() {
+    let gateway = Gateway::start_with_binding(
+        Vec::new(),
+        None,
+        &[("PC_GATEWAY_MAX_BODY_BYTES", "0")],
+        false,
+        false,
+        false,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"object": "list", "data": []})
+    );
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn models_route_does_not_use_legacy_upstream_for_named_channels() {
     let gateway = Gateway::start_with_env(
         Vec::new(),
@@ -3659,6 +3849,8 @@ fn invalid_security_and_proxy_configuration_rejects_startup_without_echoing_valu
             .env_clear()
             .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
             .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:9")
+            .env("PC_GATEWAY_API_KEY", "gateway-test-key")
+            .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
             .env(name, value)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -3832,6 +4024,8 @@ fn required_binding_rejects_unobservable_claude_before_listening() {
         let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
             .env_clear()
             .env(key, value)
+            .env("PC_GATEWAY_API_KEY", "gateway-test-key")
+            .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
             .env("PC_GATEWAY_TARGET_BINDING", "required")
             .env(
                 "PC_GATEWAY_CORE_BASE",
@@ -3856,7 +4050,6 @@ fn required_binding_rejects_unobservable_claude_before_listening() {
 #[tokio::test]
 async fn required_binding_never_downgrades_after_failed_identity_discovery() {
     for (status, identity) in [
-        (500, json!({"detail": "unavailable"})),
         (403, json!({"detail": "forbidden"})),
         (
             200,
@@ -3876,7 +4069,7 @@ async fn required_binding_never_downgrades_after_failed_identity_discovery() {
                         "send_seconds": 60, "correlate_seconds": 300}
                 }}))
             }))
-            .route("/v1/access/me", axum::routing::get(move || {
+            .route("/v1/connection/identity", axum::routing::get(move || {
                 let identity = identity.clone();
                 async move { (axum::http::StatusCode::from_u16(status).unwrap(), Json(identity)) }
             }))
@@ -4577,6 +4770,13 @@ async fn required_retry_uses_fresh_core_target_and_release_binding() {
         assert_eq!(checks[0]["payload"]["body"], checks[1]["payload"]["body"]);
         assert_eq!(checks[2]["phase"], "before_release");
         assert_eq!(checks[2]["request_binding"], "retry-approved-binding");
+        assert!(checks
+            .iter()
+            .all(|request| request["expected_gateway_identity"]
+                == json!({
+                    "server_id": "scripted-core",
+                    "principal": {"type": "service", "id": "scripted-service"}
+                })));
         assert_eq!(
             checks[2]["payload"]["body"].as_str().unwrap().as_bytes(),
             expected_body

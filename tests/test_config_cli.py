@@ -521,7 +521,9 @@ def test_validate_reports_invalid_numeric_values_without_a_traceback(tmp_path: P
 def test_show_redacts_standard_credential_container_variables(tmp_path: Path) -> None:
     environment = tmp_path / ".env"
     environment.write_text(
-        "OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer-demo-secret\nPLAIN=value\n",
+        "OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer-demo-secret\n"
+        """powercontext_server_inference_prefix_extraction_gateway_headers='{"Authorization":"Bearer demo-secret"}'\n"""
+        "PLAIN=value\n",
         encoding="utf-8",
     )
 
@@ -529,6 +531,7 @@ def test_show_redacts_standard_credential_container_variables(tmp_path: Path) ->
 
     assert shown.exit_code == 0
     assert "OTEL_EXPORTER_OTLP_HEADERS=<redacted>" in shown.output
+    assert "powercontext_server_inference_prefix_extraction_gateway_headers=<redacted>" in shown.output
     assert "demo-secret" not in shown.output
     assert "PLAIN=value" in shown.output
 

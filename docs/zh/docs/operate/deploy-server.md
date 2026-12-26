@@ -146,9 +146,50 @@ asyncio.run(main())
 
 | 凭据 / 边界 | 保护范围 | 行为说明 |
 | --- | --- | --- |
-| `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses` 及模型列表接口 `/gateway/v1/models`、`/v1/models`、`/models` | 监听非环回地址时必须设为非空值；仅校验模型入口，不授予 Core 权限。 |
-| `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 反向代理转发客户端请求至 Core 时保留客户端自身凭据，不会用此令牌替换。 |
-| Core 认证（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署对外开放前必须启用 Core 鉴权并配置有效令牌。 |
+| `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses` 和模型发现（`/gateway/v1/models` 及其别名 `/v1/models`、`/models`） | 启用模型流量时，所有监听（包括回环地址）都需要有效的非空密钥。 |
+| `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 受管部署用它认证 Gateway 服务主体，且不能与 `PC_GATEWAY_API_KEY` 相同。 |
+| Core 认证（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署转发时保留客户端自己的 Core 凭据，不使用 Gateway 的 Core token 替换。UDS 不能替代 Core 认证。 |
+
+托管 Gateway 部署要求 Core 将访问控制设为 `enforced`，并为 Gateway 服务身份配置有效的认证凭据，即使推理隐私保护为
+`disabled`、`shadow` 或 `advisory` 也不例外。启动 Gateway 前，请设置 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`
+并配置受支持的认证 Provider。当本机 Core 明确发布 `powercontext.gateway-independent.v1` 时，Gateway 可以独立执行，
+省略 `PC_GATEWAY_CORE_TOKEN`，保留 Gateway API key。
+
+通过 TCP 调用 Core（`PC_GATEWAY_CORE_BASE`）时，请使用 HTTPS 或显式回环 IP 的 HTTP 地址，例如
+`http://127.0.0.1:8000`、`http://[::1]:8000`。普通 HTTP 主机名地址（包括 `http://localhost:8000`）会被拒绝；
+DNS 解析不作为回环信任的依据。所有 TCP Core 调用均绕过进程环境中的 HTTP 代理，因此 Core 地址必须可以直连。
+也可以改用 `PC_GATEWAY_CORE_UDS`。
+
+### Gateway 服务权限
+
+专用 Gateway 服务主体需要在客户端通过 `X-PowerContext-Scope-ID` 选择的每个 Scope 上获得 `gateway.user`
+（`gateway.invoke`），而不只是 `PC_GATEWAY_DEFAULT_SCOPE`；同时要在该部署的 Server resource 上获得
+`server.observer`（`server.observe`）。关闭采集时，授予准备所需的 `scope.viewer`（`scope.read`）。若设置
+`PC_GATEWAY_SEDIMENT=on`，请改为授予 `scope.contributor`，它同时包含准备所需的 `scope.read` 和 Source 采集所需的
+`scope.contribute`。
+
+引导阶段生成的 Server Token 会映射为内置管理员，并获得静态 Scope 角色。单 Token 部署仍需在客户端选择的每个
+Scope 上为它授予 `gateway.user`；管理员权限覆盖 Server observer 检查，静态 Scope preset 已包含 viewer/contributor
+角色。托管部署建议使用最小权限的专用服务身份。使用内置可写 Access Provider 时，先携带 Gateway Token 确认 Principal，
+再由 Access 管理员使用自己的凭据创建所需绑定：
+
+```bash
+curl --fail "$CORE_URL/v1/access/me" -H "Authorization: Bearer $PC_GATEWAY_CORE_TOKEN"
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"server","deployment_id":"powercontext"},"role":"server.observer","idempotency_key":"gateway-observer-powercontext"}'
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"scope.contributor","idempotency_key":"gateway-contributor-<scope_id>"}'
+```
+
+将 `server-token` 替换为返回的 `service` 身份，将 `<scope_id>` 替换为每个允许的 Scope。Server resource 的 deployment ID
+来自 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认值为 `powercontext`），若不同请替换。关闭采集时，请用
+`scope.viewer` 替代 `scope.contributor`。引导 Server Token 不需要专用身份的 observer 或 Scope reader 绑定。
+其他 Access Provider 请使用其对应的角色绑定方式。
 
 ### 网关 OAuth 订阅
 
@@ -166,6 +207,7 @@ install -d -m 700 /path/to/private/oauth
 
 PC_GATEWAY_CORE_UDS=/path/to/core.sock \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
+PC_GATEWAY_API_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")" \
 PC_GATEWAY_SUBSCRIPTION=qwen \
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/path/to/private/oauth/qwen.json \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
@@ -194,10 +236,11 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 向 `/gateway/v1/chat/completions` 或 `/gateway/v1/responses` 发送请求时，可通过 `X-PowerContext-Scope-ID` 请求头指定召回、Core 两阶段检查及采集所用的 Scope：
 
 - **格式校验**：1–256 个可见 ASCII 字符，不含逗号；非法或重复传值返回 HTTP `400 invalid_scope_id`。
-- **默认值与隔离**：未传时使用 `PC_GATEWAY_DEFAULT_SCOPE`（默认 `gateway:default`）。同一对话应使用一致 Scope，Gateway 按 Scope 与对话 ID 隔离已准备上下文重放。
+- **选择与授权**：仅在未发送请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`（默认 `gateway:default`）。Core 用 Gateway 服务主体对所选 Scope 授权，拒绝后不会回落到默认 Scope。请在每个允许的 Scope 上为该主体授予所需权限。
+- **隔离**：同一对话应使用一致的 Scope。已准备上下文的重放和抽取回调仅复用所选 Scope 内的数据。单个 Gateway 可服务多个已授权 Scope，无需拆分实例或维护白名单。
 
 > [!WARNING]
-> 请仅对可信客户端开放 Gateway。客户端可自行指定其 Core 凭据有权访问的任意 Scope。
+> 请仅对可信客户端开放 Gateway。一把 Gateway key 不能隔离不同用户，客户端可以选择已授权给 Gateway 服务主体的 Scope。
 
 ### 网关上下文注入
 
@@ -210,7 +253,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 | `PC_GATEWAY_INJECTION=off` | 关闭注入 | 全局禁用上下文注入。 |
 | `PC_GATEWAY_INJECTION_RESPONSES=off` | 仅关 Responses | 仅关闭 Responses 入口的上下文注入。 |
 
-仅用户回合会向 Core 查询上下文，非用户尾部直接透传或复用重放；判定规则见[Gateway 调用证据](gateway-evidence.md#回合类型)。
+仅用户回合会向 Core 查询上下文。同一回合的后续请求复用已准备的上下文，没有重放身份的非用户尾部不查询；判定规则见[Gateway 调用证据](gateway-evidence.md#回合类型)。
 
 网关按以下优先级识别会话标识：
 
@@ -222,7 +265,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 | `thread-id`（仅 Responses 入口） | Codex | 线程（子代理使用独立线程 ID） |
 
 - **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 使用 Anthropic Messages API，需前端代理先转换为 Chat/Responses 并转发上述头才生效。缺少请求头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
-- **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；准备为空或失败时直接放行）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
+- **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；准备为空或失败时跳过注入，受管路由仍执行发送检查。若 Core 在准备阶段拒绝认证或授权，则终止请求）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
 - **代码证据注入**：设置 `PC_GATEWAY_INJECTION_CODE=on`（默认关闭）后，在 Scope 已配置代码仓库的前提下附带代码证据；若重放时因引用文件变更导致校验失败，网关自动丢弃旧重放并重新准备一次，不直接向客户端返回 `withhold`。
 
 ### 网关追问消歧
@@ -260,21 +303,45 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 
 转发中的回复超过响应缓冲上限时，仍然转发到结束，但不沉淀，也没有放行记录。调用记录为 `withheld`，并有一次 `buffer_limit_exceeded` 尝试。回复转发之后放行检查失败或 Core 不可用时，已交付的内容无法收回：调用记录保留这一结果和 `early_release`，回合不沉淀。
 
+### Gateway 健康探测
+
+启动时先读取 `/v1/capabilities`。若 Core 显式声明 `powercontext.gateway-independent.v1`，这一份响应即可配置独立路由。
+受管模式先解析服务身份，再以同一身份读取 `/v1/capabilities` 和 `/v1/server-info`。Core 须声明兼容 `1.0` 的
+`gateway.bound-execution` 契约，包含 `prepare_context` 和 `check_context`。强制目标绑定还需要
+`powercontext.context-target.v1`。受管批量采集需要 `capture_content_sources` 和正数的批量上限。每次受管模型发送和响应释放均由 Core 检查所选 Scope 的权限。
+
+每次发现的总预算为十秒。Core 连接失败、超时、HTTP 408、HTTP 429 和 5xx 会暂停模型路由并触发后台重试。
+健康检查和已配置的 Core/MCP 转发仍可用。模型路由配置完成后停止发现。Core 身份或能力变更后，重启 Gateway 使其生效。
+
+两个 Gateway 探测均无需认证，也不占用模型或 fallback 并发许可。`GET /healthz` 只报告进程存活，
+`GET /readyz` 报告模型实例就绪状态。在同机 UDS 部署中，Gateway 仍原样转发 Core 的 `/health/live` 和 `/health/ready`；
+Gateway 就绪探测不会调用这两个端点。
+
+模型路由运行时，`GET /readyz` 返回 HTTP 200 和 `status: ready`，Core 后续掉线时也一样。受管请求仍执行 Core 的发送与释放检查。未就绪时返回 HTTP 503、`status: not_ready` 和
+`reason`：
+
+| `reason` | 含义 |
+| --- | --- |
+| `model_disabled` | 设置了 `PC_GATEWAY_MAX_BODY_BYTES=0`，或在 compatible 模式下所有通道都关闭了 Chat 和 Responses。required 模式可使用 Core 解析的目标。 |
+| `core_unavailable` | 初次 Core 发现仍在进行或重试。 |
+| `core_identity_rejected` | Core 拒绝认证，或未确认固定的部署和 service Principal。 |
+| `core_permission_denied` | Core 拒绝了 `server.observe` 等必需权限。 |
+| `core_contract_incompatible` | Core 未声明兼容的必需契约和能力。 |
+
+`restart_required` 为 true 时，修正配置或 Core 条件后重启 Gateway。无效的本地配置和必需启动契约不兼容也可能直接在进程启动时报告。
+`default_scope` 返回 `not_checked`。在部署时授予 Scope 权限，并通过一次模型请求验证。
+
 ### Gateway 字节容量
 
-启动时 Gateway 从 `/v1/capabilities` 读取 `ContextProtectionCapabilities`：
-
-- **启动校验**：要求 `check_versions`、`payload_versions`、`reuse_versions`、`reuse_families`、`enforcing` 与 `limits` 字段完整、包含 `v1` 且 `limits.payload_bytes` 为正整数。
-- **恢复与生效时机。** 初次能力发现失败时两个模型入口返回 HTTP 503，后台自动重试。成功后通过重启应用配置变化。以下检查容量和绝对期限适用于受管路由。
-
-- **请求输入上限**：`PC_GATEWAY_MAX_BODY_BYTES` 默认 `16 MiB`（`1 MiB = 1,048,576` 字节）。实际输入上限取该配置、Core 声明的 `payload_bytes` 与当前完整正文解析器 `1 MiB` 硬上限三者的最小值（设为 `0` 时禁用模型输入，返回 HTTP 503 `input_capacity_disabled`）。入口 `Content-Length` 与 chunked 读取超限返回 HTTP `413`；注入上下文与固定指令后最终 UTF-8 JSON 超限返回 HTTP `403 request_payload_too_large` 而不发往上游。
+- **请求输入上限**：独立路由使用 Gateway 的内存预算，可用 `PC_GATEWAY_MAX_BODY_BYTES` 降低上限。受管路由取 Core 声明的容量、`1 MiB` 解析器上限和配置值（未设置时为 `16 MiB`）三者的最小值。入口 `Content-Length` 和 chunked 读取超限均返回 HTTP 413。受管路由在上下文注入、Steering 和协议渲染后的最终 UTF-8 JSON 超限时返回 HTTP 403 `request_payload_too_large`，请求在发送给上游前终止。
+- **禁用模型**：`PC_GATEWAY_MAX_BODY_BYTES=0` 时模型输入返回 HTTP 503 `input_capacity_disabled`。健康检查和 Core 转发继续可用，转发上限用默认的 `16 MiB`。模型密钥、上游和订阅设置均可省略。
 - **响应缓冲上限**：固定长度与 chunked/SSE 上游响应默认缓冲上限均为 `1 MiB`（传输层显式配置可进一步收紧；输入 `payload_bytes` 不控制输出额度，且 Core 自身检查上限可能更低；UDS 客户端的 `8 MiB` RPC 上限仅用于内部通信）。响应超限时丢弃响应体，返回 HTTP `400 response_buffer_limit_exceeded`，不释放前缀也不重发。已经按[流式回复](#流式回复)提前转发的回复除外：那种回复会转发到结束，缺少的是沉淀和放行记录。执行记录记为 `Withheld` 与 `PossiblySent`，上游仍可能已计费。较小的完整响应仍须通过 `before_release` 后方可释放。
 - **并发、超时与停机排空**：
   - 透明 Core/MCP 转发继续使用部署正文上限，不占用模型输入额度。
   - `PC_GATEWAY_MAX_CONCURRENT`（默认 `64`）分别独立限制模型调用与 fallback 调用并发（活跃 fallback SSE 不占用模型名额，两类合计上限为配置值两倍；`/healthz` 豁免）。模型并发许可覆盖 HTTP/1 连接与本地交付直至响应缓冲写入完毕（响应声明 `Connection: close`）；fallback 许可随响应 body 持有直至 drop，保留认证、keep-alive 与流式转发。
   - 受管模型调用受单调总期限约束（`PC_GATEWAY_REQUEST_TIMEOUT_SECONDS`，默认 `180` 秒，`1..=86400` 整数，覆盖入口、执行与本地交付）；到期直接终止连接并尽力返回错误 JSON（可能截断部分响应）。检测到客户端断连时以 `request_cancelled` 停止本地处理，转发中的回复已经完整之后除外（见[流式回复](#流式回复)）。静默断网由该请求总期限兜底。已确认的终态与发送事实予以保留（如 `ReleaseAuthorized`、`ResponseReceived`），取消不触发重发。
   - `ExecutionSnapshot::local_delivery` 以 `NotStarted`、`InProgress`、`Completed` 与 `Interrupted(reason)` 跟踪本地交付（拒绝与生命周期错误不触发交付）。provider 请求与 HTTP Core RPC 均使用新建 HTTP/1 连接，UDS Core 客户端保留有界空闲池。Gateway 收到停机信号后最多优雅排空 `PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS`（默认 `25` 秒，`1..=86400` 整数），总退出时限为 `PC_GATEWAY_SHUTDOWN_EXIT_SECONDS`（默认 `30` 秒，`1..=86400` 整数，且必须严格大于 `PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS`）；非法或非 UTF-8 超时值会导致启动失败并以退出码 2 退出。
-  - fallback 入口对已知 `Content-Length` 超限返回 `413`；未知长度流超限在传输中途返回 `502`（前缀可能已到达 Core，Gateway 不会为统一状态码而整包缓冲 MCP 流）。上述配置均为逐正文上限与分类型并发限制，不构成进程总内存（RSS）硬上限。
+  - fallback 入口对已知 `Content-Length` 超限返回 `413`；未知长度流超限在传输中途返回 `502`（前缀可能已到达 Core，Gateway 不会为统一状态码而整包缓冲 MCP 流）。上述配置均为逐正文上限与分类型并发限制，不构成进程总内存（RSS）硬上限。全局驻留字节记账与输出容量发现属于 [#2464 的 G5-B 后续工作](https://github.com/oceanbase/powercontext/issues/2464)。
 
 ### 复用缓存前缀抽取记忆
 
@@ -284,7 +351,9 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 - **OAuth 订阅限制**：仅 `codex` 订阅支持前缀抽取，且要求 Core 处于非 `enforcing` 模式（消耗订阅账号额度，不传输出上限）。
 
 - **网关配置**：设置 `PC_GATEWAY_SEDIMENT=on` 开启回合沉淀（默认关闭）。网关在内存中缓存每个回合终止响应对应的实际请求与输出（上限 30 分钟、64 个回合或总计 64 MiB，超限淘汰最早回合回退普通抽取），并在沉淀 Source 元数据中记录不透明句柄及终止响应的输入/输出 Token 数（Chat 需要会话 ID 和单条完整文本，独立路由还支持能完整重建并以 `stop` 结束的流式回复；原始请求与响应本身不入 Source/证据/日志）。沉淀 Source（投影 `gateway-turn-text.v2`）完整保留步骤、工具参数/输出/错误及未知条目（剔除推理密文、ID 等传输元数据，二进制记为字节数占位，不含网关注入块）。单段按 Core 字符估算上限为 `50,000` Token（若 Server 的 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` 默认 `64,000` 更低则以其为准；注意不要把 Server 上限设在 50,000 附近或更低，否则加上抽取指令与元数据后必然超限）。超大回合按步骤边界拆段后通过 `POST /v1/sources/content/batch` 原子写入（要求 `/v1/capabilities` 包含 `context_protection.limits.capture_batch_sources`，超段数或缺失能力时不沉淀）。
-- **Server 配置**：设置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 指向网关地址（网关启用密钥时同时配置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='{"Authorization":"Bearer <PC_GATEWAY_API_KEY>"}'`），并保留常规生成模型作为回退路径。配置回连地址后，Server 默认使用 `one_pass` 模式整理 Atomic Memory（可通过 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` 显式设为 `per_candidate` 或 `one_pass`）。
+- **Server 配置**：将 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 设为网关的本机回环地址和端口。将 `gateway.env` 放在 Server 环境文件的同一目录，安装程序会[同步回调密钥](install-gateway.md#配置-gateway-密钥)。单独配置远程回调时，在 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` 中设置 `{"Authorization":"Bearer <PC_GATEWAY_API_KEY>"}`。保留常规生成模型用于回退。配置回连地址后，Server 默认使用 `one_pass` 模式整理 Atomic Memory（可通过 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` 显式设为 `per_candidate` 或 `one_pass`）。
+
+Server 日志出现 `atomic_memory.prefixed_extraction` 且 `fallback_reason=gateway_key_rejected` 时，本机个人服务使用原 `--env-file` 重新运行 `powercontext service install`。独立配置的回调请核对目标网关的密钥并重新加载 Server 环境。
 
 #### 成本评估、回退与单次整理行为
 

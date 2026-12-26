@@ -83,6 +83,7 @@ from powercontext.server.settings import (
     ServerSettings,
     UnauthenticatedNonLoopbackBindError,
 )
+from powercontext.service.gateway import configure_foreground_gateway
 
 if TYPE_CHECKING:
     from socket import socket
@@ -876,6 +877,8 @@ def run(
                 observability=observability,
             ) as settings,
         ):
+            if env_file is not None and selected_env_file is not None:
+                configure_foreground_gateway(selected_env_file, settings)
             if selected_env_file is not None:
                 typer.echo(f"Loaded environment file: {selected_env_file}")
             write_observability_notice(

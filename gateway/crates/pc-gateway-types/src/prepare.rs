@@ -60,13 +60,17 @@ impl ContextAssembly {
     pub fn memory_only() -> Self {
         let limit = std::env::var("PC_GATEWAY_ASSEMBLY_LIMIT")
             .ok()
-            .and_then(|v| v.parse().ok())
-            .filter(|v| *v > 0 && *v <= 8)
+            .and_then(|value| value.parse().ok())
+            .filter(|value| (1..=8).contains(value))
             .unwrap_or(8);
+        Self::memory_only_with_limit(limit)
+    }
+
+    pub fn memory_only_with_limit(limit: u32) -> Self {
         Self {
             sections: vec![AssemblySection {
                 family: "memory".into(),
-                limit,
+                limit: if (1..=8).contains(&limit) { limit } else { 8 },
             }],
         }
     }

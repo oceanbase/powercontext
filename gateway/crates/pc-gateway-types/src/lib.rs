@@ -18,6 +18,7 @@
 //! HTTP DTOs 与 openapi/powercontext.yaml 对齐；进程内生命周期事实独立于 HTTP 契约。
 
 mod check;
+mod gateway_identity;
 mod lifecycle;
 mod prepare;
 mod time;
@@ -25,6 +26,7 @@ mod transport;
 mod turn;
 
 pub use check::*;
+pub use gateway_identity::*;
 pub use lifecycle::*;
 pub use prepare::*;
 pub use time::*;
