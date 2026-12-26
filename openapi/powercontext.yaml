@@ -604,6 +604,12 @@ paths:
       tags: [capabilities]
       summary: Get runtime capabilities
       operationId: get_capabilities
+      parameters:
+        - name: include_vector_backfill
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+          description: Include per-family vector backfill status. Omitted by default for older clients.
       x-powercontext-access: {action: server.observe, resource: {type: server}}
       responses:
         "200":
@@ -619,6 +625,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
         "503":
           $ref: "#/components/responses/Unavailable"
   /v1/source-limits:
@@ -8572,6 +8580,13 @@ components:
       description: Complete content of a plugin Artifact; core stores it unchanged and indexes the declared fields.
       properties:
         content: {type: object, additionalProperties: true}
+    GetCapabilitiesRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        include_vector_backfill:
+          type: boolean
+          default: false
     Capabilities:
       type: object
       additionalProperties: false
@@ -8630,12 +8645,34 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MemorySearchMode"
+        vector_backfill:
+          type: object
+          nullable: true
+          additionalProperties:
+            $ref: "#/components/schemas/FamilyVectorBackfill"
+          description: >-
+            In-memory historical vector readiness keyed by Artifact family name. Clients must accept
+            new family names. A missing or null map or an omitted family means its state is unreported.
+            Only an explicit absent status means embeddings are not configured. This observation does
+            not change Server health readiness.
         context_versions:
           type: array
           items:
             $ref: "#/components/schemas/PreparedContextSchema"
         context_protection:
           $ref: '#/components/schemas/ContextProtectionCapabilities'
+    FamilyVectorBackfill:
+      type: object
+      additionalProperties: false
+      required: [status, last_error_code]
+      properties:
+        status:
+          type: string
+          enum: [absent, running, verifying, failed, ready]
+        last_error_code:
+          type: string
+          nullable: true
+          description: Sanitized failure category when status is failed, otherwise null.
     ExtractionStatus:
       type: object
       additionalProperties: false

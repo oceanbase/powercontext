@@ -166,8 +166,10 @@ def test_vector_configuration_change_is_rejected_without_rebuilding_helpers(tmp_
     before = database.read_bytes()
     other = embedding.model_copy(update={"model": "different-model"})
     runner = SQLiteMigrationRunner(database, server_bundle(embedding_profile=other), configuration=configuration(other))
-    with pytest.raises(MigrationError, match="embedding_profile_mismatch"):
+    with pytest.raises(MigrationError, match="embedding_profile_mismatch: Changing"):
         runner.plan()
+    with pytest.raises(MigrationError, match="embedding_profile_mismatch: Disabling"):
+        SQLiteMigrationRunner(database, server_bundle()).plan()
     assert database.read_bytes() == before
 
 

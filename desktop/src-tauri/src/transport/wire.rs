@@ -1145,6 +1145,16 @@ pub struct Capabilities {
     pub handoff_generation: bool,
     #[serde(rename = "search_modes")]
     pub search_modes: Vec<MemorySearchMode>,
+    /// In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness.
+    #[ts(optional)]
+    #[ts(as = "_")]
+    #[serde(
+        rename = "vector_backfill",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vector_backfill: Option<Option<std::collections::HashMap<String, FamilyVectorBackfill>>>,
     #[serde(rename = "context_versions")]
     pub context_versions: Vec<PreparedContextSchema>,
     #[ts(optional)]
@@ -1175,6 +1185,7 @@ impl Capabilities {
             external_skill_registry: None,
             handoff_generation,
             search_modes,
+            vector_backfill: None,
             context_versions,
             context_protection: None,
         }
@@ -1775,6 +1786,46 @@ impl FamilyCount {
     pub fn new(family: String, total: i64) -> FamilyCount {
         FamilyCount { family, total }
     }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyVectorBackfill {
+    #[serde(rename = "status")]
+    pub status: FamilyVectorBackfillStatus,
+    /// Sanitized failure category when status is failed, otherwise null.
+    #[ts(type = "string | null")]
+    #[serde(rename = "last_error_code", deserialize_with = "Option::deserialize")]
+    pub last_error_code: Option<String>,
+}
+
+impl FamilyVectorBackfill {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        status: FamilyVectorBackfillStatus,
+        last_error_code: Option<String>,
+    ) -> FamilyVectorBackfill {
+        FamilyVectorBackfill {
+            status,
+            last_error_code,
+        }
+    }
+}
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum FamilyVectorBackfillStatus {
+    #[serde(rename = "absent")]
+    #[default]
+    Absent,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "verifying")]
+    Verifying,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "ready")]
+    Ready,
 }
 
 /// FeatureContract : Compatibility version for exactly the listed OpenAPI operation IDs. Adding operations or compatible semantics increments minor; removing, renaming or incompatibly changing a listed operation increments major.
@@ -4392,6 +4443,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <FailureSignature as ts_rs::TS>::decl(config),
         <FailureVerification as ts_rs::TS>::decl(config),
         <FamilyCount as ts_rs::TS>::decl(config),
+        <FamilyVectorBackfill as ts_rs::TS>::decl(config),
+        <FamilyVectorBackfillStatus as ts_rs::TS>::decl(config),
         <FeatureContract as ts_rs::TS>::decl(config),
         <GetStatsRequest as ts_rs::TS>::decl(config),
         <HandoffArtifactCitation as ts_rs::TS>::decl(config),

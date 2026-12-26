@@ -199,7 +199,7 @@ def _check_sqlite_startup_history(connection, bundle):
     from .deployment import server_bundle
     from .mysql import require_completed_domain_maintenance
     from .sources import MigrationSources
-    from .sqlite import read_maintenance_evidence, verify_release_checksums, verify_retained_objects
+    from .sqlite import read_maintenance_evidence, verify_retained_objects
 
     filename = _sqlite_main_file(connection)
     if not filename:
@@ -215,7 +215,9 @@ def _check_sqlite_startup_history(connection, bundle):
         bundle = MigrationSources(
             bundle, (server_bundle(embedding_profile=profile, source_release="1.4.0"),)
         ).from_evidence(evidence)
-        verify_release_checksums(evidence["release_checksums"], bundle.checksums)
+        from .vector_enablement import verify_enablement_history
+
+        verify_enablement_history(evidence, bundle)
         verify_retained_objects(sqlite_inventory(connection), bundle.head, bundle=bundle, evidence=evidence)
     require_completed_domain_maintenance(directory, identity)
 
@@ -263,6 +265,7 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
         return None
     if database.kind == "oceanbase":
         from .connections import MaintenanceConnections
+        from .vector_profile import require_matching_embedding_profile
 
         def verify(connection, identity, guard):
             if connection is None or "pc_schema_revision" not in inspect(connection).get_table_names():
@@ -271,8 +274,7 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
                 )
             bundle = check_server_layout(connection)
             stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
-            if stored != profile:
-                raise MigrationError("embedding_profile_mismatch", "Server configuration differs from managed storage.")
+            require_matching_embedding_profile(stored, profile)
             check_server_schema(connection, _bundle=bundle)
             return _record_validated_startup(_connection_target(connection), bundle.head, profile)
 

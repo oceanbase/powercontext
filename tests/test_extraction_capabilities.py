@@ -72,6 +72,7 @@ def test_capabilities_reports_unconfigured_extraction_without_claiming_health(tm
     with TestClient(app) as client:
         response = client.get("/v1/capabilities")
         assert response.status_code == 200
+        assert "vector_backfill" not in response.json()
         assert response.json()["memory_extraction"] is False
         extraction = response.json()["extraction"]
         assert extraction["configuration"] == "unconfigured"
@@ -91,6 +92,9 @@ def test_capabilities_reports_unconfigured_extraction_without_claiming_health(tm
                 capabilities = await sdk.get_capabilities()
                 assert capabilities.extraction is not None
                 assert capabilities.extraction.model_dump(mode="json") == extraction
+                extended = await sdk.get_capabilities(include_vector_backfill=True)
+                assert extended.vector_backfill is not None
+                assert extended.vector_backfill["atomic-memory"].status == "absent"
 
         assert client.portal is not None
         client.portal.call(read_with_sdk)

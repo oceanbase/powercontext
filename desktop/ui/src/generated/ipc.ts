@@ -254,7 +254,11 @@ external_skill_registry?: boolean,
 /**
  * Whether exact evidence can be generated into an inspectable Handoff Draft.
  */
-handoff_generation: boolean, search_modes: Array<MemorySearchMode>, context_versions: Array<PreparedContextSchema>, context_protection?: ContextProtectionCapabilities, };
+handoff_generation: boolean, search_modes: Array<MemorySearchMode>,
+/**
+ * In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness.
+ */
+vector_backfill?: { [key in string]: FamilyVectorBackfill } | null, context_versions: Array<PreparedContextSchema>, context_protection?: ContextProtectionCapabilities, };
 export type Configuration = "configured" | "unconfigured" | "unknown";
 export type ConnectionAuthentication = "disabled" | "authenticated";
 export type ConnectionIdentity = { server_id: string, authentication: ConnectionAuthentication, access_mode: AccessControlMode, principal: AccessPrincipal | null, };
@@ -330,6 +334,12 @@ export type FailureRecord = { signature: FailureSignature, repair_surface: Repai
 export type FailureSignature = { recall_cue: string, symptom?: string | null, };
 export type FailureVerification = { condition: string, check_subject: string, };
 export type FamilyCount = { family: string, total: number, };
+export type FamilyVectorBackfill = { status: FamilyVectorBackfillStatus,
+/**
+ * Sanitized failure category when status is failed, otherwise null.
+ */
+last_error_code: string | null, };
+export type FamilyVectorBackfillStatus = "absent" | "running" | "verifying" | "failed" | "ready";
 export type FeatureContract = { version: ContractVersion, operations: Array<string>, };
 export type GetStatsRequest = { selection: ScopeSelection, period?: StatsPeriod,
 /**

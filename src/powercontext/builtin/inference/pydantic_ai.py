@@ -91,6 +91,7 @@ class PydanticAIConfigurationError(InferenceConfigurationError):
             "embedder-instance": "embedder must contain an already constructed Pydantic AI embedding model",
             "embedding-model": "embedder does not contain a Pydantic AI embedding model",
             "embedding-batch-size": "embedding batch size must be positive",
+            "embedding-backfill-provider": "embedding provider cannot isolate background retry settings",
             "embedding-input-override": "embedding extra_body must not override input",
             "dimension-positive": "embedding profile dimension must be positive",
             "profile-identifiers": "embedding profile identifiers must not be empty",
@@ -806,6 +807,21 @@ class PydanticAIEmbeddingModel:
         adapter._embedder.instrument = False
         return adapter
 
+    def _for_backfill(self) -> Self:
+        """Disable SDK retries without altering online calls or protected transports.
+
+        OpenAI-compatible SDK retries are disabled on the copy so the backfill
+        manager owns each retry. Injected custom models own their request and
+        retry semantics; no physical-request guarantee is inferred for them.
+        """
+
+        adapter = copy(self)
+        adapter._embedder = copy(self._embedder)
+        adapter._embedder._model = _embedding_model_for_backfill(
+            cast(PydanticAIEmbeddingModelBase, self._embedder.model)
+        )
+        return adapter
+
     async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
         """Embed documents and validate order, count, dimension, and finite values."""
 
@@ -917,6 +933,28 @@ class PydanticAIEmbeddingModel:
             except (TypeError, ValueError) as error:
                 raise InvalidInferenceOutputError("embed", str(error)) from error
         return tuple(vectors)
+
+
+def _embedding_model_for_backfill(model: PydanticAIEmbeddingModelBase) -> PydanticAIEmbeddingModelBase:
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+    from pydantic_ai.embeddings.wrapper import WrapperEmbeddingModel
+
+    if isinstance(model, WrapperEmbeddingModel):
+        wrapped = copy(model)
+        wrapped.wrapped = _embedding_model_for_backfill(model.wrapped)
+        return wrapped
+    if isinstance(model, OpenAIEmbeddingModel):
+        bounded = copy(model)
+        provider = copy(model._provider)
+        client = provider.client.with_options(max_retries=0)
+        # Keep the provider's identity and profile, as well as its HTTP transport.
+        # The pinned OpenAI-compatible providers store their SDK in _client.
+        cast(Any, provider)._client = client
+        if provider.client is not client:
+            raise PydanticAIConfigurationError("embedding-backfill-provider")
+        bounded._provider = provider
+        return bounded
+    return model
 
 
 async def probe_pydantic_ai_model(

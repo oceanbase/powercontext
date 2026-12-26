@@ -551,6 +551,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["capabilities"],
                 "summary": "Get runtime capabilities",
                 "operationId": "get_capabilities",
+                "parameters": [
+                    {
+                        "name": "include_vector_backfill",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": "boolean", "default": False},
+                        "description": "Include per-family vector "
+                        "backfill status. Omitted "
+                        "by default for older "
+                        "clients.",
+                    }
+                ],
+                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
                 "responses": {
                     "200": {
                         "description": "Behavior enabled by the assembled runtime.",
@@ -559,9 +572,9 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
-                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
         "/v1/source-limits": {
@@ -9530,6 +9543,11 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "and indexes the "
                 "declared fields.",
             },
+            "GetCapabilitiesRequest": {
+                "properties": {"include_vector_backfill": {"type": "boolean", "default": False}},
+                "additionalProperties": False,
+                "type": "object",
+            },
             "Capabilities": {
                 "properties": {
                     "prompts": {
@@ -9618,6 +9636,58 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Whether exact evidence can be generated into an inspectable Handoff Draft.",
                     },
                     "search_modes": {"items": {"$ref": "#/components/schemas/MemorySearchMode"}, "type": "array"},
+                    "vector_backfill": {
+                        "additionalProperties": {"$ref": "#/components/schemas/FamilyVectorBackfill"},
+                        "type": "object",
+                        "description": "In-memory "
+                        "historical "
+                        "vector "
+                        "readiness "
+                        "keyed "
+                        "by "
+                        "Artifact "
+                        "family "
+                        "name. "
+                        "Clients "
+                        "must "
+                        "accept "
+                        "new "
+                        "family "
+                        "names. "
+                        "A "
+                        "missing "
+                        "or "
+                        "null "
+                        "map "
+                        "or "
+                        "an "
+                        "omitted "
+                        "family "
+                        "means "
+                        "its "
+                        "state "
+                        "is "
+                        "unreported. "
+                        "Only "
+                        "an "
+                        "explicit "
+                        "absent "
+                        "status "
+                        "means "
+                        "embeddings "
+                        "are "
+                        "not "
+                        "configured. "
+                        "This "
+                        "observation "
+                        "does "
+                        "not "
+                        "change "
+                        "Server "
+                        "health "
+                        "readiness.",
+                        "nullable": True,
+                    },
                     "context_versions": {
                         "items": {"$ref": "#/components/schemas/PreparedContextSchema"},
                         "type": "array",
@@ -9634,6 +9704,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "search_modes",
                     "context_versions",
                 ],
+            },
+            "FamilyVectorBackfill": {
+                "properties": {
+                    "status": {"type": "string", "enum": ["absent", "running", "verifying", "failed", "ready"]},
+                    "last_error_code": {
+                        "type": "string",
+                        "description": "Sanitized failure category when status is failed, otherwise null.",
+                        "nullable": True,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status", "last_error_code"],
             },
             "ExtractionStatus": {
                 "properties": {

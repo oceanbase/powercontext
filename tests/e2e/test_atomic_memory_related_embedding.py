@@ -1221,3 +1221,53 @@ def test_related_fts_fallback_propagates_programming_failure_and_cancellation(tm
             assert not (await contexts.atomic_memory.for_scope("project").list()).items
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["fts", "auto", "vector", "hybrid"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_pending_backfill_obeys_related_configuration_and_preserves_source_cursor(tmp_path, mode, fallback):
+    from powercontext.builtin.persistence.vector_backfill import BackfillState
+
+    class RecordingEmbedding(_SymmetricEmbedding):
+        async def embed_query(self, texts, /):
+            queries.extend(texts)
+            return await self.embed(texts)
+
+    class RecordingExtractor(_Extractor):
+        async def generate(self, request):
+            extractions.append(request)
+            return await super().generate(request)
+
+    queries = []
+    extractions = []
+
+    async def scenario():
+        config = _config(tmp_path, fallback=fallback)
+        config = config.model_copy(
+            update={"runtime": config.runtime.model_copy(update={"atomic_memory_related_mode": mode})}
+        )
+        async with open_builtin_contexts(
+            config,
+            embedding_model=RecordingEmbedding(),
+            candidate_pipeline=replace(_pipeline(), extractor=RecordingExtractor()),
+        ) as contexts:
+            context = await contexts.get("project")
+            state = BackfillState(family="atomic-memory", profile_fingerprint="fixture", status="running")
+            contexts.vector_readiness.publish(state)
+            await contexts.records.create_source("project", "content", ORIGINAL)
+            result = await context.triggers.flush(limit=1)
+            assert not queries
+            if mode in {"auto", "fts"} or fallback:
+                assert extractions
+                assert result.current_cursor == 1
+                assert len((await contexts.atomic_memory.for_scope("project").list()).items) == 1
+            else:
+                assert not extractions
+                assert result.current_cursor == 0
+                assert result.source_count == 0
+                assert (await contexts.atomic_memory.for_scope("project").list()).items == ()
+                contexts.vector_readiness.publish(state.model_copy(update={"status": "completed"}))
+                assert (await context.triggers.flush(limit=1)).current_cursor == 1
+                assert queries
+
+    asyncio.run(scenario())
