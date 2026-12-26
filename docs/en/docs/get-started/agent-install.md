@@ -164,9 +164,10 @@ PC_GATEWAY_SUBSCRIPTION=codex
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
 ```
 
-Register the personal Server service to start at login. Installation [synchronizes the Gateway key](../operate/install-gateway.md#set-up-the-gateway-key) and the local prefix extraction callback. Once the Server starts, resolve the selected workspace’s Scope.
+Restrict access to `gateway.env` before registering the personal Server service to start at login. Installation [synchronizes the Gateway key](../operate/install-gateway.md#set-up-the-gateway-key) and the local prefix extraction callback. Once the Server starts, resolve the selected workspace’s Scope.
 
 ```bash
+chmod 600 "$HOME/powercontext/gateway.env"
 cd "$HOME/powercontext"
 powercontext service install --env-file .env
 export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
@@ -449,6 +450,12 @@ PC_GATEWAY_UPSTREAM_URL_RESPONSES=<upstream-endpoint>
 PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
 ```
 
+After creating or updating `gateway.env`, restrict access before starting the Server.
+
+```bash
+chmod 600 "$HOME/powercontext/gateway.env"
+```
+
 ### Initialize OceanBase before starting the Server
 
 Skip this section for a new embedded seekdb or SQLite database; normal Server startup initializes it. For OceanBase, configure the model profiles above before planning maintenance. The following sequence is for a newly provisioned, empty application database. If the selected database already contains data, follow [database migrations](../operate/database-migrations.md) to review compatibility, stop all writers, and choose a verified backup policy before applying anything. Do not treat an existing database as empty or silently switch to `--backup skip`.
@@ -526,10 +533,17 @@ Skip this section without the Gateway. Set `PC_GATEWAY_DEFAULT_SCOPE=<scope_id>`
 
 - Leave `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=` empty and ask the administrator to fill in the upstream API key. Start the Gateway only after the administrator confirms.
 - To turn injection off, use `PC_GATEWAY_INJECTION=off`; to turn capture off, delete `PC_GATEWAY_SEDIMENT=on`. To turn Steering off, append `PC_GATEWAY_STEERING=off`; for team instructions, append `PC_GATEWAY_STEERING_FILE=<file path>`. To turn prefix extraction off, append `PC_GATEWAY_PREFIX_EXTRACTION=off`.
-- With the single Server token from this guide, set `PC_GATEWAY_CORE_TOKEN` and grant the built-in service principal `gateway.user` once per allowed Scope. For a dedicated Gateway identity, follow [Gateway service permissions](../operate/deploy-server.md#gateway-service-permissions).
+- With the single Server token from this guide, keep the existing `PC_GATEWAY_CORE_TOKEN`. Add it once if missing. For a dedicated Gateway identity, follow [Gateway service permissions](../operate/deploy-server.md#gateway-service-permissions).
 
   ```bash
-  printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$POWERCONTEXT_CLIENT_API_TOKEN" >> "$HOME/powercontext/gateway.env"
+  if ! grep -Eq '^[[:blank:]]*(export[[:blank:]]+)?PC_GATEWAY_CORE_TOKEN=' "$HOME/powercontext/gateway.env"; then
+    printf '\nPC_GATEWAY_CORE_TOKEN=%s\n' "${POWERCONTEXT_CLIENT_API_TOKEN:?}" >> "$HOME/powercontext/gateway.env"
+  fi
+  ```
+
+- With the single Server token, grant the built-in service principal `gateway.user` once per allowed Scope.
+
+  ```bash
   curl --fail http://127.0.0.1:17429/v1/access/bindings/create \
     -H "Authorization: Bearer $POWERCONTEXT_CLIENT_API_TOKEN" -H 'Content-Type: application/json' \
     -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'

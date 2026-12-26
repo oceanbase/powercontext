@@ -164,9 +164,10 @@ PC_GATEWAY_SUBSCRIPTION=codex
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
 ```
 
-注册个人 Server 服务，使其在登录后自动启动。安装程序会[同步 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)和本机前缀抽取回调。Server 启动后，解析所选工作区的 Scope。
+先限制 `gateway.env` 的访问权限，再注册个人 Server 服务，使其在登录后自动启动。安装程序会[同步 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)和本机前缀抽取回调。Server 启动后，解析所选工作区的 Scope。
 
 ```bash
+chmod 600 "$HOME/powercontext/gateway.env"
 cd "$HOME/powercontext"
 powercontext service install --env-file .env
 export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
@@ -452,6 +453,12 @@ PC_GATEWAY_UPSTREAM_URL_RESPONSES=<upstream-endpoint>
 PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
 ```
 
+创建或更新 `gateway.env` 后，在启动 Server 前限制文件的访问权限。
+
+```bash
+chmod 600 "$HOME/powercontext/gateway.env"
+```
+
 ### 启动 Server 前初始化 OceanBase
 
 新建嵌入式 seekdb 或 SQLite 数据库可跳过本节，由正常 Server 启动流程初始化。OceanBase 应在上面的模型配置完成后再生成维护计划。下面的流程用于刚创建的空应用数据库。所选数据库已有数据时，先按[数据库迁移](../operate/database-migrations.md)检查兼容性、停止全部写入并选择已验证的备份方式，再执行维护。不要把已有库当成空库，也不要自动改用 `--backup skip`。
@@ -529,10 +536,17 @@ powercontext scope create --title team --summary "Team context"
 
 - `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=` 留空，请管理员填写上游的 API key，确认填好后再启动网关。
 - 关闭注入时改为 `PC_GATEWAY_INJECTION=off`，关闭采集时删除 `PC_GATEWAY_SEDIMENT=on`。关闭 Steering 时追加 `PC_GATEWAY_STEERING=off`，使用团队指令时追加 `PC_GATEWAY_STEERING_FILE=<文件路径>`。关闭前缀抽取时追加 `PC_GATEWAY_PREFIX_EXTRACTION=off`。
-- 使用本指南的单 Server Token 时，设置 `PC_GATEWAY_CORE_TOKEN`，并在每个允许的 Scope 上为内置服务主体授予一次 `gateway.user`。使用专用网关身份时，参见 [Gateway 服务权限](../operate/deploy-server.md#gateway-服务权限)。
+- 使用本指南的单 Server Token 时，保留已有的 `PC_GATEWAY_CORE_TOKEN`，缺少时写入一次。使用专用网关身份时，参见 [Gateway 服务权限](../operate/deploy-server.md#gateway-服务权限)。
 
   ```bash
-  printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$POWERCONTEXT_CLIENT_API_TOKEN" >> "$HOME/powercontext/gateway.env"
+  if ! grep -Eq '^[[:blank:]]*(export[[:blank:]]+)?PC_GATEWAY_CORE_TOKEN=' "$HOME/powercontext/gateway.env"; then
+    printf '\nPC_GATEWAY_CORE_TOKEN=%s\n' "${POWERCONTEXT_CLIENT_API_TOKEN:?}" >> "$HOME/powercontext/gateway.env"
+  fi
+  ```
+
+- 使用单 Server Token 时，在每个允许的 Scope 上为内置服务主体授予一次 `gateway.user`。
+
+  ```bash
   curl --fail http://127.0.0.1:17429/v1/access/bindings/create \
     -H "Authorization: Bearer $POWERCONTEXT_CLIENT_API_TOKEN" -H 'Content-Type: application/json' \
     -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'
