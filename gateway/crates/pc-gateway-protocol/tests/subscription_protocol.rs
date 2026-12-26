@@ -120,11 +120,25 @@ fn codex_request_settings_are_explicit_and_an_output_limit_is_left_out() {
     assert_eq!(body["stream"], true);
     assert_eq!(body["store"], false);
     assert_eq!(body["instructions"], "You are Codex.");
-    // The endpoint rejects an output limit; agents other than the Codex CLI send one.
+    // Legacy subscriptions omit the limit for compatibility.
     request.output_limits.max_output_tokens = Some(100);
     let limited: Value =
         serde_json::from_slice(&renderer.render(&request, None).unwrap().bytes).unwrap();
     assert_eq!(limited, body);
+
+    let protected = SubscriptionRenderer {
+        inner: GatewayRenderer::Responses(Default::default()),
+        subscription: Some(SubscriptionProtocol::CodexWithOutputLimit),
+    };
+    let mut expected = body.clone();
+    expected["max_output_tokens"] = json!(100);
+    let bounded: Value =
+        serde_json::from_slice(&protected.render(&request, None).unwrap().bytes).unwrap();
+    assert_eq!(bounded, expected);
+    request.output_limits.max_output_tokens = None;
+    let absent: Value =
+        serde_json::from_slice(&protected.render(&request, None).unwrap().bytes).unwrap();
+    assert_eq!(absent, body);
 
     // The Chat route is not available on this subscription.
     let chat = SubscriptionRenderer {

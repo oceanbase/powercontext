@@ -217,7 +217,7 @@ Use the protocol that matches the executor's final request and released response
 
 Code Assist profiles require an approved target/model, a project and an explicit `request.generationConfig.maxOutputTokens`. Opaque image/file parts and thought signatures are withheld. Prepared context must point to user text at `/request/contents/<index>/parts/<index>/text`.
 
-Responses profiles require `allow_streaming=true` for streamed requests. The executor must buffer a complete terminal response before release checking. Codex does not accept `max_output_tokens`, so Core policies requiring that explicit output cap withhold it. Python's protected transport does not parse Responses SSE.
+Responses profiles require `allow_streaming=true` for streamed requests. The executor must buffer a complete terminal response before release checking. The Rust Gateway preserves explicit `max_output_tokens` for Codex subscriptions under enforcing Core. The host must supply this bound and the endpoint must support it. Python's protected transport does not parse Responses SSE.
 
 Core always withholds `claude-cli-prompt` in enforcing mode with `cli_http_unobservable`, including after a runtime policy change. Prompt inspection cannot cover the CLI's internal HTTP calls or retries.
 

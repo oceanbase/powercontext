@@ -2027,7 +2027,12 @@ async fn upstream_channel(
                 Some(pc_gateway_protocol::SubscriptionProtocol::Grok)
             }
             Some(pc_gateway_auth::Subscription::Codex) => {
-                Some(pc_gateway_protocol::SubscriptionProtocol::Codex)
+                use pc_gateway_protocol::SubscriptionProtocol;
+                Some(if channel.executor.requires_privacy_coverage() {
+                    SubscriptionProtocol::CodexWithOutputLimit
+                } else {
+                    SubscriptionProtocol::Codex
+                })
             }
             Some(pc_gateway_auth::Subscription::Kimi) => {
                 Some(pc_gateway_protocol::SubscriptionProtocol::Kimi)

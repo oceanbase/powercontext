@@ -536,6 +536,11 @@ where
         self
     }
 
+    /// Whether the trusted Core requires complete coverage on this channel.
+    pub fn requires_privacy_coverage(&self) -> bool {
+        self.require_privacy_coverage
+    }
+
     /// Core 的许可只在本进程确认 Core 不强制检查响应时生效：强制模式下任何内容都要先过 before_release。
     fn early_release(&self, result: &ContextCheckResult) -> bool {
         result.early_release && !self.require_privacy_coverage

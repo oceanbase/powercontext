@@ -2470,7 +2470,7 @@ async fn codex_omits_unsupported_options_before_send_check() {
     body["prompt_cache_key"] = json!("test-session");
     body["reasoning"] = json!({"effort": "low"});
 
-    for subscription in [None, Some("codex")] {
+    for (subscription, enforcing) in [(None, true), (Some("codex"), false), (Some("codex"), true)] {
         let mut settings = vec![("PC_GATEWAY_STEERING", "off")];
         if let Some(subscription) = subscription {
             settings.extend([
@@ -2481,13 +2481,15 @@ async fn codex_omits_unsupported_options_before_send_check() {
                 ),
             ]);
         }
-        let gateway =
-            Gateway::start_with_env(vec![], Some(("before_send", "withhold")), &settings, true)
-                .await;
+        let gateway = Gateway::start_with_env(
+            vec![],
+            Some(("before_send", "withhold")),
+            &settings,
+            enforcing,
+        )
+        .await;
         let response = gateway.post("responses", &body).await;
-        if subscription.is_some() {
-            std::fs::remove_file(&credentials).unwrap();
-        }
+
         assert_eq!(response.status(), 400);
         let checks = gateway.peers.checks.lock().unwrap();
         assert_eq!(checks.len(), 1);
@@ -2496,13 +2498,14 @@ async fn codex_omits_unsupported_options_before_send_check() {
             serde_json::from_str(checks[0]["payload"]["body"].as_str().unwrap()).unwrap();
         let mut expected = body.clone();
         if subscription.is_some() {
-            for field in [
-                "temperature",
-                "top_p",
-                "prompt_cache_options",
-                "max_output_tokens",
-            ] {
+            for field in ["temperature", "top_p", "prompt_cache_options"] {
                 expected.as_object_mut().unwrap().remove(field);
+            }
+            if !enforcing {
+                expected
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("max_output_tokens");
             }
             expected["instructions"] = json!("You are Codex.");
         } else {
@@ -2511,6 +2514,7 @@ async fn codex_omits_unsupported_options_before_send_check() {
         assert_eq!(checked, expected, "before_send body for {subscription:?}");
         assert!(gateway.peers.sent.lock().unwrap().is_empty());
     }
+    std::fs::remove_file(&credentials).unwrap();
 }
 
 async fn replay_gateway(replies: usize) -> Gateway {

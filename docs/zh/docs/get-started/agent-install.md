@@ -160,7 +160,7 @@ OPENAI_API_KEY=
 - 用户不配置嵌入模型时，删除最后四行。嵌入 API 不是 OpenAI 时，按[模型配置](configure-models.md)改写嵌入的几行。
 - `OPENAI_API_KEY=` 这一行留空，请用户自己在编辑器中填写。用户确认填好后再继续。
 - JSON 值必须用单引号包住，否则解析配置时会去掉其中的双引号。
-- 推理保护必须保持 `disabled`，并保留 `approved-codex` 这个目标：Codex 订阅的请求不带输出上限，开启保护会暂缓这些请求。
+- 推理保护必须保持 `disabled`，并保留 `approved-codex` 这个目标：此配置下的原生 Codex 客户端不提供输出上限，强制保护会暂缓其请求。
 
 验证配置并注册个人服务。服务在登录后自动启动：Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent。
 
@@ -364,7 +364,7 @@ exec opencode "$@"
 | 成本引导指令（Steering） | 开启 | 希望模型少做重复的读取和调用 | 作用于 Responses 和 Chat Completions 两种接口。可以换成团队自己的指令文件，不超过 4096 字节 |
 | 前缀抽取 | 部署网关时开启 | 希望生成记忆时复用 Agent 已缓存的前缀，减少重复支付的输入 | 需要对话采集；网关和 Server 在同一台主机。抽取请求发往网关的上游账号并计费；不划算时自动回退到普通生成。见[复用缓存前缀抽取记忆](../operate/deploy-server.md#复用缓存前缀抽取记忆) |
 | one-pass 记忆整理 | 开启前缀抽取时使用 | 希望提取、合并和复查在一次对话中完成 | 关闭时逐条整理。经过前缀时，参与比较的已有记忆也会发给网关的上游模型和账号 |
-| 推理保护 | `disabled` | 需要在每次模型调用前后做隐私与合规检查 | `enforcing` 模式下，不带输出上限的请求会被暂缓。Codex 不发送输出上限，所以 Codex 经过网关的所有请求都会被暂缓。见[推理隐私保护](../operate/inference-protection.md) |
+| 推理保护 | `disabled` | 需要在每次模型调用前后做隐私与合规检查 | `enforcing` 模式下，不带输出上限的请求会被暂缓。此 Codex 配置不提供上限。自定义宿主可在支持的端点上提供 `max_output_tokens`。见[推理隐私保护](../operate/inference-protection.md) |
 
 ### 安装
 

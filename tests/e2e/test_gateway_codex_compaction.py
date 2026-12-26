@@ -157,7 +157,7 @@ def _turn(proc, controller, number):
     pytest.fail("Codex stopped before completing the turn")
 
 
-@pytest.mark.parametrize("mode", ["text", "tool", "mid_turn", "block_tool", "refuse_summary", "repeat"])
+@pytest.mark.parametrize("mode", ["text", "tool", "mid_turn", "block_tool", "refuse_summary", "repeat", "twice"])
 def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_binary, mode):
     executable = shutil.which("codex")
     if not executable:
@@ -180,14 +180,14 @@ def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_b
 
     def reply(request):
         sent.append(request["input"])
-        count = 85000 if len(sent) == trigger else 1000
+        count = 85000 if len(sent) == trigger or (mode == "twice" and len(sent) == 3) else 1000
         provider.usage = {
             "input_tokens": count,
             "output_tokens": 1,
             "total_tokens": count + 1,
             "input_tokens_details": {"cached_tokens": 0},
         }
-        if (len(sent) == 1 and mode != "text") or (len(sent) == 3 and mode == "repeat"):
+        if (len(sent) == 1 and mode not in ("text", "twice")) or (len(sent) == 3 and mode in ("repeat", "twice")):
             return {
                 "id": f"fc_{len(sent)}",
                 "type": "function_call",
@@ -196,6 +196,8 @@ def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_b
                 "call_id": f"call_{len(sent)}",
                 "status": "completed",
             }
+        if mode == "twice" and len(sent) == 4:
+            return "Keep the second port."
         return "Preserve the port." if len(sent) == trigger + 1 else "OK"
 
     with _Provider(protocol, reply) as provider:
@@ -231,6 +233,14 @@ def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_b
                     return
                 _run_codex(executable, tmp_path, gateway, host, statuses)
                 assert host.handle != handle
+                if mode == "twice":
+                    assert len(sent) == 5
+                    assert "Preserve the port." in json.dumps(sent[2])
+                    assert "fixture result 8345" in json.dumps(sent[3])
+                    assert "Keep the second port." in json.dumps(sent[4])
+                    assert "function_call_output" not in json.dumps(sent[4])
+                    assert _read_first_block(core, scope, token, host.handle)["message_position"] == len(sent[4]) - 1
+                    return
                 assert len(sent) == (3 if mode == "text" else 4)
                 if mode != "text":
                     assert "fixture result 8345" in json.dumps(sent[trigger])

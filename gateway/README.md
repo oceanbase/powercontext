@@ -89,7 +89,7 @@ With this adapter a window refusal returns the original HTTP 400 and leaves the 
 
 For dynamic functions, deliver each `item/tool/call` to `observe` **before execution**. Dispatch only for the bound thread. The host must still authorize the tool and validate its arguments. The controller pairs raw `function_call` and `function_call_output` events by turn and call ID and checks the arguments and results against the inline continuation or summary request. Compaction can occur immediately after a complete batch. If the same dynamic function and arguments recur after compaction in that turn, stop for reconciliation even with a new call ID. This in-memory check cannot guarantee exactly-once side effects across crashes or changed arguments.
 
-For a standard Responses backend that preserves output limits, set `CodexAutoCompaction(host, thread_id, max_output_tokens=...)` to supply a missing bound on every request. Smaller bounds are preserved and larger bounds are rejected. The Codex subscription adapter strips this field. Enforcing Core rejects that final payload with `output_limit_required` before dispatch.
+For a standard Responses backend that preserves output limits, set `CodexAutoCompaction(host, thread_id, max_output_tokens=...)` to supply a missing bound on every request. Smaller bounds are preserved and larger bounds are rejected. With enforcing Core, the Codex subscription adapter preserves this field on the managed Responses route. A missing bound still fails before dispatch with `output_limit_required`. Verify support on the selected endpoint. Opaque reasoning and incomplete responses remain withheld.
 
 For optional earlier compaction, pass a `CompactionTrial` with paired observations at a candidate trigger for the same model and workload. Include cold turns and use equal follow-up horizons. Supply `cached_price_bps` relative to regular input (1,000 means 10%) and convert the entire summary call, including output, to regular input-token equivalents in `summary_cost_tokens`. Exclude that call from follow-up totals to avoid double counting. Only positive net savings can advance the trigger. Never delay beyond the reserve. The calculation does not infer a provider price or forecast a longer session from a short trial.
 
@@ -159,7 +159,7 @@ Named channels can optionally [configure an output-token ceiling per upstream mo
 
 Run [`pc-gateway subscription-status`](SUBSCRIPTIONS.md#check-local-credentials) as the service user with the same channel settings to check local credentials before sending a request. The `model_ready` field in `/healthz` reports route readiness and can remain true while a channel awaits login.
 
-See [OAuth subscriptions](SUBSCRIPTIONS.md) for login steps, credential renewal, supported routes and protection limits. Gemini disables context injection. Claude CLI requires a confirmed non-enforcing Core deployment. Codex can be withheld when Core requires an output token cap its endpoint cannot enforce.
+See [OAuth subscriptions](SUBSCRIPTIONS.md) for login steps, credential renewal, supported routes and protection limits. Gemini disables context injection. Claude CLI requires a confirmed non-enforcing Core deployment. With enforcing Core, Codex requires an explicit `max_output_tokens` and an endpoint that accepts it.
 
 Streaming Responses on an independent Codex subscription can reuse an upstream WebSocket. Clients keep
 sending ordinary HTTP requests with full history. Only a matching continuation on a live socket sends a

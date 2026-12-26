@@ -874,3 +874,29 @@ def test_upstream_responses_evidence_withholds_opaque_event_carriers(event_type,
         PrivacyPolicy(config), f"data: {json.dumps(event)}\n\n".encode(), {"content-type": "text/event-stream"}, "test"
     )
     assert result.decision == "withhold" and result.reason_codes == ("content_unsupported",)
+
+
+def test_upstream_responses_snapshot_distinguishes_image_settings_from_content():
+    config = _config()
+    config = config.model_copy(
+        update={"targets": {"test": config.targets["test"].model_copy(update={"protocol": "openai-responses"})}}
+    )
+    policy = PrivacyPolicy(config)
+    settings = {"context_compression": "disabled"}
+    snapshot = {"object": "response", "image": settings, "output": []}
+
+    def inspect(response):
+        event = {"type": "response.created", "response": response}
+        return inspect_upstream_response(
+            policy, f"data: {json.dumps(event)}\n\n".encode(), {"content-type": "text/event-stream"}, "test"
+        )
+
+    assert inspect(snapshot).decision == "allow"
+    for value in (
+        {"image": settings},
+        {**snapshot, "image": {**settings, "data": "opaque"}},
+        {**snapshot, "encrypted_content": "opaque"},
+        {**snapshot, "output": [{"type": "message", "content": [{"image": settings}]}]},
+        {**snapshot, "tools": [{"type": "image_generation"}]},
+    ):
+        assert inspect(value).reason_codes == ("content_unsupported",)

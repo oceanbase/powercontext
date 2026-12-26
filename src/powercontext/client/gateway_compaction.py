@@ -648,11 +648,13 @@ class CodexAutoCompaction:
     @staticmethod
     def _baseline(history: History, summary: str, mid_turn: bool) -> History:
         if mid_turn:
-            # Codex keeps the leading instructions in place during a tool turn.
-            # They stay outside the user baseline handed to the Server.
-            if history[0].get("role") != "developer":
-                raise ValueError("missing native instructions")  # noqa: TRY003
-            history = history[1:]
+            # After a previous compaction Codex can retain older user messages
+            # before the instructions. Only user entries belong in the baseline.
+            instructions = [i for i, entry in enumerate(history) if entry.get("role") == "developer"]
+            if len(instructions) != 1 or instructions[0] == len(history) - 1:
+                raise ValueError("unexpected native instructions")  # noqa: TRY003
+            position = instructions[0]
+            history = history[:position] + history[position + 1 :]
         # Local Codex compaction retains user messages followed by the wrapped summary.
         for index, entry in enumerate(history):
             if entry.get("role") != "user":
