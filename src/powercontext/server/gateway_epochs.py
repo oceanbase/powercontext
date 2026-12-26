@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
     BigInteger,
     Column,
+    ColumnElement,
     Index,
     MetaData,
     String,
@@ -248,36 +249,53 @@ class EpochStore:
     async def transition(
         self, session: Session, predecessor_handle: str, expected_version: int, transition_id: str, spec: EpochSpec
     ) -> Epoch:
+        async with self.database.transaction() as connection:
+            epoch, _ = await self.transition_in_transaction(
+                connection, session, predecessor_handle, expected_version, transition_id, spec
+            )
+            return epoch
+
+    async def transition_in_transaction(
+        self,
+        connection: AsyncConnection,
+        session: Session,
+        predecessor_handle: str,
+        expected_version: int,
+        transition_id: str,
+        spec: EpochSpec,
+    ) -> tuple[Epoch, bool]:
+        """Return (successor, created) inside the caller's transaction.
+
+        Migrate replay state only when created is true. Let failures propagate
+        out of the transaction so the predecessor and replay state roll back together.
+        """
+        if not connection.in_transaction():
+            raise EpochConflict
         self._check_generation(session)
         columns = EPOCHS.c
         now = int(self.clock())
         request = json.dumps([predecessor_handle, expected_version, spec.model_dump()], sort_keys=True)
         request_hash = sha256(request.encode()).hexdigest()
-        async with self.database.transaction() as connection:
-            result = await connection.execute(
-                update(EPOCHS)
-                .where(
-                    columns.active_key == session.key,
-                    columns.handle == predecessor_handle,
-                    columns.version == expected_version,
-                    columns.expires_at > now,
-                    columns.owner.is_(None),
-                    columns.execution_state != "unknown",
-                    columns.process_generation == self.generation,
-                    columns.last_transition_id.is_(None) | (columns.last_transition_id != transition_id),
-                )
-                .values(
-                    active_key=None,
-                    lifecycle="closed",
-                    updated_at=now,
-                    expires_at=now,
-                )
+        result = await connection.execute(
+            update(EPOCHS)
+            .where(
+                columns.active_key == session.key,
+                columns.handle == predecessor_handle,
+                columns.version == expected_version,
+                columns.expires_at > now,
+                columns.owner.is_(None),
+                columns.execution_state != "unknown",
+                columns.process_generation == self.generation,
+                columns.last_transition_id.is_(None) | (columns.last_transition_id != transition_id),
             )
-            if result.rowcount == 1:
-                return await self._insert(
-                    connection, session, spec, now, expected_version + 1, transition_id, request_hash
-                )
-            return await self._result(connection, session, transition_id, request_hash)
+            .values(active_key=None, lifecycle="closed", updated_at=now, expires_at=now)
+        )
+        if result.rowcount != 1:
+            return await self._result(connection, session, transition_id, request_hash), False
+        successor = await self._insert(
+            connection, session, spec, now, expected_version + 1, transition_id, request_hash
+        )
+        return successor, True
 
     async def transition_result(self, session: Session, transition_id: str) -> Epoch:
         self._check_generation(session)
@@ -289,12 +307,12 @@ class EpochStore:
         connection: AsyncConnection, session: Session, transition_id: str, request_hash: str | None = None
     ) -> Epoch:
         columns = EPOCHS.c
-        result = await connection.execute(
-            select(columns.handle, columns.result_version, columns.compatibility, columns.request_hash).where(
-                columns.session_key == session.key, columns.last_transition_id == transition_id
-            )
+        statement = select(columns.handle, columns.result_version, columns.compatibility, columns.request_hash).where(
+            columns.session_key == session.key, columns.last_transition_id == transition_id
         )
-        row = result.one_or_none()
+        if request_hash is not None:
+            statement = statement.with_for_update()
+        row = (await connection.execute(statement)).one_or_none()
         if row is None or (request_hash is not None and row.request_hash != request_hash):
             raise EpochConflict
         return Epoch(row.handle, row.result_version, "idle", row.compatibility)
@@ -387,21 +405,44 @@ class EpochStore:
                 raise EpochConflict
         return execution
 
-    async def advance(self, session: Session, execution: Execution, step: Step) -> None:
+    def _execution_conditions(self, session: Session, execution: Execution, step: Step) -> list[ColumnElement[bool]]:
         self._check_generation(session)
         if execution.process_generation != self.generation:
             raise EpochConflict
         columns = EPOCHS.c
-        now = int(self.clock())
-        terminal = step in {"completed", "failed", "unknown"}
-        conditions = [
+        return [
             columns.active_key == session.key,
+            columns.lifecycle == "active",
             columns.handle == execution.handle,
             columns.version == execution.version,
             columns.process_generation == execution.process_generation,
             columns.owner == execution.owner,
             columns.execution_state.in_(_FROM[step]),
         ]
+
+    async def assert_execution(self, connection: AsyncConnection, session: Session, execution: Execution) -> None:
+        """Lock the preparing owner through the caller's Recall and progress writes.
+
+        Use the same primary database transaction for all writes. SQLite needs
+        a write to acquire the lock. Check expiry after any lock wait.
+        """
+        if not connection.in_transaction():
+            raise EpochConflict
+        columns = EPOCHS.c
+        conditions = self._execution_conditions(session, execution, "preparing")
+        if connection.dialect.name == "sqlite":
+            statement = update(EPOCHS).where(*conditions).values(version=columns.version).returning(columns.expires_at)
+        else:
+            statement = select(columns.expires_at).where(*conditions).with_for_update()
+        expires_at = await connection.scalar(statement)
+        if expires_at is None or expires_at <= int(self.clock()):
+            raise EpochConflict
+
+    async def advance(self, session: Session, execution: Execution, step: Step) -> None:
+        conditions = self._execution_conditions(session, execution, step)
+        columns = EPOCHS.c
+        now = int(self.clock())
+        terminal = step in {"completed", "failed", "unknown"}
         if not terminal:
             conditions.append(columns.expires_at > now)
         async with self.database.transaction() as connection:
