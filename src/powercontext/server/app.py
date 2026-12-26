@@ -1741,7 +1741,7 @@ def create_app(
     _add_route(app, COMMIT_CONNECTOR_CHECKPOINT, commit_connector_checkpoint)
     _add_route(app, FLUSH_MEMORY, flush_memory)
     _add_route(app, REMEMBER_MEMORY, remember_memory)
-    _add_route(app, SEARCH_MEMORY, search_memory)
+    _add_route(app, SEARCH_MEMORY, search_memory, response_model_exclude_unset=True)
     _add_route(app, PREPARE_BOOTSTRAP_CONTEXT, prepare_bootstrap_context)
     _add_route(app, RECORD_BOOTSTRAP_DELIVERY, record_bootstrap_delivery)
     # Omit the optional Receipt unless it was requested and successfully built; Host validators

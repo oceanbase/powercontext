@@ -112,6 +112,12 @@ except ImportError:  # pragma: no cover - only useful when browsing the plugin s
 
 logger = logging.getLogger(__name__)
 
+# ``powercontext setup hermes`` accepts the same names; the first one that is set wins.
+_SERVER_URL_ENVIRONMENT_NAMES = (
+    "POWERCONTEXT_HERMES_BASE_URL",
+    "POWERCONTEXT_HERMES_SERVER_URL",
+    "POWERCONTEXT_HERMES_ENDPOINT",
+)
 _MAX_MEMORY_WRITE_QUEUE = 128
 _MEMORY_WRITE_DRAIN_TIMEOUT = 5.0
 _DIAGNOSTIC_COOLDOWN_SECONDS = 60.0
@@ -776,8 +782,11 @@ class PowerContextMemoryProvider(MemoryProvider):
     @staticmethod
     def _server_url(config: dict[str, Any]) -> str:
         saved = load_client_settings("hermes")
+        for name in _SERVER_URL_ENVIRONMENT_NAMES:
+            if value := os.environ.get(name, "").strip():
+                return value
         fallback = os.environ.get("POWERCONTEXT_CLIENT_SERVER_URL") or saved.get("server_url") or _DEFAULT_BASE_URL
-        return str(_config_value(config, "base_url", "POWERCONTEXT_HERMES_BASE_URL", fallback))
+        return str(config.get("base_url", fallback))
 
     def _make_client(self, config: dict[str, Any]) -> PowerContextClient:
         authorization = _config_value(config, "authorization", "POWERCONTEXT_HERMES_AUTHORIZATION")

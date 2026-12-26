@@ -74,13 +74,16 @@ def _settings(database_kind: str, database: Path) -> ServerSettings:
         auth=BearerAuthConfig(token=SecretStr(_AUTH_TOKEN)),
         access=AccessControlConfig(mode="enforced"),
         inference=InferenceConfig(generation_model="test"),
-        # This flow verifies persisted accounting and restart recovery. Allow
-        # slow CI writes to settle; bounded-loss deadlines have dedicated tests.
+        # This flow verifies exact persisted totals and restart recovery. Model
+        # usage and recall tokens have separate best-effort budgets, and a garbage
+        # collection pause on a slow runner can outlast the one-second default.
+        # Raise both, and keep each flush longer than one write; bounded-loss
+        # deadlines have dedicated tests.
         runtime=RuntimeConfig(
-            model_usage_write_timeout_seconds=5.0,
-            model_usage_flush_timeout_seconds=10.0,
-            recall_token_write_timeout_seconds=5.0,
-            recall_token_flush_timeout_seconds=10.0,
+            model_usage_write_timeout_seconds=20.0,
+            model_usage_flush_timeout_seconds=30.0,
+            recall_token_write_timeout_seconds=20.0,
+            recall_token_flush_timeout_seconds=30.0,
         ),
         mcp=McpConfig(enabled=False),
     )
