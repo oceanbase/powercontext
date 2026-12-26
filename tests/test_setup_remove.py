@@ -26,6 +26,7 @@ from click.utils import strip_ansi
 from typer.testing import CliRunner
 
 from powercontext.cli import git_source
+from powercontext.cli import opencode as opencode_cli
 from powercontext.cli.app import create_cli
 from powercontext.cli.installation import setup as install_plugin
 from powercontext.cli.system import SetupError, doctor_app, setup_app
@@ -74,22 +75,42 @@ def client_config(tmp_path: Path, monkeypatch) -> Path:
     return path
 
 
-def _dsh_profiles(monkeypatch, home: Path, links: dict[str, dict[str, Path]], *, saved: str = "web") -> None:
+def _make_checkout_plugin(tmp_path: Path) -> tuple[Path, Path]:
+    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
+    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+    plugin.mkdir(parents=True)
+    return checkout, plugin
+
+
+def _dsh_profiles(
+    monkeypatch,
+    home: Path,
+    links: dict[str, dict[str, Path]],
+    *,
+    saved: str = "web",
+    bundles: bool = False,
+    missing_cli: bool = False,
+) -> list[tuple[str, str]]:
     """Write DSH profiles that link packages to ``links`` and fake the DSH CLI that unregisters them."""
     from powercontext.cli import dsh, dsh_runtime
     from powercontext.client.transport_policy import client_config_file
 
     monkeypatch.setenv("DSH_HOME", str(home))
     for profile, packages in links.items():
-        (home / "profiles" / profile).mkdir(parents=True)
-        manifest = {"dependencies": {name: f"link:{path}" for name, path in packages.items()}}
-        (home / "profiles" / profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+        profile_dir = home / "profiles" / profile
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        manifest: dict[str, Any] = {"dependencies": {name: f"link:{path}" for name, path in packages.items()}}
+        if bundles:
+            manifest["name"] = f"dsh-profile-{profile}"
+            manifest["dsh"] = {"profile": {"bundles": ["@deepseek-ai/dsh-base", *packages]}}
+        (profile_dir / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     path = client_config_file()
     config: dict[str, Any] = (
         json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": 1, "hosts": {}}
     )
     config["hosts"]["dsh"] = {"profile": saved}
     path.write_text(json.dumps(config), encoding="utf-8")
+    removed_packages: list[tuple[str, str]] = []
 
     def fake_dsh(*arguments: str, executable: str | None = None) -> str:
         match arguments:
@@ -97,29 +118,98 @@ def _dsh_profiles(monkeypatch, home: Path, links: dict[str, dict[str, Path]], *,
                 manifest = json.loads((home / "profiles" / profile / "package.json").read_text(encoding="utf-8"))
                 del manifest["dependencies"][name]
                 (home / "profiles" / profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+                removed_packages.append((profile, name))
             case _:
                 raise AssertionError(arguments)
         return ""
 
     monkeypatch.setattr(dsh, "_run_dsh", fake_dsh)
-    monkeypatch.setattr(dsh, "dsh_executable", lambda: "/usr/bin/dsh")
-    monkeypatch.setattr(
-        dsh_runtime,
-        "resolve_dsh_target",
-        lambda profile, _command: dsh_runtime.DshTarget(profile, "/usr/bin/dsh" if profile == "desktop" else None),
-    )
+    if missing_cli:
+
+        def _missing() -> str:
+            raise SetupError("DeepSeek Harness CLI is not installed or is not on PATH.")  # noqa: TRY003
+
+        monkeypatch.setattr(dsh, "dsh_executable", _missing)
+    else:
+        monkeypatch.setattr(dsh, "dsh_executable", lambda: "/usr/bin/dsh")
+        monkeypatch.setattr(
+            dsh_runtime,
+            "resolve_dsh_target",
+            lambda profile, _command: dsh_runtime.DshTarget(profile, "/usr/bin/dsh" if profile == "desktop" else None),
+        )
+    return removed_packages
 
 
-def _install_opencode_from_github(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+def _install_opencode_from_github(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    initial_tui_jsonc: str | None = None,
+    extra_plugin_file: str | None = None,
+) -> tuple[Path, Path]:
     """Set OpenCode up from a GitHub source, which leaves a managed checkout behind its TUI entry."""
     config = tmp_path / "config"
-    config.mkdir()
+    config.mkdir(exist_ok=True)
+    if extra_plugin_file is not None:
+        (config / "plugins").mkdir(parents=True, exist_ok=True)
+        (config / "plugins" / extra_plugin_file).write_text("export default {}\n", encoding="utf-8")
+    if initial_tui_jsonc is not None:
+        (config / "tui.jsonc").write_text(initial_tui_jsonc, encoding="utf-8")
     monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
     _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config)
     result = install_plugin("opencode", source="oceanbase/powercontext", ref="master")
     checkout = git_source.linked_checkout(Path(result["plugin_path"]))
     assert checkout is not None
     return config, checkout
+
+
+def _setup_zcode(tmp_path: Path, monkeypatch, initial: dict[str, Any] | None = None) -> Path:
+    from powercontext.cli import zcode
+
+    config_path = tmp_path / "home" / ".zcode" / "cli" / "config.json"
+    monkeypatch.setattr(zcode, "zcode_config_file", lambda: config_path)
+    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+    config_path.parent.mkdir(parents=True)
+    if initial is not None:
+        config_path.write_text(json.dumps(initial), encoding="utf-8")
+    checkout = tmp_path / "checkout"
+    write_zcode_checkout(checkout)
+    install_plugin("zcode", source=str(checkout), ref="unused")
+    return config_path
+
+
+def _setup_claude_code(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    initial_settings: dict[str, Any] | None = None,
+    uninstall_drops_options: bool = False,
+) -> tuple[Path, _FakeClaude]:
+    from powercontext.cli import system
+
+    claude_home = tmp_path / "claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_home))
+    monkeypatch.setenv("POWERCONTEXT_CLAUDE_AUTHORIZATION", "test-token")
+    fake = _FakeClaude(tmp_path / "powercontext" / "plugins" / "claude-code")
+    monkeypatch.setattr(system, "which", lambda name: f"/usr/bin/{name}")
+    if uninstall_drops_options:  # As Claude Code does, leaving the mapping that setup created empty.
+
+        def uninstall(*arguments: str) -> CompletedProcess[str]:
+            if arguments[:2] == ("plugin", "uninstall"):
+                settings = json.loads((claude_home / "settings.json").read_text(encoding="utf-8"))
+                del settings["pluginConfigs"][arguments[2]]
+                (claude_home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+            return fake(*arguments)
+
+        monkeypatch.setattr(system, "_run_claude", uninstall)
+    else:
+        monkeypatch.setattr(system, "_run_claude", fake)
+    if initial_settings is not None:
+        claude_home.mkdir(exist_ok=True)
+        (claude_home / "settings.json").write_text(json.dumps(initial_settings), encoding="utf-8")
+    setup = CliRunner().invoke(create_cli([setup_app]), ["setup", "claude-code", "--source", str(REPOSITORY)])
+    assert setup.exit_code == 0, setup.output
+    return claude_home, fake
 
 
 def test_workbuddy_remove_undoes_setup_and_keeps_user_configuration(
@@ -403,14 +493,7 @@ def test_zcode_remove_keeps_other_plugin_directories(
 ) -> None:
     from powercontext.cli import zcode
 
-    config_path = tmp_path / "home" / ".zcode" / "cli" / "config.json"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: config_path)
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
-    config_path.parent.mkdir(parents=True)
-    config_path.write_text(json.dumps({"model": "glm", "plugins": {"dirs": ["/other/plugin"]}}), encoding="utf-8")
-    checkout = tmp_path / "checkout"
-    write_zcode_checkout(checkout)
-    install_plugin("zcode", source=str(checkout), ref="unused")
+    config_path = _setup_zcode(tmp_path, monkeypatch, {"model": "glm", "plugins": {"dirs": ["/other/plugin"]}})
 
     for removal in ("removed", "not_set_up"):
         code, payload = _remove("zcode")
@@ -429,17 +512,7 @@ def test_zcode_remove_keeps_other_plugin_directories(
 def test_zcode_remove_drops_the_plugins_table_that_setup_created(
     initial: dict[str, Any] | None, tmp_path: Path, monkeypatch, client_config: Path, server_checks
 ) -> None:
-    from powercontext.cli import zcode
-
-    config_path = tmp_path / "home" / ".zcode" / "cli" / "config.json"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: config_path)
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
-    config_path.parent.mkdir(parents=True)
-    if initial is not None:
-        config_path.write_text(json.dumps(initial), encoding="utf-8")
-    checkout = tmp_path / "checkout"
-    write_zcode_checkout(checkout)
-    install_plugin("zcode", source=str(checkout), ref="unused")
+    config_path = _setup_zcode(tmp_path, monkeypatch, initial)
     assert json.loads(config_path.read_text(encoding="utf-8"))["plugins"]["enabled"] is True
 
     code, payload = _remove("zcode")
@@ -494,15 +567,7 @@ def test_opencode_remove_drops_the_plugin_array_that_it_empties(
     monkeypatch,
     client_config: Path,
 ) -> None:
-    import powercontext.cli.opencode as opencode_cli
-
-    config = tmp_path / "config"
-    config.mkdir()
-    if initial is not None:
-        (config / "tui.jsonc").write_text(initial, encoding="utf-8")
-    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
-    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config)
-    install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    config, _checkout = _install_opencode_from_github(tmp_path, monkeypatch, initial_tui_jsonc=initial)
     tui = next(path for path in (config / "tui.json", config / "tui.jsonc") if path.is_file())
 
     code, payload = _remove("opencode")
@@ -517,15 +582,9 @@ def test_opencode_remove_drops_the_plugin_array_that_it_empties(
 def test_opencode_remove_refuses_an_edit_that_would_lose_comments(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
-    import powercontext.cli.opencode as opencode_cli
-
-    config = tmp_path / "config"
-    config.mkdir()
-    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
-    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config)
-    install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    config, _checkout = _install_opencode_from_github(tmp_path, monkeypatch)
     tui = next(path for path in (config / "tui.json", config / "tui.jsonc") if path.is_file())
-    entries = json.loads(opencode_cli._strip_jsonc(tui.read_text(encoding="utf-8")))["plugin"]
+    entries = json.loads(tui.read_text(encoding="utf-8"))["plugin"]
     # An escaped key name is valid JSONC that the in-place edits don't recognize.
     text = f'// keep this comment\n{{"\\u0070lugin": {json.dumps(entries)}}}\n'
     tui.write_text(text, encoding="utf-8")
@@ -543,19 +602,12 @@ def test_opencode_remove_refuses_an_edit_that_would_lose_comments(
 def test_opencode_remove_keeps_user_tui_entries_and_deletes_its_checkout(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
-    import powercontext.cli.opencode as opencode_cli
-
-    config = tmp_path / "config"
-    (config / "plugins").mkdir(parents=True)
-    (config / "plugins" / "mine.js").write_text("export default {}\n", encoding="utf-8")
-    (config / "tui.jsonc").write_text(
-        '// keep this comment\n{\n  "plugin": ["@mem9/opencode"], // trailing comment\n}\n', encoding="utf-8"
+    config, checkout = _install_opencode_from_github(
+        tmp_path,
+        monkeypatch,
+        initial_tui_jsonc='// keep this comment\n{\n  "plugin": ["@mem9/opencode"], // trailing comment\n}\n',
+        extra_plugin_file="mine.js",
     )
-    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
-    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config)
-    result = install_plugin("opencode", source="oceanbase/powercontext", ref="master")
-    checkout = git_source.linked_checkout(Path(result["plugin_path"]))
-    assert checkout is not None
     assert checkout.is_dir()
 
     for removal in ("removed", "not_set_up"):
@@ -632,31 +684,16 @@ def test_claude_code_remove_keeps_user_settings(
     user_statusline: bool,
     uninstall_drops_options: bool,
 ) -> None:
-    from powercontext.cli import system
     from powercontext.cli.authorization import credential_path
 
-    claude_home = tmp_path / "claude"
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_home))
-    monkeypatch.setenv("POWERCONTEXT_CLAUDE_AUTHORIZATION", "test-token")
-    fake = _FakeClaude(tmp_path / "powercontext" / "plugins" / "claude-code")
-    monkeypatch.setattr(system, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(system, "_run_claude", fake)
-    if uninstall_drops_options:  # As Claude Code does, leaving the mapping that setup created empty.
-
-        def uninstall(*arguments: str) -> CompletedProcess[str]:
-            if arguments[:2] == ("plugin", "uninstall"):
-                settings = json.loads((claude_home / "settings.json").read_text(encoding="utf-8"))
-                del settings["pluginConfigs"][arguments[2]]
-                (claude_home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-            return fake(*arguments)
-
-        monkeypatch.setattr(system, "_run_claude", uninstall)
-    claude_home.mkdir()
     statusline = {"type": "command", "command": "my-status"}
     initial = {"permissions": {"allow": ["Bash(ls)"]}} | ({"statusLine": statusline} if user_statusline else {})
-    (claude_home / "settings.json").write_text(json.dumps(initial), encoding="utf-8")
-    setup = CliRunner().invoke(create_cli([setup_app]), ["setup", "claude-code", "--source", str(REPOSITORY)])
-    assert setup.exit_code == 0, setup.output
+    claude_home, fake = _setup_claude_code(
+        tmp_path,
+        monkeypatch,
+        initial_settings=initial,
+        uninstall_drops_options=uninstall_drops_options,
+    )
 
     for removal in ("removed", "not_set_up"):
         code, payload = _remove("claude-code")
@@ -735,14 +772,22 @@ def _register_dsh(profile: Path, *packages: str) -> None:
 def test_dsh_remove_keeps_shared_state_while_another_profile_uses_it(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
-    from powercontext.cli import dsh, dsh_runtime
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
     home = tmp_path / ".dsh"
-    monkeypatch.setenv("DSH_HOME", str(home))
-    web, desktop = home / "profiles" / "web", home / "profiles" / "desktop"
-    _register_dsh(web, "powercontext-dsh", "powercontext-dsh-pet")
-    _register_dsh(desktop, "powercontext-dsh")
+    removed_packages = _dsh_profiles(
+        monkeypatch,
+        home,
+        {
+            "web": {
+                "powercontext-dsh": Path("/packages/powercontext-dsh"),
+                "powercontext-dsh-pet": Path("/packages/powercontext-dsh-pet"),
+            },
+            "desktop": {"powercontext-dsh": Path("/packages/powercontext-dsh")},
+        },
+        bundles=True,
+    )
+    web = home / "profiles" / "web"
     (web / "cordis.patch.yml").write_text("user: patch\n", encoding="utf-8")
     pet_state = web / ".powercontext-dsh-pet" / "bindings.json"
     pet_state.parent.mkdir()
@@ -752,30 +797,7 @@ def test_dsh_remove_keeps_shared_state_while_another_profile_uses_it(
     (skill / "SKILL.md").write_text(
         "<!-- POWERCONTEXT-GUIDANCE:START -->\nguidance\n<!-- POWERCONTEXT-GUIDANCE:END -->\n", encoding="utf-8"
     )
-    client_config.write_text(json.dumps({"version": 1, "hosts": {"dsh": {"profile": "web"}}}), encoding="utf-8")
     write_stored_authorization(credential_path("dsh"), server_url="http://127.0.0.1:8000", value="test-token")
-    removed_packages = []
-
-    def fake_dsh(*arguments: str, executable: str | None = None) -> str:
-        assert executable == "/usr/bin/dsh"
-        match arguments:
-            case ("plugin", "--profile", profile, "remove", name):
-                manifest = json.loads((home / "profiles" / profile / "package.json").read_text(encoding="utf-8"))
-                del manifest["dependencies"][name]  # pnpm fails for a package that is not a dependency.
-                (home / "profiles" / profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
-                removed_packages.append((profile, name))
-            case _:
-                raise AssertionError(arguments)
-        return ""
-
-    monkeypatch.setattr(dsh, "_run_dsh", fake_dsh)
-    monkeypatch.setattr(dsh, "dsh_executable", lambda: "/usr/bin/dsh")
-    # Desktop removal needs the Desktop-installed command, which this machine does not have.
-    monkeypatch.setattr(
-        dsh_runtime,
-        "resolve_dsh_target",
-        lambda profile, _command: dsh_runtime.DshTarget(profile, "/usr/bin/dsh" if profile == "desktop" else None),
-    )
 
     result = CliRunner().invoke(create_cli([setup_app]), ["setup", "dsh", "--remove"])
 
@@ -867,14 +889,13 @@ def test_opencode_remove_without_its_cli_forgets_the_connection(
 
     config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
     write_stored_authorization(credential_path("opencode"), server_url="http://127.0.0.1:8000", value="test-token")
-    run_opencode = opencode_cli._run_opencode
 
     def missing(*_arguments: str, **_options: object) -> str:
         raise SetupError("OpenCode CLI is not installed or is not on PATH.")  # noqa: TRY003
 
-    monkeypatch.setattr(opencode_cli, "_run_opencode", missing)
-
-    code, payload = _remove("opencode")
+    with monkeypatch.context() as ctx:
+        ctx.setattr(opencode_cli, "_run_opencode", missing)
+        code, payload = _remove("opencode")
 
     assert code == 0
     row = payload["hosts"]["opencode"]
@@ -887,7 +908,6 @@ def test_opencode_remove_without_its_cli_forgets_the_connection(
     assert (config / "plugins" / "powercontext-opencode.js").is_file()
     assert checkout.is_dir()
 
-    monkeypatch.setattr(opencode_cli, "_run_opencode", run_opencode)
     code, payload = _remove("opencode")
 
     assert code == 0
@@ -956,13 +976,7 @@ def test_claude_code_remove_without_its_cli_keeps_plugin_options(
 ) -> None:
     from powercontext.cli import system
 
-    claude_home = tmp_path / "claude"
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_home))
-    monkeypatch.setenv("POWERCONTEXT_CLAUDE_AUTHORIZATION", "test-token")
-    monkeypatch.setattr(system, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(system, "_run_claude", _FakeClaude(tmp_path / "powercontext" / "plugins" / "claude-code"))
-    setup = CliRunner().invoke(create_cli([setup_app]), ["setup", "claude-code", "--source", str(REPOSITORY)])
-    assert setup.exit_code == 0, setup.output
+    claude_home, _fake = _setup_claude_code(tmp_path, monkeypatch)
     options = json.loads((claude_home / "settings.json").read_text(encoding="utf-8"))["pluginConfigs"]
     monkeypatch.setattr(system, "which", lambda _name: None)
     monkeypatch.setattr(system, "_run_claude", _unavailable)
@@ -980,9 +994,7 @@ def test_dsh_remove_keeps_a_checkout_that_another_profile_links_into(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
     # Web was set up from a GitHub source; Desktop was then set up with --source pointing into Web's checkout.
-    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
-    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
-    plugin.mkdir(parents=True)
+    checkout, plugin = _make_checkout_plugin(tmp_path)
     _dsh_profiles(
         monkeypatch,
         tmp_path / ".dsh",
@@ -1019,9 +1031,7 @@ def test_dsh_remove_keeps_a_checkout_that_another_dsh_home_links_into(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
     # The default home was set up from a GitHub source; a provider home then pointed --source into that checkout.
-    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
-    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
-    plugin.mkdir(parents=True)
+    checkout, plugin = _make_checkout_plugin(tmp_path)
     provider = tmp_path / "Lody" / "dsh" / "providers" / "powercontext"
     _register_dsh(provider / "profiles" / "lody-acp", "powercontext-dsh")
     manifest = provider / "profiles" / "lody-acp" / "package.json"
@@ -1049,57 +1059,43 @@ def test_dsh_remove_keeps_a_checkout_that_another_dsh_home_links_into(
     assert _saved_hosts(client_config)["dsh"]["homes"] == {str(provider.resolve()): {"profile": "lody-acp"}}
 
 
-def test_opencode_remove_keeps_a_checkout_that_a_dsh_profile_links_into(
-    tmp_path: Path, monkeypatch, client_config: Path
+@pytest.mark.parametrize(
+    ("removed", "expected_holder"),
+    [
+        ("opencode", "DSH profile web"),
+        ("dsh", "OpenCode's TUI config"),
+    ],
+)
+def test_cross_agent_remove_keeps_shared_checkout(
+    removed: str, expected_holder: str, tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
     config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
-    # DSH was set up with --source pointing into OpenCode's checkout.
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
     _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
 
-    code, payload = _remove("opencode")
+    code, payload = _remove(removed)
 
     assert code == 0
-    row = payload["hosts"]["opencode"]
+    row = payload["hosts"][removed]
     assert row["removal"] == "removed"
-    assert plugin.is_dir()
-    assert str(checkout) not in row["result"]["removed"]
-    assert row["result"]["notes"] == [
-        f"Kept the source checkout {checkout} because it is still linked from DSH profile web."
-    ]
-    assert not (config / "plugins" / "powercontext-opencode.js").exists()
-    assert "opencode" not in _saved_hosts(client_config)
-
-
-def test_dsh_remove_keeps_a_checkout_that_opencodes_tui_entry_links_into(
-    tmp_path: Path, monkeypatch, client_config: Path
-) -> None:
-    _config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
-    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
-    plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
-
-    code, payload = _remove("dsh")
-
-    assert code == 0
-    row = payload["hosts"]["dsh"]
-    assert row["removal"] == "removed"
-    assert (checkout / "integrations" / "opencode" / "plugins" / "powercontext" / "lib" / "tui.js").is_file()
     assert str(checkout) not in row["result"]["removed"]
     assert (
-        f"Kept the source checkout {checkout} because it is still linked from OpenCode's TUI config."
+        f"Kept the source checkout {checkout} because it is still linked from {expected_holder}."
         in (row["result"]["notes"])
     )
-    assert "dsh" not in _saved_hosts(client_config)
+    assert removed not in _saved_hosts(client_config)
+    if removed == "opencode":
+        assert plugin.is_dir()
+        assert not (config / "plugins" / "powercontext-opencode.js").exists()
+    else:
+        assert (checkout / "integrations" / "opencode" / "plugins" / "powercontext" / "lib" / "tui.js").is_file()
 
 
 @pytest.mark.parametrize("saved", [True, False], ids=["saved-connection", "unsaved-connection"])
 def test_opencode_remove_keeps_a_checkout_that_a_remaining_tui_entry_links_into(
     saved: bool, tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
-    import powercontext.cli.opencode as opencode_cli
-
     config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
     other = checkout / "other-tui.js"
     other.write_text("export default {}\n", encoding="utf-8")
@@ -1117,7 +1113,7 @@ def test_opencode_remove_keeps_a_checkout_that_a_remaining_tui_entry_links_into(
     assert code == 0
     row = result["hosts"]["opencode"]
     assert row["removal"] == "removed"
-    assert json.loads(opencode_cli._strip_jsonc(tui.read_text(encoding="utf-8")))["plugin"] == [other.as_uri()]
+    assert json.loads(tui.read_text(encoding="utf-8"))["plugin"] == [other.as_uri()]
     assert other.is_file()
     assert str(checkout) not in row["result"]["removed"]
     assert row["result"]["notes"] == [
@@ -1165,9 +1161,7 @@ def test_dsh_remove_after_opencode_keeps_a_checkout_that_a_remaining_tui_entry_l
 def test_dsh_remove_keeps_a_checkout_while_a_saved_opencode_cannot_be_located(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
-    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
-    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
-    plugin.mkdir(parents=True)
+    checkout, plugin = _make_checkout_plugin(tmp_path)
     _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
     settings = json.loads(client_config.read_text(encoding="utf-8"))
     settings["hosts"]["opencode"] = {"server_url": "http://127.0.0.1:8000"}
@@ -1192,9 +1186,7 @@ def test_remove_keeps_a_checkout_that_another_dsh_package_links_into(
         _config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
         packages: dict[str, Path] = {}
     else:
-        checkout = tmp_path / "data" / "checkouts" / "0123abcd"
-        plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
-        plugin.mkdir(parents=True)
+        checkout, plugin = _make_checkout_plugin(tmp_path)
         packages = {"powercontext-dsh": plugin}
     other = checkout / "other-dsh-plugin"
     other.mkdir()
@@ -1220,9 +1212,7 @@ def test_dsh_remove_keeps_a_checkout_that_a_local_marketplace_points_into(
     host: str, tmp_path: Path, client_config: Path, monkeypatch
 ) -> None:
     # Both hosts keep reading a local marketplace root after install; Codex's plugin commands fail once it is gone.
-    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
-    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
-    plugin.mkdir(parents=True)
+    checkout, plugin = _make_checkout_plugin(tmp_path)
     _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
     if host == "codex":
         (tmp_path / "codex").mkdir()
@@ -1326,35 +1316,24 @@ def test_dsh_remove_without_its_command_forgets_the_connection(
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
     home = tmp_path / ".dsh"
-    monkeypatch.setenv("DSH_HOME", str(home))
-    web = home / "profiles" / "web"
-    _register_dsh(web, "powercontext-dsh", "powercontext-dsh-pet")
+    removed_packages = _dsh_profiles(
+        monkeypatch,
+        home,
+        {
+            "web": {
+                "powercontext-dsh": Path("/packages/powercontext-dsh"),
+                "powercontext-dsh-pet": Path("/packages/powercontext-dsh-pet"),
+            }
+        },
+        bundles=True,
+        missing_cli=True,
+    )
     skill = home / "skills" / "powercontext-project-context"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(
         "<!-- POWERCONTEXT-GUIDANCE:START -->\nguidance\n<!-- POWERCONTEXT-GUIDANCE:END -->\n", encoding="utf-8"
     )
-    client_config.write_text(json.dumps({"version": 1, "hosts": {"dsh": {"profile": "web"}}}), encoding="utf-8")
     write_stored_authorization(credential_path("dsh"), server_url="http://127.0.0.1:8000", value="test-token")
-
-    def missing() -> str:
-        raise SetupError("DeepSeek Harness CLI is not installed or is not on PATH.")  # noqa: TRY003
-
-    removed_packages = []
-
-    def fake_dsh(*arguments: str, executable: str | None = None) -> str:
-        match arguments:
-            case ("plugin", "--profile", profile, "remove", name):
-                manifest = json.loads((home / "profiles" / profile / "package.json").read_text(encoding="utf-8"))
-                del manifest["dependencies"][name]
-                (home / "profiles" / profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
-                removed_packages.append((profile, name))
-            case _:
-                raise AssertionError(arguments)
-        return ""
-
-    monkeypatch.setattr(dsh, "_run_dsh", fake_dsh)
-    monkeypatch.setattr(dsh, "dsh_executable", missing)
 
     result = CliRunner().invoke(create_cli([setup_app]), ["setup", "dsh", "--remove"])
 
