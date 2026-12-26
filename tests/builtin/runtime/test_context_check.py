@@ -426,6 +426,30 @@ def test_phase_dto_and_headers_do_not_accept_cross_phase_or_authority_override()
 
 
 @pytest.mark.anyio
+async def test_duplicate_fields_preserve_privacy_evidence_and_prevent_target_resolution():
+    codec = BindingCodec()
+    # The first value is visible only after decoding and would be lost by last-key-wins parsing.
+    payload = ModelJsonPayload(
+        headers={"content-type": "application/json"},
+        body=r'{"model":"test","messages":["synthetic-\u0066orbidden-value"],"messages":[],"max_tokens":64}',
+    )
+    request = _send(payload=payload)
+    result = await _check(request, codec)
+    assert result.decision == "block" and result.reason_codes == ("forbidden_content",)
+    assert result.binding is None
+    for mode in ("enforcing", "disabled"):
+        with pytest.raises(InvalidRuntimeRequestError, match="context-payload-invalid"):
+            await _check(request, codec, config=_config(mode=mode), resolve_target=True)
+
+
+@pytest.mark.anyio
+async def test_target_resolution_keeps_nested_forbidden_content_visible_to_privacy_checks():
+    result = await _check(_send(r'{"note":"synthetic-\u0066orbidden-value"}'), BindingCodec(), resolve_target=True)
+    assert result.decision == "block" and result.reason_codes == ("forbidden_content",)
+    assert result.binding is None and result.target_endpoint is None
+
+
+@pytest.mark.anyio
 async def test_gateway_target_is_issued_by_the_same_final_payload_admission():
     codec = BindingCodec()
     ordinary = await _check(_send(), codec)

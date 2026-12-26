@@ -24,6 +24,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from functools import cached_property
 from typing import Literal, cast
 
 from powercontext.builtin.inference.models import InferenceUsage
@@ -168,17 +169,27 @@ def json_unsigned_integer(value: object) -> int | None:
     return None
 
 
-def parse_model_json(body: bytes, max_depth: int = 64) -> dict[str, object]:
-    """Parse an inspected carrier without dropping duplicate keys or number spelling.
+@dataclass(frozen=True, repr=False)
+class ModelJsonDocument:
+    """Keep a single check's original bytes and lazily decoded evidence together."""
 
-    Numbers remain opaque lexical values; this helper is intended for locating
-    decoded text fields after admission, not reserializing the request.
-    """
+    body: bytes
+    max_depth: int
 
-    value, _strings, duplicate = parse_json_evidence(body.decode("utf-8", errors="strict"), max_depth)
-    if duplicate:
-        raise _InvalidCarrier("duplicate JSON keys")  # noqa: TRY003
-    return value
+    @cached_property
+    def text(self) -> str:
+        return self.body.decode("utf-8", errors="strict")
+
+    @cached_property
+    def evidence(self) -> tuple[dict[str, object], tuple[str, ...], bool]:
+        return parse_json_evidence(self.text, self.max_depth)
+
+    def unique_object(self) -> dict[str, object]:
+        """Require unambiguous fields for target and prepared-context validation."""
+        value, _strings, duplicate = self.evidence
+        if duplicate:
+            raise _InvalidCarrier("duplicate JSON keys")  # noqa: TRY003
+        return value
 
 
 def _opaque_document_source(source: object) -> bool:
