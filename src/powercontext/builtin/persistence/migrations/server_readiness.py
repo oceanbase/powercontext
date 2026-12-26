@@ -156,7 +156,10 @@ def check_server_layout(connection):
     from .mysql_schema import MySQLSchema, mysql_inventory
     from .vector_profile import load_sqlite_vector_extension, read_embedding_profile
 
-    bundle = server_bundle(embedding_profile=read_embedding_profile(connection))
+    bundle = server_bundle(
+        embedding_profile=read_embedding_profile(connection),
+        gateway_state=inspect(connection).has_table("pc_gateway_conversations"),
+    )
     if connection.dialect.name == "sqlite" and bundle.vector_profile is not None:
         load_sqlite_vector_extension(connection)
     revisions = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all()
@@ -213,7 +216,8 @@ def _check_sqlite_startup_history(connection, bundle):
             raise MigrationError("recovery_required", "Complete the recorded full Server maintenance before startup.")
         profile = bundle.vector_profile.profile if bundle.vector_profile is not None else None
         bundle = MigrationSources(
-            bundle, (server_bundle(embedding_profile=profile, source_release="1.4.0"),)
+            bundle,
+            (server_bundle(embedding_profile=profile, source_release="1.4.0", gateway_state=bundle.gateway_state),),
         ).from_evidence(evidence)
         verify_release_checksums(evidence["release_checksums"], bundle.checksums)
         verify_retained_objects(sqlite_inventory(connection), bundle.head, bundle=bundle, evidence=evidence)

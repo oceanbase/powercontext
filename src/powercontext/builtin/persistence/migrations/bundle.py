@@ -50,6 +50,7 @@ class MigrationBundle:
         directory: Path,
         *,
         embedding_profile: EmbeddingProfile | None = None,
+        gateway_state: bool = False,
         source_directory: Path | None = None,
     ) -> None:
         self.directory = directory.resolve()
@@ -96,11 +97,16 @@ class MigrationBundle:
         self.source_release = manifest.get("source_release")
         if self.source_revision is not None and self.source_revision != self.revisions[0]:
             raise MigrationError("invalid_bundle", "A registered source must start its linear revision chain.")
+        self.gateway_state = gateway_state
+        if gateway_state:
+            gateway_revision = manifest["gateway_state"]["revision"]
+            manifest["sqlite_fingerprints"][gateway_revision] = [manifest["gateway_state"]["sqlite_fingerprint"]]
+            manifest["affected_objects"].extend(("pc_gateway_conversations", "ix_pc_gateway_expiry"))
         self.vector_profile = (
             ServerVectorProfile(self.snapshot_directory, embedding_profile) if embedding_profile is not None else None
         )
         if self.vector_profile is not None:
-            layouts = self.vector_profile.sqlite_layouts(self.snapshot_directory)
+            layouts = self.vector_profile.sqlite_layouts(self.snapshot_directory, gateway_state=gateway_state)
             manifest["sqlite_fingerprints"] = {revision: [digest(rows)] for revision, rows in layouts.items()}
             source_revision = manifest.get("source_revision", "s1300")
             manifest["sqlite_baselines"] = {digest(layouts[source_revision]): source_revision}
@@ -187,6 +193,7 @@ class MigrationBundle:
         config = Config()
         config.set_main_option("script_location", str(self.snapshot_directory).replace("%", "%%"))
         config.attributes["connection"] = connection
+        config.attributes["gateway_state"] = self.gateway_state
         return config
 
     def pending(self, revision: str | None) -> tuple[str, ...]:

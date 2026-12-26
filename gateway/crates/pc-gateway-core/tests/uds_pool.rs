@@ -15,7 +15,7 @@
 //! UDS 连接池正确性回归：keep-alive 连接上的连续响应必须逐次正确解析。
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
-use pc_gateway_core::{GateClient, GateError, UdsGateClient};
+use pc_gateway_core::{Epoch, EpochClient, EpochError, GateClient, GateError, UdsGateClient};
 use pc_gateway_types::{CheckDecision, CheckPhase, ContextCheckRequest, ModelJsonPayload};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -140,6 +140,97 @@ async fn invalid_core_token_never_reaches_uds_peer() {
     ));
     assert!(!server.await.unwrap());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn invalid_gateway_state_token_never_reaches_uds_peer() {
+    let dir =
+        std::env::temp_dir().join(format!("pc-uds-invalid-state-token-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("core.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept())
+            .await
+            .is_ok()
+    });
+
+    let client = UdsGateClient::with_token(&socket, Some("core-token".into()));
+    assert!(matches!(
+        EpochClient::start(client, "state\r\nX-Evil: 1".into()).await,
+        Err(pc_gateway_core::EpochError::Malformed)
+    ));
+    assert!(!server.await.unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn epoch_cleanup_skips_conflicts_and_drains_on_last_guard_drop() {
+    let socket = std::env::temp_dir().join(format!("pc-epoch-drop-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(async move {
+        for (path, status, body) in [
+            ("/process", 200, r#"{"generation":"current"}"#),
+            ("/cleanup", 204, ""),
+            ("/acquire", 409, ""),
+            ("/acquire", 503, ""),
+            ("/advance", 204, ""),
+            (
+                "/acquire",
+                200,
+                r#"{"handle":"epoch","version":2,"process_generation":"current","owner":"call"}"#,
+            ),
+        ] {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let headers = read_request_headers(&mut conn).await;
+            let request = headers.lines().next().unwrap();
+            assert!(request.contains(path), "expected {path}, got {request}");
+            conn.write_all(
+                format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        }
+        let (mut conn, _) = listener.accept().await.unwrap();
+        assert!(read_request_headers(&mut conn).await.contains("/advance"));
+        conn.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(conn.read(&mut [0]).await.unwrap(), 0);
+    });
+
+    let client = EpochClient::start(UdsGateClient::with_token(&socket, None), "state".into())
+        .await
+        .unwrap();
+    let epoch = Epoch {
+        handle: "epoch".into(),
+        version: 1,
+        execution_state: "idle".into(),
+        compatibility: "chat".into(),
+    };
+    let session = client.session("scope", "chat");
+    assert!(matches!(
+        client.acquire(session.clone(), &epoch, "busy").await,
+        Err(EpochError::Conflict)
+    ));
+    client.drain().await;
+    assert!(matches!(
+        client.acquire(session.clone(), &epoch, "uncertain").await,
+        Err(EpochError::Unavailable)
+    ));
+    client.drain().await;
+    let guard = client.acquire(session, &epoch, "call").await.unwrap();
+    drop(client);
+    drop(guard);
+    tokio::time::timeout(std::time::Duration::from_secs(2), server)
+        .await
+        .expect("cleanup must finish and close the idle connection")
+        .unwrap();
+    std::fs::remove_file(socket).unwrap();
 }
 
 #[tokio::test]

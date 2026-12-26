@@ -249,8 +249,12 @@ class MySQLSchema:
         for revision in self.bundle.revisions:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
+            if self.bundle.gateway_state and "gateway_state" in entry:
+                name, table = _parse_table(entry["gateway_state"])
+                statements.append(entry["gateway_state"])
+                changes.append({name: table})
             if (
-                not statements
+                (not statements and "gateway_state" not in entry)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):

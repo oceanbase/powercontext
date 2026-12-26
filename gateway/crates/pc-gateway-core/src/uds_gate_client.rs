@@ -109,7 +109,7 @@ impl UdsGateClient {
                     tokio::task::yield_now().await;
                 }
                 match self
-                    .request_once(method, path, body, attempt == 0, resolve_target)
+                    .request_once(method, path, body, attempt == 0, resolve_target, None)
                     .await
                 {
                     Ok(response) => return Ok(response),
@@ -133,6 +133,22 @@ impl UdsGateClient {
         })?
     }
 
+    pub(crate) async fn private_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        state_token: &str,
+    ) -> Result<(u16, Vec<u8>), GateError> {
+        tokio::time::timeout(
+            READ_TIMEOUT,
+            self.request_once(method, path, body, false, false, Some(state_token)),
+        )
+        .await
+        .map_err(|_| GateError::GateUnavailable("private uds operation timeout".into()))?
+        .map_err(|failure| failure.error)
+    }
+
     async fn request_once(
         &self,
         method: &str,
@@ -140,12 +156,19 @@ impl UdsGateClient {
         body: Option<&[u8]>,
         prefer_pool: bool,
         resolve_target: bool,
+        state_token: Option<&str>,
     ) -> Result<(u16, Vec<u8>), RpcFailure> {
         if self.token.as_ref().is_some_and(|token| {
             reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).is_err()
         }) {
             return Err(RpcFailure {
                 error: GateError::Malformed("invalid Core bearer token".into()),
+                handed_off: false,
+            });
+        }
+        if state_token.is_some_and(|token| reqwest::header::HeaderValue::from_str(token).is_err()) {
+            return Err(RpcFailure {
+                error: GateError::Malformed("invalid Gateway state token".into()),
                 handed_off: false,
             });
         }
@@ -164,6 +187,9 @@ impl UdsGateClient {
         );
         if resolve_target {
             head.push_str("x-powercontext-resolve-target: true\r\n");
+        }
+        if let Some(token) = state_token {
+            head.push_str(&format!("X-PowerContext-Gateway-State: {token}\r\n"));
         }
         if let Some(t) = &self.token {
             head.push_str(&format!("Authorization: Bearer {t}\r\n"));
