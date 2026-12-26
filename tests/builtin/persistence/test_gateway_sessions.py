@@ -183,6 +183,30 @@ def test_gateway_replay_write_rolls_back_with_caller_transaction(tmp_path: Path)
     asyncio.run(scenario())
 
 
+def test_replay_repository_rejects_unpageable_positions(tmp_path: Path) -> None:
+    identity = Session("deployment", "api_key:client-a", "scope-a", "cursor")
+    edge = GatewayReplayBlock("edge", 0, 0, 2**31 - 1, b"edge")
+    following = GatewayReplayBlock("next", 1, 1, 0, b"next")
+
+    async def scenario() -> None:
+        async with _open(tmp_path / "cursor.db") as profile:
+            repository, execution = await _acquire(profile, identity)
+            async with profile.database.transaction() as conn:
+                for field, overflow in (("insertion_position", 2**31), ("message_position", 2**63), ("ordinal", 2**63)):
+                    with pytest.raises(InvalidRepositoryArgumentError):
+                        await repository.put_block(conn, identity, execution, replace(edge, **{field: overflow}))
+                assert await repository.put_block(conn, identity, execution, edge)
+                assert await repository.put_block(conn, identity, execution, following)
+                (first,) = await repository.blocks_page(conn, identity, execution.handle, limit=1)
+                assert first == edge
+                cursor = (first.message_position, first.insertion_position, first.ordinal)
+                assert await repository.blocks_page(conn, identity, execution.handle, after=cursor) == (following,)
+                with pytest.raises(InvalidRepositoryArgumentError):
+                    await repository.blocks_page(conn, identity, execution.handle, after=(0, 2**31, 0))
+
+    asyncio.run(scenario())
+
+
 def test_gateway_replay_pages_follow_positions_without_skipping_ties(tmp_path: Path) -> None:
     identity = Session("deployment", "api_key:client-a", "scope-a", "paged")
     expected = (

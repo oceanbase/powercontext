@@ -156,7 +156,7 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
             "message_anchor": "anchor",
             "ordinal": 0,
             "message_position": 2,
-            "insertion_position": 3,
+            "insertion_position": 2**31 - 1,
             "content": base64.b64encode(b"\x00\xffexact\r\n").decode(),
             "core_binding": "",
             "metadata": None,
@@ -213,8 +213,10 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
         page = client.post(read, json={**identity, "limit": 1})
         assert page.status_code == 200, page.text
         expected = {k: v for k, v in block.items() if k not in session and k != "execution"}
-        assert page.json() == {"version": 1, "blocks": [expected], "next_after": [2, 3, 0]}
-        assert client.post(read, json={**identity, "after": [2, 3, 0], "limit": 1}).json()["blocks"] == []
+        assert page.json() == {"version": 1, "blocks": [expected], "next_after": [2, 2**31 - 1, 0]}
+        assert (
+            client.post(read, json={**identity, "after": page.json()["next_after"], "limit": 1}).json()["blocks"] == []
+        )
         assert client.post(read, json={**identity, "conversation_id": "other"}).status_code == 409
         assert client.post(read, json={**identity, "limit": 2}).status_code == 422
         assert client.post(put, json={**block, "insertion_position": 2**31}).status_code == 422

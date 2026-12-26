@@ -324,11 +324,12 @@ def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
                 identity, EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat")
             )
             execution = await store.acquire(identity, epoch.handle, epoch.version, "writer")
-            block = GatewayReplayBlock("message", 1, 0, 0, b"\x00\xffexact", b"binding", b"metadata")
+            block = GatewayReplayBlock("message", 1, 0, 2**31 - 1, b"\x00\xffexact", b"binding", b"metadata")
             async with profile.database.engine.begin() as connection:
                 assert await repository.put_block(connection, identity, execution, block)
             async with profile.database.engine.connect() as connection:
                 assert await repository.blocks_page(connection, identity, epoch.handle) == (block,)
+                assert await repository.blocks_page(connection, identity, epoch.handle, after=(0, 2**31 - 1, 1)) == ()
 
     asyncio.run(scenario())
     assert not _apply(runner, policy="manual").changed
