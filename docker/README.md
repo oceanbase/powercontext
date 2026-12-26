@@ -234,10 +234,11 @@ The cold backup is written to `PC_BACKUP_DIR` (default `docker/backups`). On Lin
 container user first, for example `sudo install -d -m 0700 -o 10001 -g 10001 backups`. Keep backups outside a Git
 checkout or out of commits; they contain the full database.
 
-Set `OLD` in the shell to the version being replaced; every command below refuses to run without it:
+Set `OLD` in the shell to the version being replaced, for example `1.6.3`; every command below that refers to it
+refuses to run without it:
 
 ```bash
-OLD=1.6.3   # set to the version you are replacing
+OLD=1.6.3
 ```
 
 1. Set the new `PC_VERSION` in `.env` and run `docker compose pull`, so the images are available before downtime.
@@ -250,13 +251,17 @@ OLD=1.6.3   # set to the version you are replacing
 3. Make a cold backup of the whole data volume, including `seekdb` and `seekdb.pc-migration-state`:
 
    ```bash
-   docker compose --profile maintenance run --rm --entrypoint tar migrate \
-     -czf "/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz" -C /data .
-   docker compose --profile maintenance run --rm --entrypoint tar migrate \
-     -tzf "/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz" >/dev/null
+   docker compose --profile maintenance run --rm --entrypoint sh migrate -c '
+     tmp=$(mktemp "$1.tmp.XXXXXX") || exit 1
+     tar -czf "$tmp" -C /data . && tar -tzf "$tmp" >/dev/null && mv -fT -- "$tmp" "$1" ||
+       { rm -f -- "$tmp"; exit 1; }
+   ' sh "/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz"
    ```
 
-   The second command reads the archive back; continue only if it succeeds.
+   The archive is written to a new temporary file beside the backup path and renamed to that path only after it is
+   created and read back successfully. On failure the command deletes the temporary file, leaves any earlier backup for
+   `OLD` untouched and exits non-zero; continue only if it succeeds. An interrupted run can leave a
+   `pc-data-*.tgz.tmp.*` file behind; it was never confirmed as the backup, so delete it.
 
 4. Check the schema with the new image and read `state` from the JSON output:
 
@@ -287,19 +292,23 @@ OLD=1.6.3   # set to the version you are replacing
    curl --fail http://127.0.0.1:8787/v1/server-info
    ```
 
-To roll back, stop the services, set `PC_VERSION` back to `OLD`, restore the backup into the data volume and start
-again:
+To roll back, set `PC_VERSION` in `.env` back to the value of `OLD`, then run the block below. It stops the services,
+restores the backup into the data volume and starts them again:
 
 ```bash
-docker compose stop
-# Set PC_VERSION back to the value of OLD in .env, then:
-backup="/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz"
-docker compose --profile maintenance run --rm --entrypoint sh migrate \
-  -c "tar -tzf '${backup}' >/dev/null && find /data -mindepth 1 -delete && tar -xzf '${backup}' -C /data"
-docker compose up -d
+backup="/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz" &&
+  docker compose stop &&
+  docker compose --profile maintenance run --rm --entrypoint sh migrate -c '
+    tar -tzf "$1" >/dev/null && find /data -mindepth 1 -delete && tar -xzf "$1" -C /data
+  ' sh "$backup" &&
+  docker compose up -d
 ```
 
-The restore clears the data volume only after the archive reads back successfully.
+The restore clears the data volume only after the archive reads back successfully. Each step runs only if the previous
+one succeeded, and a failed stop or restore makes the block exit non-zero without starting the services. If the stop
+fails, nothing is restored; check `docker compose ps` before retrying. If the restore fails after a successful stop,
+the services stay stopped and the data volume may be partially restored; fix the cause and run the block again before
+starting them.
 
 A restored backup discards every write made after it. A migration failure does not restore data automatically; retry
 the reviewed plan or restore the backup as above.
