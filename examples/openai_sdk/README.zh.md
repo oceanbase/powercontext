@@ -51,8 +51,10 @@ uv run python -m examples.openai_sdk.chat
 uv run python -m examples.openai_sdk.chat --seed
 ```
 
-第一条命令使用新 Scope，PreparedContext 为空，模型在没有历史的情况下回答。第二条命令先保存账单决策，
-PreparedContext 为 ready。预期输出形如下面这样，Scope ID、字节数和回答内容会不同：
+在不存在匹配 Memory 的 Scope 上，第一条命令返回 `empty`，模型在没有历史的情况下回答；新建或无关的 Scope 会得到
+这个结果。传入 `--seed` 时，命令会先保存账单决策，因此 PreparedContext 为 `ready`。省略 `--seed` 只会跳过写入，
+不会删除该 Scope 中已保存的 Memory，所以针对同一问题的后续运行也会返回 `ready`。预期输出形如下面这样，Scope
+ID、字节数和回答内容会不同：
 
 ```text
 Scope: scp_...

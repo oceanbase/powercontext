@@ -52,9 +52,10 @@ uv run python -m examples.openai_sdk.chat
 uv run python -m examples.openai_sdk.chat --seed
 ```
 
-The first command uses a new Scope, so PreparedContext is empty and the model answers without history. The second
-command saves the billing decision first, so PreparedContext is ready. Expected output has this shape; the Scope ID,
-byte count, and answer text vary:
+On a Scope with no matching Memory, the first command returns `empty` and the model answers without history; a new
+or unrelated Scope gives this result. Passing `--seed` saves the billing decision first, so PreparedContext is `ready`.
+Omitting `--seed` skips that write but keeps any Memory already saved in the Scope, so later runs for the same question
+also return `ready`. Expected output has this shape; the Scope ID, byte count, and answer text vary:
 
 ```text
 Scope: scp_...
