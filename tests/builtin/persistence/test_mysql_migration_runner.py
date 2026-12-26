@@ -331,11 +331,12 @@ def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
             claim = await tools.lookup(identity, epoch.handle, call, claim=True)
             await tools.complete(identity, epoch.handle, call, claim["owner"], {"success": True})
             assert (await tools.lookup(identity, epoch.handle, call, claim=True))["result"] == {"success": True}
-            block = GatewayReplayBlock("message", 1, 0, 0, b"\x00\xffexact", b"binding", b"metadata")
+            block = GatewayReplayBlock("message", 1, 0, 2**31 - 1, b"\x00\xffexact", b"binding", b"metadata")
             async with profile.database.engine.begin() as connection:
                 assert await repository.put_block(connection, identity, execution, block)
             async with profile.database.engine.connect() as connection:
                 assert await repository.blocks_page(connection, identity, epoch.handle) == (block,)
+                assert await repository.blocks_page(connection, identity, epoch.handle, after=(0, 2**31 - 1, 1)) == ()
 
     asyncio.run(scenario())
     assert not _apply(runner, policy="manual").changed

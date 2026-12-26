@@ -208,12 +208,10 @@ class GatewaySessionRepository:
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise InvalidRepositoryArgumentError("limit", "must be an integer between 1 and 100")
-        if after is not None and (
-            not isinstance(after, tuple)
-            or len(after) != 3
-            or any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in after)
-        ):
-            raise InvalidRepositoryArgumentError("after", "must be three non-negative integers")
+        if after is not None:
+            if not isinstance(after, tuple) or len(after) != 3:
+                raise InvalidRepositoryArgumentError("after", "must be a three-part replay cursor")
+            _validate_position(*after)
         await self.epochs.assert_active(connection, session, handle)
         key = handle
         table = GATEWAY_REPLAY_BLOCKS_TABLE
@@ -260,18 +258,24 @@ class GatewaySessionRepository:
         return tuple(self._open(session, row) for row in rows)
 
 
+def _validate_position(message_position: int, insertion_position: int, ordinal: int) -> None:
+    # SQLite accepts wider INTEGER values than the MySQL column and the v1 cursor.
+    for name, value, maximum in (
+        ("message_position", message_position, 2**63 - 1),
+        ("insertion_position", insertion_position, 2**31 - 1),
+        ("ordinal", ordinal, 2**63 - 1),
+    ):
+        if type(value) is not int or not 0 <= value <= maximum:
+            raise InvalidRepositoryArgumentError(name, f"must be an integer between 0 and {maximum}")
+
+
 def _validate_block(block: GatewayReplayBlock) -> None:
     if not isinstance(block, GatewayReplayBlock):
         raise InvalidRepositoryArgumentError("block", "must be a GatewayReplayBlock")
     _identifier(block.message_anchor, "message_anchor", 255)
-    for name, value, minimum in (
-        ("ordinal", block.ordinal, 0),
-        ("message_position", block.message_position, 0),
-        ("insertion_position", block.insertion_position, 0),
-        ("format_version", block.format_version, 1),
-    ):
-        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-            raise InvalidRepositoryArgumentError(name, f"must be an integer >= {minimum}")
+    _validate_position(block.message_position, block.insertion_position, block.ordinal)
+    if type(block.format_version) is not int or not 1 <= block.format_version < 2**31:
+        raise InvalidRepositoryArgumentError("format_version", "must be a positive signed 32-bit integer")
     for name, value in (("content", block.content), ("core_binding", block.core_binding), ("metadata", block.metadata)):
         if value is None:
             continue
