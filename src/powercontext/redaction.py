@@ -22,16 +22,30 @@ from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 SENSITIVE_KEY_PARTS = ("api_key", "authorization", "cookie", "password", "secret", "token")
 SENSITIVE_KEY_COMPACT_PARTS = tuple(part.replace("_", "") for part in SENSITIVE_KEY_PARTS)
+_CREDENTIAL_CONTAINER_SUFFIXES = ("_HEADERS", "_HEADER", "_COOKIES", "_COOKIE")
+_AUTH_SCHEME_PREFIXES = ("bearer ", "basic ")
 REDACTED = "[REDACTED]"
 
 
 def known_secret_values(*, codex_home: Path | None = None) -> frozenset[str]:
     """Return the known secret values used by all PowerContext redaction paths."""
 
-    secrets = {secret for name, secret in os.environ.items() if secret and len(secret) >= 8 and is_sensitive_key(name)}
+    secrets: set[str] = set()
+    for name, secret in os.environ.items():
+        if not secret:
+            continue
+        if is_sensitive_key(name):
+            # Keep whole-value redaction for bare secrets and auth schemes,
+            # and also parse key/value containers so that individual values
+            # are covered whether the container is JSON or plain ``k=v`` pairs.
+            secrets.update(_extract_secret_tokens(secret))
+            secrets.update(_extract_container_secrets(secret))
+        elif _is_credential_container_key(name):
+            secrets.update(_extract_container_secrets(secret))
     secrets.update(_codex_auth_secrets(codex_home=codex_home))
     return frozenset(secrets)
 
@@ -100,5 +114,47 @@ def _sensitive_values(value: Any, *, sensitive: bool = False) -> set[str]:
             secrets.update(_sensitive_values(item, sensitive=sensitive))
         return secrets
     if sensitive and isinstance(value, str) and len(value) >= 8:
-        return {value}
+        return _extract_secret_tokens(value)
     return set()
+
+
+def _is_credential_container_key(name: str) -> bool:
+    return name.upper().endswith(_CREDENTIAL_CONTAINER_SUFFIXES)
+
+
+def _extract_secret_tokens(raw: str) -> set[str]:
+    tokens: set[str] = set()
+    stripped = raw.strip()
+    if len(stripped) >= 8:
+        tokens.add(stripped)
+    lowered = stripped.casefold()
+    for prefix in _AUTH_SCHEME_PREFIXES:
+        if lowered.startswith(prefix):
+            bare = stripped[len(prefix) :].strip()
+            if len(bare) >= 8:
+                tokens.add(bare)
+            break
+    return tokens
+
+
+def _extract_container_secrets(raw: str) -> set[str]:
+    stripped = raw.strip()
+    if not stripped:
+        return set()
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, Mapping | list | tuple):
+        return _sensitive_values(parsed)
+    secrets: set[str] = set()
+    for pair in stripped.split(","):
+        if "=" not in pair:
+            continue
+        key, val = pair.split("=", 1)
+        if is_sensitive_key(key.strip()):
+            secrets.update(_extract_secret_tokens(val))
+            decoded = unquote(val)
+            if decoded != val:
+                secrets.update(_extract_secret_tokens(decoded))
+    return secrets
