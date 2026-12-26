@@ -39,9 +39,11 @@ def known_secret_values(*, codex_home: Path | None = None) -> frozenset[str]:
         if not secret:
             continue
         if is_sensitive_key(name):
+            # Keep whole-value redaction for bare secrets and auth schemes,
+            # and also parse key/value containers so that individual values
+            # are covered whether the container is JSON or plain ``k=v`` pairs.
             secrets.update(_extract_secret_tokens(secret))
-            if secret.lstrip().startswith(("{", "[")):
-                secrets.update(_extract_container_secrets(secret))
+            secrets.update(_extract_container_secrets(secret))
         elif _is_credential_container_key(name):
             secrets.update(_extract_container_secrets(secret))
     secrets.update(_codex_auth_secrets(codex_home=codex_home))
