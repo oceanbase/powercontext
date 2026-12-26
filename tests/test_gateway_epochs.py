@@ -320,6 +320,9 @@ def test_transition_is_atomic_and_replays_the_original_result(tmp_path) -> None:
             with pytest.raises(EpochConflict):
                 await transition(SPEC)
             assert await store.resolve(SESSION) == first
+            with pytest.raises(EpochConflict):
+                await store.transition(SESSION, first.handle, first.version, "switch", successor, expected_revision=1)
+            assert await store.resolve(SESSION) == first
             second, repeated = await asyncio.gather(transition(), transition())
             assert repeated == second
             assert second.handle != first.handle

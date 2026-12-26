@@ -371,6 +371,7 @@ def _open_session_epoch(core, scope, protocol, epoch_key):
         },
     )
     assert opened.status_code == 200, opened.text
+    return opened.json()["handle"]
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
@@ -975,6 +976,7 @@ def test_core_window_refusal_signals_host_without_provider_send(tmp_path, short_
             ):
                 response = client.post(path, headers={"Authorization": f"Bearer {_KEY}"}, json=body)
                 assert response.status_code == 400, response.text
+                assert response.headers["x-pc-window-refusal"] == "no-send"
                 result = response.json()
                 assert result["decision"] == "withhold"
                 assert result["reason_codes"] == ["context_window_exceeded"]
@@ -984,3 +986,119 @@ def test_core_window_refusal_signals_host_without_provider_send(tmp_path, short_
         finally:
             provider.shutdown()
             worker.join()
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
+def test_harness_compacts_after_core_window_refusal(tmp_path, short_tmp_path, gateway_binary, monkeypatch, protocol):
+    import secrets
+
+    from powercontext.client.gateway_compaction import CompactionHarness
+
+    _mount_replay_server(monkeypatch)
+    uds = short_tmp_path / "core.sock"
+    path, body = _model_request(protocol)
+    items = "input" if protocol == "openai-responses" else "messages"
+    body[items][0]["content"] = "Alpha port"
+    token = secrets.token_hex(32)
+    settings = {
+        "PC_GATEWAY_STATE_TOKEN": token,
+        "PC_GATEWAY_DEV_REPLAY_KEY": "disposable-replay-key-for-local-processes",
+        "PC_GATEWAY_INJECTION": "on",
+        "PC_GATEWAY_STEERING": "off",
+    }
+    headers = {"Authorization": f"Bearer {_KEY}", "X-PowerContext-Conversation-ID": "session"}
+    sent = []
+
+    def reply(request):
+        sent.append(request[items])
+        return "Done."
+
+    with _Provider(protocol, reply) as provider:
+        worker = Thread(target=provider.serve_forever)
+        worker.start()
+        endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+        try:
+            with (
+                _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=token) as (core, scope),
+                _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, gateway, _),
+            ):
+                first = _open_session_epoch(core, scope, protocol, token)
+                core.post(
+                    "/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": "Alpha port stays at 8123."}
+                ).raise_for_status()
+                gateway.post(path, headers=headers, json=body).raise_for_status()
+                history = [*body[items], {"role": "assistant", "content": "Keep constraints. " + "x" * 65536}]
+                harness = CompactionHarness(
+                    core, state_token=token, scope=scope, conversation="session", handle=first, history=history
+                )
+                body[items] = [{"role": "user", "content": "Alpha port again"}]
+
+                def race(_history, _blocks):
+                    changed = {**body, items: history + body[items]}
+                    refused = gateway.post(path, headers=headers, json=changed)
+                    assert refused.headers["x-pc-window-refusal"] == "no-send"
+                    return "stale summary"
+
+                stale = CompactionHarness(
+                    core,
+                    state_token=token,
+                    scope=scope,
+                    conversation="session",
+                    handle=first,
+                    history=history,
+                    summarize=race,
+                )
+                with pytest.raises(httpx.HTTPStatusError) as conflict:
+                    stale.compact()
+                assert conflict.value.response.status_code == 409
+                assert stale.history == history
+                assert len(sent) == 1
+
+                response = harness.send(gateway, path, body, headers=headers)
+                assert response.is_success, response.text
+                assert harness.handle != first
+                assert len(sent) == 2
+                assert harness.history[1] == body[items][0]
+                assert "Done." in json.dumps(harness.history[2])
+                assert sent[-1][0] == harness.history[0]
+                assert "8123" in sent[-1][0]["content"]
+                assert "Keep constraints" in sent[-1][0]["content"]
+                assert "Alpha port again" in json.dumps(sent[-1][-1])
+                assert _read_first_block(core, scope, token, harness.handle)["message_position"] == 1
+                body[items] = [{"role": "user", "content": "What next?"}]
+                harness.send(gateway, path, body, headers=headers).raise_for_status()
+                assert len(sent) == 3
+                assert len(harness.history) == 5
+                assert "x" * 300 not in json.dumps(sent[-1])
+                _check_lost_compaction_ack(core, harness, monkeypatch)
+                assert len(sent) == 3
+        finally:
+            provider.shutdown()
+            worker.join()
+
+
+def _check_lost_compaction_ack(core, harness, monkeypatch):
+    post = core.post
+    adopted = []
+    before = harness.handle
+
+    def lose_ack(path, **kwargs):
+        response = post(path, **kwargs)
+        if path.endswith("/adopt"):
+            response.raise_for_status()
+            adopted.append((path, kwargs, response.json()["handle"]))
+            raise httpx.ReadTimeout("lost")
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "post", lose_ack)
+        with pytest.raises(httpx.ReadTimeout):
+            harness.compact()
+    with pytest.raises(RuntimeError, match="confirmation pending"):
+        _ = harness.history
+    path, kwargs, successor = adopted[0]
+    altered = {**kwargs["json"], "history_digest": "0" * 64}
+    assert post(path, headers=kwargs["headers"], json=altered).status_code == 409
+    harness.confirm()
+    assert before != harness.handle == successor
+    assert len(harness.history) == 1

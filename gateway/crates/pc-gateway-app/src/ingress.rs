@@ -597,6 +597,16 @@ async fn ingress_common(
             protocol,
         ),
     };
+    // Only a local window refusal with a confirmed zero-send lifecycle
+    // permits a Harness to rebuild the request and submit it once.
+    if response.extensions().get::<WindowRefusal>().is_some()
+        && observation.snapshot().model_send == pc_gateway_core::ModelSendState::NoSend
+    {
+        response.headers_mut().insert(
+            "x-pc-window-refusal",
+            axum::http::HeaderValue::from_static("no-send"),
+        );
+    }
     if response.extensions().get::<ModelContent>().is_some() {
         let first_content = if response.extensions().get::<LiveContent>().is_some() {
             crate::evidence_body::FirstContent::Arriving(protocol)
@@ -1270,6 +1280,9 @@ fn parse_request(
         }
     }
 }
+
+#[derive(Clone)]
+struct WindowRefusal;
 
 fn model_response(
     outcome: ManagedOutcome,
@@ -2485,7 +2498,11 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
                     "message": "The request exceeds the model context window."
                 });
             }
-            (status, Json(body)).into_response()
+            let mut response = (status, Json(body)).into_response();
+            if window_exceeded {
+                response.extensions_mut().insert(WindowRefusal);
+            }
+            response
         }
         ManagedOutcome::SendIndeterminate => (
             StatusCode::BAD_GATEWAY,

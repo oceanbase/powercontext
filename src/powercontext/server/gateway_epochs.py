@@ -218,13 +218,43 @@ class EpochStore:
             if result.rowcount != 1:
                 raise EpochConflict
 
+    async def compaction_source(self, session: Session, handle: str) -> tuple[int, int, str, int]:
+        """Pin a quiescent source without taking ownership during summarization."""
+        self._check_generation(session)
+        c = EPOCHS.c
+        async with self.database.transaction() as connection:
+            row = (
+                await connection.execute(
+                    select(c.version, c.snapshot_revision, c.compatibility, c.expires_at).where(
+                        c.active_key == session.key,
+                        c.handle == handle,
+                        c.process_generation == self.generation,
+                        c.expires_at > int(self.clock()),
+                        c.owner.is_(None),
+                        c.execution_state.in_(("idle", "completed", "failed")),
+                    )
+                )
+            ).one_or_none()
+            if row is None:
+                raise EpochConflict
+            return row.version, row.snapshot_revision, row.compatibility, row.expires_at
+
     async def transition(
-        self, session: Session, predecessor_handle: str, expected_version: int, transition_id: str, spec: EpochSpec
+        self,
+        session: Session,
+        predecessor_handle: str,
+        expected_version: int,
+        transition_id: str,
+        spec: EpochSpec,
+        *,
+        expected_revision: int | None = None,
     ) -> Epoch:
         self._check_generation(session)
         columns = EPOCHS.c
         now = int(self.clock())
         request = json.dumps([predecessor_handle, expected_version, spec.model_dump()], sort_keys=True)
+        if expected_revision is not None:
+            request = json.dumps([request, expected_revision])
         request_hash = sha256(request.encode()).hexdigest()
         async with self.database.transaction() as connection:
             result = await connection.execute(
@@ -232,6 +262,7 @@ class EpochStore:
                 .where(
                     columns.active_key == session.key,
                     columns.handle == predecessor_handle,
+                    *(() if expected_revision is None else (columns.snapshot_revision == expected_revision,)),
                     columns.version == expected_version,
                     columns.expires_at > now,
                     columns.owner.is_(None),

@@ -115,7 +115,7 @@ def _decode(value: str | None) -> bytes | None:
     return decoded
 
 
-async def _dispatch(request: Request, storage_key: bytes, *, write: bool):  # noqa: C901
+async def _private_body(request: Request) -> bytes:
     # A Uvicorn UDS connection has no IP peer. Also disallow the in-process MCP bridge.
     if request.scope.get("client") is not None or is_internal_bridge():
         raise HTTPException(404, "not_found")
@@ -127,6 +127,11 @@ async def _dispatch(request: Request, storage_key: bytes, *, write: bool):  # no
         if len(body) + len(chunk) > MAX_BODY_BYTES:
             raise HTTPException(413, "request_too_large")
         body.extend(chunk)
+    return bytes(body)
+
+
+async def _dispatch(request: Request, storage_key: bytes, *, write: bool):  # noqa: C901
+    body = await _private_body(request)
     try:
         payload = (_Put if write else _Read).model_validate_json(body)
     except (ValidationError, ValueError) as error:
@@ -209,7 +214,10 @@ def install_gateway_session_dev_routes(app: FastAPI, *, token: str, storage_key:
     async def read(request: Request):
         return await _dispatch(request, storage_key, write=False)
 
+    from powercontext.server.gateway_compaction import mount_compaction
+
     dependencies = [Depends(gateway_channel(token))]
+    mount_compaction(app, token=token, storage_key=storage_key)
     app.add_api_route(PREFIX + "/blocks/put", put, methods=["POST"], dependencies=dependencies, include_in_schema=False)
     app.add_api_route(
         PREFIX + "/blocks/read", read, methods=["POST"], dependencies=dependencies, include_in_schema=False
