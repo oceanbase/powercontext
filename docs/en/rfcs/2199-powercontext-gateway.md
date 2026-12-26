@@ -102,8 +102,8 @@ curl https://pc.example/gateway/v1/chat/completions \
 4. It persists the exact injection, position, and reuse dependencies before rendering, obtaining #2086 final admission,
    and sending the actual request.
 5. After the complete raw response passes output-release checks, it delivers through the client's protocol.
-6. The client executes tools and submits its history and results. The gateway restores existing injections exactly,
-   performs no new retrieval for this round, and still checks the complete input.
+6. The client executes tools and submits its history and results. Within a valid replay epoch, the gateway replays
+   the existing injection exactly and checks the complete input.
 7. A new user message can trigger one new bounded preparation. Refresh, revocation, or resource invalidation establishes
    a new boundary; invalid content is not retained for caching.
 
@@ -390,7 +390,9 @@ Request classification affects optional enhancement only:
 | Type | Prepare | Replay existing injection | Input/output checks |
 | --- | --- | --- | --- |
 | Initial/new user message | At most one bounded preparation | After validation | Required |
-| Tool result, continuation, or provably unsent retry | No new preparation | Exact validated replay | Required for every actual attempt |
+| Managed tool continuation with full history in the current turn cache | Only for renewal or recovery | Exact validated replay while eligible | Required for every actual attempt |
+| Tool continuation in a proposed replay epoch | No new preparation | Exact validated replay within the epoch | Required for every actual attempt |
+| Provably unsent retry | No new preparation | Exact validated replay | Required for every actual attempt |
 | Recognized title/housekeeping requests | No enhancement or automatic capture | Only as required by a validated protocol | Separate complete checks |
 | No trusted conversation or host ownership | No automatic preparation | No inherited gateway blocks | Required |
 | Unrecognized history edit, client compaction, or deletion | Stop the old epoch | Do not guess missing history | Explicit conflict or new-boundary requirement |
@@ -403,7 +405,22 @@ preserved. Tool definitions, arguments, results, error text, and new host materi
 New messages obtain one PreparedContext through existing `ScopedContextApplication.prepare`, retaining assembly and
 Builder citations, trust wrapping, UTF-8 limits, and omissions.
 Do not assemble a separate gateway Memory catalog or call prepare again as a safety preflight.
-Read existing blocks by the same anchor first; validate and reuse an existing block without another preparation.
+Look up the same anchor first. Ordinarily, validate and reuse its block without preparing again.
+
+**Current managed turn cache.** One Gateway process can share an initial preparation across requests for the
+same turn and preparation budget. A tool continuation with full history can renew an admitted nonempty block
+near expiry. The Gateway accepts a new binding only for byte-identical content. A request sent under the
+original binding can still establish a tool branch when Core releases it after renewal.
+A Core refresh discards the rejected block but keeps the original budget
+for previously released tool calls. If the budget cannot support a new preparation, or renewal fails or
+returns empty or different content, the Gateway rechecks the original block and binding for each request.
+Reuse requires a valid binding, sufficient space and both Core checks. After expiry, the Gateway
+discards the block, binding and rewritten query. A retained turn key permits fresh preparation from the latest
+user text. The result can change and requires fresh Core admission.
+
+**Proposed replay epochs ([#2465](https://github.com/oceanbase/powercontext/issues/2465)).** Committed historical
+injections are immutable within an epoch. The current turn cache's post-expiry recovery does not apply to these
+records. Expiry or invalidation ends the epoch as described in Section 6.2.
 Persist a content-free marker for empty results to avoid repeated retrieval on retry.
 An uncommitted candidate can be recomputed after a crash: the guarantee is one exact committed representation, not
 exactly-once preparation computation.
@@ -462,7 +479,7 @@ Verify tampering, expiry, audience/subject/Scope, key versions, rotation and rev
 Response checking uses `before_release` with this attempt's `request_binding`; preparation, sending and release
 approvals are not interchangeable.
 
-Invalid, expired or unverifiable dependencies yield `context_refresh_required` / withhold, stopping the old epoch.
+In a replay epoch, invalid, expired or unverifiable dependencies yield `context_refresh_required` / withhold and end the epoch.
 The host creates a new conversation or explicit Handoff boundary; do not replace old blocks, splice semantic windows
 or break signatures. Profiles define maximum freshness and new-message/explicit-refresh boundaries without re-running
 all historical queries every round. Missing capabilities permit only explicit check_only integration; an enhanced

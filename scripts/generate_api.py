@@ -428,6 +428,8 @@ def _with_wire_compatible_defaults(source: str, schemas: dict[str, Schema | Refe
             field = "locator"
         elif name == "Candidate":
             field = "auto_approved_by"
+        elif name == "ContextProtectionCapabilitiesLimits":
+            field = "check_request_bytes"
         else:
             continue
         header = f"class {name}(BaseModel):"

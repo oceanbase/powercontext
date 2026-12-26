@@ -17,12 +17,12 @@
 use axum::{
     body::Body,
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use bytes::Bytes;
-use pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT;
+use pc_gateway_types::{CONTEXT_CHECK_BODY_LIMIT, CONTEXT_CHECK_INPUT_LIMIT};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -55,11 +55,26 @@ fn capabilities(limit: Value) -> Value {
 struct Receiver {
     caps: Value,
     check_limit: AtomicUsize,
+    prepares: AtomicUsize,
+    releases: AtomicUsize,
     sends: AtomicUsize,
     checked: Mutex<Vec<String>>,
     response_bytes: AtomicUsize,
     chunked_response: bool,
     fallback_seen: Mutex<Vec<(usize, bool)>>,
+}
+
+async fn discover(
+    State(state): State<Arc<Receiver>>,
+    headers: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    assert_eq!(headers["x-powercontext-check-limits"], "1");
+    let status = if state.caps.is_null() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(state.caps.clone()))
 }
 
 async fn check(
@@ -75,6 +90,9 @@ async fn check(
                 Json(json!({"error": "context-check-too-large"})),
             );
         }
+    } else {
+        assert_eq!(request["phase"], "before_release");
+        state.releases.fetch_add(1, Ordering::SeqCst);
     }
     (
         StatusCode::OK,
@@ -221,7 +239,9 @@ impl Gateway {
     ) -> Self {
         let state = Arc::new(Receiver {
             caps,
-            check_limit: AtomicUsize::new(CONTEXT_CHECK_BODY_LIMIT),
+            check_limit: AtomicUsize::new(CONTEXT_CHECK_INPUT_LIMIT),
+            prepares: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             sends: AtomicUsize::new(0),
             checked: Mutex::new(vec![]),
             response_bytes: AtomicUsize::new(0),
@@ -229,9 +249,11 @@ impl Gateway {
             fallback_seen: Mutex::new(vec![]),
         });
         let app = Router::new()
-            .route("/v1/capabilities", get(|State(s): State<Arc<Receiver>>| async move { (if s.caps.is_null() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }, Json(s.caps.clone())) }))
+            .route("/v1/capabilities", get(discover))
             .route("/v1/context/check", post(check))
-            .route("/v1/context/prepare", post(|| async { Json(json!({
+            .route("/v1/context/prepare", post(|State(s): State<Arc<Receiver>>| async move {
+                s.prepares.fetch_add(1, Ordering::SeqCst);
+                Json(json!({
                 "schema": "powercontext.prepared-context-with-reuse.v1",
                 "context": {"schema": "powercontext.prepared-context.v1", "status": "ready",
                     "content": "准".repeat(128), "content_bytes": 384},
@@ -441,6 +463,9 @@ async fn capability_contract_and_positive_integer_capacity_are_required() {
         capabilities(json!(1.5)),
         capabilities(json!("1024")),
     ];
+    let mut empty_check_budget = capabilities(json!(1024));
+    empty_check_budget["context_protection"]["limits"]["check_request_bytes"] = json!(0);
+    invalid.push(empty_check_budget);
     let mut missing = capabilities(json!(1024));
     missing["context_protection"]["limits"]
         .as_object_mut()
@@ -544,26 +569,31 @@ async fn ingress_and_final_wire_bytes_obey_both_limits() {
 }
 
 #[tokio::test]
-async fn prepared_context_and_steering_cannot_bypass_final_capacity() {
-    for (injection, steering, route, body) in [
-        (true, false, CHAT, chat("hello")),
-        (false, true, CHAT, chat("hello")),
+async fn insufficient_space_for_recall_skips_prepare_but_checks_the_original_turn() {
+    let gateway = Gateway::start(capabilities(json!(256)), 4096, true, false, false, false).await;
+    let text = "hello 原文";
+    let (status, result) = gateway.request(CHAT, chat(text), false).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(gateway.state.prepares.load(Ordering::SeqCst), 0);
+    let checked = gateway.state.checked.lock().unwrap();
+    assert_eq!(checked.len(), 1);
+    let sent: Value = serde_json::from_str(&checked[0]).unwrap();
+    assert_eq!(sent["messages"], json!([{"role":"user", "content":text}]));
+    assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 1);
+    assert_eq!(gateway.state.releases.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn steering_cannot_bypass_final_capacity() {
+    for (route, body) in [
+        (CHAT, chat("hello")),
         (
-            false,
-            true,
             "/gateway/v1/responses",
             json!({"model": "test", "input": [{"role": "user", "content": "hello"}]}).to_string(),
         ),
     ] {
-        let gateway = Gateway::start(
-            capabilities(json!(256)),
-            4096,
-            injection,
-            steering,
-            false,
-            false,
-        )
-        .await;
+        let gateway =
+            Gateway::start(capabilities(json!(256)), 4096, false, true, false, false).await;
         let (status, result) = gateway.request(route, body, false).await;
         assert_eq!(status, 403, "{result}");
         assert!(result.contains("request_payload_too_large"));
@@ -605,9 +635,69 @@ async fn combined_default_injects_headerless_history_and_diagnoses_missing_ident
 }
 
 #[tokio::test]
-async fn increased_configuration_cannot_bypass_compatibility_ceiling() {
+async fn negotiated_managed_capacity_preserves_large_utf8_text_and_inline_images() {
+    let limit = 2 * 1024 * 1024;
     let gateway = Gateway::start(
-        capabilities(json!(8 * 1024 * 1024)),
+        capabilities(json!(limit)),
+        limit,
+        false,
+        false,
+        false,
+        false,
+    )
+    .await;
+    let text = "大文本".repeat(125_000);
+    let image = format!("data:image/png;base64,{}", "YWFh".repeat(282_000));
+    let responses = json!({"model":"test","input":[{"role":"user","content":[
+        {"type":"input_text","text":"describe"},
+        {"type":"input_image","image_url":image}
+    ]}]});
+    for (route, body) in [
+        (CHAT, chat(&text)),
+        ("/gateway/v1/responses", responses.to_string()),
+    ] {
+        assert!(body.len() > 1024 * 1024);
+        let (status, result) = gateway
+            .request_when_model_capacity_available(route, body, false)
+            .await;
+        assert_eq!(status, 200, "{result}");
+    }
+    let checked = gateway.state.checked.lock().unwrap();
+    assert_eq!(checked.len(), 2);
+    let chat: Value = serde_json::from_str(&checked[0]).unwrap();
+    let responses: Value = serde_json::from_str(&checked[1]).unwrap();
+    assert!(chat["messages"][0]["content"] == text);
+    assert!(responses["input"][0]["content"][1]["image_url"] == image);
+    assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 2);
+    assert_eq!(gateway.state.releases.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn check_envelope_limit_includes_escaping_on_both_core_transports() {
+    for combined in [false, true] {
+        let mut caps = capabilities(json!(8192));
+        caps["context_protection"]["limits"]["check_request_bytes"] = json!(2048);
+        let gateway = Gateway::start(caps, 8192, false, false, false, combined).await;
+        // The model payload fits, but serializing it into the check doubles the backslashes.
+        let body = chat(&"\\".repeat(640));
+        assert!(body.len() < 2048);
+        let (status, result) = gateway.request(CHAT, body, false).await;
+        assert_eq!(status, 403, "{result}");
+        assert!(result.contains("request_payload_too_large"));
+        assert!(gateway.state.checked.lock().unwrap().is_empty());
+        assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 0);
+        let (status, result) = gateway
+            .request_when_model_capacity_available(CHAT, chat("ok"), false)
+            .await;
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(gateway.state.releases.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn increased_configuration_cannot_bypass_managed_input_ceiling() {
+    let gateway = Gateway::start(
+        capabilities(json!(16 * 1024 * 1024)),
         16 * 1024 * 1024,
         false,
         false,
@@ -615,14 +705,11 @@ async fn increased_configuration_cannot_bypass_compatibility_ceiling() {
         false,
     )
     .await;
-    // The middleware rejects Content-Length before reading a body. Read that
-    // response before uploading: a racing 1 MiB reqwest write can hit BrokenPipe
-    // after the server has already returned the expected 413 and closed.
-    let body = chat(&"x".repeat(CONTEXT_CHECK_BODY_LIMIT));
+    // An excessive declaration must fail before the peer sends any bytes.
     let mut socket = TcpStream::connect(gateway.base.trim_start_matches("http://"))
         .await
         .unwrap();
-    socket.write_all(format!("POST {CHAT} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+    socket.write_all(format!("POST {CHAT} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", CONTEXT_CHECK_INPUT_LIMIT + 1).as_bytes()).await.unwrap();
     let mut response = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut response))
         .await
@@ -650,9 +737,20 @@ async fn lowered_core_limit_still_requires_a_new_send_verdict() {
 
 #[tokio::test]
 async fn response_ceiling_is_independent_of_input_capacity_and_never_releases_a_prefix() {
-    for chunked in [false, true] {
-        let gateway =
-            Gateway::start(capabilities(json!(256)), 4096, false, false, chunked, false).await;
+    for (chunked, limit) in [
+        (false, 256),
+        (true, 256),
+        (false, CONTEXT_CHECK_INPUT_LIMIT),
+    ] {
+        let gateway = Gateway::start(
+            capabilities(json!(limit)),
+            limit,
+            false,
+            false,
+            chunked,
+            false,
+        )
+        .await;
         // Input-only capacity is not an output allowance. Exactly the parser ceiling fits the buffer.
         gateway
             .state

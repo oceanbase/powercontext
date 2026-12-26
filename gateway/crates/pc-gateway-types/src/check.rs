@@ -27,8 +27,9 @@ use std::collections::BTreeMap;
 pub const MODEL_JSON_PAYLOAD_SCHEMA: &str = "powercontext.model-json-payload.v1";
 pub const CONTEXT_CHECK_SCHEMA: &str = "powercontext.context-check.v1";
 pub const CONTEXT_CHECK_COMPLETION: &str = "complete";
-/// Current Core v1 complete-body parser ceiling, in UTF-8 bytes, in either direction.
-/// Input capabilities can lower this; they do not declare an output allowance.
+/// Upper bound for a negotiated before_send model payload, in UTF-8 bytes.
+pub const CONTEXT_CHECK_INPUT_LIMIT: usize = 8 * 1024 * 1024;
+/// Buffered before_release ceiling. Input capacity never grants more output space.
 pub const CONTEXT_CHECK_BODY_LIMIT: usize = 1_048_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +165,10 @@ pub struct ContextProtectionCapabilities {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextProtectionLimits {
     pub payload_bytes: u64,
+    /// HTTP request budget for the whole serialized check, including JSON escaping.
+    /// Older Core versions advertise only the inner payload budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_request_bytes: Option<u64>,
     pub binding_bytes: u64,
     pub prepared_contexts: u64,
     pub dependencies: u64,
@@ -204,13 +209,14 @@ impl ContextProtectionCapabilities {
                 .iter()
                 .any(|v| v == MODEL_JSON_PAYLOAD_SCHEMA)
             || self.limits.payload_bytes == 0
+            || self.limits.check_request_bytes == Some(0)
         {
             return None;
         }
         Some(
             self.limits
                 .payload_bytes
-                .min(CONTEXT_CHECK_BODY_LIMIT as u64) as usize,
+                .min(CONTEXT_CHECK_INPUT_LIMIT as u64) as usize,
         )
     }
 }

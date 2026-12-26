@@ -2131,9 +2131,20 @@ async def restore_artifact(
     )
 
 
-async def get_capabilities(request: Request) -> Capabilities:
+async def get_capabilities(
+    request: Request,
+    response: Response,
+    x_powercontext_check_limits: Annotated[bool, Header()] = False,
+) -> Capabilities:
     capability_provider: CapabilityProvider | None = request.app.state.capability_provider
     value = capability_provider() if capability_provider is not None else request.app.state.capabilities
+    # Older SDKs reject unknown limit fields. Only opt-in clients receive the HTTP envelope limit.
+    response.headers.append("Vary", "X-PowerContext-Check-Limits")
+    http_limit = getattr(request.app.state, "max_request_body_bytes", None)
+    protection = value.context_protection
+    if x_powercontext_check_limits and http_limit is not None and protection is not None:
+        limits = protection.limits.model_copy(update={"check_request_bytes": http_limit})
+        value = value.model_copy(update={"context_protection": protection.model_copy(update={"limits": limits})})
     # Only the families this Server's plugins provide; the process-wide family registry may hold others.
     manager: PluginManager | None = request.app.state.plugin_manager
     added = [] if manager is None else sorted(manager.families() - set(value.artifact_families))
@@ -4868,7 +4879,10 @@ async def check_context(
     x_powercontext_resolve_target: Annotated[bool, Header()] = False,
 ) -> ContextCheckResult:
     value = request.root
-    checked_request = CHECK_CONTEXT_REQUEST.validate_json(value.model_dump_json(by_alias=True, exclude={"scope_id"}))
+    # Keep the raw model body intact without escaping and parsing a second multi-megabyte envelope.
+    checked_request = CHECK_CONTEXT_REQUEST.validate_python(
+        value.model_dump(mode="json", by_alias=True, exclude={"scope_id"})
+    )
     scoped = application.context.for_scope(value.scope_id)
     access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
 

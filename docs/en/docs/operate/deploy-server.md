@@ -215,7 +215,23 @@ Use a Gateway with clients trusted to select the Scopes available to its Core cr
 
 ### Gateway context injection
 
-When the gateway connects to the Core over UDS (`PC_GATEWAY_CORE_UDS`, the combined deployment), it injects prepared context by default into Chat and Responses requests that belong to a conversation. Within a conversation it prepares once per new user message and replays the exact result for the rest of that turn, such as an agent's tool loop.
+When the gateway connects to the Core over UDS (`PC_GATEWAY_CORE_UDS`, the combined deployment), it injects prepared context by default into Chat and Responses requests that belong to a conversation. It prepares context for a new user message and replays the result while valid during a tool loop.
+
+On managed routes, the Gateway appends two newlines and the prepared block to the last text part of the latest user message. Send the original history on each turn. Chat and Responses requests with a stable content format can preserve the prefix through the user's original text, even when recall changes. Cache hits depend on the provider.
+
+For Responses, use `"content":[{"type":"input_text","text":"…"}]` consistently across turns. When injecting into string content, the Gateway converts it to an `input_text` part. If the client later resends that message as a string in the history, the common JSON prefix ends before the user text.
+
+For recall queries over 8,192 Unicode characters, the Gateway keeps the first 4,096 characters, a newline and the last 4,095 characters. The model still receives the full user text.
+
+On managed routes, concurrent user requests in one Gateway process share a single context preparation when the Scope, conversation identity, history through the last user message, code injection setting and preparation budget (`max_bytes`) match. For example, a large tool definition can leave less room for recall. The Gateway prepares a separate result for a request with a larger recall budget. Each request still has its own Core checks before sending and releasing, and its own model call. If initial preparation fails, waiting requests proceed to the checks without injection and a later request can try again.
+
+A client can shorten or omit `tools` when it sends a tool result. The Gateway uses the tool call ID to find the preparation budget and current result for that branch, including an empty result. It checks the full continuation against its current limits. If the turn has several results and the call ID cannot identify a single one, the Gateway skips replay. Core still enforces required memory.
+
+For managed Chat streams (SSE), the Gateway also matches tool calls by ID. When Core permits early delivery, the client can submit a tool result immediately. The matching continuation waits within its own deadline for the original response to finish and pass `before_release`. Other tool calls do not have to wait for it. A withheld or interrupted response creates no replay association.
+
+For example, two requests for the same turn and budget can return tool calls A and B. If Core requires a refresh on A, the Gateway discards the rejected block. If the budget stays the same, B can use the refreshed result after its own checks. If B renews the same bytes while A is still running, A’s tool call remains eligible once Core releases it.
+
+If the block expires or Core rejects it, a large tool output from A may leave less room to prepare memory again. If Core releases a response that used this smaller budget and returned tool call C, the Gateway associates C with that result and budget. C can reuse the smaller block while B can still prepare with the original budget. Each continuation must pass the input size limit and both Core checks.
 
 The gateway identifies the conversation from the first of these request headers with a valid value:
 
@@ -232,9 +248,29 @@ When none of these headers supplies an ID, the gateway can identify a full-histo
 
 A request that carries `X-PowerContext-Turn: internal` is not a conversation turn: the gateway does not infer an ID, prepare, inject or replay context, does not add steering guidance, and does not capture the response as a turn. Managed routes still run the before-send check, and the gateway does not forward the header upstream. Only a single, case-insensitive `internal` is accepted; an empty, repeated or other value is rejected with `400 invalid_turn_header` instead of silently treating the request as a turn.
 
-The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) inject only when `PC_GATEWAY_INJECTION` is `on` or `conversations`; `conversations` matches the combined default. An empty or failed preparation sends the request without injection. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
+The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, each new user turn with usable text can prepare separately even without an ID. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) default to injection off. Set `PC_GATEWAY_INJECTION=on` or `PC_GATEWAY_INJECTION=conversations` to enable it. The latter matches the combined default and requires an explicit or inferred conversation ID. An empty initial preparation leaves the request uninjected. A non-user tail without a matching replay identity skips recall. See [Gateway call evidence](gateway-evidence.md#turn-classification).
+
+**Long tool calls.** Managed replay lasts up to five minutes or until the Core binding expires, whichever comes first. A tool continuation with full history can renew a previously admitted, nonempty result once it is at least 60 seconds old and has at most 125 seconds left. The threshold accounts for the 120-second HTTP timeout plus a five-second margin for Core checks.
+
+- **Before expiry.** The Gateway accepts a new binding only for a byte-identical block. The 512-byte minimum applies only to a new preparation. If the remaining budget falls below that minimum, or renewal fails or returns empty or different content, the Gateway rechecks the original block and binding for the initiating request and each waiter. Each can reuse them only while valid and within its input budget. The original expiry stays in effect, and a later tool step can try again. If the binding expires during generation, Core can still withhold the response and the Gateway returns HTTP 409 `context-refresh-required`.
+- **After expiry.** The Gateway can recognize the turn for up to 30 more minutes using the turn key, expiry metadata and a bounded set of tool call ID fingerprints. It prepares again from the last user text, with no expired context, binding or rewritten query. The result can change. Eviction, restart and provider-managed history prevent this recovery.
+
+Concurrent continuations share preparation. Each request still needs its own Core checks before sending and releasing.
 
 Set `PC_GATEWAY_INJECTION_CODE=on` to include code evidence from the Scope's code index in the prepared context; it is off by default and requires a configured repository for the Scope. When a replayed value no longer passes the check because a cited source changed (for example, the agent edited a cited file), the gateway discards that conversation's replay and prepares once more for the request instead of returning the withhold.
+
+### Check Gateway cache usage
+
+Send two turns through the same Gateway and run the command with the same `PC_GATEWAY_LISTEN` setting (default `127.0.0.1:8787`). It reads `/gateway/metrics` without a model request or API key. Counts cover the process since startup.
+
+```bash
+pc-gateway cache
+pc-gateway cache --json
+```
+
+- **Local replays** (`local.hit_replay`) include empty preparation results. A replay saves a Core lookup and says nothing about how many tokens the provider reused. Failed renewals count toward `local.failed` even when the Gateway reuses a valid block.
+- **Provider hits** (`provider.hit_rate`) count positive cache reads among complete main responses with known cache reads. Auxiliary calls are excluded.
+- **Cached input** (`provider.token_share`) divides cached tokens by input tokens for responses reporting both. **Usage coverage** (`provider.usage_coverage`) shows what fraction of complete main responses reported both. Missing data or an undefined ratio appears as `unknown` or JSON `null`.
 
 ### Gateway recall for follow-up requests
 
@@ -268,7 +304,20 @@ A forwarded reply that exceeds the response buffer limit is forwarded to its end
 
 The Rust gateway discovers `context_protection` once at startup through `/v1/capabilities`. Model routes require the complete `ContextProtectionCapabilities` DTO defined by OpenAPI: `check_versions`, `payload_versions`, `reuse_versions`, `reuse_families`, `enforcing`, and `limits` with `payload_bytes`, `binding_bytes`, `prepared_contexts`, `dependencies`, `send_seconds`, and `correlate_seconds`. Missing or mistyped required fields pause admission even when the input capacity is present. The check/payload versions must include v1, and `limits.payload_bytes` must be a positive integer. A failed query, incompatible version, incomplete DTO, or invalid capacity pauses both model routes with HTTP 503; `/healthz` and configured Core/MCP forwarding remain available. The Gateway retries unsuccessful discovery. After successful discovery, restart to apply configuration changes. The following check limits and absolute deadlines apply to managed routes.
 
-`PC_GATEWAY_MAX_BODY_BYTES` defaults to 16 MiB (1 MiB = 1,048,576 bytes). The effective model input limit is the minimum of that setting, the advertised input capacity, and the current 1 MiB complete-body parser ceiling. A zero deployment limit disables model input with HTTP 503 and `input_capacity_disabled`; it does not indicate a Core discovery failure. Both Content-Length and consumed chunked request bytes are limited. The executor also measures the final UTF-8 JSON body after prepared-context injection/replay, steering instructions and protocol rendering. For both Chat and Responses, steering instructions count toward the effective input limit. A client body that fits before injection can exceed that limit after steering is added. Initial-body overflow returns HTTP 413; final-body overflow returns HTTP 403 with `request_payload_too_large`, before any model send. Enlarging configuration cannot bypass the parser ceiling.
+Managed Chat and Responses accept **1 MiB by default** (1,048,576 bytes). To allow larger inputs, edit the existing `POWERCONTEXT_SERVER_INFERENCE_PROTECTION` JSON, keeping its mode, targets and rules. For example, the following command sets a 4 MiB input limit in a shell with that JSON already exported. Apply the change to the Server environment, restart the Server and then restart the Gateway.
+
+```bash
+updated=$(printf '%s' "${POWERCONTEXT_SERVER_INFERENCE_PROTECTION:?}" | jq -ce '.max_payload_bytes = 4194304') &&
+  export POWERCONTEXT_SERVER_INFERENCE_PROTECTION="$updated"
+```
+
+The effective limit is the smallest of Core's `limits.payload_bytes`, `PC_GATEWAY_MAX_BODY_BYTES` (default 16 MiB) and 8 MiB. Setting the Gateway value to zero disables model input with HTTP 503 `input_capacity_disabled`. Upgrade both components to use more than 1 MiB. Size the **entire UTF-8 JSON**, including history, tool results and the Base64 representation of inline images. A 3 MiB image alone encodes to 4 MiB before the JSON wrapper. The enforcing text-and-tools profile still withholds unsupported image content. Provider limits still apply.
+
+Raising `max_payload_bytes` leaves the model window unchanged. In `enforcing` mode, Core budgets at least one token per request byte, plus `protocol_token_reserve` and the requested output limit. A 1.5 MiB text request still returns HTTP 400 `context_window_exceeded` with `context_window_tokens` set to 1,000,000, even with an 8 MiB input limit.
+
+- **Ingress.** The Gateway checks Content-Length and bytes read from chunked bodies. Oversized inputs return HTTP 413. At startup the Gateway sends `X-PowerContext-Check-Limits: 1` to `/v1/capabilities`. A supporting Server also advertises `limits.check_request_bytes` from `http.max_request_body_bytes` (default 16 MiB). The full `before_send` request must fit this separate limit, including bindings and the second layer of JSON escaping.
+- **Recall.** The Gateway reserves space for the rendered client request and steering instructions, caps preparation at 8,192 bytes and skips new preparation if fewer than 512 bytes remain after the separator. It rechecks the actual rendered body and check envelope after injection or replay. If a block does not fit, the Gateway submits the intact original without that block for fresh Core admission. A window refusal only allows this when Core explicitly returns `context_window_exceeded` with `optional-context-does-not-fit`. Required context stays mandatory. No client text, image or tool output is shortened. If the original still exceeds either byte limit, HTTP 403 `request_payload_too_large` precedes any model send.
+- **Memory.** Each process sets its budget to one third of available memory at discovery, accounting for visible cgroup limits. Managed inputs are charged 16 times their byte length plus JSON structure overhead, with incremental reservations for chunked input. This budget is shared with prefix and capture work. A request too large for the pool returns HTTP 413 `request_body_too_large`. Temporary exhaustion returns HTTP 503 `capacity_busy`.
 
 Provider response buffering defaults to at most 1 MiB for both fixed-length and chunked/SSE responses. The transport's explicit buffer limit can reduce this ceiling. Input `payload_bytes` does **not** declare an output allowance. Core's response configuration, content checks and the JSON/RPC envelope impose their own limits, so even a body below 1 MiB may be refused. The UDS client's 8 MiB RPC-response parser ceiling is a separate direction and is not model-body capacity.
 

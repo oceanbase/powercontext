@@ -301,12 +301,9 @@ pub async fn extract(
     if prefix.target_profile != profile {
         return error(StatusCode::CONFLICT, "target_mismatch");
     }
-    let _reservation = match routes.budget.as_ref() {
-        Some(budget) => match budget.reserve_prefix(prefix.request_body.len()) {
-            Ok(permit) => permit,
-            Err(error) => return error.response(),
-        },
-        None => None,
+    let _reservation = match routes.budget.reserve_prefix(prefix.request_body.len()) {
+        Ok(permit) => permit,
+        Err(error) => return error.response(),
     };
     let canonical = match &prefix.response_output {
         PrefixOutput::Chat(text) => prefixed_chat_request(&prefix, text, &request),
@@ -673,33 +670,18 @@ async fn ingress_model(
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse().ok());
-    let (body, mut reservation) = if let Some(budget) = &routes.budget {
-        match budget
-            .read(
-                req.into_body(),
-                declared,
-                routes.max_body_bytes,
-                headers.contains_key(header::EXPECT),
-            )
-            .await
-        {
-            Ok(result) => result,
-            Err(error) => return error.response(),
-        }
-    } else {
-        match axum::body::to_bytes(req.into_body(), routes.max_body_bytes).await {
-            Ok(body) => (body, None),
-            Err(error) => {
-                let over_limit = std::error::Error::source(&error)
-                    .and_then(|s| s.downcast_ref::<http_body_util::LengthLimitError>())
-                    .is_some();
-                return if over_limit {
-                    crate::capacity::CapacityError::TooLarge.response()
-                } else {
-                    crate::capacity::CapacityError::Body.response()
-                };
-            }
-        }
+    let (body, mut reservation) = match routes
+        .budget
+        .read(
+            req.into_body(),
+            declared,
+            routes.max_body_bytes,
+            headers.contains_key(header::EXPECT),
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => return error.response(),
     };
     if let Some(owner) = &owner {
         if let Some(permit) = reservation.take() {

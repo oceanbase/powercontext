@@ -72,7 +72,7 @@ from powercontext.builtin.runtime.composition import (
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.context_bindings import BindingCodec
 from powercontext.builtin.runtime.context_check import (
-    MAX_CHECK_BODY_BYTES,
+    MAX_CHECK_INPUT_BYTES,
     MAX_PREPARED_CONTEXTS,
     RESPONSE_CORRELATION,
     SEND_VALIDITY,
@@ -419,6 +419,7 @@ def create_server_app(  # noqa: C901
                 )
                 await _remove_legacy_topic_owners(active_access_control)
             readiness_probe.bind(runtime)
+            app.state.max_request_body_bytes = resolved.http.max_request_body_bytes
             app.state.plugin_api_max_body_bytes = resolved.plugin_api_max_body_bytes
             app.state.application = runtime
             app.state.dashboard_runtime = runtime
@@ -863,7 +864,7 @@ async def _server_capabilities(
             "reuse_families": list(capabilities.context_reuse_families),
             "enforcing": runtime.inference_protection.mode == "enforcing",
             "limits": {
-                "payload_bytes": min(runtime.inference_protection.max_payload_bytes, MAX_CHECK_BODY_BYTES),
+                "payload_bytes": min(runtime.inference_protection.max_payload_bytes, MAX_CHECK_INPUT_BYTES),
                 "binding_bytes": runtime.context_binding_codec.max_token_bytes,
                 "prepared_contexts": MAX_PREPARED_CONTEXTS,
                 "dependencies": MAX_REUSE_DEPENDENCIES,

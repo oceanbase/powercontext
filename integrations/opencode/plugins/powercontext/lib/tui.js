@@ -244,7 +244,7 @@ const OPERATIONS = {
 		scopeMode: "none",
 		pathParameters: [],
 		queryParams: [],
-		headerParams: [],
+		headerParams: ["X-PowerContext-Check-Limits"],
 		successStatuses: [200],
 		emptyStatuses: []
 	},

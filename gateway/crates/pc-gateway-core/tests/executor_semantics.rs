@@ -86,6 +86,7 @@ struct FakeGate {
     prepared_seen: Mutex<Vec<Vec<PreparedContextLocation>>>,
     prepare_result: Mutex<Option<Result<PrepareContextResult, GateError>>>,
     prepare_queries: Mutex<Vec<String>>,
+    prepare_limits: Mutex<Vec<u32>>,
     /// 每次 prepare 是否请求了代码证据。
     prepare_include_code: Mutex<Vec<bool>>,
     captured: Mutex<Vec<(String, String)>>,
@@ -155,6 +156,7 @@ impl GateClient for FakeGate {
         request: PrepareContextRequest,
     ) -> impl Future<Output = Result<PrepareContextResult, GateError>> + Send {
         self.prepare_queries.lock().unwrap().push(request.query);
+        self.prepare_limits.lock().unwrap().push(request.max_bytes);
         self.prepare_include_code
             .lock()
             .unwrap()
@@ -417,6 +419,7 @@ fn harness(
         prepare_queue: Mutex::new(VecDeque::new()),
         prepare_holds: Mutex::new(VecDeque::new()),
         prepare_queries: Mutex::new(Vec::new()),
+        prepare_limits: Mutex::new(Vec::new()),
         prepare_include_code: Mutex::new(Vec::new()),
         captured: Mutex::new(Vec::new()),
         captured_metadata: Mutex::new(Vec::new()),
@@ -1556,24 +1559,11 @@ async fn injects_block_and_declares_exact_location() {
     // 检索词 = 最后一条 user 消息文本
     assert_eq!(gate.prepare_queries.lock().unwrap()[0], "hello");
 
-    // 载荷：标准块位于 user 消息头部
-    let seen = gate.seen.lock().unwrap().clone();
-    let payload = &seen[0].1;
-    let v: serde_json::Value = serde_json::from_str(
-        &format!("{{\"inner\":{payload}}}").replace("\"inner\":{", "\"inner\":"),
-    )
-    .unwrap_or(serde_json::Value::Null);
-    let _ = v;
-    let msg_text = extract_user_text(payload);
-    assert!(
-        msg_text.starts_with("BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1"),
-        "块必须在头部: {msg_text}"
-    );
-    assert!(msg_text.contains("网关必须无策略"));
-    assert!(msg_text.ends_with("hello"));
-
-    // 区间声明：binding 原样、字节长度 = 块的 UTF-8 字节数（中文≠字符数）
-    let declared = gate.prepared_seen.lock().unwrap().clone();
+    let seen = gate.seen.lock().unwrap();
+    let msg_text = extract_user_text(&seen[0].1);
+    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[{\"content\":\"网关必须无策略\"}]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    assert_eq!(msg_text, format!("hello\n\n{block}"));
+    let declared = gate.prepared_seen.lock().unwrap();
     assert_eq!(declared[0].len(), 1);
     let loc = &declared[0][0];
     assert_eq!(loc.binding, "opaque-binding");
@@ -1582,10 +1572,44 @@ async fn injects_block_and_declares_exact_location() {
         loc.location.schema,
         "powercontext.model-json-text-location.v1"
     );
-    assert_eq!(loc.location.start_byte, 0);
-    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[{\"content\":\"网关必须无策略\"}]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
-    assert_eq!(loc.location.end_byte as usize, block.len());
+    assert_eq!(loc.location.start_byte as usize, "hello\n\n".len());
+    assert_eq!(loc.location.end_byte as usize, msg_text.len());
+    assert_eq!(&msg_text[loc.location.start_byte as usize..], block);
     assert_eq!(transport.sends.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn long_user_input_bounds_only_the_recall_query() {
+    let (executor, renderer, transport, gate) =
+        harness(allow_runs(2), vec![raw_response(), raw_response()], 2);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("historical data")),
+        Ok(reuse_result("historical data")),
+    ]);
+    let head = "甲".repeat(4096);
+    let tail = "🧪".repeat(4095);
+    let at_limit = format!("{head}X{tail}");
+    let over_limit = format!("{head}XY{tail}");
+    let r = RendererRef(renderer);
+    for prompt in [&at_limit, &over_limit] {
+        let mut c = call();
+        c.inject_context = true;
+        c.request.messages[0].content = vec![serde_json::json!(prompt)];
+        let outcome = executor
+            .run(request_control(), c, &r, &NoopEvidenceSink)
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+        let sent = transport.sends.lock().unwrap();
+        let body = std::str::from_utf8(sent.last().unwrap()).unwrap();
+        assert_eq!(
+            extract_user_text(body),
+            format!("{prompt}\n\nhistorical data")
+        );
+    }
+    assert_eq!(
+        *gate.prepare_queries.lock().unwrap(),
+        [at_limit, format!("{head}\n{tail}")]
+    );
 }
 
 #[tokio::test]
@@ -1644,7 +1668,7 @@ async fn responses_injection_targets_input_text_and_declares_input_pointer() {
     // 声明的指针在送检的 Responses 请求体中指向注入的字节。
     let declared = gate.prepared_seen.lock().unwrap().clone();
     let loc = &declared[0][0].location;
-    assert_eq!(loc.pointer, "/input/1/content/0/text");
+    assert_eq!(loc.pointer, "/input/1/content/1/text");
     let seen = gate.seen.lock().unwrap().clone();
     let body: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
     let text = body.pointer(&loc.pointer).and_then(|v| v.as_str()).unwrap();
@@ -1652,9 +1676,9 @@ async fn responses_injection_targets_input_text_and_declares_input_pointer() {
         &text.as_bytes()[loc.start_byte as usize..loc.end_byte as usize],
         block.as_bytes()
     );
-    assert!(text.ends_with("Fix the bug"));
+    assert_eq!(text, format!("in util.py\n\n{block}"));
     // 其他部件与 developer 条目不变。
-    assert_eq!(body["input"][1]["content"][1]["text"], "in util.py");
+    assert_eq!(body["input"][1]["content"][0]["text"], "Fix the bug");
     assert_eq!(body["input"][0]["role"], "developer");
     assert_eq!(transport.sends.lock().unwrap().len(), 1);
 }
@@ -1698,7 +1722,7 @@ async fn responses_string_content_uses_a_supported_location_only_when_injected()
             assert_eq!(loc.pointer, "/input/0/content/0/text");
             assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
             let text = body.pointer(&loc.pointer).unwrap().as_str().unwrap();
-            assert_eq!(text, format!("{block}\n\n{user_text}"));
+            assert_eq!(text, format!("{user_text}\n\n{block}"));
             assert_eq!(
                 &text.as_bytes()[loc.start_byte as usize..loc.end_byte as usize],
                 block.as_bytes()
@@ -2609,7 +2633,6 @@ async fn mixed_content_preserves_non_text_parts_during_injection() {
 
 #[tokio::test]
 async fn multi_text_parts_memory_injected_only_once() {
-    // AlexStocks P2：两个 text 部件 → 记忆块只出现在第一个，不重复。
     let (executor, renderer, transport, gate) = harness(
         vec![
             Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
@@ -2635,13 +2658,22 @@ async fn multi_text_parts_memory_injected_only_once() {
         )
         .await;
 
-    // 上游载荷：记忆块只出现一次（第一个 text 部件），第二个 text 不注入
     let sent = &transport.sends.lock().unwrap()[0];
     let sent_str = String::from_utf8(sent.to_vec()).unwrap();
     let count = sent_str.matches("UNIQUE_MARKER_XYZ").count();
     assert_eq!(count, 1, "记忆块必须只出现一次，实际出现 {count} 次");
-    assert!(sent_str.contains("第一段"));
-    assert!(sent_str.contains("第二段"));
+    let body: serde_json::Value = serde_json::from_str(&sent_str).unwrap();
+    let parts = &body["messages"][0]["content"];
+    assert_eq!(parts[0]["text"], "第一段");
+    assert_eq!(parts[1]["text"], "第二段\n\nUNIQUE_MARKER_XYZ");
+    let declared = gate.prepared_seen.lock().unwrap();
+    let location = &declared[0][0].location;
+    assert_eq!(location.pointer, "/messages/0/content/1/text");
+    assert_eq!(location.start_byte as usize, "第二段\n\n".len());
+    assert_eq!(
+        location.end_byte as usize,
+        "第二段\n\nUNIQUE_MARKER_XYZ".len()
+    );
     assert!(sent_str.contains("image_url"), "非文本部件保留");
 }
 
@@ -2693,6 +2725,14 @@ async fn typed_parts_pointer_targets_text_field() {
 
 /// 工具循环的第 `step` 个请求：同一条用户消息之后跟着 `step` 轮工具调用与输出。
 fn tool_loop_call(user_text: &str, step: usize, responses: bool) -> ManagedCall {
+    tool_branch_call(user_text, 0..step, responses)
+}
+
+fn tool_branch_call(
+    user_text: &str,
+    ids: impl IntoIterator<Item = usize>,
+    responses: bool,
+) -> ManagedCall {
     let mut c = call();
     c.inject_context = true;
     c.conversation_id = Some("conversation-a".into());
@@ -2709,7 +2749,7 @@ fn tool_loop_call(user_text: &str, step: usize, responses: bool) -> ManagedCall 
         extra_fields: Default::default(),
         tool_call_id: None,
     }];
-    for i in 0..step {
+    for i in ids {
         let id = format!("call_{i}");
         if responses {
             for item in [
@@ -2817,7 +2857,7 @@ async fn run_tool_loop(responses: bool) {
             .unwrap()
             .as_str()
             .unwrap();
-        assert!(text.starts_with(block));
+        assert_eq!(text, format!("hello\n\n{block}"));
     }
     // 新的用户消息开始新回合：重新准备一次。
     let c = tool_loop_call("next question", 0, responses);
@@ -3218,6 +3258,304 @@ async fn a_replayed_tool_continuation_is_not_skipped() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn expired_managed_injection_is_reprepared_once_for_concurrent_tools() {
+    let (executor, renderer, transport, gate) =
+        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    let mut fresh = reuse_result("fresh-memory");
+    if let PrepareContextResult::WithReuse { reuse, .. } = &mut fresh {
+        reuse.binding = "fresh-proof".into();
+    }
+    gate.prepare_queue
+        .lock()
+        .unwrap()
+        .extend([Ok(reuse_result("old-memory")), Ok(fresh)]);
+    let r = RendererRef(renderer);
+    let run = |step| {
+        executor.run(
+            request_control(),
+            tool_loop_call("hello", step, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    assert!(matches!(run(0).await, ManagedOutcome::Released { .. }));
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let (a, b, _) = tokio::join!(biased; run(1), run(2), async {
+        assert_eq!(*gate.prepare_queries.lock().unwrap(), ["hello", "hello"]);
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+        hold.notify_one();
+    });
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    assert_eq!(gate.seen.lock().unwrap().len(), 6);
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 3);
+    for (body, contexts) in &checked[1..] {
+        assert!(body.contains("fresh-memory") && !body.contains("old-memory"));
+        assert_eq!(contexts[0].binding, "fresh-proof");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_original_full_history_tool_turn_can_recover_after_expiry() {
+    let (executor, _, _, gate) =
+        harness(allow_runs(8), (0..8).map(|_| raw_response()).collect(), 2);
+    let mut stale = reuse_result("already-expired");
+    if let PrepareContextResult::WithReuse { reuse, .. } = &mut stale {
+        reuse.expires_at = "2000-01-01T00:00:00Z".into();
+    }
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("old-memory")),
+        Err(GateError::GateUnavailable("down".into())),
+        Ok(stale),
+        Ok(reuse_result("fresh-memory")),
+    ]);
+    let run = |c| {
+        executor.run(
+            request_control(),
+            c,
+            &pc_gateway_protocol::OpenAiResponsesRenderer,
+            &NoopEvidenceSink,
+        )
+    };
+    assert!(matches!(
+        run(tool_loop_call("hello", 0, true)).await,
+        ManagedOutcome::Released { .. }
+    ));
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    let tool = || tool_loop_call("hello", 1, true);
+    let mut other_scope = tool();
+    other_scope.scope_id = "other".into();
+    let mut other_session = tool();
+    other_session.conversation_id = Some("other".into());
+    let other_anchor = tool_loop_call("another question", 1, true);
+    let mut partial = tool();
+    partial.request.previous_response_id = Some("resp_123".into());
+    for c in [other_scope, other_session, other_anchor, partial] {
+        assert!(matches!(run(c).await, ManagedOutcome::Released { .. }));
+    }
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    // A failed renewal does not revive the old proof or prevent the next tool trying again.
+    for _ in 0..3 {
+        assert!(matches!(run(tool()).await, ManagedOutcome::Released { .. }));
+    }
+    assert_eq!(
+        *gate.prepare_queries.lock().unwrap(),
+        ["hello", "hello", "hello", "hello"]
+    );
+    let checked = sends(&gate);
+    assert!(checked[1..7]
+        .iter()
+        .all(|(_, contexts)| contexts.is_empty()));
+    assert!(checked[7].0.contains("fresh-memory"));
+}
+
+fn empty_recall() -> PrepareContextResult {
+    PrepareContextResult::Plain(PreparedContext {
+        schema: "powercontext.prepared-context.v1".into(),
+        status: "empty".into(),
+        content: None,
+        content_bytes: 0,
+    })
+}
+
+fn renewed_recall(content: &str) -> PrepareContextResult {
+    let mut fresh = reuse_result(content);
+    if let PrepareContextResult::WithReuse { reuse, .. } = &mut fresh {
+        reuse.binding = "renewed-proof".into();
+    }
+    fresh
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_replays_a_fitting_live_block_below_the_minimum_renewal_budget() {
+    use pc_gateway_protocol::OpenAiChatRenderer;
+
+    let tool = || {
+        let mut c = tool_loop_call("hello", 1, false);
+        c.request.messages.last_mut().unwrap().content = vec![serde_json::json!("t".repeat(2048))];
+        c
+    };
+    let original = OpenAiChatRenderer
+        .render(&tool().request, None)
+        .unwrap()
+        .bytes;
+    // "snapshot" and its escaped separator need twelve bytes on the wire.
+    for (room, fits) in [(300, true), (11, false)] {
+        let (executor, _, transport, gate) =
+            harness(allow_runs(4), (0..4).map(|_| raw_response()).collect(), 2);
+        let executor = executor.with_input_limit(original.len() + room);
+        *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("snapshot")));
+        let run = |c| executor.run(request_control(), c, &OpenAiChatRenderer, &NoopEvidenceSink);
+        assert!(matches!(
+            run(tool_loop_call("hello", 0, false)).await,
+            ManagedOutcome::Released { .. }
+        ));
+        // Repeat the same tool result before renewal, during renewal and after expiry.
+        for seconds in [174, 6, 121] {
+            tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+            assert!(matches!(run(tool()).await, ManagedOutcome::Released { .. }));
+        }
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+        assert_eq!(gate.seen.lock().unwrap().len(), 8);
+        let checked = sends(&gate);
+        let upstream = transport.sends.lock().unwrap();
+        for i in 1..=3 {
+            assert_eq!(upstream[i], checked[i].0.as_bytes());
+            if fits && i < 3 {
+                assert!(checked[i].0.contains("snapshot"));
+                assert_eq!(checked[i].1[0].binding, checked[0].1[0].binding);
+            } else {
+                assert_eq!(upstream[i], original);
+                assert!(checked[i].1.is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_renewal_preserves_valid_bytes_for_leader_and_waiter() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        for (renewal, expires_while_waiting) in [
+            (Err(GateError::GateUnavailable("down".into())), false),
+            (Err(GateError::GateUnavailable("down".into())), true),
+            (Ok(empty_recall()), false),
+            (Ok(empty_recall()), true),
+            (Ok(reuse_result("changed-memory")), false),
+        ] {
+            let (executor, _, transport, gate) =
+                harness(allow_runs(4), (0..4).map(|_| raw_response()).collect(), 2);
+            gate.prepare_queue.lock().unwrap().extend([
+                Ok(reuse_result("original-memory")),
+                renewal,
+                Ok(renewed_recall("original-memory")),
+            ]);
+            let run = |step| {
+                executor.run(
+                    request_control(),
+                    tool_loop_call("hello", step, responses),
+                    &renderer,
+                    &NoopEvidenceSink,
+                )
+            };
+            assert!(matches!(run(0).await, ManagedOutcome::Released { .. }));
+            tokio::time::advance(std::time::Duration::from_secs(241)).await;
+            let hold = Arc::new(tokio::sync::Notify::new());
+            gate.prepare_holds
+                .lock()
+                .unwrap()
+                .push_back(Some(hold.clone()));
+            let (a, b, _) = tokio::join!(biased; run(1), run(2), async {
+                assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+                assert_eq!(transport.sends.lock().unwrap().len(), 1);
+                if expires_while_waiting {
+                    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+                }
+                hold.notify_one();
+            });
+            assert!(matches!(a, ManagedOutcome::Released { .. }));
+            assert!(matches!(b, ManagedOutcome::Released { .. }));
+            let checked = sends(&gate);
+            assert_eq!(checked.len(), 3);
+            for (body, contexts) in &checked[1..] {
+                assert!(!body.contains("changed-memory"));
+                assert_eq!(body.contains("original-memory"), !expires_while_waiting);
+                if expires_while_waiting {
+                    assert!(contexts.is_empty());
+                } else {
+                    assert_eq!(contexts.len(), 1);
+                    assert_eq!(contexts[0].binding, checked[0].1[0].binding);
+                }
+            }
+            // A fallback must not suppress renewal on the next tool step.
+            assert!(matches!(run(3).await, ManagedOutcome::Released { .. }));
+            assert_eq!(sends(&gate)[3].1[0].binding, "renewed-proof");
+            assert_eq!(gate.seen.lock().unwrap().len(), 8);
+            assert_eq!(transport.sends.lock().unwrap().len(), 4);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn core_can_revoke_the_fallback_after_an_empty_renewal() {
+    let mut checks = allow_runs(1);
+    checks.push(refresh_required());
+    checks.extend(allow_runs(2));
+    let (executor, renderer, transport, gate) =
+        harness(checks, (0..3).map(|_| raw_response()).collect(), 2);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("forgotten-memory")),
+        Ok(empty_recall()),
+        Ok(empty_recall()),
+    ]);
+    for step in 0..3 {
+        if step == 1 {
+            tokio::time::advance(std::time::Duration::from_secs(241)).await;
+        }
+        let outcome = executor
+            .run(
+                request_control(),
+                tool_loop_call("hello", step, false),
+                &RendererRef(renderer.clone()),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+    }
+    let checked = sends(&gate);
+    assert_eq!(checked[1].1[0].binding, checked[0].1[0].binding);
+    assert!(checked[2..].iter().all(|(_, refs)| refs.is_empty()));
+    let upstream = transport.sends.lock().unwrap();
+    assert_eq!(upstream.len(), 3);
+    assert!(upstream[1..]
+        .iter()
+        .all(|body| !String::from_utf8_lossy(body).contains("forgotten-memory")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_tools_renew_before_a_long_model_call_and_stop_after_the_recovery_window() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(5), (0..5).map(|_| raw_response()).collect(), 2);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("first-memory")),
+        Ok(renewed_recall("first-memory")),
+    ]);
+    let r = RendererRef(renderer);
+    for (step, seconds) in [0, 174, 1, 1, 35 * 60].into_iter().enumerate() {
+        tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+        let result = executor
+            .run(
+                request_control(),
+                tool_loop_call("hello", step, false),
+                &r,
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(result, ManagedOutcome::Released { .. }));
+    }
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    let checked = sends(&gate);
+    assert!(checked[1].0.contains("first-memory"));
+    assert_eq!(checked[1].1[0].binding, checked[0].1[0].binding);
+    for (body, locations) in &checked[2..4] {
+        assert!(body.contains("first-memory"));
+        assert_eq!(locations[0].binding, "renewed-proof");
+    }
+    assert!(checked[4].1.is_empty());
+}
+
 #[tokio::test]
 async fn an_assistant_only_tail_reuses_the_turn_block() {
     let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
@@ -3255,68 +3593,173 @@ async fn an_assistant_only_tail_reuses_the_turn_block() {
     assert!(sent.iter().all(|(_, declared)| declared.len() == 1));
 }
 
-#[tokio::test]
-async fn concurrent_requests_of_a_turn_commit_one_prepared_value() {
-    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
-    let (executor, renderer, _transport, gate) =
+#[tokio::test(start_paused = true)]
+async fn concurrent_managed_requests_share_only_the_preparation() {
+    let (executor, renderer, transport, gate) =
         harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
-    // 两个并发请求都错过缓存并同时准备：第一个得到块，第二个得到空结果。
-    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(block)));
-    *gate.prepare_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
-    let r = RendererRef(renderer.clone());
-    let (a, b) = tokio::join!(
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("memory-snapshot")));
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = || {
         executor.run(
-            request_control(),
-            tool_loop_call("hello", 0, false),
-            &r,
-            &NoopEvidenceSink
-        ),
-        executor.run(
-            request_control(),
-            tool_loop_call("hello", 0, false),
-            &r,
-            &NoopEvidenceSink
-        ),
-    );
-    assert!(matches!(a, ManagedOutcome::Released { .. }));
-    assert!(matches!(b, ManagedOutcome::Released { .. }));
-    assert_eq!(
-        gate.prepare_queries.lock().unwrap().len(),
-        2,
-        "both requests prepared concurrently"
-    );
-    *gate.prepare_barrier.lock().unwrap() = None;
-
-    // 稍后的同一用户回合重试重放已提交的那一份。
-    executor
-        .run(
             request_control(),
             tool_loop_call("hello", 0, false),
             &r,
             &NoopEvidenceSink,
         )
-        .await;
-    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
-    let injected = |(body, declared): &(String, Vec<PreparedContextLocation>)| {
-        declared.first().map(|d| {
-            let body: serde_json::Value = serde_json::from_str(body).unwrap();
-            let text = body
-                .pointer(&d.location.pointer)
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned();
-            (
-                d.binding.clone(),
-                text[..d.location.end_byte as usize].to_owned(),
-            )
-        })
     };
+    let (a, b, _) = tokio::join!(biased; run(), run(), async {
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+        assert!(sends(&gate).is_empty());
+        hold.notify_one();
+    });
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert!(matches!(run().await, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    assert_eq!(transport.sends.lock().unwrap().len(), 3);
+    assert_eq!(gate.seen.lock().unwrap().len(), 6);
     let sent = sends(&gate);
     assert_eq!(sent.len(), 3);
-    // 三个请求注入同一个值（同为同一个块，或同为不注入）。
-    assert_eq!(injected(&sent[0]), injected(&sent[1]));
-    assert_eq!(injected(&sent[1]), injected(&sent[2]));
+    assert!(sent[0].0.contains("memory-snapshot"));
+    assert_eq!(sent[0].1.len(), 1);
+    let sent = serde_json::to_value(&sent).unwrap();
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[1], sent[2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_concurrent_calls_with_different_recall_options_prepare_independently() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(2), vec![raw_response(), raw_response()], 2);
+    *gate.prepare_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("first-snapshot")),
+        Ok(reuse_result("second-snapshot")),
+    ]);
+    let r = RendererRef(renderer);
+    let run = |include_code| {
+        let mut c = tool_loop_call("hello", 0, false);
+        c.include_code = include_code;
+        executor.run(request_control(), c, &r, &NoopEvidenceSink)
+    };
+    let (a, b) = tokio::join!(biased; run(true), run(false));
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(*gate.prepare_include_code.lock().unwrap(), [true, false]);
+    let sent = sends(&gate);
+    assert!(sent.iter().any(|(body, _)| body.contains("first-snapshot")));
+    assert!(sent
+        .iter()
+        .any(|(body, _)| body.contains("second-snapshot")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn uncached_tool_continuation_does_not_wait_for_managed_preparation() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(2), vec![raw_response(), raw_response()], 2);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("memory-snapshot")));
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = |step| {
+        executor.run(
+            request_control(),
+            tool_loop_call("hello", step, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let (user, tool) = tokio::join!(biased; run(0), async {
+        let outcome = run(1).await;
+        hold.notify_one();
+        outcome
+    });
+    assert!(matches!(user, ManagedOutcome::Released { .. }));
+    assert!(matches!(tool, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    let sent = sends(&gate);
+    assert!(sent[0].1.is_empty());
+    assert!(sent[1].0.contains("memory-snapshot"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_prepare_failure_is_shared_only_with_current_waiters() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    gate.prepare_queue.lock().unwrap().extend([
+        Err(GateError::GateUnavailable("down".into())),
+        Ok(reuse_result("retry-snapshot")),
+    ]);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = || {
+        executor.run(
+            request_control(),
+            tool_loop_call("hello", 0, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let (a, b, _) = tokio::join!(biased; run(), run(), async { hold.notify_one(); });
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    assert!(sends(&gate).iter().all(|(_, contexts)| contexts.is_empty()));
+    assert!(matches!(run().await, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    assert!(sends(&gate)[2].0.contains("retry-snapshot"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_managed_preparation_allows_a_waiter_to_take_over() {
+    let (executor, renderer, _, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(Arc::new(tokio::sync::Notify::new())));
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("cancelled-snapshot")),
+        Ok(reuse_result("retry-snapshot")),
+    ]);
+    let r = RendererRef(renderer);
+    let run = |control| {
+        executor.run(
+            control,
+            tool_loop_call("hello", 0, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let first = request_control();
+    let stop = first.cancellation();
+    let (a, b, _) = tokio::join!(biased; run(first), run(request_control()), async {
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+        stop.cancel();
+    });
+    assert!(matches!(
+        a,
+        ManagedOutcome::Stopped {
+            reason: LifecycleStopReason::RequestCancelled,
+            ..
+        }
+    ));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    let sent = sends(&gate);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].0.contains("retry-snapshot"));
 }
 
 #[tokio::test]
@@ -4513,6 +4956,51 @@ async fn a_stale_reuse_proof_drops_the_replay_and_prepares_once_more() {
     assert!(checked[3].contains("memory-snapshot-2"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn late_refresh_verdict_reuses_the_siblings_renewed_binding() {
+    let mut verdicts = vec![refresh_required(), refresh_required()];
+    verdicts.extend(allow_runs(2));
+    let (executor, renderer, transport, gate) =
+        harness(verdicts, vec![raw_response(), raw_response()], 2);
+    let mut renewed = reuse_result("fresh-memory");
+    if let PrepareContextResult::WithReuse { reuse, .. } = &mut renewed {
+        reuse.binding = "renewed-binding".into();
+    }
+    gate.prepare_queue
+        .lock()
+        .unwrap()
+        .extend([Ok(reuse_result("stale-memory")), Ok(renewed)]);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.check_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = || {
+        executor.run(
+            request_control(),
+            tool_loop_call("hello", 0, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let (a, b) = tokio::join!(biased; run(), async {
+        let outcome = run().await;
+        hold.notify_one();
+        outcome
+    });
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    assert_eq!(transport.sends.lock().unwrap().len(), 2);
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 4);
+    for (body, contexts) in &checked[2..] {
+        assert!(body.contains("fresh-memory"));
+        assert_eq!(contexts[0].binding, "renewed-binding");
+    }
+}
+
 #[tokio::test]
 async fn a_request_refreshes_at_most_once() {
     let (executor, renderer, transport, gate) =
@@ -4573,18 +5061,22 @@ async fn code_evidence_is_requested_only_when_enabled() {
 }
 
 #[tokio::test]
-async fn refreshed_context_cannot_exceed_the_rendered_input_limit() {
+async fn an_oversized_refresh_cannot_bypass_a_required_context() {
     let (executor, renderer, transport, gate) = harness(
         vec![
             refresh_required(),
-            Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
-            Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+            Ok(result(
+                CheckPhase::BeforeSend,
+                CheckDecision::Block,
+                &["memory-required"],
+            )),
         ],
-        vec![raw_response()],
+        vec![],
         2,
     );
     let executor = executor.with_input_limit(1024);
-    for snapshot in ["small snapshot".to_string(), "私密\n\"".repeat(1000)] {
+    // The second block fits as UTF-8, but exceeds the wire limit after escaping.
+    for snapshot in ["small snapshot".to_string(), "\\".repeat(600)] {
         gate.prepare_queue
             .lock()
             .unwrap()
@@ -4592,18 +5084,19 @@ async fn refreshed_context_cannot_exceed_the_rendered_input_limit() {
     }
     let control = request_control();
     let observation = control.observation();
+    let c = tool_loop_call("fix the bug", 0, false);
+    let original = renderer.render(&c.request, None).unwrap().bytes;
     let outcome = executor
-        .run(
-            control,
-            tool_loop_call("fix the bug", 0, false),
-            &RendererRef(renderer),
-            &NoopEvidenceSink,
-        )
+        .run(control, c, &RendererRef(renderer), &NoopEvidenceSink)
         .await;
     assert!(matches!(outcome, ManagedOutcome::Blocked { reason_codes }
-        if reason_codes == ["request_payload_too_large"]));
+        if reason_codes == ["memory-required"]));
     assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
-    assert_eq!(gate.seen.lock().unwrap().len(), 1);
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 2);
+    assert_eq!(checked[0].1.len(), 1);
+    assert!(checked[1].1.is_empty());
+    assert_eq!(checked[1].0.as_bytes(), original);
     assert!(transport.sends.lock().unwrap().is_empty());
     assert_eq!(observation.snapshot().model_send, ModelSendState::NoSend);
     assert_eq!(
@@ -4613,33 +5106,664 @@ async fn refreshed_context_cannot_exceed_the_rendered_input_limit() {
 }
 
 #[tokio::test]
-async fn rendered_capacity_includes_prepared_context_and_replay() {
-    let (executor, renderer, transport, gate) = harness(vec![], vec![], 2);
-    let executor = executor.with_input_limit(256);
-    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(&"私密\n\"".repeat(100))));
-    for _ in 0..2 {
-        let control = request_control();
-        let observation = control.observation();
+async fn prepare_budget_reserves_the_rendered_user_request_and_separator() {
+    for (room, expected) in [
+        (511, vec![]),
+        (512, vec![512]),
+        (1400, vec![1400]),
+        (10000, vec![8192]),
+    ] {
+        let (executor, renderer, transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+        let c = tool_loop_call("工具\n结果", 0, false);
+        let original = renderer.render(&c.request, None).unwrap().bytes;
+        let executor = executor.with_input_limit(original.len() + 4 + room);
+        *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("snapshot")));
         let outcome = executor
             .run(
-                control,
-                ManagedCall {
-                    live: None,
-                    degrade_policy: pc_gateway_core::DegradePolicy::Pause,
-                    inject_context: true,
-                    conversation_id: Some("capacity-test".into()),
-                    ..call()
-                },
+                request_control(),
+                c,
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+        assert_eq!(*gate.prepare_limits.lock().unwrap(), expected);
+        let checked = sends(&gate);
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].1.len(), expected.len());
+        if expected.is_empty() {
+            assert_eq!(checked[0].0.as_bytes(), original);
+        }
+        assert_eq!(transport.sends.lock().unwrap()[0], checked[0].0.as_bytes());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_user_preparations_share_only_the_same_byte_budget() {
+    use pc_gateway_protocol::OpenAiChatRenderer;
+
+    for tight_first in [true, false] {
+        for partial in [false, true] {
+            let (executor, _, _, gate) =
+                harness(allow_runs(4), (0..4).map(|_| raw_response()).collect(), 2);
+            let mut tight = tool_loop_call("hello", 0, false);
+            tight.request.tools = vec![serde_json::json!({
+                "type": "function", "function": {"name":"lookup", "description":"d".repeat(8500)}
+            })];
+            let size = OpenAiChatRenderer
+                .render(&tight.request, None)
+                .unwrap()
+                .bytes
+                .len();
+            let executor = executor.with_input_limit(size + 4 + 518);
+            let narrow = if partial {
+                reuse_result("partial-block")
+            } else {
+                empty_recall()
+            };
+            let full = reuse_result("complete-block");
+            let results = if tight_first {
+                [Ok(narrow), Ok(full)]
+            } else {
+                [Ok(full), Ok(narrow)]
+            };
+            gate.prepare_queue.lock().unwrap().extend(results);
+            let hold = Arc::new(tokio::sync::Notify::new());
+            gate.prepare_holds
+                .lock()
+                .unwrap()
+                .push_back(Some(hold.clone()));
+            let run = |constrained: bool| {
+                let mut c = tool_loop_call("hello", 0, false);
+                if constrained {
+                    c.request.tools = tight.request.tools.clone();
+                }
+                executor.run(request_control(), c, &OpenAiChatRenderer, &NoopEvidenceSink)
+            };
+            let (one, two, _) = tokio::join!(biased; run(tight_first), run(!tight_first), async {
+                hold.notify_one();
+            });
+            for result in [one, two, run(!tight_first).await, run(tight_first).await] {
+                assert!(matches!(result, ManagedOutcome::Released { .. }));
+            }
+            let mut limits = gate.prepare_limits.lock().unwrap().clone();
+            limits.sort_unstable();
+            assert_eq!(limits, [518, 8192]);
+            for (body, contexts) in sends(&gate) {
+                let constrained = body.contains("lookup");
+                assert_eq!(body.contains("complete-block"), !constrained);
+                assert_eq!(body.contains("partial-block"), constrained && partial);
+                assert_eq!(contexts.len(), usize::from(!constrained || partial));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_continuations_follow_the_released_tool_across_budget_changes() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        for empty in [false, true] {
+            let request = |step, large_tools| {
+                let mut call = tool_loop_call("hello", step, responses);
+                if large_tools {
+                    let description = "d".repeat(9400);
+                    call.request.tools = vec![if responses {
+                        serde_json::json!({"type":"function","name":"run","description":description})
+                    } else {
+                        serde_json::json!({"type":"function","function":{"name":"run","description":description}})
+                    }];
+                }
+                call
+            };
+            let (executor, _, transport, gate) = harness(
+                allow_runs(7),
+                vec![
+                    tool_response("call_0", responses),
+                    raw_response(),
+                    tool_response("call_1", responses),
+                    raw_response(),
+                    raw_response(),
+                    tool_response("call_0", responses),
+                    raw_response(),
+                ],
+                2,
+            );
+            let executor = executor.with_input_limit(12000);
+            gate.prepare_queue.lock().unwrap().extend([
+                Ok(if empty {
+                    empty_recall()
+                } else {
+                    reuse_result("narrow-memory")
+                }),
+                Ok(renewed_recall("wide-memory")),
+            ]);
+            // The first result drops tools. A second user request under the
+            // same anchor then prepares with the larger budget. Both branches
+            // must still use their own result, even with the budgets reversed.
+            for c in [
+                request(0, true),
+                request(1, false),
+                request(0, false),
+                request(1, false),
+                request(2, true),
+                // Both budgets now return the same tool ID. Guessing would
+                // leak one branch's recall into the other.
+                request(0, false),
+                request(1, false),
+            ] {
+                let result = executor
+                    .run(request_control(), c, &renderer, &NoopEvidenceSink)
+                    .await;
+                assert!(matches!(result, ManagedOutcome::Released { .. }));
+            }
+            let checked = sends(&gate);
+            assert_eq!(transport.sends.lock().unwrap().len(), 7);
+            assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+            for i in [1, 3] {
+                assert_eq!(checked[i].0.contains("narrow-memory"), !empty);
+                assert!(!checked[i].0.contains("wide-memory"));
+                assert_eq!(checked[i].1.len(), usize::from(!empty));
+                if !empty {
+                    assert_eq!(checked[i].1[0].binding, checked[0].1[0].binding);
+                }
+            }
+            assert!(checked[4].0.contains("wide-memory"));
+            assert_eq!(checked[4].1[0].binding, checked[2].1[0].binding);
+            assert!(checked[6].1.is_empty());
+        }
+    }
+}
+
+fn tool_response(id: &str, responses: bool) -> SendOutcome {
+    if responses {
+        responses_output(serde_json::json!([{
+            "type":"function_call", "call_id":id, "name":"run", "arguments":"{}"
+        }]))
+    } else {
+        delivered(serde_json::json!({"choices":[{
+            "finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":id,"type":"function","function":{"name":"run","arguments":"{}"}}]}
+        }]}))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_tool_branches_share_refreshed_memory_after_revocation() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        for renew_first in [false, true] {
+            let mut checks = allow_runs(2);
+            checks.push(refresh_required());
+            checks.extend(allow_runs(3));
+            let (executor, _, transport, gate) = harness(
+                checks,
+                vec![
+                    tool_response("call_0", responses),
+                    tool_response("call_1", responses),
+                    tool_response("call_2", responses),
+                    raw_response(),
+                    raw_response(),
+                ],
+                2,
+            );
+            let mut results = vec![Ok(reuse_result("forgotten-memory"))];
+            if renew_first {
+                // Even a new proof can require a refresh on its first admission.
+                results.push(Ok(renewed_recall("forgotten-memory")));
+            }
+            results.push(Ok(reuse_result("remaining-memory")));
+            gate.prepare_queue.lock().unwrap().extend(results);
+            // Two user requests release distinct tools. The first tool triggers
+            // a refresh and releases another tool before its sibling continues.
+            for ids in [&[][..], &[], &[0], &[1], &[0, 2]] {
+                if renew_first && ids == [0] {
+                    tokio::time::advance(std::time::Duration::from_secs(180)).await;
+                }
+                let call = tool_branch_call("hello", ids.iter().copied(), responses);
+                let outcome = executor
+                    .run(request_control(), call, &renderer, &NoopEvidenceSink)
+                    .await;
+                assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+            }
+            let checked = sends(&gate);
+            assert_eq!(checked.len(), 6);
+            assert!(checked[2].0.contains("forgotten-memory"));
+            let sent = transport.sends.lock().unwrap();
+            assert_eq!(sent.len(), 5);
+            for (i, (body, locations)) in checked[3..].iter().enumerate() {
+                assert_eq!(sent[i + 2], body.as_bytes());
+                assert!(!body.contains("forgotten-memory"));
+                assert!(
+                    body.contains("remaining-memory"),
+                    "Responses={responses}, send after refresh={i}"
+                );
+                assert_eq!(locations[0].binding, "opaque-binding");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_tool_branches_keep_a_late_release_after_identical_renewal() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        let mut checks = allow_runs(6);
+        // A sends, then B sends and releases, then A releases.
+        checks.swap(3, 4);
+        let (executor, _, transport, gate) = harness(
+            checks,
+            vec![
+                tool_response("call_0", responses),
+                tool_response("call_1", responses),
+                tool_response("call_2", responses),
+                raw_response(),
+                raw_response(),
+                raw_response(),
+            ],
+            2,
+        );
+        gate.prepare_queue.lock().unwrap().extend([
+            Ok(reuse_result("same-memory")),
+            Ok(renewed_recall("same-memory")),
+        ]);
+        let run = |ids: &[usize]| {
+            let call = tool_branch_call("hello", ids.iter().copied(), responses);
+            executor.run(request_control(), call, &renderer, &NoopEvidenceSink)
+        };
+        assert!(matches!(run(&[]).await, ManagedOutcome::Released { .. }));
+        tokio::time::advance(std::time::Duration::from_secs(170)).await;
+        let hold = Arc::new(tokio::sync::Notify::new());
+        transport
+            .send_holds
+            .lock()
+            .unwrap()
+            .push_back(Some(hold.clone()));
+        let (a, b) = tokio::join!(biased; run(&[0]), async {
+            assert_eq!(transport.sends.lock().unwrap().len(), 2);
+            tokio::time::advance(std::time::Duration::from_secs(10)).await;
+            let b = run(&[0]).await;
+            hold.notify_one();
+            b
+        });
+        for outcome in [
+            a,
+            b,
+            run(&[0, 1]).await,
+            run(&[0, 2]).await,
+            run(&[0, 3]).await,
+        ] {
+            assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+        }
+        let checked = sends(&gate);
+        assert_eq!(checked.len(), 6);
+        assert_eq!(checked[1].1[0].binding, "opaque-binding");
+        for (i, (body, locations)) in checked[2..5].iter().enumerate() {
+            assert!(
+                body.contains("same-memory"),
+                "Responses={responses}, send after renewal={i}"
+            );
+            assert_eq!(locations[0].binding, "renewed-proof");
+        }
+        // A tool the Gateway never released must not inherit either branch.
+        assert!(checked[5].1.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn constrained_renewal_keeps_tools_released_after_the_old_proof_expires() {
+    use pc_gateway_protocol::OpenAiChatRenderer;
+
+    let (executor, _, transport, gate) = harness(
+        allow_runs(3),
+        vec![
+            tool_response("call_0", false),
+            tool_response("call_1", false),
+            raw_response(),
+        ],
+        2,
+    );
+    let executor = executor.with_input_limit(2048);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("same-memory")),
+        Ok(renewed_recall("same-memory")),
+    ]);
+    let run = |ids: &[usize]| {
+        let call = tool_branch_call("hello", ids.iter().copied(), false);
+        executor.run(
+            request_control(),
+            call,
+            &OpenAiChatRenderer,
+            &NoopEvidenceSink,
+        )
+    };
+    assert!(matches!(run(&[]).await, ManagedOutcome::Released { .. }));
+    tokio::time::advance(std::time::Duration::from_secs(299)).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    transport
+        .send_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let (result, ()) = tokio::join!(biased; run(&[0]), async {
+        assert_eq!(transport.sends.lock().unwrap().len(), 2);
+        tokio::time::advance(std::time::Duration::from_secs(2)).await;
+        hold.notify_one();
+    });
+    assert!(matches!(result, ManagedOutcome::Released { .. }));
+    assert!(matches!(
+        run(&[0, 1]).await,
+        ManagedOutcome::Released { .. }
+    ));
+    let limits = gate.prepare_limits.lock().unwrap();
+    assert_eq!(limits.len(), 2);
+    assert!(limits[1] < limits[0]);
+    for (body, contexts) in &sends(&gate)[1..] {
+        assert!(body.contains("same-memory"));
+        assert_eq!(contexts[0].binding, "renewed-proof");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_after_dropping_tools_respects_the_original_preparation_budget() {
+    use pc_gateway_protocol::OpenAiChatRenderer;
+
+    let (executor, _, _, gate) =
+        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    let executor = executor.with_input_limit(12_000);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("old-memory")),
+        Ok(renewed_recall("recovered-memory")),
+    ]);
+    let run = |c| executor.run(request_control(), c, &OpenAiChatRenderer, &NoopEvidenceSink);
+    let mut first = tool_loop_call("hello", 0, false);
+    first.request.tools = vec![serde_json::json!({
+        "type":"function", "function":{"name":"run","description":"d".repeat(9400)}
+    })];
+    assert!(matches!(run(first).await, ManagedOutcome::Released { .. }));
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    for step in [1, 2] {
+        assert!(matches!(
+            run(tool_loop_call("hello", step, false)).await,
+            ManagedOutcome::Released { .. }
+        ));
+    }
+    let limits = gate.prepare_limits.lock().unwrap();
+    assert_eq!(limits.len(), 2);
+    assert!(limits[0] < 8192);
+    assert_eq!(limits[1], limits[0]);
+    assert!(sends(&gate)[1..]
+        .iter()
+        .all(|(body, _)| body.contains("recovered-memory") && !body.contains("old-memory")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn constrained_recovery_keeps_the_released_tool_separate_from_a_roomier_sibling() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        for refresh in [false, true] {
+            let mut checks = allow_runs(8);
+            if refresh {
+                checks.insert(6, refresh_required());
+            }
+            let (executor, _, transport, gate) = harness(
+                checks,
+                vec![
+                    tool_response("call_0", responses),
+                    tool_response("call_1", responses),
+                    tool_response("call_2", responses),
+                    tool_response("call_3", responses),
+                    tool_response("call_4", responses),
+                    raw_response(),
+                    raw_response(),
+                    raw_response(),
+                ],
+                2,
+            );
+            let executor = executor.with_input_limit(12_000);
+            gate.prepare_queue.lock().unwrap().extend([
+                Ok(reuse_result("old-memory")),
+                Ok(renewed_recall("partial-a")),
+                Ok(renewed_recall("partial-b")),
+                Ok(reuse_result("complete-block")),
+            ]);
+            // Equally large outputs leave the same budget but recover different
+            // blocks. Continue both branches after the full result is back.
+            for ids in [&[][..], &[], &[], &[0], &[1], &[2], &[0, 3], &[1, 4]] {
+                let mut call = tool_branch_call("hello", ids.iter().copied(), responses);
+                if matches!(ids.first(), Some(0 | 1)) {
+                    let output = &mut call.request.messages[2].content[0];
+                    let large = serde_json::json!("t".repeat(10_000));
+                    if responses {
+                        output["output"] = large;
+                    } else {
+                        *output = large;
+                    }
+                }
+                if ids == [0] && !refresh {
+                    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+                }
+                let outcome = executor
+                    .run(request_control(), call, &renderer, &NoopEvidenceSink)
+                    .await;
+                assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+            }
+            let limits = gate.prepare_limits.lock().unwrap();
+            assert_eq!(limits.len(), 4);
+            assert!(limits[1] < limits[0]);
+            assert_eq!(limits[2], limits[1]);
+            assert_eq!(limits[3], limits[0]);
+            let checked = sends(&gate);
+            let sent = transport.sends.lock().unwrap();
+            assert_eq!(sent.len(), 8);
+            assert_eq!(checked.len(), 8 + usize::from(refresh));
+            assert_eq!(gate.seen.lock().unwrap().len(), checked.len() + sent.len());
+            let expected = [
+                "partial-a",
+                "partial-b",
+                "complete-block",
+                "partial-a",
+                "partial-b",
+            ];
+            for (i, (body, contexts)) in
+                checked[checked.len() - expected.len()..].iter().enumerate()
+            {
+                let block = expected[i];
+                let binding = if block == "complete-block" {
+                    "opaque-binding"
+                } else {
+                    "renewed-proof"
+                };
+                assert_eq!(sent[i + 3], body.as_bytes());
+                assert!(!body.contains("old-memory"));
+                assert!(
+                    body.contains(block),
+                    "Responses={responses}, refresh={refresh}, send={i}"
+                );
+                assert_eq!(contexts[0].binding, binding);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_large_tool_output_cannot_limit_recovery_for_a_smaller_sibling() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    let executor = executor.with_input_limit(12000);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("old-memory")),
+        Ok(reuse_result("partial-block")),
+        Ok(reuse_result("complete-block")),
+    ]);
+    let mut large = tool_loop_call("fix", 1, false);
+    large.request.messages.last_mut().unwrap().content =
+        vec![serde_json::json!("t".repeat(10_000))];
+    let renderer = RendererRef(renderer);
+    let run = |call| executor.run(request_control(), call, &renderer, &NoopEvidenceSink);
+    assert!(matches!(
+        run(tool_loop_call("fix", 0, false)).await,
+        ManagedOutcome::Released { .. }
+    ));
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    for call in [large, tool_loop_call("fix", 1, false)] {
+        assert!(matches!(run(call).await, ManagedOutcome::Released { .. }));
+    }
+    let checked = sends(&gate);
+    assert!(checked[1].0.contains("partial-block"));
+    assert!(checked[2].0.contains("complete-block"));
+}
+
+#[tokio::test]
+async fn an_oversized_replay_preserves_tool_output_and_keeps_the_snapshot_for_other_branches() {
+    let (executor, renderer, transport, gate) = harness(
+        allow_runs(4),
+        vec![
+            tool_response("call_0", false),
+            tool_response("call_1", false),
+            raw_response(),
+            raw_response(),
+        ],
+        2,
+    );
+    let executor = executor.with_input_limit(1024);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(&"m".repeat(400))));
+    let mut large = tool_loop_call("fix", 1, false);
+    large.request.messages.last_mut().unwrap().content = vec![serde_json::json!("t".repeat(700))];
+    let original = renderer.render(&large.request, None).unwrap().bytes;
+    for c in [
+        tool_loop_call("fix", 0, false),
+        large,
+        tool_loop_call("fix", 1, false),
+        // The oversized request released call_1 without memory. Its child
+        // must not inherit the block that still belongs to call_0.
+        tool_loop_call("fix", 2, false),
+    ] {
+        let outcome = executor
+            .run(
+                request_control(),
+                c,
                 &RendererRef(renderer.clone()),
                 &NoopEvidenceSink,
             )
             .await;
-        assert!(matches!(outcome, ManagedOutcome::Blocked { reason_codes }
-            if reason_codes == ["request_payload_too_large"]));
-        assert_eq!(observation.snapshot().model_send, ModelSendState::NoSend);
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
     }
-    assert!(transport.sends.lock().unwrap().is_empty());
-    assert!(gate.seen.lock().unwrap().is_empty());
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 4);
+    assert!(checked[3].1.is_empty());
+    assert_eq!(checked[0].1.len(), 1);
+    assert_eq!(checked[2].1.len(), 1);
+    assert_eq!(checked[0].1[0].binding, checked[2].1[0].binding);
+    assert!(checked[1].1.is_empty());
+    assert_eq!(checked[1].0.as_bytes(), original);
+    assert_eq!(transport.sends.lock().unwrap()[1], original);
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn double_escaping_can_omit_memory_but_never_client_bytes() {
+    let (executor, renderer, transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    let executor = executor
+        .with_input_limit(2048)
+        .with_check_request_limit(1024);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(&"\\".repeat(300))));
+    let c = tool_loop_call("fix", 0, false);
+    let original = renderer.render(&c.request, None).unwrap().bytes;
+    let outcome = executor
+        .run(
+            request_control(),
+            c,
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+    let c = tool_loop_call(&"\\".repeat(300), 0, false);
+    let outcome = executor
+        .run(
+            request_control(),
+            c,
+            &RendererRef(renderer),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(
+        matches!(outcome, ManagedOutcome::Blocked { reason_codes } if reason_codes == ["request_payload_too_large"])
+    );
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 1);
+    assert!(checked[0].1.is_empty());
+    assert_eq!(checked[0].0.as_bytes(), original);
+    assert_eq!(*transport.sends.lock().unwrap(), vec![original]);
+}
+
+#[tokio::test]
+async fn only_an_explicit_optional_window_verdict_allows_a_fresh_admission() {
+    let hint = result(
+        CheckPhase::BeforeSend,
+        CheckDecision::Withhold,
+        &["context_window_exceeded", "optional-context-does-not-fit"],
+    );
+    for (i, mut first) in (0..6).map(|i| (i, hint.clone())) {
+        match i {
+            0 => {
+                first.reason_codes.pop();
+            }
+            1 => first.reason_codes.push("another-policy".into()),
+            2 => first.phase = CheckPhase::BeforeRelease,
+            3 => first.schema = "unknown".into(),
+            4 => first.binding = Some("invalid".into()),
+            _ => {}
+        }
+        let mut checks = vec![Ok(first)];
+        checks.extend(allow_runs(1));
+        let (executor, renderer, transport, gate) = harness(checks, vec![raw_response()], 2);
+        *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("memory")));
+        let c = tool_loop_call("fix", 0, false);
+        let original = renderer.render(&c.request, None).unwrap().bytes;
+        let outcome = executor
+            .run(
+                request_control(),
+                c,
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        let checked = sends(&gate);
+        assert_eq!(checked[0].1.len(), 1);
+        if i < 5 {
+            assert!(matches!(outcome, ManagedOutcome::Withheld { .. }));
+            assert_eq!(checked.len(), 1);
+            assert!(transport.sends.lock().unwrap().is_empty());
+        } else {
+            assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+            assert_eq!(checked.len(), 2);
+            assert!(checked[1].1.is_empty());
+            assert_eq!(checked[1].0.as_bytes(), original);
+            assert_eq!(*transport.sends.lock().unwrap(), vec![original]);
+            assert_eq!(
+                gate.seen.lock().unwrap()[2],
+                (CheckPhase::BeforeRelease, "binding-1".into())
+            );
+        }
+    }
 }
 
 #[tokio::test]

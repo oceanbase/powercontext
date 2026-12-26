@@ -157,7 +157,9 @@ capabilities = ["tool_use"]
 ```
 
 - **使用 Responses API**：Kimi 总是发送流式请求。在本例的受管配置中，gateway 以非流式方式调用模型，再把检查过的响应以流的形式回放给 Kimi，因此这一轮能完成并被采集。在 Chat Completions 路由（`type = "openai"`）上，enforcing 模式的 Core 会扣留流式响应，这一轮会失败。
-- **字节与上下文窗口上限**：gateway 接受的模型请求最多为 1 MiB（按注入上下文并加入成本指引之后的大小计算，配置无法提高该上限，见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)）；到达时超限返回 HTTP 413，注入或加入指引后超限返回 HTTP 403 `request_payload_too_large`。enforcing 模式的 Core 把每个字节计为一个 token（按示例中 `32000` 的 `max_output_size`，`context_window_tokens = 400000` 的目标会以 `context_window_exceeded` 暂缓超过约 368,000 字节的请求）。Kimi 每次发送完整历史，请把 `max_context_size` 设得足够低以提前触发压缩（示例 `64000` 按每 token 约 4 字节计约在 256 KB 压缩；非 enforcing 模式只有 1 MiB 上限，`128000` 约 512 KB 亦在上限内，以上为基于上限的推算值）。
+- **字节与上下文窗口上限**：受管路由的请求 JSON 默认上限为 1 MiB，最高可调至 8 MiB，见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。入站时超限返回 HTTP 413。若加入可选召回内容后超限，gateway 会移除这部分内容并将请求交给 Core 重新检查。若含成本指引的请求或检查报文仍超出各自的字节上限，则返回 HTTP 403 `request_payload_too_large`。
+
+  enforcing 模式下 Core 还会检查模型窗口。示例中 `context_window_tokens = 400000`，扣除输出上限（`max_output_size = 32000`）和默认协议预留的 64 个 token，按每个 UTF-8 字节计一个 token 保守估算，输入预算为 367,936 字节。超过预算可能返回 HTTP 400 `context_window_exceeded`。Kimi 每次发送完整历史，请把 `max_context_size` 设得足够低以提前触发压缩（示例 `64000` 按每 token 约 4 字节计约在 256 KB 压缩；非 enforcing 模式下，`128000` 约 512 KB，低于默认字节上限，以上为基于上限的推算值）。
 - **Scope 请求头与组合部署**：`X-PowerContext-Scope-ID` 选择 gateway 准备、检查和采集所用的 Scope（未发送时使用 `PC_GATEWAY_DEFAULT_SCOPE`，默认 `gateway:default`）。Kimi 在每个请求中发送 provider 的 `custom_headers`，因此一个 provider 条目对应一个 Scope；请通过 setup `--scope-id` 与请求头保持一致或按项目配置独立 provider（可用 `node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" resolve --cwd /absolute/project` 查看当前 `scope_id`）。任何能调用 gateway 的客户端都可选择 gateway Core 凭据可访问的任意 Scope，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。组合部署（`PC_GATEWAY_CORE_UDS`）中，插件的 Server URL 可以指向 gateway 地址。
 
 ### 关闭插件的提示词时召回和采集
@@ -179,11 +181,11 @@ kimi
 - 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为 target 的 `endpoint` 和 provider key（未设置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）；把 `PC_GATEWAY_API_KEY` 设为 Kimi provider 中的 key（监听非回环地址时必填），并设置 `PC_GATEWAY_SEDIMENT=on`。
 - Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份：在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`；启用采集时不要仅授 `scope.viewer`）。见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 - 未发送 `X-PowerContext-Scope-ID` 时，gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话，请将其设为插件的 Scope。
-- 请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认向 Kimi 的请求注入上下文。Kimi 2.1.1 不发送按会话区分的请求头，gateway 会基于每轮一致的 `instructions` 与首条用户消息推导会话 ID（仅在当前 gateway 进程内用于重放准备结果；`instructions` 与首条用户消息相同的会话共用同一 ID；无会话头时采集无跨重启会话标识，也无法使用前缀提取）。
+- 请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认向 Kimi 的请求注入上下文。Kimi 2.1.1 不发送按会话区分的请求头，gateway 会基于每轮一致的 `instructions` 与首条用户消息推导会话 ID（仅在当前 gateway 进程内用于重放准备结果；`instructions` 与首条用户消息相同的会话共用同一 ID；无会话头时采集无跨重启会话标识，也无法使用前缀提取）。gateway 通常在同一用户消息的工具循环中复用上下文。在受管路由上，携带完整历史的工具续写可在绑定临近过期或过期后重新准备上下文。
 - 根据其源码，Kimi 2.1.1 把压缩请求发往同一 provider（无法标为内部请求），gateway 会将其当作一轮准备并在 `PC_GATEWAY_SEDIMENT=on` 时采集摘要；压缩后 gateway 可能推导出新会话并重新准备（会话标题请求直连 Kimi Code 服务，不经过该 provider）。
 - 独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）只有在 `PC_GATEWAY_INJECTION=on` 时才注入。切勿在 `custom_headers` 中设置固定 `X-PowerContext-Conversation-ID`，否则所有会话会被视为同一会话。
 
-参见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)和[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+参见[网关上下文注入与长时间工具调用](../operate/deploy-server.md#网关上下文注入)和[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
 ## 诊断与 Hook 运行观测
 

@@ -1200,8 +1200,16 @@ impl ContextProtectionCapabilities {
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ContextProtectionCapabilitiesLimits {
+    /// Maximum UTF-8 bytes of a complete model request before sending.
     #[serde(rename = "payload_bytes")]
     pub payload_bytes: i64,
+    /// Maximum HTTP request body bytes for a context check, including JSON escaping, headers in the payload and bindings. Only supplied on request with X-PowerContext-Check-Limits enabled.
+    #[ts(optional)]
+    #[serde(
+        rename = "check_request_bytes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub check_request_bytes: Option<i64>,
     #[serde(rename = "binding_bytes")]
     pub binding_bytes: i64,
     #[serde(rename = "prepared_contexts")]
@@ -1240,6 +1248,7 @@ impl ContextProtectionCapabilitiesLimits {
     ) -> ContextProtectionCapabilitiesLimits {
         ContextProtectionCapabilitiesLimits {
             payload_bytes,
+            check_request_bytes: None,
             binding_bytes,
             prepared_contexts,
             dependencies,

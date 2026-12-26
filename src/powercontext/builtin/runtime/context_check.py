@@ -33,6 +33,7 @@ from powercontext.builtin.inference.model_payload import parse_model_json
 from powercontext.builtin.inference.privacy import (
     InferenceProtectionConfig,
     PrivacyCoverage,
+    PrivacyDecision,
     PrivacyPolicy,
 )
 from powercontext.builtin.runtime.context_bindings import BindingCodec, ContextBindingError
@@ -42,7 +43,8 @@ from powercontext.errors import PowerContextError
 
 SEND_VALIDITY = timedelta(seconds=60)
 RESPONSE_CORRELATION = timedelta(seconds=300)
-MAX_CHECK_BODY_BYTES = 1_048_576
+MAX_CHECK_INPUT_BYTES = 8_388_608
+MAX_CHECK_RESPONSE_BYTES = 1_048_576
 MAX_PREPARED_CONTEXTS = 16
 _SEND_PURPOSE = "context-check.before_send"
 _RELEASE_PURPOSE = "context-check.before_release"
@@ -68,7 +70,7 @@ class ModelJsonPayload(_CheckModel):
         default="powercontext.model-json-payload.v1", alias="schema"
     )
     headers: dict[str, str] = Field(min_length=1, max_length=16)
-    body: str = Field(min_length=2, max_length=MAX_CHECK_BODY_BYTES, strict=True)
+    body: str = Field(min_length=2, max_length=MAX_CHECK_INPUT_BYTES, strict=True)
 
     @field_validator("headers")
     @classmethod
@@ -100,7 +102,7 @@ class PreparedContextLocation(_CheckModel):
 
 class UpstreamResponsePayload(_CheckModel):
     content_type: str = Field(min_length=1, max_length=1024, pattern=r"^[^\r\n]+$", strict=True)
-    body: str = Field(min_length=2, max_length=MAX_CHECK_BODY_BYTES, strict=True)
+    body: str = Field(min_length=2, max_length=MAX_CHECK_RESPONSE_BYTES, strict=True)
 
 
 class CheckContextBeforeSend(_CheckModel):
@@ -408,10 +410,29 @@ def _bounded_payload_bodies(request: CheckContextRequest, config: InferenceProte
         upstream_body = upstream.body.encode("utf-8") if upstream is not None else b""
     except UnicodeEncodeError:
         raise InvalidRuntimeRequestError("context-payload-encoding") from None
-    limit = config.max_payload_bytes if request.phase == "before_send" else config.max_response_bytes
-    if len(body) + len(upstream_body) > min(limit, MAX_CHECK_BODY_BYTES):
+    limit = (
+        min(config.max_payload_bytes, MAX_CHECK_INPUT_BYTES)
+        if request.phase == "before_send"
+        else min(config.max_response_bytes, MAX_CHECK_RESPONSE_BYTES)
+    )
+    if len(body) + len(upstream_body) > limit:
         raise ContextCheckTooLargeError
     return body, upstream_body
+
+
+def _rejection_reasons(
+    request: CheckContextRequest, config: InferenceProtectionConfig, assessed: PrivacyDecision
+) -> tuple[str, ...]:
+    if (
+        isinstance(request, CheckContextBeforeSend)
+        and request.prepared_contexts
+        and assessed.decision == "withhold"
+        and assessed.reason_codes == ("context_window_exceeded",)
+        and not config.targets[request.target_profile].require_prepared_contexts
+    ):
+        # Only the original, unmodified request may be submitted for a new, independent admission.
+        return (*assessed.reason_codes, "optional-context-does-not-fit")
+    return assessed.reason_codes
 
 
 async def check_context(
@@ -452,7 +473,7 @@ async def check_context(
         return ContextCheckResult(
             phase=request.phase,
             decision=assessed.decision if assessed.decision != "allow" else "withhold",
-            reason_codes=assessed.reason_codes,
+            reason_codes=_rejection_reasons(request, config, assessed),
             coverage=assessed.coverage,
             policy_version=assessed.policy_version,
             valid_until=now,

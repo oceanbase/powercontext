@@ -2075,8 +2075,8 @@ class ModelJsonPayload(BaseModel):
     body: Annotated[
         StrictStr,
         Field(
-            description="Complete raw UTF-8 JSON text. Duplicate keys and non-finite numbers are unsupported.",
-            max_length=1048576,
+            description="Complete raw UTF-8 JSON text. Duplicate keys and non-finite numbers are unsupported. Before send, the advertised payload_bytes bounds the encoded model request. Before release, the final and optional upstream response bodies together are limited to 1048576 bytes or the configured response limit, whichever is smaller.",
+            max_length=8388608,
             min_length=2,
         ),
     ]
@@ -2255,7 +2255,16 @@ class ContextProtectionCapabilitiesLimits(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    payload_bytes: Annotated[StrictInt, Field(ge=1)]
+    payload_bytes: Annotated[
+        StrictInt, Field(description="Maximum UTF-8 bytes of a complete model request before sending.", ge=1)
+    ]
+    check_request_bytes: Annotated[
+        StrictInt | None,
+        Field(
+            description="Maximum HTTP request body bytes for a context check, including JSON escaping, headers in the payload and bindings. Only supplied on request with X-PowerContext-Check-Limits enabled.",
+            ge=1,
+        ),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     binding_bytes: Annotated[StrictInt, Field(ge=1)]
     prepared_contexts: Annotated[StrictInt, Field(ge=1)]
     dependencies: Annotated[StrictInt, Field(ge=1)]

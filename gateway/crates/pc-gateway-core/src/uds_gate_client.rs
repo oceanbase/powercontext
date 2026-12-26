@@ -162,6 +162,9 @@ impl UdsGateClient {
              x-powercontext-scope-mode: current\r\nContent-Length: {}\r\n",
             body.len()
         );
+        if path == "/v1/capabilities" {
+            head.push_str("x-powercontext-check-limits: 1\r\n");
+        }
         if resolve_target {
             head.push_str("x-powercontext-resolve-target: true\r\n");
         }
