@@ -25,6 +25,9 @@ from tempfile import TemporaryDirectory
 import pytest
 from _pytest.mark.expression import Expression
 
+# The Gateway job supplies PC_GATEWAY_BINARY and selects its benchmark explicitly.
+collect_ignore = ["evaluation/gateway"]
+
 _REAL_E2E_ROOT = Path(__file__).parent / "e2e" / "real_experience_skill"
 _DATABASE_MIGRATION_ENV = Path(__file__).parent / "fixtures" / "database_migrations" / "env.py"
 

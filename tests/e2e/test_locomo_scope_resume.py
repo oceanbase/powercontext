@@ -18,7 +18,6 @@ import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 from pydantic_ai.embeddings import TestEmbeddingModel
@@ -187,40 +186,3 @@ def test_locomo_ingestion_registers_and_resumes_its_scope_after_restart(
     separate = asyncio.run(ingest("another-run"))
     assert separate["conversations"][conversation.sample_id]["scope_id"] != registered_scope
     assert separate["newly_processed_session_count"] == 1
-
-
-@pytest.mark.parametrize("legacy_ingestion", [False, True])
-def test_locomo_requires_registered_ingestion_before_evaluation(tmp_path: Path, legacy_ingestion: bool) -> None:
-    dataset = load_locomo(Path(__file__).parents[2] / "evaluation" / "memory" / "locomo" / "dataset" / "locomo10.json")
-    database_path = tmp_path / "unopened.sqlite3"
-    settings = ServerSettings(
-        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database_path}"),
-        inference=InferenceConfig(generation_model="openai:unused-test-model"),
-    )
-    parameters: dict[str, Any] = {
-        "dataset": dataset,
-        "settings": settings,
-        "run_id": "missing-ingestion",
-        "output_directory": tmp_path,
-    }
-    message = "run ingestion first"
-    if legacy_ingestion:
-        message = "legacy logical scopes require a new run"
-        ingestion_path = tmp_path / "ingestion.json"
-        ingestion_path.write_text(
-            json.dumps({
-                "run_id": "missing-ingestion",
-                "conversations": {
-                    conversation.sample_id: {"scope_id": runner.scope_id("missing-ingestion", conversation.sample_id)}
-                    for conversation in dataset.conversations
-                },
-            })
-        )
-        frozen_ingestion = ingestion_path.read_bytes()
-        with pytest.raises(ValueError, match=message):
-            asyncio.run(runner.ingest_dataset(**parameters))
-        assert ingestion_path.read_bytes() == frozen_ingestion
-    with pytest.raises(ValueError, match=message):
-        asyncio.run(runner.evaluate_dataset(**parameters, top_k=1))
-    assert not database_path.exists()
-    assert not (tmp_path / "observations.jsonl").exists()

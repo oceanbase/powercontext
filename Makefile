@@ -24,7 +24,7 @@ notebooks-test: ## Execute provider-free tutorials in fresh kernels; use ARGS fo
 .PHONY: check check-quality
 check: upgrade-policy-check check-quality ## Run all repository quality checks.
 
-check-quality: schema-check version-check workflow-actions-check ci-runners-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run schema, version, workflow, runner, and integration checks.
+check-quality: evaluation-scope-check schema-check version-check workflow-actions-check ci-runners-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run schema, version, workflow, runner, and integration checks.
 
 .PHONY: integration-guidance integration-guidance-check
 integration-guidance: ## Copy shared Skills into native packages.
@@ -94,17 +94,35 @@ gateway-tck: ## Check gateway protocol behavior against pinned upstream compatib
 	@cargo build --locked --manifest-path gateway/Cargo.toml -p pc-gateway-app
 	@uv run --no-project --python 3.11 python tests/e2e/gateway_tck.py $(ARGS)
 
+# Installed evaluators need the separate uv project. Other suites use the root runtime
+# unless a dedicated workflow owns them. Keep SWE-bench contract/web tests opt-in.
+EVALUATION_PROJECT_TESTS := evaluation/artifact_evolution/tests \
+	evaluation/coding/swebench_pro/tests/unit evaluation/coding/work_continuity/tests/unit \
+	evaluation/memory/longmemeval_v2/tests evaluation/memory/capture_ownership/tests
+EVALUATION_SPECIAL_TESTS := evaluation/skills/skill-up/tests evaluation/zcode_guidance/tests
+EVALUATION_RUNTIME_TESTS := $(filter-out $(patsubst %/tests/unit,%/tests,$(EVALUATION_PROJECT_TESTS)) \
+	$(EVALUATION_SPECIAL_TESTS),$(patsubst %/,%,$(wildcard evaluation/*/tests/ evaluation/*/*/tests/)))
+
+.PHONY: evaluation-scope-check
+evaluation-scope-check: ## Report offline tests without a suite, including tests under legacy paths.
+	@unowned=$$(git ls-files --cached --others --exclude-standard -- \
+		':(glob)evaluation/**/test_*.py' ':(glob)evaluation/**/*_test.py' \
+		':(glob)tests/evaluation/**/test_*.py' ':(glob)tests/evaluation/**/*_test.py' \
+		$(addprefix :!,$(EVALUATION_PROJECT_TESTS) $(EVALUATION_RUNTIME_TESTS) $(EVALUATION_SPECIAL_TESTS)) \
+		':!evaluation/coding/swebench_pro/tests/contract' ':!evaluation/coding/swebench_pro/tests/web' \
+		':!tests/evaluation/gateway/test_benchmark.py') || exit 1; \
+	if [ -n "$$unowned" ]; then \
+		echo "Move offline tests into their owning evaluation suite (see evaluation/README.md):"; \
+		echo "$$unowned"; exit 1; \
+	fi
+
 .PHONY: evaluation-unit-test
-evaluation-unit-test: ## Run the evaluation unit tests, the work-continuity and agent tool recovery suites included.
+evaluation-unit-test: evaluation-scope-check ## Run offline evaluation tests in their owning environments.
 	@python3 scripts/ci_python_mirror.py sync --project evaluation --frozen --extra capture-ownership
-	@uv run --project evaluation --extra capture-ownership pytest -c evaluation/pyproject.toml \
-		evaluation/artifact_evolution/tests \
-		evaluation/coding/swebench_pro/tests/unit \
-		evaluation/coding/work_continuity/tests/unit \
-		evaluation/memory/longmemeval_v2/tests \
-		evaluation/memory/capture_ownership/tests -m "not live" -q
-	@# Agent tool recovery and prepared-context budgets use the runtime in the root project environment.
-	@uv run --frozen pytest evaluation/agent_tool_recovery/tests evaluation/memory/prepared_context_budget/tests -q
+	@uv run --project evaluation --frozen --extra capture-ownership pytest -c evaluation/pyproject.toml \
+		$(EVALUATION_PROJECT_TESTS) -m "not live" -q
+	@uv run --frozen python -m pytest -c pyproject.toml -n $(PYTEST_WORKERS) --import-mode=importlib \
+		-p tests.conftest $(EVALUATION_RUNTIME_TESTS) -m "not live" -q $(PYTEST_ARGS)
 
 .PHONY: code-seekdb-test
 code-seekdb-test: ## Exercise native code indexing against a real embedded seekdb instance.

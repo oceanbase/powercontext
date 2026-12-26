@@ -46,8 +46,8 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/e2e/gateway_core_process.py"], {"tests", "gateway"}),
         (["tests/e2e/gateway_process_fixture.py"], {"tests", "gateway"}),
         (["tests/e2e/test_gateway_process_fixture.py"], {"tests", "gateway"}),
-        (["tests/evaluation/gateway/benchmark.py"], {"tests", "gateway"}),
-        (["tests/evaluation/gateway/test_benchmark.py"], {"tests", "gateway"}),
+        (["tests/evaluation/gateway/benchmark.py"], {"gateway"}),
+        (["tests/evaluation/gateway/test_benchmark.py"], {"gateway"}),
         (["tests/test_installation_contract.py"], {"tests", "packaging"}),
         (["tests/native/test_installation.py"], {"tests", "native", "packaging"}),
         (["tests/native/test_install_sources.py"], {"tests", "native", "packaging"}),
@@ -77,7 +77,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["integrations/pi/plugins/powercontext/index.ts"], {"tests", "pi", "zcode"}),
         (["integrations/hermes/plugins/powercontext/__init__.py"], {"tests", "hermes"}),
         (["tests/integration_conformance/hermes/test_real_manager.py"], {"tests", "hermes"}),
-        (["tests/e2e/dream_support.py"], {"tests", "hermes", "oceanbase_acceptance"}),
+        (["tests/e2e/dream_support.py"], {"tests", "evaluation", "hermes", "oceanbase_acceptance"}),
         (["integrations/kimi-code/plugins/powercontext/skills/context/SKILL.md"], {"tests", "kimi"}),
         (["evaluation/coding/work_continuity/run.py"], {"evaluation"}),
         (["evaluation/agent_tool_recovery/run.py"], {"evaluation"}),
@@ -181,8 +181,23 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         ),
         (
             ["integrations/agent-plugin/powercontext/skills/powercontext-project-context/SKILL.md"],
-            {"tests", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode", "kimi", "skill_guidance"},
+            {
+                "tests",
+                "evaluation",
+                "dify",
+                "hermes",
+                "dsh",
+                "pi",
+                "opencode",
+                "openclaw",
+                "zcode",
+                "kimi",
+                "skill_guidance",
+            },
         ),
+        (["evaluation/memory/locomo/tests/test_locomo_benchmark.py"], {"evaluation"}),
+        (["evaluation/memory/write_gate/tests/test_memory_write_gate_evaluation.py"], {"evaluation"}),
+        (["tests/e2e/real_experience_skill/harness.py"], {"tests", "evaluation"}),
     ],
 )
 def test_pr_selects_affected_suites(paths: list[str], expected: set[str]) -> None:
@@ -220,6 +235,7 @@ def test_shared_runtime_inputs_keep_backend_upgrade_and_consumer_coverage(path: 
     selected = select_suites([path], RULES)
     assert {
         "tests",
+        "evaluation",
         "database",
         "upgrade",
         "observability",
@@ -340,10 +356,10 @@ def test_changed_shared_input_requires_its_consumers_in_result_gate(repository, 
     ("path", "expected"),
     [
         ("evaluation/memory/locomo/dataset.py", {"tests", "evaluation"}),
-        ("evaluation/memory/locomo_plus/metrics.py", {"tests", "evaluation"}),
+        ("evaluation/memory/locomo_plus/metrics.py", {"evaluation"}),
         ("evaluation/memory/write_gate/runner.py", {"tests", "evaluation"}),
-        ("evaluation/performance/input_encoding/semantics.py", {"tests", "evaluation"}),
-        ("evaluation/performance/input_encoding/semantic_cases.json", {"tests", "evaluation"}),
+        ("evaluation/performance/input_encoding/semantics.py", {"evaluation"}),
+        ("evaluation/performance/input_encoding/semantic_cases.json", {"evaluation"}),
         ("integrations/pi/plugins/powercontext/package.json", {"tests", "pi", "zcode"}),
         ("tests/e2e/test_cross_host_work_continuity.py", {"tests", "zcode"}),
         ("tests/e2e/cross_host_work_continuity/pi.py", {"tests", "zcode", "pi"}),
@@ -374,7 +390,7 @@ def test_changed_shared_input_requires_its_consumers_in_result_gate(repository, 
         ("tests/e2e/cross_host_work_continuity/fixtures/task.py", {"tests", "zcode"}),
     ],
 )
-def test_legacy_evaluation_and_cross_host_changes_select_behavioral_suites(
+def test_evaluation_and_cross_host_changes_select_behavioral_suites(
     repository: Path, path: str, expected: set[str]
 ) -> None:
     base = git(repository, "rev-parse", "HEAD")

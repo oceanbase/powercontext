@@ -139,6 +139,7 @@ Read the migration guide before changing managed storage:
 Use `pytest`; name test files `test_*.py` and test functions `test_*`. Tests must protect observable behavior or a specific regression; complexity alone is not a reason to add one:
 
 - Put focused behavior tests in `tests/` and assert through public interfaces.
+- Keep offline benchmark, scoring, and evaluation harness tests in the owning [evaluation suite](evaluation/README.md#development-and-results). Run `make evaluation-scope-check` and `make evaluation-unit-test`.
 - Put cross-component acceptance scenarios in `tests/e2e/`; they should remain valid across internal rewrites.
 - Add a regression test when fixing a defect that is likely to recur. Reproduce the failure and preserve the externally observable behavior that was previously wrong.
 - Do not freeze implementation details such as import graphs, module ownership, dependency lists, buffer sizes, private call order, or call counts unless they express an external budget or idempotency guarantee.
