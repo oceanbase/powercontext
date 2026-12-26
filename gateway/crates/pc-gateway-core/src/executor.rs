@@ -25,7 +25,7 @@ use crate::disambiguation::{
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
-use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
+use crate::replay_cache::{message_anchor_for_route, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
 use crate::turn_message::{is_text_part, last_user_index, text_part};
@@ -639,7 +639,8 @@ where
         // compatible-mode degradation. Prepared memory must never enter that fallback.
         let pristine_request = call.request.clone();
         // 回合类型只由原始请求尾部决定；在重放与准备之前判定一次，供证据、计数与召回决策共用。
-        let kind = turn_kind(&pristine_request, renderer.message_list_key());
+        let list_key = renderer.message_list_key();
+        let kind = turn_kind(&pristine_request, list_key);
         let (replay_identity, guidance_anchor, max_attempts) = match purpose {
             CallPurpose::Turn {
                 replay_identity,
@@ -658,7 +659,9 @@ where
         let turn = identity.and_then(|id| {
             let anchor = match guidance_anchor {
                 Some(anchor) => anchor,
-                None if call.inject_context => message_anchor(&pristine_request)?,
+                None if call.inject_context => {
+                    message_anchor_for_route(&pristine_request, list_key)?
+                }
                 None => return None,
             };
             Some((id, anchor))
@@ -688,7 +691,6 @@ where
                     .map(|live| (live.progress(), execution.lifecycle().observation())),
             )
         });
-        let list_key = renderer.message_list_key();
         let (payload, mut managed) = loop {
             if let Err(stop) = execution.checkpoint() {
                 return stop;
@@ -1588,67 +1590,53 @@ where
         let Some(message) = call.request.messages.get_mut(index) else {
             return;
         };
-        // Core accepts Responses prepared-context locations only in input_text parts.
-        // Normalize only when injecting, preserving uninjected payloads.
-        if list_key == "input" {
+        let independent = self.independent();
+        // Only managed Responses need an input_text part for Core's reuse binding.
+        // Changing a string to an array on just the injected turn breaks prefix reuse.
+        if !independent && list_key == "input" {
             if let [serde_json::Value::String(text)] = message.content.as_slice() {
                 message.content = vec![serde_json::json!({"type": "input_text", "text": text})];
             }
         }
-        match message.content.as_slice() {
-            [serde_json::Value::String(s)] => {
-                let new_text = format!("{block}\n\n{s}");
-                message.content = vec![serde_json::Value::String(new_text)];
-            }
-            // typed parts：只修改第一个 text 部件注入记忆（不重复注入），
-            // 保留所有非文本部件（image_url 等）——移除非文本部件会让 Core
-            // 看不到不支持的内容（安全缺陷），重复注入会膨胀 payload（审计缺陷）。
-            parts if !parts.is_empty() => {
-                let first_text_idx = parts.iter().position(is_text_part);
-                let Some(text_idx) = first_text_idx else {
+        let (target, pointer) = match message.content.as_mut_slice() {
+            [text @ serde_json::Value::String(_)] => (text, format!("/{list_key}/{index}/content")),
+            parts => {
+                let position = if independent {
+                    parts.iter().rposition(|part| text_part(part).is_some())
+                } else {
+                    parts.iter().position(is_text_part)
+                };
+                let Some(part) = position else {
                     return;
                 };
-                let text = parts[text_idx]
-                    .get("text")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
-                let new_parts: Vec<serde_json::Value> = parts
-                    .iter()
-                    .enumerate()
-                    .map(|(j, p)| {
-                        if j == text_idx {
-                            let mut np = p.clone();
-                            np["text"] = serde_json::json!(format!("{block}\n\n{text}"));
-                            np
-                        } else {
-                            p.clone() // 其余部件（含非第一个 text）原样保留
-                        }
-                    })
-                    .collect();
-                message.content = new_parts;
-                // typed parts 的 prepared_contexts 指针必须指向具体 text 部件
-                // （/messages/{i}/content 是纯字符串形态的指针，数组形态用
-                //  /messages/{i}/content/{j}/text——PC 契约的两种合法形态）。
-                call.prepared_contexts.push(PreparedContextLocation {
-                    binding: binding.to_string(),
-                    location: ModelJsonTextLocation {
-                        schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
-                        pointer: format!("/{list_key}/{index}/content/{text_idx}/text"),
-                        start_byte: 0,
-                        end_byte: block.len() as u64,
-                    },
-                });
-                return;
+                (
+                    &mut parts[part]["text"],
+                    format!("/{list_key}/{index}/content/{part}/text"),
+                )
             }
-            _ => return,
-        }
+        };
+
+        let start_byte = if independent {
+            let serde_json::Value::String(text) = target else {
+                return;
+            };
+            text.reserve_exact(2 + block.len());
+            text.push_str("\n\n");
+            let start = text.len();
+            text.push_str(block);
+            start
+        } else {
+            let text = target.as_str().unwrap_or("");
+            *target = serde_json::Value::String(format!("{block}\n\n{text}"));
+            0
+        };
         call.prepared_contexts.push(PreparedContextLocation {
             binding: binding.to_string(),
             location: ModelJsonTextLocation {
                 schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
-                pointer: format!("/{list_key}/{index}/content"),
-                start_byte: 0,
-                end_byte: block.len() as u64,
+                pointer,
+                start_byte: start_byte as u64,
+                end_byte: (start_byte + block.len()) as u64,
             },
         });
     }
@@ -1973,6 +1961,67 @@ mod tests {
         }
 
         async fn cancel(&self, _send: &AdmittedSend) {}
+    }
+
+    #[test]
+    fn independent_recall_span_selects_the_verbatim_block_in_decoded_utf8() {
+        use pc_gateway_protocol::{OpenAiChatRenderer, OpenAiResponsesRenderer};
+        use serde_json::{json, Value};
+
+        // Independent calls clear the locations before background capture.
+        // Check the declaration against the rendered request while it is still available.
+        let executor = Executor::new(
+            crate::HttpGateClient::with_token("http://127.0.0.1:1", None),
+            RejectingTransport(AtomicUsize::new(0)),
+            NonZeroU32::MIN,
+        )
+        .with_independent(true)
+        .with_core_enforcement(false);
+        let text = "问题 \"π\"\n";
+        let block = "记忆 🦀\n原文";
+        for (renderer, kind) in [
+            (&OpenAiChatRenderer as &dyn WireRenderer, "text"),
+            (&OpenAiResponsesRenderer, "input_text"),
+        ] {
+            for content in [
+                json!([text]),
+                json!([{"type":kind,"text":"first"},{"type":kind,"text":text}]),
+            ] {
+                let mut call = ManagedCall {
+                    request: serde_json::from_value(json!({
+                        "model": "test", "output_limits": {},
+                        "messages": [{"role":"user","content":content}]
+                    }))
+                    .unwrap(),
+                    scope_id: "test".into(),
+                    target_profile: "test".into(),
+                    target_protocol: renderer.name().into(),
+                    target_url: String::new(),
+                    credential_target: None,
+                    headers: vec![],
+                    degrade_policy: DegradePolicy::Pause,
+                    inject_context: true,
+                    include_code: false,
+                    conversation_id: None,
+                    capture_prefix: false,
+                    sediment: false,
+                    internal: false,
+                    prepared_contexts: vec![],
+                    live: None,
+                };
+                executor.inject(&mut call, block, "binding", renderer.message_list_key());
+                let payload = renderer.render(&call.request, None).unwrap();
+                let body: Value = serde_json::from_slice(&payload.bytes).unwrap();
+                let [prepared] = call.prepared_contexts.as_slice() else {
+                    panic!("expected one injected block");
+                };
+                let span = &prepared.location;
+                let decoded = body.pointer(&span.pointer).unwrap().as_str().unwrap();
+                let range = span.start_byte as usize..span.end_byte as usize;
+                assert_eq!(&decoded[..range.start], format!("{text}\n\n"));
+                assert_eq!(&decoded[range], block);
+            }
+        }
     }
 
     #[tokio::test]

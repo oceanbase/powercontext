@@ -73,7 +73,7 @@ impl Callback for RouteHandshake {
     }
 }
 
-async fn serve_provider(listener: TcpListener, replies: Vec<Value>) -> Vec<Value> {
+async fn serve_provider(listener: TcpListener, replies: Vec<Value>) -> Vec<String> {
     let (tcp, _) = listener.accept().await.unwrap();
     let mut ws = accept_hdr_async(tcp, RouteHandshake).await.unwrap();
     let mut frames = Vec::new();
@@ -84,7 +84,7 @@ async fn serve_provider(listener: TcpListener, replies: Vec<Value>) -> Vec<Value
                 ws.flush().await.unwrap();
                 continue;
             }
-            frames.push(serde_json::from_str(frame.to_text().unwrap()).unwrap());
+            frames.push(frame.to_text().unwrap().to_owned());
             break;
         }
         for event in [
@@ -103,8 +103,13 @@ fn managed_call(target: &str, turn: &str, input: Value, output: LiveOutput) -> M
         "client_metadata":{"thread_id":"thread-a","turn_id":turn,"x-codex-turn-state":"untrusted"}
     })
     .to_string();
-    let (mut request, stream, metadata) =
-        parse_request(body.as_bytes(), Format::Responses, Some("fixed steering")).unwrap();
+    let (mut request, stream, metadata) = parse_request(
+        body.as_bytes(),
+        Format::Responses,
+        Some("fixed steering"),
+        true,
+    )
+    .unwrap();
     request.stream = stream;
     let mut headers = codex_task_headers(&HeaderMap::new(), metadata.as_ref());
     headers.extend([
@@ -149,16 +154,18 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
         provider.local_addr().unwrap()
     );
 
-    let user = json!({"type":"message","role":"user","content":[{"type":"input_text","text":"Find the beacon"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]});
+    let user = json!({"type":"message","role":"user","status":"completed","content":[{"type":"input_text","text":"Find the beacon"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]});
     let call = json!({"type":"function_call","call_id":"c1","name":"read","arguments":"{}"});
     let result = json!({"type":"function_call_output","call_id":"c1","output":"Beacon seven"});
     let answer = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Found it."}]});
+    let follow_up = json!({"type":"message","role":"user","content":"Which beacon?"});
+    let final_answer = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Seven."}]});
     // The CLI drops the provider's output ID and completion status on its next request.
     let mut provider_call = call.clone();
     provider_call["id"] = json!("fc1");
     provider_call["status"] = json!("completed");
     provider_call["metadata"] = json!({"turn_id":"turn-a"});
-    let replies: Vec<_> = [&provider_call, &answer].into_iter().enumerate().map(|(i, item)| {
+    let replies: Vec<_> = [&provider_call, &answer, &final_answer].into_iter().enumerate().map(|(i, item)| {
         json!({"id":format!("r{i}"),"status":"completed","object":"response","model":"test-model",
             "output":[item],"usage":{"input_tokens":5000+i, "output_tokens":33+i,
             "input_tokens_details":{"cached_tokens":1024*i}}})
@@ -187,9 +194,13 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
         None,
     ));
 
-    for (i, input) in [json!([user]), json!([user, call, result])]
-        .into_iter()
-        .enumerate()
+    for (i, input) in [
+        json!([user]),
+        json!([user, call, result]),
+        json!([user, call, result, answer, follow_up]),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let (output, mut live) = LiveOutput::channel();
         let managed = managed_call(&target, "turn-a", input, output);
@@ -226,10 +237,17 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
         executor.drain_captures().await;
         assert_eq!(core.captures.lock().unwrap().len(), i);
     }
-    let frames = upstream.await.unwrap();
+    let uploads = upstream.await.unwrap();
+    let frames: Vec<Value> = uploads
+        .iter()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
     server.abort();
     assert_eq!(core.checks.load(std::sync::atomic::Ordering::Relaxed), 0);
-    assert_eq!(*core.queries.lock().unwrap(), ["Find the beacon"]);
+    assert_eq!(
+        *core.queries.lock().unwrap(),
+        ["Find the beacon", "Which beacon?"]
+    );
     for frame in &frames {
         assert_eq!(frame["type"], "response.create");
         assert_eq!(frame["client_metadata"]["x-codex-turn-state"], "route-a");
@@ -238,12 +256,22 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
     assert!(frames[0].get("previous_response_id").is_none());
     assert_eq!(frames[0]["input"][0]["role"], "developer");
     assert_eq!(frames[0].to_string().matches("fixed steering").count(), 1);
-    assert!(frames[0]["input"][1]
-        .to_string()
-        .contains("Prepared memory"));
-    assert!(frames[0]["input"][1].to_string().contains("data:image/png"));
+    let mut injected = user.clone();
+    injected["content"][0]["text"] = json!("Find the beacon\n\nPrepared memory");
+    assert_eq!(frames[0]["input"][1], injected);
     assert_eq!(frames[1]["previous_response_id"], "r0");
     assert_eq!(frames[1]["input"], json!([result]));
+    // Keep the same socket and task. The client replayed its original history without
+    // the first turn's recall, so this new question must upload the entire input.
+    assert!(frames[2].get("previous_response_id").is_none());
+    let fallback = frames[2]["input"].as_array().unwrap();
+    assert_eq!(fallback.len(), 6);
+    assert_eq!(fallback[0], frames[0]["input"][0]);
+    assert_eq!(fallback[1], user);
+    assert_eq!(fallback[2], call);
+    assert_eq!(fallback[3], result);
+    assert_eq!(fallback[4], answer);
+    assert_eq!(fallback[5]["content"], "Which beacon?\n\nPrepared memory");
     let captured = core.captures.lock().unwrap();
     let source = &captured[0]["sources"][0];
     let content = source["content"].as_str().unwrap();
@@ -271,7 +299,7 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
     };
     assert_eq!(items, &[answer]);
     let calls = evidence.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     let attempts: Vec<_> = evidence
         .events()
         .into_iter()
@@ -280,7 +308,7 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
             _ => None,
         })
         .collect();
-    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts.len(), 3);
     let mut socket_tag = None;
     for (i, (call, attempt)) in calls.iter().zip(attempts).enumerate() {
         let encoded = serde_json::to_value(&attempt).unwrap();
@@ -298,10 +326,7 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
                 <= trace["first_event_ms"].as_u64().unwrap()
         );
         assert_eq!(attempt.http_status, None);
-        assert_eq!(
-            attempt.request_body_bytes,
-            Some(frames[i].to_string().len() as u64)
-        );
+        assert_eq!(attempt.request_body_bytes, Some(uploads[i].len() as u64));
         assert_eq!(call.usage, attempt.usage);
         assert_eq!(call.usage.input.tokens, Some(5000 + i as u64));
         assert_eq!(call.usage.output.tokens, Some(33 + i as u64));

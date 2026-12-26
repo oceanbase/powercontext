@@ -32,7 +32,7 @@ use pc_gateway_protocol::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::hash::{BuildHasher, Hasher, RandomState};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::{Arc, LazyLock};
 
 #[derive(Debug, Deserialize)]
@@ -312,7 +312,7 @@ pub async fn extract(
         PrefixOutput::Chat(text) => prefixed_chat_request(&prefix, text, &request),
         PrefixOutput::Responses(_) => prefixed_request(&prefix, &request)
             .and_then(|body| serde_json::from_value::<OpenAiResponsesRequest>(body).ok())
-            .and_then(|parsed| to_canonical_responses(parsed).ok()),
+            .and_then(|parsed| to_canonical_responses(parsed, routes.independent).ok()),
     };
     let Some(canonical) = canonical else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "prefix_invalid");
@@ -722,7 +722,8 @@ async fn ingress_model(
     use pc_gateway_evidence::{CallStage, StageTimer};
     let classify = StageTimer::new(telemetry, CallStage::Classify);
     let steering = state.steering.as_deref().filter(|_| !internal);
-    let (mut canonical, client_stream, metadata) = match parse_request(&body, format, steering) {
+    let parsed = parse_request(&body, format, steering, independent);
+    let (mut canonical, client_stream, metadata) = match parsed {
         Ok(result) => result,
         Err(error) => return error.into_response(),
     };
@@ -912,9 +913,9 @@ async fn ingress_model(
     let identity = conversation.as_deref().or(history_id.as_deref());
     // Identify the original guided history before any omission. A later tool
     // result can exceed the limit even when memory injection is off.
-    let guidance_anchor = identity
-        .filter(|_| track_guidance)
-        .and_then(|_| pc_gateway_core::message_anchor(&canonical));
+    let guidance_anchor = identity.filter(|_| track_guidance).and_then(|_| {
+        pc_gateway_core::message_anchor_for_route(&canonical, renderer.message_list_key())
+    });
     let omitted = match identity.zip(guidance_anchor) {
         Some((id, anchor)) => channel.executor.omit_turn_guidance(
             scope_id,
@@ -930,7 +931,7 @@ async fn ingress_model(
             tracing::warn!("optional guidance and memory omitted at the model input limit");
         }
         drop(canonical);
-        canonical = match parse_request(&body, format, None) {
+        canonical = match parse_request(&body, format, None, independent) {
             Ok((request, _, _)) => request,
             Err(error) => return error.into_response(),
         };
@@ -1177,6 +1178,7 @@ fn parse_request(
     body: &[u8],
     format: Format,
     steering: Option<&str>,
+    independent: bool,
 ) -> Result<(CanonicalRequest, bool, Option<Value>), InvalidRequest> {
     let invalid = |code: &str, detail: String| {
         (
@@ -1216,7 +1218,7 @@ fn parse_request(
                 crate::steering::insert(&mut request.input, text);
             }
             let metadata = request.extra.remove("client_metadata");
-            to_canonical_responses(request)
+            to_canonical_responses(request, independent)
                 .map(|canonical| (canonical, stream, metadata))
                 .map_err(|e| invalid("unsupported_field", e))
         }
@@ -1803,30 +1805,16 @@ fn history_conversation_id(request: &CanonicalRequest, format: &Format) -> Optio
             "responses"
         }
     };
-    // The opening user message can contain a multi-megabyte data URI.
-    // Hash in place without materializing a second copy of the prefix.
-    struct Digest(std::collections::hash_map::DefaultHasher);
-    impl std::io::Write for Digest {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.write(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    let mut digest = Digest(HASHER.build_hasher());
-    serde_json::to_writer(
+    let mut digest = HASHER.build_hasher();
+    (&request.model, &request.instructions).hash(&mut digest);
+    pc_gateway_protocol::turn_message::hash_replay_messages(
+        &request.messages[..=first_user],
+        matches!(format, Format::Responses),
         &mut digest,
-        &(
-            &request.model,
-            &request.instructions,
-            &request.messages[..=first_user],
-        ),
     )
     .ok()?;
-    Some(format!("history:{route}:{:016x}", digest.0.finish()))
+    Some(format!("history:{route}:{:016x}", digest.finish()))
 }
 
 /// Codex supplies these IDs as flat fields, a JSON string, or a compatibility
@@ -2252,7 +2240,10 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
 /// 一律原样封装为单元素 content，由 `OpenAiResponsesRenderer` 原样作为顶层 item 透出：
 /// developer/system 消息保留原 role 与 type，function_call 等专有 item、以及
 /// Codex 放工具定义的 `additional_tools` 这类不在白名单里的 item 也不被改写。
-fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest, String> {
+fn to_canonical_responses(
+    r: OpenAiResponsesRequest,
+    independent: bool,
+) -> Result<CanonicalRequest, String> {
     // A streaming request cannot follow a background job.
     if r.stream == Some(true)
         && r.extra
@@ -2280,20 +2271,28 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
             });
             continue;
         }
-        let content = match item {
-            Value::Object(mut fields) => match fields.remove("content") {
-                Some(text @ Value::String(_)) => vec![text],
-                Some(Value::Array(parts)) => parts,
-                _ => vec![],
-            },
+        let Value::Object(mut fields) = item else {
+            return Err("invalid Responses user message".into());
+        };
+        let content = match fields.remove("content") {
+            Some(text @ Value::String(_)) => vec![text],
+            Some(Value::Array(parts)) => parts,
             _ => vec![],
         };
+        // Preserve the independent input item across injection and prefix extraction.
+        // Managed calls keep their existing Core-checked message shape.
+        if independent {
+            fields.remove("role");
+            fields.remove("client_metadata");
+        } else {
+            fields.clear();
+        }
         messages.push(CanonicalMessage {
             role: Role::User,
             content,
             content_null: false,
             tool_calls: None,
-            extra_fields: Default::default(),
+            extra_fields: fields,
             tool_call_id: None,
         });
     }
@@ -3175,7 +3174,7 @@ pub(crate) mod tests {
     fn render_responses(client: &serde_json::Value) -> serde_json::Value {
         use pc_gateway_protocol::WireRenderer;
         let r: OpenAiResponsesRequest = serde_json::from_value(client.clone()).unwrap();
-        let canonical = to_canonical_responses(r).unwrap();
+        let canonical = to_canonical_responses(r, false).unwrap();
         let payload = pc_gateway_protocol::OpenAiResponsesRenderer
             .render(&canonical, None)
             .unwrap();
@@ -3439,7 +3438,7 @@ pub(crate) mod tests {
             let parsed: OpenAiResponsesRequest = serde_json::from_value(body).unwrap();
             let payload = channel
                 .renderer
-                .render(&to_canonical_responses(parsed).unwrap(), None)
+                .render(&to_canonical_responses(parsed, false).unwrap(), None)
                 .unwrap();
             serde_json::from_slice(&payload.bytes).unwrap()
         };
@@ -3626,7 +3625,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn responses_ingress_forwards_non_user_items_verbatim() {
+    fn managed_responses_normalize_only_user_items() {
         let client = codex_request(false);
         let upstream = render_responses(&client);
         let sent = client["input"].as_array().unwrap();
@@ -3634,9 +3633,7 @@ pub(crate) mod tests {
         assert_eq!(got.len(), sent.len());
         for (i, (s, g)) in sent.iter().zip(got).enumerate() {
             if s["role"] == "user" {
-                // 用户消息走规范形态（供注入使用），内容部件不变。
-                assert_eq!(g["role"], "user");
-                assert_eq!(g["content"], s["content"]);
+                assert_eq!(g, &json!({"role": "user", "content": s["content"]}));
             } else {
                 assert_eq!(g, s, "input[{i}] must reach the upstream unchanged");
             }
@@ -3672,7 +3669,7 @@ pub(crate) mod tests {
             "model": "m", "input": [], "store": false, "metadata": {"k": "v"}
         }))
         .unwrap();
-        let canonical = to_canonical_responses(r).unwrap();
+        let canonical = to_canonical_responses(r, false).unwrap();
         let extra = canonical.passthrough_fields.clone().unwrap();
         assert!(extra.contains_key("metadata"));
         assert!(
@@ -3921,7 +3918,7 @@ pub(crate) mod tests {
 
     fn responses_turn_kind(request: serde_json::Value) -> pc_gateway_types::TurnKind {
         let parsed: OpenAiResponsesRequest = serde_json::from_value(request).unwrap();
-        pc_gateway_protocol::turn_kind(&to_canonical_responses(parsed).unwrap(), "input")
+        pc_gateway_protocol::turn_kind(&to_canonical_responses(parsed, false).unwrap(), "input")
     }
 
     #[test]

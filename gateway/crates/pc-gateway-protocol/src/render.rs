@@ -59,7 +59,8 @@ pub trait WireRenderer: Send + Sync {
 // A single plain string stays a string. Keep typed parts as an array and
 // assign the owned value directly to avoid serializing the subtree twice.
 fn wire_message(message: &CanonicalMessage) -> Value {
-    let mut result = serde_json::json!({"role": message.role});
+    let mut result = Value::Object(message.extra_fields.clone());
+    result["role"] = serde_json::json!(message.role);
     result["content"] = match message.content.as_slice() {
         _ if message.content_null => Value::Null,
         [text @ Value::String(_)] => text.clone(),
@@ -95,13 +96,6 @@ impl WireRenderer for OpenAiChatRenderer {
             }
             if let Some(tool_call_id) = &m.tool_call_id {
                 message["tool_call_id"] = serde_json::json!(tool_call_id);
-            }
-            for (key, value) in &m.extra_fields {
-                message
-                    .as_object_mut()
-                    .expect("message is an object")
-                    .entry(key.clone())
-                    .or_insert_with(|| value.clone());
             }
             messages.push(message);
         }
