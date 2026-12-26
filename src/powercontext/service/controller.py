@@ -228,9 +228,12 @@ class ServiceController:
             self._require_mutable_registration(registration)
             loaded = self._adapter.loaded_registration()
             self._require_mutable_manager_registration(loaded)
+            server_files = ExitStack()
             # Ops registers an immutable configuration revision from an accepted plan.
             if not require_ready:
-                definition = install_gateway_configuration(configuration, definition, settings)
+                definition = install_gateway_configuration(
+                    configuration, definition, settings, server_files=server_files
+                )
             # Native settings such as launchd's scheduling policy are not
             # represented in the shared metadata, but still require a reload.
             changed = registration.definition != definition or registration.content != self._adapter.render(definition)
@@ -251,30 +254,59 @@ class ServiceController:
                 self._commit_definition(definition, registration.content)
             else:
                 self._adapter.enable()
-            # Startup failures retain the committed registration and its matching files.
-            configuration.close()
-
             should_restart = manager_before is ManagerState.ACTIVE and (
                 changed or loaded_changed or initial_probe.state is ProbeState.UNREACHABLE
             )
-            if loaded_changed or should_restart or initial_probe.state is not ProbeState.LIVE:
+            should_start = loaded_changed or should_restart or initial_probe.state is not ProbeState.LIVE
+            if should_start:
                 try:
-                    self._adapter.start(reload_definition=changed or loaded_changed or should_restart)
-                except (OSError, ServiceError) as error:
-                    raise self._post_commit_error(  # noqa: TRY003
-                        f"the personal service was registered but the native manager could not start it: {error}",
-                        exit_code=error.exit_code if isinstance(error, ServiceError) else 1,
-                    ) from error
-                started = self._monotonic()
-                final_probe = self._wait_until_live(definition.endpoint)
-                if final_probe.state is not ProbeState.LIVE:
-                    elapsed = self._monotonic() - started
-                    raise self._post_commit_error(  # noqa: TRY003
-                        f"the personal service was registered but did not become live within {elapsed:.0f}s:"
-                        f" {final_probe.detail}; "
-                        f"inspect {self._adapter.log_location(definition) or 'the native service logs'}"
-                    )
+                    self._start_installed(definition, reload_definition=changed or loaded_changed or should_restart)
+                except BaseException:
+                    # Keep the registered Server file, but retry the Gateway key change on the next install.
+                    server_files.close()
+                    raise
+            self._finish_gateway_install(
+                configuration, registration if changed else None, started=should_start, manager_before=manager_before
+            )
         return self.status()
+
+    def _start_installed(self, definition: ServiceDefinition, *, reload_definition: bool) -> None:
+        try:
+            self._adapter.start(reload_definition=reload_definition)
+        except (OSError, ServiceError) as error:
+            raise self._post_commit_error(  # noqa: TRY003
+                f"the personal service was registered but the native manager could not start it: {error}",
+                exit_code=error.exit_code if isinstance(error, ServiceError) else 1,
+            ) from error
+        started = self._monotonic()
+        final_probe = self._wait_until_live(definition.endpoint)
+        if final_probe.state is not ProbeState.LIVE:
+            elapsed = self._monotonic() - started
+            raise self._post_commit_error(  # noqa: TRY003
+                f"the personal service was registered but did not become live within {elapsed:.0f}s:"
+                f" {final_probe.detail}; "
+                f"inspect {self._adapter.log_location(definition) or 'the native service logs'}"
+            )
+
+    def _finish_gateway_install(
+        self,
+        configuration: ExitStack,
+        previous: NativeRegistration | None,
+        *,
+        started: bool,
+        manager_before: ManagerState,
+    ) -> None:
+        # A failed Gateway reload restores the previous env file before we restore its registration.
+        try:
+            configuration.close()
+        except (ServiceError, KeyboardInterrupt):
+            if previous is not None:
+                if started and manager_before is not ManagerState.ACTIVE:
+                    self._adapter.stop()
+                self._restore_definition(previous.content)
+                if manager_before is ManagerState.ACTIVE:
+                    self._adapter.start(reload_definition=True)
+            raise
 
     def _install_ready(
         self,
@@ -1227,13 +1259,16 @@ class ServiceController:
             self._adapter.enable()
         except BaseException:
             with suppress(Exception):
-                self._adapter.disable()
-            with suppress(Exception):
-                self._adapter.restore(previous)
-                self._adapter.reload()
-                if previous is not None:
-                    self._adapter.enable()
+                self._restore_definition(previous)
             raise
+
+    def _restore_definition(self, previous: bytes | None) -> None:
+        with suppress(Exception):
+            self._adapter.disable()
+        self._adapter.restore(previous)
+        self._adapter.reload()
+        if previous is not None:
+            self._adapter.enable()
 
     def _remove_owned_artifact(self) -> None:
         registration = self._adapter.inspect()

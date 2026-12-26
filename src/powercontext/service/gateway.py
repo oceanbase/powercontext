@@ -52,7 +52,11 @@ _OPENCODE_CONFIG = 'export OPENCODE_CONFIG="$HOME/powercontext/opencode-gateway.
 
 
 def install_gateway_configuration(
-    transaction: ExitStack, definition: ServiceDefinition, settings: ServerSettings
+    transaction: ExitStack,
+    definition: ServiceDefinition,
+    settings: ServerSettings,
+    *,
+    server_files: ExitStack | None = None,
 ) -> ServiceDefinition:
     """Commit the two environment files and their native Server registration together."""
     identity = definition.env_file
@@ -61,7 +65,7 @@ def install_gateway_configuration(
     server = Path(identity.path)
     try:
         content = read_protected_file(server, expected=identity).content.decode()
-        _synchronize(transaction, server, settings, content)
+        _synchronize(transaction, server, settings, content, server_files=server_files)
     except (EnvironmentFileError, UnicodeError) as error:
         raise ServerConfigurationError(error) from error
     return replace(definition, env_file=EnvironmentFileIdentity.from_path(server))
@@ -84,7 +88,14 @@ def _has_gateway(server: Path) -> bool:
     return os.name != "nt" and server.name != "gateway.env" and server.with_name("gateway.env").exists()
 
 
-def _synchronize(transaction: ExitStack, server: Path, settings: ServerSettings, content: str | None = None) -> None:
+def _synchronize(
+    transaction: ExitStack,
+    server: Path,
+    settings: ServerSettings,
+    content: str | None = None,
+    *,
+    server_files: ExitStack | None = None,
+) -> None:
     import fcntl
 
     # Parallel Server roles must agree on the first key across atomic file replacements.
@@ -113,8 +124,15 @@ def _synchronize(transaction: ExitStack, server: Path, settings: ServerSettings,
     modes: dict[Path, int] = {}
     if content is not None and gateway.parent == Path.home() / "powercontext":
         _migrate_hosts(gateway.parent, listener, writes, modes)
+    if server_files is not None and server in writes:
+        # The registered Server pins this file even if its first start fails.
+        transaction.enter_context(server_files)
+        server_files.enter_context(published(writes={server: writes.pop(server)}, preserve_inodes=True))
     if writes:
-        transaction.enter_context(_publish_configuration(writes, modes, gateway.parent if changed else None))
+        reload_dir = gateway.parent if changed else None
+        transaction.enter_context(
+            _publish_configuration(writes, modes, reload_dir, defer_reload=server_files is not None)
+        )
 
 
 def _gateway_key(values: dict[str, str], settings: ServerSettings) -> str:
@@ -149,17 +167,24 @@ def _configure_callback(settings: ServerSettings, key: str, content: str | None)
 
 @contextmanager
 def _publish_configuration(
-    writes: dict[Path, bytes], modes: dict[Path, int], reload_dir: Path | None
+    writes: dict[Path, bytes], modes: dict[Path, int], reload_dir: Path | None, *, defer_reload: bool
 ) -> Iterator[None]:
     reloaded = False
     try:
         with published(writes=writes, preserve_inodes=True):
             for path, mode in modes.items():
                 path.chmod(mode)
-            if reload_dir is not None:
+            if reload_dir is not None and not defer_reload:
                 _reload_running_gateway(reload_dir)
                 reloaded = True
             yield
+            if reload_dir is not None and defer_reload:
+                try:
+                    _reload_running_gateway(reload_dir)
+                except (EnvironmentFileError, UnicodeError) as error:
+                    raise ServiceError(str(error), exit_code=2) from error
+                except OSError as error:
+                    raise ServiceError(str(error)) from error
     except BaseException:
         if reloaded and reload_dir is not None:
             _reload_running_gateway(reload_dir)

@@ -944,7 +944,7 @@ def test_invalid_gateway_upgrade_leaves_both_environment_files_intact(gateway_in
     assert adapter.definition is None
 
 
-@pytest.mark.parametrize("failure", ["write", "reload", "registration"])
+@pytest.mark.parametrize("failure", ["write", "reload", "registration", "start"])
 def test_failed_gateway_upgrade_preserves_registered_files_for_retry(
     gateway_install, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
 ) -> None:
@@ -974,19 +974,42 @@ def test_failed_gateway_upgrade_preserves_registered_files_for_retry(
             failing.setattr("powercontext.cli.installation.write_bytes", fail_server_write)
         if failure == "registration":
             failing.setattr(adapter, "fail_enable", True)
+        if failure == "start":
+            failing.setattr(adapter, "fail_start", True)
         assert runner.invoke(service_app, command).exit_code == 1
-    assert (gateway.read_bytes(), server.read_bytes()) == previous
+    assert gateway.read_bytes() == previous[0]
+    if failure == "start":
+        restart.assert_not_called()
+        assert _PREFIX_HEADERS in read_environment_file(server)
+    else:
+        assert server.read_bytes() == previous[1]
+        assert adapter.loaded_definition == adapter.definition
     assert adapter.definition.env_file == load_protected_environment_file(server).identity
     assert not list(server.parent.glob("*.bak"))
+    restart.reset_mock()
     restart.return_value = subprocess.CompletedProcess([], 0)
     assert runner.invoke(service_app, command).exit_code == 0
+    restart.assert_called_once()
     assert adapter.loaded_definition.env_file == load_protected_environment_file(server).identity
     assert read_environment_file(gateway)["PC_GATEWAY_API_KEY"]
 
 
 @pytest.mark.parametrize("running", [True, False])
-def test_gateway_upgrade_respects_launch_agent_state(gateway_install, monkeypatch, tmp_path, running) -> None:
-    server, _, _ = gateway_install
+def test_gateway_upgrade_reloads_active_launch_agent_after_core_is_live(
+    gateway_install, monkeypatch, tmp_path, running
+) -> None:
+    server, _, adapter = gateway_install
+    live_version = "legacy"
+
+    def probe(endpoint: str) -> ProbeResult:
+        nonlocal live_version
+        live_version = adapter.loaded_definition.package_version
+        return ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok")
+
+    controller = ServiceController(adapter, probe=probe)
+    previous = replace(controller.preview_definition(server), package_version=live_version)
+    adapter.write(adapter.render(previous))
+    adapter.start(reload_definition=False)
     label = "io.oceanbase.powercontext.gateway"
     plist = tmp_path / f"Library/LaunchAgents/{label}.plist"
     plist.parent.mkdir(parents=True)
@@ -995,13 +1018,19 @@ def test_gateway_upgrade_respects_launch_agent_state(gateway_install, monkeypatc
     monkeypatch.setattr(sys, "platform", "darwin")
     state = ManagerState.ACTIVE if running else ManagerState.INACTIVE
     monkeypatch.setattr(LaunchdUserAdapter, "manager_state", lambda _: state)
-    launchctl = Mock(return_value=subprocess.CompletedProcess([], 0))
+    discoveries = []
+
+    def launchctl(command, **kwargs):
+        discoveries.append((command, live_version))
+        return subprocess.CompletedProcess(command, 0)
+
     monkeypatch.setattr("powercontext.service.native_command.run_native_command", launchctl)
+    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
     result = CliRunner().invoke(service_app, ["install", "--env-file", str(server)])
     assert result.exit_code == 0, result.output
     target = f"gui/{os.getuid()}/{label}"
-    commands = [call.args[0] for call in launchctl.call_args_list]
-    assert commands == ([["launchctl", "kickstart", "-k", target]] if running else [])
+    restart = ["launchctl", "kickstart", "-k", target]
+    assert discoveries == ([(restart, version("powercontext"))] if running else [])
 
 
 @pytest.mark.parametrize("url", [None, "https://example.com", "http://127.0.0.1:8788", "http://127.0.0.2:8787"])
