@@ -134,8 +134,9 @@ result = await runtime.atomic_memory.for_scope("project-alpha").search("composit
 ```
 
 Each hit identifies the exact memory revision used for ranking. `mode="auto"` chooses the strongest available mode
-and can fall back to text search if query embedding is temporarily unavailable. Explicit `vector` and `hybrid`
-requests fail when the configured profile does not provide that capability.
+and can fall back to text search if query embedding is temporarily unavailable or the query is too long for the
+embedding model. Explicit `vector` and `hybrid` requests fail when the configured profile does not provide that
+capability.
 
 ## Legacy Memory HTTP operations
 

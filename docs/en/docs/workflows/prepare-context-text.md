@@ -55,8 +55,9 @@ For diagnostics, set `"include_receipt": true`. A successful receipt adds `recei
 injection fields. It identifies selected exact Artifact revisions and code line ranges in injection order,
 summarizes retrieval modes, rerank configuration, omissions and stage timings, and hashes the normalized
 query and final UTF-8 content. For example, `receipt.retrieval.searches` distinguishes ordinary `fts`
-from `fts` after `inference_timeout` or `inference_unavailable`; `receipt.omitted` distinguishes a
-zero-hit search from an item dropped by the byte budget. An empty context has `content_digest: null`.
+from `fts` after `inference_timeout` or `inference_unavailable`, which also covers a query that is too
+long for the Embedding model; `receipt.omitted` distinguishes a zero-hit search from an item dropped by
+the byte budget. An empty context has `content_digest: null`.
 The receipt never contains the query or evidence bodies. It is an ephemeral diagnostic, not model
 input or a durable read key: inspect selected revisions through the existing authorized exact-read
 APIs. If assembly cannot provide complete evidence or exceeds 8192 serialized UTF-8 bytes, the

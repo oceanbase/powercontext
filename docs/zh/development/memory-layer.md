@@ -117,7 +117,8 @@ result = await runtime.atomic_memory.for_scope("project-alpha").search("composit
 ```
 
 每个 hit 都标明参与排序的精确记忆 revision。`mode="auto"` 会选择当前可用的最强模式，并可在 query embedding
-暂时不可用时回退到文本检索。显式请求 `vector` 或 `hybrid` 时，如果 profile 没有提供相应能力，操作会失败。
+暂时不可用，或 query 超过 embedding model 的长度上限时，回退到文本检索。
+显式请求 `vector` 或 `hybrid` 时，如果 profile 没有提供相应能力，操作会失败。
 
 ## 旧 Memory HTTP 操作
 

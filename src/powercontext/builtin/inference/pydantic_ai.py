@@ -1230,6 +1230,19 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
     return None
 
 
+_INPUT_LIMIT_MESSAGE = re.compile(
+    r"(?:prompt|input) is too long:\s*\d+\s+tokens\s*>\s*\d+\s+maximum\b"
+    # OpenAI, for embedding requests.
+    r"|invalid 'input(?:\[\d+\])?': maximum (?:context|input) length is \d+ tokens\b"
+    # Ollama, when it does not truncate.
+    r"|(?:the )?input length exceeds (?:the|maximum) context length\b"
+    # Text Embeddings Inference, and services that host its models.
+    r"|(?:input validation error: )?`?inputs?`? must have less than \d+ tokens\b"
+    # Alibaba Cloud Model Studio.
+    r"|(?:<400> )?(?:internalerror\.algo\.invalidparameter: )?range of input length should be \[1, \d+\]"
+)
+
+
 def _looks_like_context_overflow(error: ModelHTTPError) -> bool:
     """Classify only when the provider's own response names a context limit."""
 
@@ -1246,7 +1259,7 @@ def _looks_like_context_overflow(error: ModelHTTPError) -> bool:
     if not isinstance(details, str):
         return False
     message = re.sub(r"^(?:400|413|422):\s*", "", details[:1024].lower())
-    if re.match(r"(?:prompt|input) is too long:\s*\d+\s+tokens\s*>\s*\d+\s+maximum\b", message):
+    if _INPUT_LIMIT_MESSAGE.match(message):
         return True
     return message.startswith((
         "this model's maximum context length is",
