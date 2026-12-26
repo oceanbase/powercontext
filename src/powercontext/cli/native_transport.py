@@ -74,11 +74,11 @@ def _environment_url(*names: str) -> str | None:
 
 
 def _codex_url() -> str | None:
-    from powercontext.cli.system import _installed_codex_plugin
+    from powercontext.cli.system import _codex_config_path, _codex_home, _installed_codex_plugin
 
-    home = _home("CODEX_HOME", ".codex")
+    home = _codex_home()
     try:
-        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+        config = tomllib.loads(_codex_config_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         config = {}
     except (OSError, ValueError):

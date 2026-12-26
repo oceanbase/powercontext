@@ -117,6 +117,48 @@ def test_server_defaults_to_persistent_user_storage(
     assert settings.database.url == f"sqlite+aiosqlite:///{database_path}"
 
 
+def test_codex_setup_checks_the_marketplace_before_replacing_a_custom_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
+    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
+    snapshot = tmp_path / "snapshot"
+    manifest = snapshot / ".codex-plugin/plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"name": "powercontext", "version": "1.1.0"}))
+    endpoint = tmp_path / "codex/plugins/cache/powercontext/powercontext/1.1.0/.mcp.json"
+    endpoint.parent.mkdir(parents=True)
+    custom = '{"mcpServers":{"powercontext":{"url":"http://127.0.0.1:17429/mcp/"}}}'
+    endpoint.write_text(custom)
+    record = {
+        "name": "powercontext",
+        "marketplaceName": "powercontext",
+        "installed": True,
+        "enabled": True,
+        "version": "1.1.0",
+        "source": {"source": "local", "path": str(snapshot)},
+    }
+
+    def native(*arguments):
+        if arguments[:2] == ("plugin", "marketplace"):
+            return {"marketplaceName": "powercontext", "alreadyAdded": True}
+        if arguments[:2] == ("plugin", "add"):
+            endpoint.write_bytes((CODEX_PLUGIN / ".mcp.json").read_bytes())
+            return {**record, "version": json.loads(manifest.read_text())["version"]}
+        return {"installed": [record], "available": []}
+
+    monkeypatch.setattr(system_cli, "_run_codex_json", native)
+    installer = system_cli.CodexInstaller()
+    source = PluginSource("oceanbase/powercontext")
+    with pytest.raises(SetupError) as exc:
+        installer.install(source)
+    assert endpoint.read_text() == custom
+    assert "codex plugin marketplace upgrade powercontext" in str(exc.value)
+    assert "powercontext setup codex --server-url" in str(exc.value)
+
+    # The marketplace can offer a newer version while the installed record still reports 1.1.0.
+    manifest.write_text(json.dumps({"name": "powercontext", "version": "1.2.0"}))
+    assert installer.install(source)["plugin_version"] == "1.2.0"
+
+
 @pytest.mark.parametrize("already_disabled", [False, True])
 def test_setup_codex_installs_or_preserves_native_disablement(
     tmp_path: Path, monkeypatch, installed_agent_checks, already_disabled
@@ -130,6 +172,7 @@ def test_setup_codex_installs_or_preserves_native_disablement(
         "installed": True,
         "enabled": not already_disabled,
         "marketplaceName": "powercontext",
+        "source": {"source": "local", "path": str(CODEX_PLUGIN)},
         "version": "1.2.0",
     }
     installed = [record] if already_disabled else []
@@ -143,7 +186,7 @@ def test_setup_codex_installs_or_preserves_native_disablement(
             record["enabled"] = True
             installed[:] = [record]
             return record
-        return {"installed": installed}
+        return {"installed": installed, "available": [] if installed else [{**record, "installed": False}]}
 
     monkeypatch.setattr(system_cli, "_run_codex_json", native)
     result = CliRunner().invoke(
@@ -579,15 +622,17 @@ def test_setup_codex_persists_setup_only_token_in_codex_owned_storage(
                 else {"name": "powercontext", "version": "1.2.0"}
                 if args[:2] == ("plugin", "add")
                 else {
+                    "available": [],
                     "installed": [
                         {
                             "name": "powercontext",
                             "installed": True,
                             "enabled": True,
                             "marketplaceName": "powercontext",
+                            "source": {"source": "local", "path": str(CODEX_PLUGIN)},
                             "version": "1.2.0",
                         }
-                    ]
+                    ],
                 }
             )
         ),
@@ -627,6 +672,7 @@ def real_codex_plugin(tmp_path: Path, monkeypatch) -> dict[str, Any]:
         "enabled": True,
         "marketplaceName": "powercontext",
         "version": plugin_version,
+        "source": {"source": "local", "path": str(CODEX_PLUGIN)},
         "root": tmp_path / "codex/plugins/cache/powercontext/powercontext" / plugin_version,
     }
     installed: list[dict[str, Any]] = []
@@ -640,7 +686,7 @@ def real_codex_plugin(tmp_path: Path, monkeypatch) -> dict[str, Any]:
             )
             installed[:] = [record]
             return record
-        return {"installed": installed}
+        return {"installed": installed, "available": [] if installed else [{**record, "installed": False}]}
 
     monkeypatch.setattr(system_cli, "_run_codex_json", native)
     return record
@@ -1217,7 +1263,9 @@ def recording_codex_cmd(codex_cmd_shim: Path, monkeypatch) -> tuple[Path, Path]:
         f"with Path({str(received)!r}).open('a', encoding='utf-8') as stream:\n"
         "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "print(json.dumps({'marketplaceName': os.environ.get('CODEX_TEST_MARKETPLACE', 'powercontext'), "
-        "'installed': [], 'name': 'powercontext', 'version': '1.2.0'}))\n",
+        "'installed': [], 'available': [{'name': 'powercontext', 'marketplaceName': 'powercontext', "
+        f"'installed': False, 'source': {{'source': 'local', 'path': {str(CODEX_PLUGIN)!r}}}}}], "
+        "'name': 'powercontext', 'version': '1.2.0'}))\n",
         encoding="utf-8",
     )
     codex_cmd_shim.write_text('@echo off\n"%PC_TEST_PYTHON%" "%PC_TEST_BIN%\\record.py" %*\n', encoding="ascii")
@@ -1514,15 +1562,17 @@ def test_setup_codex_uses_an_absolute_local_marketplace_without_a_ref(
             else {"name": "powercontext", "version": "1.2.0"}
             if args[:2] == ("plugin", "add")
             else {
+                "available": [],
                 "installed": [
                     {
                         "name": "powercontext",
                         "installed": True,
                         "enabled": True,
                         "marketplaceName": "powercontext-local",
+                        "source": {"source": "local", "path": str(CODEX_PLUGIN)},
                         "version": "1.2.0",
                     }
-                ]
+                ],
             }
         )
     )

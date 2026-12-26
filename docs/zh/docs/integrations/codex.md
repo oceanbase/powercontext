@@ -25,7 +25,9 @@ powercontext doctor codex
 
 `setup` 会将仓库注册为 Codex marketplace，安装 PowerContext 插件，预构建插件 Python 环境并创建用户数据目录。该命令可安全重复执行，并应与 Server 使用相同的 `--ref`。
 
-请使用 Codex CLI 0.174.0 或更高版本以支持 `http_headers_helper_env_vars`，并使用 PowerContext 插件 1.2.0 或更高版本以支持各 Codex 目录独立配置。如果 setup 或 `powercontext config agent codex` 检测到旧版插件，请先升级插件再配置连接。若 `$CODEX_HOME/config.toml` 为符号链接，安装和卸载都会停止。
+共用这份配置的每个客户端都需要 **0.174.0 或更高版本的 Codex 运行时**以支持 `http_headers_helper_env_vars`，以及 **1.2.0 或更高版本的 PowerContext 插件**以支持各 Codex 目录独立配置。setup 和 doctor 使用 `PATH` 中的 CLI。桌面应用和 IDE 扩展可能自带较旧的运行时，请在安装前逐一检查。即使 doctor 通过，旧客户端也可能无法使用任何 PowerContext 工具。
+
+setup 会在替换已安装的插件前检查 marketplace 快照。如果官方 Git 快照版本过旧，请先执行 `codex plugin marketplace upgrade powercontext`，再立即用原服务地址执行 `powercontext setup codex --server-url <server-url>`，完成后再启动会话。如果使用本地 marketplace，请先更新对应的工作目录。若 `$CODEX_HOME/config.toml` 为符号链接，安装和卸载会保留链接并更新目标文件。请先修复失效或指向非普通文件的链接。
 
 ### 运行环境与启动超时配置
 
@@ -70,7 +72,11 @@ powercontext doctor codex
 approval_mode = "approve"
 ```
 
-首次创建 `[mcp_servers.powercontext]` 时，setup 会从 `[plugins."powercontext@powercontext".mcp_servers.powercontext]` 复制兼容的工具限制和审批设置。无法安全继承策略时，setup 会停止。此后请在 `[mcp_servers.powercontext]` 下修改规则。重新运行 setup 会保留这些用户级规则。
+首次创建 `[mcp_servers.powercontext]` 时，setup 会从用户配置中的 `[plugins."powercontext@powercontext".mcp_servers.powercontext]` 复制兼容的工具限制和审批设置。
+
+setup 会检查当前项目和用户配置中列为可信的项目根目录。如果新条目会覆盖项目的插件策略，setup 会停止。请在受影响项目的 `.codex/config.toml` 中，将限制和各工具的审批规则移至 `[mcp_servers.powercontext]`。如果项目禁用了插件，请在此处保留 `enabled = false`。服务地址只写在用户配置中。到项目目录外重新运行 setup，再回到项目内用 `codex mcp get powercontext --json` 检查工具过滤规则，并在新会话中验证审批提示。使用其他工作区或嵌套的项目配置前请单独检查。setup 不递归扫描目录，也不修改项目文件。
+
+此后请在 `[mcp_servers.powercontext]` 下修改规则。重新运行 setup 会保留这些用户级规则。
 setup 不会新增授权。所有使用该配置的会话都可以直接调用已批准的工具。将服务表中的 `default_tools_approval_mode` 设为 `"approve"` 会批准包括未来新增工具在内的全部工具。只有已启用且受信任的插件 Hook 才会将调用绑定到会话 Scope。
 
 ## 一句话交接当前工作

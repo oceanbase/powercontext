@@ -515,8 +515,8 @@ def test_codex_setup_updates_native_mcp_endpoint_without_touching_headers(tmp_pa
     assert json.loads((tmp_path / "powercontext/transport.json").read_text())["allow_insecure_http"] is True
 
 
-@pytest.mark.parametrize("linked", [True, False])
-def test_codex_protects_linked_config_and_unowned_transport(tmp_path, monkeypatch, linked):
+@pytest.mark.parametrize("invalid", ["missing", "directory", "transport", "binding"])
+def test_codex_protects_invalid_config_links_and_unowned_transport(tmp_path, monkeypatch, invalid):
     from powercontext.cli import system
     from powercontext.cli.transport import SetupTransport
 
@@ -527,28 +527,40 @@ def test_codex_protects_linked_config_and_unowned_transport(tmp_path, monkeypatc
     monkeypatch.setattr(system, "_run_codex_json", lambda *_args: pytest.fail("unexpected plugin change"))
     user = tmp_path / "config.toml"
     original = tmp_path / "powercontext/transport.json"
-    original.parent.mkdir()
-    original.write_bytes(b"{}")
-    if linked:
-        original.unlink()
-        original = tmp_path / "user.toml"
-        original.write_bytes(b"# custom settings")
+    if invalid == "transport":
+        original.parent.mkdir()
+        original.write_bytes(b"{}")
+    else:
+        target = tmp_path / "user.toml"
+        if invalid == "directory":
+            target.mkdir()
+        elif invalid == "binding":
+            target = tmp_path / ".env"
+            target.write_bytes(b"# keep this\n")
         try:
-            user.symlink_to(original)
+            user.symlink_to(target, target_is_directory=invalid == "directory")
         except OSError:
             pytest.skip("symlinks unavailable")
-    before = original.read_bytes()
+        with pytest.raises(installation.SetupError, match=r"config\.toml"):
+            installation.setup("codex", source="local")
     installer = system.CodexInstaller()
+    expected_error = "transport file" if invalid == "transport" else r"config\.toml"
     for action in (
         lambda: installer.install(installation.PluginSource("local")),
         lambda: installer.configure(SetupTransport("codex", "http://127.0.0.1:17429", False)),
         installer.remove,
     ):
-        with pytest.raises(installation.SetupError, match="config.toml" if linked else "transport file"):
+        with pytest.raises(installation.SetupError, match=expected_error):
             action()
-        assert original.read_bytes() == before
-        assert user.is_symlink() is linked
-        assert not (tmp_path / ".env").exists()
+        if invalid == "transport":
+            assert original.read_bytes() == b"{}"
+        else:
+            assert user.is_symlink()
+            assert not original.exists()
+        if invalid == "binding":
+            assert (tmp_path / ".env").read_bytes() == b"# keep this\n"
+        else:
+            assert not (tmp_path / ".env").exists()
 
 
 def test_codex_rejects_incompatible_disabled_plugin_before_reconfiguration(tmp_path, monkeypatch):
@@ -583,30 +595,44 @@ def test_codex_replaces_legacy_direct_headers_without_resetting_tool_policy(tmp_
     assert server["disabled_tools"] == ["remember_memory"]
 
 
-def test_codex_preserves_user_settings_during_reconfiguration_and_removal(tmp_path, monkeypatch):
+@pytest.mark.parametrize("linked", [False, True])
+def test_codex_preserves_user_settings_during_reconfiguration_and_removal(tmp_path, monkeypatch, linked):
     from powercontext.cli import system
     from powercontext.cli.native_transport import configured_native_endpoint
     from powercontext.cli.transport import SetupTransport
 
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    home = tmp_path / "codex"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setattr(
         system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1.2.0"}
     )
     monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
-    user = tmp_path / "config.toml"
-    marker = tmp_path / ".env"
+    user = home / "config.toml"
+    target = tmp_path / "dotfiles" / "codex.toml" if linked else user
+    if linked:
+        target.parent.mkdir()
+        try:
+            user.symlink_to("../dotfiles/codex.toml")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    marker = home / ".env"
     marker.write_bytes(b"# other\r\nSETTING=unchanged")
     original = b'# keep this\r\n[mcp_servers.other]\r\ncommand = "keep"\r\n'
-    user.write_bytes(original)
+    target.write_bytes(original)
     installer = system.CodexInstaller()
     for url in ("http://127.0.0.1:17429", "https://proxy.example/path"):
         installer.configure(SetupTransport("codex", url, False))
+        assert user.is_symlink() is linked
+        assert user.resolve() == target.resolve()
         assert user.read_bytes().startswith(original)
         assert configured_native_endpoint("codex") == url
     installer.remove()
+    assert user.is_symlink() is linked
+    assert target.read_bytes() == original
     assert user.read_bytes() == original
     assert marker.read_bytes() == b"# other\r\nSETTING=unchanged"
-    assert not (tmp_path / "powercontext/transport.json").exists()
+    assert not (home / "powercontext/transport.json").exists()
 
 
 @pytest.mark.parametrize("inline", ["{}", '{ other = { command = "keep", args = ["--stdio"] } }'])
@@ -667,6 +693,59 @@ def test_codex_keeps_user_tool_policy_when_switching_ports(tmp_path, monkeypatch
     installer.configure(SetupTransport("codex", "http://127.0.0.1:18080", False))
     assert user.read_text().endswith(policy)
     assert tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]["url"] == "http://127.0.0.1:18080/mcp/"
+
+
+@pytest.mark.parametrize("inside_project", [True, False])
+def test_codex_refuses_to_shadow_project_approval_policy(tmp_path, monkeypatch, inside_project):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    home = tmp_path / "codex"
+    home.mkdir()
+    project = tmp_path / "workspace"
+    (project / ".codex").mkdir(parents=True)
+    (project / ".git").mkdir()
+    nested = project / "src"
+    nested.mkdir()
+    if inside_project:
+        monkeypatch.chdir(nested)
+    policy = '[plugins."powercontext@powercontext".mcp_servers.powercontext]\n'
+    original = policy + 'default_tools_approval_mode = "approve"\n'
+    if not inside_project:
+        original += f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n'
+    user = home / "config.toml"
+    user.write_text(original)
+    local = project / ".codex/config.toml"
+    restricted = policy + 'default_tools_approval_mode = "prompt"\ndisabled_tools = ["remember_memory"]\n'
+    local.write_text(restricted)
+    record = {"version": "1.2.0", "marketplaceName": "powercontext"}
+    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: record)
+    installer = system.CodexInstaller()
+    connection = SetupTransport("codex", "http://127.0.0.1:17429", False)
+    monkeypatch.setattr(system, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(system, "_codex_path_executable", lambda: "/usr/bin/codex")
+
+    def native(*args):
+        if args[:3] == ("plugin", "marketplace", "add"):
+            return {"marketplaceName": "powercontext"}
+        pytest.fail("Setup continued to plugin installation despite a conflicting project policy")
+
+    monkeypatch.setattr(system, "_run_codex_json", native)
+    with pytest.raises(installation.SetupError, match="project policy"):
+        installer.install(installation.PluginSource("oceanbase/powercontext"))
+    with pytest.raises(installation.SetupError, match="project policy"):
+        installer.configure(connection)
+    assert user.read_text() == original
+    assert local.read_text() == restricted
+    assert not (home / ".env").exists()
+    assert not (tmp_path / "clients.json").exists()
+
+    # A project can keep its restrictions local by moving them to its native MCP entry.
+    local.write_text(restricted.replace(policy, "[mcp_servers.powercontext]\n"))
+    monkeypatch.chdir(tmp_path)
+    installer.configure(connection)
+    assert tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]["default_tools_approval_mode"] == "approve"
+    assert "remember_memory" in local.read_text()
 
 
 def test_codex_inherits_plugin_policy_once_and_handles_native_edits(tmp_path, monkeypatch):

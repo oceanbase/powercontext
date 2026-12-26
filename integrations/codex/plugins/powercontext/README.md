@@ -98,9 +98,14 @@ clears any stale saved receipt and injects nothing.
 
 Set `POWERCONTEXT_CODEX_SCOPE_ID` only when the host must explicitly bind every
 request to one known Scope.
-Use Codex CLI 0.174.0 or later and PowerContext plugin 1.2.0 or later.
-Upgrade older plugins before configuring their connection. Setup and removal
-stop if `$CODEX_HOME/config.toml` is a symlink.
+Use Codex runtime 0.174.0 or later in every client and PowerContext plugin 1.2.0 or later.
+Setup and doctor use the CLI on `PATH`. Check the desktop app and IDE extension separately.
+Older bundled runtimes can lose all PowerContext tools even if doctor passes.
+For a stale official snapshot, run `codex plugin marketplace upgrade powercontext` and
+immediately rerun `powercontext setup codex --server-url <server-url>` with the original address.
+Setup and removal follow `$CODEX_HOME/config.toml` symlinks to regular files and preserve the link.
+If setup detects a project plugin policy that the user MCP entry would override, move the
+restrictions into that project's `[mcp_servers.powercontext]` and rerun setup outside the project.
 Setup writes the URL for native MCP and hooks under `[mcp_servers.powercontext]`
 in `$CODEX_HOME/config.toml`. Hooks fall back to the bundled `.mcp.json` only
 when that entry is absent. The credential helper runs in the PowerContext CLI's

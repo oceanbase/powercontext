@@ -529,17 +529,41 @@ def _codex_plugin_runtime_diagnostic(plugin: dict[str, Any]) -> Diagnostic:
     )
 
 
-def _check_codex_files() -> None:
+def _codex_config_path() -> Path:
+    """Publish to the target so atomic replacement preserves a user's dotfiles link."""
+    from powercontext.client.transport_policy import client_config_file
+
+    path = _codex_home().absolute() / "config.toml"
+    if not path.is_symlink() and not path.exists():
+        return path
+    try:
+        target = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise SetupError(f"Cannot resolve {path}. Repair the link to a regular file and retry.") from None  # noqa: TRY003
+    if not target.is_file():
+        raise SetupError(f"Point {path} at a regular file and retry.")  # noqa: TRY003
+    if path.is_symlink():
+        # Connection publication writes these files separately from the TOML document.
+        state = path.parent / "powercontext"
+        reserved = (path.parent / ".env", state / "credentials.json", state / "transport.json", client_config_file())
+        if any(other.exists() and target.samefile(other) for other in reserved):
+            raise SetupError(f"Point {path} at a separate TOML file before retrying.")  # noqa: TRY003
+    return target
+
+
+def _check_codex_files() -> Path:
     # Codex's own plugin commands can rewrite config.toml before configure() runs.
+    config = _codex_config_path()
     home = _codex_home()
     policy = home / "powercontext/transport.json"
     if policy.parent.is_symlink():
         raise SetupError(f"Refusing to update a linked PowerContext directory: {policy.parent}")  # noqa: TRY003
-    for path in (home / "config.toml", home / ".env", policy):
+    for path in (home / ".env", policy):
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise SetupError(f"Expected a regular Codex file, not a link or special file: {path}")  # noqa: TRY003
     if policy.exists() and not read_transport_policy(policy):
         raise SetupError(f"Cannot safely update an unrecognized Codex transport file: {policy}")  # noqa: TRY003
+    return config
 
 
 def _require_codex_grants() -> None:
@@ -563,10 +587,23 @@ def _codex_plugin_version(record: dict[str, Any]) -> str:
             return installed
     except InvalidVersion:
         pass
+    marketplace = record.get("marketplaceName", PLUGIN_NAME)
     raise SetupError(  # noqa: TRY003
-        "PowerContext plugin 1.2.0 or later is required. Refresh the plugin with codex plugin add "
-        "powercontext@powercontext when ready to enable it, then rerun powercontext setup codex."
+        "PowerContext plugin 1.2.0 or later is required. For a Git marketplace run "
+        f"`codex plugin marketplace upgrade {marketplace}`. For a local marketplace update the source checkout. "
+        "Then run `powercontext setup codex --server-url <server-url>` with the original Server address."
     )
+
+
+def _check_codex_plugin_source(plugin: dict[str, Any]) -> None:
+    # An installed record's version describes the cache. Reinstalling copies the marketplace snapshot instead.
+    try:
+        source = Path(plugin["source"]["path"])
+        manifest = json.loads((source / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+        version = manifest["version"]
+    except (OSError, KeyError, TypeError, ValueError):
+        raise SetupError("Cannot verify the PowerContext plugin version in the Codex marketplace.") from None  # noqa: TRY003
+    _codex_plugin_version({**plugin, "version": version})
 
 
 def _managed_codex_server(entry: dict[str, Any], path: Path) -> bool:
@@ -593,6 +630,50 @@ def _managed_codex_server(entry: dict[str, Any], path: Path) -> bool:
         and (len(args) == 8 or args[8] == "--client-config")
         and entry["env_http_headers"] == {"Authorization": "POWERCONTEXT_CODEX_AUTHORIZATION"}
     )
+
+
+def _codex_project_configs(config: dict[str, Any]) -> set[Path]:
+    # Setup can run outside the projects that will inherit the new user-level entry.
+    roots = {
+        Path(root)
+        for root, project in config.get("projects", {}).items()
+        if project.get("trust_level") == "trusted" and Path(root).is_absolute()
+    }
+    cwd = Path.cwd()
+    for directory in (cwd, *cwd.parents):
+        if directory == Path.home():
+            break
+        roots.add(directory)
+        if (directory / ".git").exists():
+            break
+    return {root / ".codex/config.toml" for root in roots}
+
+
+def _check_codex_project_policy(path: Path, marketplace: str, config: dict[str, Any] | None = None) -> None:
+    """A home-wide MCP entry must not shadow a project's plugin-specific restrictions."""
+    plugin_id = f"{PLUGIN_NAME}@{marketplace}"
+    try:
+        if config is None:
+            config = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if PLUGIN_NAME in config.get("mcp_servers", {}):
+            return
+        for local in _codex_project_configs(config):
+            if not local.exists() or (path.exists() and local.samefile(path)):
+                continue
+            if not local.is_file():
+                raise ValueError  # noqa: TRY301
+            layer = tomllib.loads(local.read_text(encoding="utf-8"))
+            plugin = layer.get("plugins", {}).get(plugin_id, {})
+            server = layer.get("mcp_servers", {}).get(PLUGIN_NAME, {})
+            disabled = plugin.get("enabled") is False and server.get("enabled") is not False
+            if disabled or plugin.get("mcp_servers", {}).get(PLUGIN_NAME):
+                raise SetupError(  # noqa: TRY003
+                    f"Cannot safely migrate the {plugin_id} project policy in {local}. "
+                    "Move the restrictions to [mcp_servers.powercontext] in that project, "
+                    "then rerun setup from outside the project."
+                )
+    except (OSError, ValueError, AttributeError, TypeError):
+        raise SetupError("Cannot verify Codex project policy. Check the home and project config.toml files.") from None  # noqa: TRY003
 
 
 def _codex_initial_policy(config: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
@@ -629,14 +710,12 @@ def _codex_connection(server_url: str) -> dict[str, Any]:
     }
 
 
-def _codex_config_update(record: dict[str, Any] | None = None, server_url: str = "") -> dict[Path, bytes]:
+def _codex_config_update(path: Path, record: dict[str, Any] | None = None, server_url: str = "") -> dict[Path, bytes]:
     """Install, update or remove only the setup-owned server, preserving unrelated TOML."""
     import tomlkit
     from tomlkit.exceptions import TOMLKitError
     from tomlkit.items import InlineTable
 
-    _check_codex_files()
-    path = _codex_home().absolute() / "config.toml"
     try:
         text = path.read_bytes().decode() if path.exists() else ""
         config = tomllib.loads(text)
@@ -647,6 +726,7 @@ def _codex_config_update(record: dict[str, Any] | None = None, server_url: str =
         if PLUGIN_NAME not in servers:
             if record is None:
                 return {}
+            _check_codex_project_policy(path, _required_string(record, "marketplaceName"), config)
             entry = {**connection, **_codex_initial_policy(config, record)}
             servers[PLUGIN_NAME] = entry
             if isinstance(native, InlineTable):
@@ -658,7 +738,7 @@ def _codex_config_update(record: dict[str, Any] | None = None, server_url: str =
                     text += "\n"
                 text += tomlkit.dumps({"mcp_servers": {PLUGIN_NAME: entry}})
         else:
-            if not _managed_codex_server(servers[PLUGIN_NAME], path):
+            if not _managed_codex_server(servers[PLUGIN_NAME], _codex_home().absolute() / "config.toml"):
                 raise ValueError  # noqa: TRY301
             if record is None:
                 del native[PLUGIN_NAME]
@@ -1681,22 +1761,27 @@ class CodexInstaller:
             raise SetupError(  # noqa: TRY003
                 "uv is not installed or is not on PATH. The Codex plugin hooks need it."
             )
-        _check_codex_files()
+        config_path = _check_codex_files()
         _require_codex_grants()
         marketplace_source, local = _normalize_marketplace_source(source.location)
         arguments = ["plugin", "marketplace", "add", marketplace_source]
         if not local:
             arguments.extend(("--ref", source.ref))
         marketplace = _required_string(_run_codex_json(*arguments), "marketplaceName")
+        _check_codex_project_policy(config_path, marketplace)
+        catalog = _run_codex_json("plugin", "list", "--available", "--marketplace", marketplace)
         plugin = next(
             (
                 item
-                for item in _run_codex_json("plugin", "list")["installed"]
-                if item["name"] == PLUGIN_NAME and item["marketplaceName"] == marketplace and item["installed"]
+                for item in (*catalog["installed"], *catalog["available"])
+                if item["name"] == PLUGIN_NAME and item["marketplaceName"] == marketplace
             ),
             None,
         )
-        if plugin is None or plugin.get("enabled") is not False:
+        if plugin is None:
+            raise SetupError("PowerContext is missing from the selected Codex marketplace.")  # noqa: TRY003
+        if not plugin["installed"] or plugin.get("enabled") is not False:
+            _check_codex_plugin_source(plugin)
             plugin = _run_codex_json("plugin", "add", f"{PLUGIN_NAME}@{marketplace}")
         plugin_version = _codex_plugin_version(plugin)
         _prepare_codex_plugin_runtime(_codex_plugin_root(marketplace, plugin_version))
@@ -1715,13 +1800,14 @@ class CodexInstaller:
         )
         from powercontext.cli.transport import configure_connection
 
+        config_path = _check_codex_files()
         record = _installed_codex_plugin()
         if record is None:
             raise SetupError("PowerContext is not installed in Codex; run powercontext setup codex")  # noqa: TRY003
         _codex_plugin_version(record)
         _require_codex_grants()
         home = _codex_home()
-        writes = _codex_config_update(record, connection.server_url)
+        writes = _codex_config_update(config_path, record, connection.server_url)
         writes.update(binding_updates(home, connection.server_url))
         policy = {
             **POLICY_HEADER,
@@ -1774,7 +1860,7 @@ class CodexInstaller:
         removed, notes = self._clear_desktop_authorization()
         home = _codex_home()
         try:
-            changes = _codex_config_update()
+            changes = _codex_config_update(_check_codex_files())
         except SetupError:
             notes.append(
                 "Check [mcp_servers.powercontext] in config.toml. Custom or edited settings were left in place."

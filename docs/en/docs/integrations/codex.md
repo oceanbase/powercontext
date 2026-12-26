@@ -26,9 +26,16 @@ The command adds the repository as a Codex marketplace, installs the PowerContex
 environment, and creates the user data directory. It is safe to run again. Pass the same `--ref` used to install the
 PowerContext tool.
 
-Use Codex CLI 0.174.0 or later for `http_headers_helper_env_vars` and PowerContext plugin 1.2.0 or later
-for the per-home settings. If setup or `powercontext config agent codex` finds an older installed plugin,
-upgrade it before configuring the connection. Setup and removal stop if `$CODEX_HOME/config.toml` is a symlink.
+Every Codex client sharing this configuration needs a Codex runtime **0.174.0 or later** for
+`http_headers_helper_env_vars` and PowerContext plugin **1.2.0 or later** for per-home settings.
+Setup and doctor use the CLI on `PATH`. The desktop app and IDE extension may bundle older runtimes.
+Check each client before setup. An older client can lose access to all PowerContext tools even when doctor passes.
+
+Setup checks the marketplace snapshot before replacing the installed plugin. If the official Git snapshot
+is too old, run `codex plugin marketplace upgrade powercontext`, then immediately run
+`powercontext setup codex --server-url <server-url>` with your original address before starting a session.
+For a local marketplace, update its checkout first. If `$CODEX_HOME/config.toml` is a symlink, setup and
+removal preserve the link and update its target. Repair broken links or links to non-regular files first.
 
 Plugin hooks use `uv` from `PATH`. Setup builds their Python environment before the first session and may need
 access to the package index. Use the same `UV_PYTHON` as Codex, or leave it unset when starting Codex, to avoid
@@ -121,7 +128,14 @@ approval_mode = "approve"
 ```
 
 When creating `[mcp_servers.powercontext]`, setup copies compatible tool restrictions and approval settings from
-`[plugins."powercontext@powercontext".mcp_servers.powercontext]`. If setup cannot safely copy the policy, it stops.
+`[plugins."powercontext@powercontext".mcp_servers.powercontext]` in the user configuration.
+Setup checks the current project and trusted project roots listed in that configuration. It stops if the new
+entry would override a project plugin policy. In the affected project's `.codex/config.toml`, move the
+restrictions and per-tool rules to `[mcp_servers.powercontext]`. Keep `enabled = false` there if the project
+disables the plugin. Leave the URL in the user configuration. Rerun setup from outside the project, then
+check the tool filters with `codex mcp get powercontext --json` in the project and verify approval prompts
+in a new session. Check other workspaces
+and nested project configurations before use. Setup does not recursively scan directories or edit project files.
 Make subsequent changes under `[mcp_servers.powercontext]`. Rerunning setup preserves those user-level rules.
 Setup grants no new approvals. An approved tool runs without prompting in all sessions using this configuration.
 Setting `default_tools_approval_mode = "approve"` in the server table approves every tool, including future ones.
