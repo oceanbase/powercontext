@@ -1029,8 +1029,22 @@ Desktop-installed dsh, or rerun removal with `--dsh-command /path/to/Desktop/res
 | `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | Protocol of the route; `openai-completions` is also accepted |
 | `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | unset | Name of the credential DSH uses as the gateway access key, not the key itself; leave unset when the gateway requires no key |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
+| `POWERCONTEXT_DSH_OWNER_LOCAL` | unset | `true` asserts that a loopback DSH Web host is your own, so the [status sidebar](#sidebar-status-and-diagnostics) accepts it; same as the patch setting `ownerLocal` |
 
-`timeoutMs`, `requestTimeoutMs`, `maxBytes`, and `flushMaxCalls` are plugin patch settings. Server unavailability fails open for recall and capture; restart `dsh web` after changing these variables.
+`timeoutMs`, `requestTimeoutMs`, `maxBytes`, and `flushMaxCalls` are plugin patch settings: the two timeouts take an
+integer from 1 to 2147483647 milliseconds, `maxBytes` an integer from 512 to 32768, and `flushMaxCalls` an integer
+from 1 to 16. An empty value, such as `timeoutMs:` with nothing after it in YAML, uses the default.
+
+The patch switches `promptRecall`, `capturePrompts`, `flushOnCapture`, and `ownerLocal` take `true` or `false`
+without quotes; a quoted `"false"` is text and is rejected. An empty value counts as unset, so the default applies.
+
+The boolean variables in the table accept `true`, `false`, `1`, `0`, `yes`, `no`, `on`, or `off` in any case. An
+empty value counts as unset, except for `POWERCONTEXT_DSH_ALLOW_INSECURE_HTTP`, which rejects it.
+
+If one of these patch settings or boolean variables has an invalid value, DSH logs `invalid config` with the reason,
+such as `POWERCONTEXT_DSH_CAPTURE_PROMPTS must be a boolean`, and does not start the PowerContext plugin, so it adds
+no tools, hooks, or `/pc` commands until the value is corrected. Server unavailability fails open for recall and
+capture; restart `dsh web` after changing these variables.
 
 Before each model step, automatic Scope resolution, preparation, and capture share `timeoutMs` (4000 ms by
 default), and each request is limited to `requestTimeoutMs` (3000 ms by default). The step waits for this budget, so
