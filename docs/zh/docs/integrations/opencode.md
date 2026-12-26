@@ -74,7 +74,7 @@ opencode service set env POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS true
 opencode service stop
 ```
 
-运行中的服务只在加载插件时读取已保存的连接。重新运行 `setup` 会让它重新加载插件；`powercontext config agent opencode` 不会，因此用后者修改连接后，请停止服务。
+运行中的服务只在加载插件时读取已保存的连接。重新运行 `setup` 会让它重新加载插件；`powercontext config agent opencode` 不会，因此用后者修改连接后，请停止服务。无论用哪种方式修改，都请重启已经打开的终端客户端；在此之前，其中的状态栏和 `/pc` 命令（包括 `/pc remember`）可能仍使用之前的连接。
 
 - **Scope 解析**：按显式 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久化 Session binding、当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 OpenCode 旧的目录 binding）、Server 默认 Scope 的顺序解析，并在会话建立后固定绑定（`resume` 时沿用同一边界）。显式 Scope ID 必须由 Server 预先创建。
 - **共享绑定与 Worktree**：通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主的绑定脚本绑定一次 checkout，OpenCode 在它的子目录与符号链接路径下都会使用该绑定；未单独绑定的 linked Git worktree 使用主仓库的绑定。通过 CLI 或任一宿主清除 checkout 绑定，会删除所有宿主共用的 `shared` 绑定，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
