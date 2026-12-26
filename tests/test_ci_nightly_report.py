@@ -180,6 +180,9 @@ def test_report_workflow_accepts_daily_and_manual_completions(event, expected):
     assert "github.event.workflow_run.event == 'schedule'" in sync_step["if"]
 
 
+_BOT_USER = {"login": ci_nightly_report.TRACKER_BOT_LOGIN, "type": "Bot"}
+
+
 def _make_report(
     *,
     event: str = "schedule",
@@ -272,6 +275,7 @@ def test_sync_nightly_issue_appends_comment_and_deduplicates_same_attempt(monkey
     comments_store: list[dict[str, Any]] = []
     open_issue = {
         "number": 100,
+        "user": _BOT_USER,
         "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(501, 1)}\nold failure",
     }
 
@@ -285,7 +289,7 @@ def test_sync_nightly_issue_appends_comment_and_deduplicates_same_attempt(monkey
     def fake_write(method, path, payload):
         writes.append((method, path, payload))
         if path.endswith("/comments"):
-            comments_store.append({"body": payload["body"]})
+            comments_store.append({"user": _BOT_USER, "body": payload["body"]})
         return {}
 
     monkeypatch.setattr(ci_nightly_report, "api", fake_api)
@@ -311,7 +315,11 @@ def test_sync_nightly_issue_appends_comment_and_deduplicates_same_attempt(monkey
 
 def test_sync_nightly_issue_closes_only_on_verified_green_and_skips_manual_runs(monkeypatch):
     writes: list[tuple[str, str, dict[str, Any]]] = []
-    open_issue = {"number": 100, "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(501, 1)}"}
+    open_issue = {
+        "number": 100,
+        "user": _BOT_USER,
+        "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(501, 1)}",
+    }
 
     def fake_api(path, *, paginate=False):
         if "/issues?state=open" in path:
@@ -372,10 +380,10 @@ def test_sync_nightly_issue_does_not_close_newer_failure_on_delayed_green_rerun(
     def fake_write(method, path, payload):
         writes.append((method, path, payload))
         if method == "POST" and path.endswith("/issues"):
-            open_issues.append({"number": 100, "body": payload["body"]})
+            open_issues.append({"number": 100, "user": _BOT_USER, "body": payload["body"]})
             return {"number": 100}
         if method == "POST" and path.endswith("/comments"):
-            comments_store.append({"body": payload["body"]})
+            comments_store.append({"user": _BOT_USER, "body": payload["body"]})
         if method == "PATCH" and path.endswith("/issues/100") and payload.get("state") == "closed":
             open_issues.clear()
         return {}
@@ -419,6 +427,7 @@ def test_sync_nightly_issue_deduplicates_failure_and_recovery_markers_separately
     comments_store: list[dict[str, Any]] = []
     open_issue = {
         "number": 100,
+        "user": _BOT_USER,
         "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(501, 1, kind='failure')}",
     }
 
@@ -432,7 +441,7 @@ def test_sync_nightly_issue_deduplicates_failure_and_recovery_markers_separately
     def fake_write(method, path, payload):
         writes.append((method, path, payload))
         if method == "POST" and path.endswith("/comments"):
-            comments_store.append({"body": payload["body"]})
+            comments_store.append({"user": _BOT_USER, "body": payload["body"]})
         return {}
 
     monkeypatch.setattr(ci_nightly_report, "api", fake_api)
@@ -496,12 +505,12 @@ class _TrackerStore:
         if method == "POST" and path.endswith("/issues"):
             number = self._next_number
             self._next_number += 1
-            self.open_issues.append({"number": number, "body": payload["body"]})
+            self.open_issues.append({"number": number, "user": _BOT_USER, "body": payload["body"]})
             self.comments[number] = []
             return {"number": number}
         if method == "POST" and "/comments" in path:
             number = int(path.split("/issues/")[1].split("/")[0])
-            self.comments[number].append({"body": payload["body"]})
+            self.comments[number].append({"user": _BOT_USER, "body": payload["body"]})
         elif method == "PATCH" and payload.get("state") == "closed":
             number = int(path.split("/issues/")[1])
             self.closed_issues.extend(issue for issue in self.open_issues if issue["number"] == number)
@@ -591,3 +600,54 @@ def test_sync_nightly_issue_skips_stale_failure_when_newer_green_run_had_no_open
     assert store.open_issues == []
     assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=601, attempt=1)) == "created"
     assert [issue["number"] for issue in store.open_issues] == [101]
+
+
+def test_sync_nightly_issue_ignores_state_markers_from_non_tracker_authors(monkeypatch):
+    store = _TrackerStore()
+    monkeypatch.setattr(ci_nightly_report, "api", store.api)
+    monkeypatch.setattr(ci_nightly_report, "api_write", store.api_write)
+
+    # A human-authored issue quoting the tracker marker is never treated as the automation's tracker.
+    spoofed_issue = {
+        "number": 90,
+        "user": {"login": "external-user", "type": "User"},
+        "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(999_999, 1)}",
+    }
+    store.open_issues.append(spoofed_issue)
+    store.comments[90] = []
+    store.closed_issues.append({
+        "number": 89,
+        "user": {"login": "external-user", "type": "User"},
+        "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(999_999, 1)}",
+    })
+    store.comments[89] = []
+
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=700, attempt=1)) == "created"
+    assert [issue["number"] for issue in store.open_issues] == [90, 100]
+    store.writes.clear()
+
+    # An external commenter posts an arbitrarily large failure marker on the real tracker #100.
+    store.comments[100].append({
+        "user": {"login": "external-user", "type": "User"},
+        "body": f"Quoting marker: {ci_nightly_report.run_marker(999_999, 1, kind='failure')}",
+    })
+
+    # Subsequent failure 701:1 still appends an update (not suppressed by the spoofed watermark).
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=701, attempt=1)) == "commented"
+    assert len(store.writes) == 1
+    assert ci_nightly_report.run_marker(701, 1, kind="failure") in store.writes[0][2]["body"]
+    store.writes.clear()
+
+    # Recovery run 702:1 still closes #100 (not blocked by the spoofed high-water failure marker).
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=702, attempt=1, conclusion="success")) == "closed"
+    assert [issue["number"] for issue in store.open_issues] == [90]
+    assert [issue["number"] for issue in store.closed_issues] == [89, 100]
+    store.writes.clear()
+
+    # After manual or automatic closure, a spoofed comment on closed tracker #100 cannot suppress new trackers.
+    store.comments[100].append({
+        "user": {"login": "another-bot[bot]", "type": "Bot"},
+        "body": ci_nightly_report.run_marker(999_999, 1, kind="recovery"),
+    })
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=703, attempt=1)) == "created"
+    assert [issue["number"] for issue in store.open_issues] == [90, 101]

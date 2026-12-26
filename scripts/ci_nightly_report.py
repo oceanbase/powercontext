@@ -34,6 +34,7 @@ MAIN_WORKFLOW = "master.yml"
 TRACKER_LABEL = "ci:nightly-failure"
 TRACKER_LABEL_COLOR = "b60205"
 TRACKER_LABEL_DESCRIPTION = "Automated tracking for scheduled Nightly Main CI failures"
+TRACKER_BOT_LOGIN = "github-actions[bot]"
 TRACKER_MARKER = "<!-- powercontext-nightly-ci-tracker -->"
 RUN_MARKER_RE = re.compile(
     r"<!--\s*powercontext-nightly-run(?::(?P<kind>failure|recovery))?:\s*(?P<run_id>\d+):(?P<attempt>\d+)\s*-->"
@@ -331,13 +332,23 @@ def ensure_tracker_label(repository: str) -> None:
             raise
 
 
+def _is_tracker_author(record: dict[str, Any]) -> bool:
+    user = record.get("user")
+    return (
+        isinstance(user, dict)
+        and isinstance(user.get("login"), str)
+        and user["login"].lower() == TRACKER_BOT_LOGIN
+        and user.get("type") == "Bot"
+    )
+
+
 def find_open_tracker_issues(repository: str) -> list[dict[str, Any]]:
     pages = api(f"repos/{repository}/issues?state=open&labels={TRACKER_LABEL}&per_page=100", paginate=True)
     issues = [
         item
         for page in pages
         for item in page
-        if "pull_request" not in item and TRACKER_MARKER in (item.get("body") or "")
+        if "pull_request" not in item and _is_tracker_author(item) and TRACKER_MARKER in (item.get("body") or "")
     ]
     return sorted(issues, key=lambda item: int(item["number"]))
 
@@ -346,7 +357,11 @@ def find_recent_closed_tracker_issues(repository: str, *, limit: int = 20) -> li
     items = api(
         f"repos/{repository}/issues?state=closed&labels={TRACKER_LABEL}&sort=created&direction=desc&per_page={limit}"
     )
-    issues = [item for item in items if "pull_request" not in item and TRACKER_MARKER in (item.get("body") or "")]
+    issues = [
+        item
+        for item in items
+        if "pull_request" not in item and _is_tracker_author(item) and TRACKER_MARKER in (item.get("body") or "")
+    ]
     return sorted(issues, key=lambda item: int(item["number"]), reverse=True)
 
 
@@ -364,9 +379,9 @@ def latest_green_scheduled_run(repository: str, *, limit: int = 20) -> tuple[int
 
 
 def _issue_texts(repository: str, issue: dict[str, Any]) -> list[str]:
-    texts = [issue.get("body") or ""]
+    texts = [issue.get("body") or ""] if _is_tracker_author(issue) else []
     pages = api(f"repos/{repository}/issues/{issue['number']}/comments?per_page=100", paginate=True)
-    texts.extend(comment.get("body") or "" for page in pages for comment in page)
+    texts.extend(comment.get("body") or "" for page in pages for comment in page if _is_tracker_author(comment))
     return texts
 
 
