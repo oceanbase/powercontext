@@ -72,6 +72,7 @@ from powercontext.builtin.artifacts.search import (
     unit_l2_cosine_similarity,
 )
 from powercontext.builtin.inference import (
+    InferenceError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     InferenceUsage,
@@ -102,6 +103,11 @@ from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, Asyn
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE, MYSQL_IDENTITY_COLLATION
 from powercontext.builtin.persistence.tags import tag_predicate
+from powercontext.builtin.processing_diagnostics import (
+    is_context_overflow,
+    safe_classify_processing_error,
+    safe_log_fields,
+)
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, merge_artifact_tags
 from powercontext.builtin.runtime.diagnostic_text import memory_text
@@ -208,7 +214,8 @@ def _fallback_reason(error: Exception) -> str:
 
     This is RFC 1435's ``fallback_reason`` vocabulary and the ``memory.search.embedding_fallback``
     ``error_code`` at once: one classification, one spelling, so the event and the response cannot
-    describe the same lost channel differently.
+    describe the same lost channel differently. A query too long to embed is ``inference_unavailable``
+    here; the event's ``failure_reason`` tells it from an outage.
     """
 
     return "inference_timeout" if isinstance(error, (InferenceTimeoutError, TimeoutError)) else "inference_unavailable"
@@ -227,6 +234,7 @@ def _log_embedding_fallback(error: Exception) -> None:
             "mode": "text",
             "error_code": _fallback_reason(error),
             "unit": "memory",
+            **safe_log_fields(safe_classify_processing_error(error)),
         },
     )
 
@@ -1105,10 +1113,12 @@ class ScopedAtomicMemory:
         try:
             async with asyncio.timeout(embedding_timeout_seconds):
                 result = await embed_query(model, (query,))
-        except (InferenceUnavailableError, InferenceTimeoutError, TimeoutError) as exc:
+        except (InferenceError, TimeoutError) as exc:
             if public_search and isinstance(exc, TimeoutError) and not isinstance(exc, InferenceTimeoutError):
                 raise InferenceUnavailableError("embedding", "Atomic query embedding timed out") from exc
-            if requested_mode != "auto" or not capabilities.fts:
+            # Text search still answers when the provider is away or the query is too long to embed.
+            only_vectors_lost = isinstance(exc, (InferenceUnavailableError, TimeoutError)) or is_context_overflow(exc)
+            if requested_mode != "auto" or not capabilities.fts or not only_vectors_lost:
                 raise
             _log_embedding_fallback(exc)
             return "text", None, None, 1, _fallback_reason(exc)

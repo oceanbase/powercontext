@@ -146,10 +146,11 @@ Parameter combinations are validated even when the Scope contains no topics:
   An explicitly supplied value equal to its default still carries this requirement.
 
 With omitted mode, Topic uses hybrid when Embedding is configured and text otherwise. If the default hybrid request
-has no explicit vector requirement, a temporarily unavailable or timed-out Embedding call may fall back to text,
-provided the FTS channels have positive total weight. Explicit vector/hybrid requests and explicit vector requirements
-never fall back. If both FTS weights are `0`, an Embedding failure remains a service failure. Invalid vectors,
-incompatible Profiles, and storage failures do not trigger text fallback.
+has no explicit vector requirement, a temporarily unavailable or timed-out Embedding call, or a query that is too long
+for the Embedding model, may fall back to text, provided the FTS channels have positive total weight. Explicit
+vector/hybrid requests and explicit vector requirements never fall back. If both FTS weights are `0`, an Embedding
+failure remains a service failure. Invalid vectors, incompatible Profiles, and storage failures do not trigger text
+fallback.
 
 ## Atomic Memory controls
 

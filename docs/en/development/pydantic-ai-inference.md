@@ -286,4 +286,4 @@ Stored vectors and query vectors must use the same `EmbeddingProfile`. If you ch
 
 When generation or embedding calls fail, PowerContext returns the corresponding inference error. Timeouts and temporary service failures do not commit partial Memory revisions.
 
-With `mode="auto"` search, a temporary query embedding failure can fall back to FTS if the backend supports it. If you explicitly request vector or hybrid search, the system reports the missing capability without changing the search mode.
+With `mode="auto"` search, a temporary query embedding failure can fall back to FTS if the backend supports it. The same applies to a query that is too long for the embedding model. If you explicitly request vector or hybrid search, the system reports the missing capability without changing the search mode.

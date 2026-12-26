@@ -89,6 +89,9 @@ embedding。`embedding_batch_size` 控制单次请求的条数上限，声明 `e
 会按两个上限切分连续输入，使每个请求都不超限。首次发送前会先校验每条文本：若单条文本本身超过单条上限或整批 token 上限，
 会直接拒绝且不发出任何请求，不自动拆开单条文本，也不改变向量数量、顺序或 profile。
 
+查询超过这些上限或服务商自己的上限时，默认检索不会失败：上下文准备和 `auto` 检索改用文本检索，报告
+`inference_unavailable`，并在降级日志中记录 `failure_reason=context_overflow`。显式的向量和混合检索仍会报错。
+
 Embedding 不支持 `extra_body.input` 覆盖，包括 null 或空值。配置会拒绝该字段；直接注入的 Pydantic AI embedder
 也会在首次发送前检查生效的模型与 Embedder 设置，即使未显式设置 token 上限。其他扩展字段仍可使用。
 返回向量必须对应原始文本及其顺序，不能通过输入覆盖改用其他证据。

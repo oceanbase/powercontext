@@ -102,6 +102,10 @@ request fits both ceilings. Every input text is checked before the first send: i
 per-text limit or the per-batch token limit are rejected immediately without splitting the text or sending partial
 batches, and vector count, order, and profile stay unchanged.
 
+A query that is too long to embed, by these limits or by the provider's own, does not fail default retrieval. Context
+preparation and `auto` searches continue with text search, report `inference_unavailable`, and log the fallback with
+`failure_reason=context_overflow`. Explicit vector and hybrid searches still raise.
+
 Embedding `extra_body.input` overrides are unsupported, including null or empty values. Configuration rejects them,
 and injected Pydantic AI embedders check their effective model and Embedder settings before the first batch is sent,
 even without an explicit token limit. Other extension fields remain available. The vectors must correspond to the
