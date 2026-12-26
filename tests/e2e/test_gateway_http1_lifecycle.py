@@ -105,6 +105,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         content = provider.reply(request) if provider.reply else "已检查"
         body = json.dumps(
             {
+                **({"usage": provider.usage} if provider.usage else {}),
                 "model": "test",
                 "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
             }
@@ -818,6 +819,23 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
     monkeypatch.setattr(test_server_uds, "_CLI", [sys.executable, "-c", script, str(_ROOT)])
 
 
+def _replay_usage(protocol, cached_tokens):
+    if protocol == "openai-chat":
+        return {
+            "prompt_tokens": 1536,
+            "prompt_tokens_details": {"cached_tokens": cached_tokens},
+            "completion_tokens": 8,
+            "total_tokens": 1544,
+        }
+    return {
+        "input_tokens": 1536,
+        "input_tokens_details": {"cached_tokens": cached_tokens},
+        "output_tokens": 8,
+        "output_tokens_details": {"reasoning_tokens": 0},
+        "total_tokens": 1544,
+    }
+
+
 @pytest.mark.parametrize(
     ("protocol", "items", "success"), [("openai-chat", "messages", 201), ("openai-responses", "input", 200)]
 )
@@ -856,12 +874,15 @@ def test_durable_recall_survives_gateway_restart(
             worker = Thread(target=provider.serve_forever)
             worker.start()
             try:
-                for turn in range(2):
+                # Identical requests can have different provider usage after a restart.
+                for turn, cached_tokens in enumerate((0, 1024)):
+                    provider.usage = _replay_usage(protocol, cached_tokens)
                     with _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, client, _):
                         if turn == 0:
                             _open_session_epoch(core, scope, protocol, epoch_key)
                         response = client.post(path, headers=headers, json=body)
                         assert response.status_code == success, response.text
+                        assert response.json()["usage"] == provider.usage
                         content = requests[turn][items][0]["content"]
                         if items == "input":
                             assert content[:-1] == body[items][0]["content"]
