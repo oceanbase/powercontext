@@ -6586,6 +6586,17 @@ components:
           minimum: 1
           maximum: 100
           default: 20
+        min_similarity:
+          type: number
+          minimum: 0
+          maximum: 1
+          nullable: true
+          description: >-
+            Minimum cosine similarity for vector matches. Set mode to vector or hybrid to
+            apply it. The default text mode ignores it. In vector and hybrid modes, omit it
+            or pass null to use the default (0.3). With approximate vector search, coverage
+            depends on the candidates found by the index. Text matching, the final limit,
+            and any configured reranker still apply.
     AtomicMemorySearchHit:
       type: object
       additionalProperties: false
@@ -6598,7 +6609,9 @@ components:
           $ref: '#/components/schemas/AtomicMemoryRecord'
         score:
           type: number
-          description: Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights.
+          description: >-
+            Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector
+            weights. When reranked is true, this is the value before the reranker reordered the hits.
         matched_by:
           type: array
           items:
@@ -6606,6 +6619,51 @@ components:
             enum:
             - text
             - vector
+        scores:
+          $ref: '#/components/schemas/AtomicMemoryChannelScores'
+    AtomicMemoryChannelScores:
+      type: object
+      additionalProperties: false
+      description: The values measured for each channel of one hit. Only the channels in matched_by are present.
+      properties:
+        text:
+          $ref: '#/components/schemas/AtomicMemoryTextScore'
+        vector:
+          $ref: '#/components/schemas/AtomicMemoryVectorScore'
+    AtomicMemoryTextScore:
+      type: object
+      additionalProperties: false
+      required:
+      - relevance
+      - raw
+      - metric
+      properties:
+        relevance:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: The lexical score normalized to 0 to 1, where higher is a stronger match.
+        raw:
+          type: number
+          description: The score as the lexical backend reported it. Its range depends on the backend.
+        metric:
+          type: string
+          description: The lexical backend that produced raw.
+    AtomicMemoryVectorScore:
+      type: object
+      additionalProperties: false
+      required:
+      - similarity
+      - distance
+      properties:
+        similarity:
+          type: number
+          minimum: -1
+          maximum: 1
+          description: Cosine similarity between the query and the memory vectors. Higher is a stronger match.
+        distance:
+          type: number
+          description: The Euclidean distance between the unit vectors, as the index reported it.
     SearchAtomicMemoryResponse:
       type: object
       additionalProperties: false
@@ -6615,10 +6673,22 @@ components:
       properties:
         mode:
           $ref: '#/components/schemas/AtomicMemorySearchMode'
+        fusion:
+          $ref: '#/components/schemas/AtomicMemorySearchFusion'
+        reranked:
+          type: boolean
+          description: >-
+            True when a reranker decided the order of hits. score is the RRF value of each hit
+            before that step, so it does not follow the order.
         hits:
           type: array
           items:
             $ref: '#/components/schemas/AtomicMemorySearchHit'
+    AtomicMemorySearchFusion:
+      type: string
+      enum:
+      - rrf
+      description: How the text and vector channels are combined into score.
     MergeAtomicMemoryRequest:
       type: object
       additionalProperties: false
