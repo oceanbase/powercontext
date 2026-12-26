@@ -34,6 +34,7 @@ from powercontext.artifacts import ArtifactLineage, ArtifactRef
 from powercontext.artifacts.search import ArtifactSearchExecutionContext
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    AtomicMemoryCandidate,
     AtomicMemoryEvidence,
     AtomicMemoryExtractionInput,
     AtomicMemoryGenerationPipeline,
@@ -53,6 +54,7 @@ from powercontext.builtin.artifacts.atomic_memory.one_pass import (
     render_recheck,
 )
 from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
+    TURN_KEY,
     PrefixedExtractionUnavailable,
     prefix_handle,
     prefix_start,
@@ -108,7 +110,7 @@ from powercontext.builtin.persistence.errors import (
 )
 from powercontext.builtin.persistence.memory_windows import MemorySourceWindowRepository
 from powercontext.builtin.persistence.processing import lock_source_head
-from powercontext.builtin.persistence.sources import SourceRepository
+from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
     SOURCES_TABLE,
@@ -126,8 +128,10 @@ from powercontext.builtin.runtime.models import MemoryFlushResult
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.source_eligibility import is_generation_eligible
+from powercontext.builtin.sources.content import ContentSource
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
 from powercontext.errors import RevisionConflictError
+from powercontext.sources.observations import SourceObservation
 
 if TYPE_CHECKING:
     from powercontext.builtin.runtime.config import RuntimeConfig
@@ -527,12 +531,7 @@ class AtomicMemorySourceWindowProcessor:
         admissions: dict[tuple[str, str, int, int], bool] = {}
         if pipeline is None:
             return workset, ()
-        evidence = tuple([
-            await project_atomic_memory_evidence(item, self.sources, evidence_id=f"source:{item.journal_position}")
-            for item in eligible
-        ])
-        extraction_input = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
-        self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
+        inputs = await self._extraction_inputs(scope_id, eligible, pipeline)
         extraction_prompt = current_prompt("atomic_memory.extract")
         prompt_refs = (
             () if extraction_prompt is None or extraction_prompt.artifact is None else (extraction_prompt.artifact,)
@@ -542,28 +541,26 @@ class AtomicMemorySourceWindowProcessor:
             and context.access is not None
             and context.access.supports_read_snapshot(self.application.database.engine)
         )
-        if self.config.processing_mode == "one_pass":
+        if self.config.processing_mode == "one_pass" and len(inputs) == 1:
+            group, extraction_input = inputs[0]
             prepared = await self._prepare_one_pass(
-                scope_id, eligible, pipeline, context, extraction_input, local_policy=local_policy
+                scope_id, group, pipeline, context, extraction_input, local_policy=local_policy
             )
             if prepared is not None:
                 return prepared
-        await self._authorize_model_input(
-            scope_id,
-            context,
-            eligible,
-            prompt_refs,
-        )
-        candidates = await pipeline.extract(extraction_input)
-        await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
+        candidates: list[AtomicMemoryCandidate] = []
+        by_id: dict[str, AtomicMemoryEvidence] = {}
+        for group, extraction_input in inputs:
+            await self._authorize_model_input(scope_id, context, group, prompt_refs)
+            candidates.extend(await pipeline.extract(extraction_input))
+            await self._authorize_model_input(scope_id, context, group, prompt_refs)
+            by_id.update((item.evidence_id, item) for item in extraction_input.evidence)
         admitted_prompts = {(ref.family, ref.artifact_id, ref.revision) for ref in prompt_refs}
         for ref in prompt_refs:
             artifacts[(ref.family, ref.artifact_id, ref.revision)] = ref
-        by_id = {item.evidence_id: item for item in evidence}
         # This order groups candidates by their supporting Sources; the model still
         # receives real Source context, never candidate order as a fact timestamp.
-        candidates = sorted(
-            candidates,
+        candidates.sort(
             key=lambda candidate: tuple(
                 sorted(by_id[identifier].journal_position for identifier in candidate.evidence_ids)
             ),
@@ -576,7 +573,7 @@ class AtomicMemorySourceWindowProcessor:
             if candidates
             else ()
         )
-        # Built-in extraction decides which candidates are worth keeping, with the whole window in view. With nothing to
+        # Built-in extraction decides which candidates are worth keeping within each group. With nothing to
         # compare, built-in reconciliation could only ask that again from the candidate's own evidence, so the candidate
         # is kept as extracted. Its unworthy noop is a second opinion only where it compares related items.
         # Custom Prompts and injected stages may apply their own policy.
@@ -689,6 +686,25 @@ class AtomicMemorySourceWindowProcessor:
             if not compared:
                 await compare_pending([], required=True)
         return self._with_prompt_refs(workset, artifacts, prompt_refs)
+
+    async def _extraction_inputs(
+        self, scope_id: str, eligible: tuple[StoredSource, ...], pipeline: AtomicMemoryGenerationPipeline
+    ) -> tuple[tuple[list[StoredSource], AtomicMemoryExtractionInput], ...]:
+        groups: dict[tuple[str, str] | int, list[StoredSource]] = {}
+        for source in eligible:
+            key = _extraction_group_key(source)
+            groups.setdefault(source.journal_position if key is None else key, []).append(source)
+
+        inputs: list[tuple[list[StoredSource], AtomicMemoryExtractionInput]] = []
+        for group in groups.values():
+            evidence = tuple([
+                await project_atomic_memory_evidence(item, self.sources, evidence_id=f"source:{item.journal_position}")
+                for item in group
+            ])
+            value = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
+            self._require_budget(pipeline, value, "atomic_memory.extract")
+            inputs.append((group, value))
+        return tuple(inputs)
 
     @staticmethod
     def _with_prompt_refs(workset, artifacts, prompt_refs):
@@ -1546,6 +1562,37 @@ class _PendingObservationSink:
 
     async def record(self, observation: DecisionObservation, /) -> None:
         self.observation = observation
+
+
+def _extraction_group_key(source: StoredSource) -> tuple[str, str] | None:
+    value = source.value
+    if isinstance(value, ContentSource):
+        metadata = value.metadata
+    elif isinstance(value, SourceObservation):
+        metadata = value.payload.get("metadata")
+    else:
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    # The Gateway can split one logical turn into multiple persisted Sources. Its explicit batch identifier
+    # preserves those parts for extraction and cached-prefix reuse without inferring a conversation.
+    turn = metadata.get(TURN_KEY)
+    if metadata.get("kind") == "gateway_turn" and isinstance(turn, dict):
+        turn_id = turn.get("source_id")
+        if isinstance(turn_id, str) and turn_id.strip():
+            return "gateway_turn", turn_id
+    origin = metadata.get("origin")
+    if not isinstance(origin, str):
+        return None
+    if origin == "codex":
+        session = metadata.get("session_id")
+    elif origin == "openclaw":
+        session = metadata.get("opaque_session_id")
+    else:
+        return None
+    if isinstance(session, str) and session.strip():
+        return origin, session
+    return None
 
 
 def related_window_match(

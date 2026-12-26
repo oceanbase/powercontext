@@ -372,8 +372,9 @@ def test_recheck_accepts_every_evidence_id_of_the_window(tmp_path: Path) -> None
             await contexts.records.create_atomic_memories(SCOPE, ({"kind": "fact", "text": BUDGET_100},))
             outcome.extend((await memory.list()).items)
             await contexts.process_memory(SCOPE, 1)
-            await contexts.records.capture_source(SCOPE, "content", "budget", BUDGET_200, {})
-            await contexts.records.capture_source(SCOPE, "content", "owner", OWNER, {})
+            session = {"origin": "codex", "session_id": "rollout-planning"}
+            await contexts.records.capture_source(SCOPE, "content", "budget", BUDGET_200, session)
+            await contexts.records.capture_source(SCOPE, "content", "owner", OWNER, session)
             try:
                 await contexts.process_memory(SCOPE, 2)
             except InvalidInferenceOutputError as error:
