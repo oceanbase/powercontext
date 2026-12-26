@@ -512,6 +512,62 @@ def test_capture_still_records_the_prompt_when_the_turn_reduces_to_nothing(
     assert captures == [prompt]
 
 
+@pytest.mark.parametrize(
+    ("environment", "paths", "context"),
+    [
+        ({}, ["/v1/scope-bindings/resolve", "/v1/context/prepare", "/v1/sources/content"], "prepared context"),
+        ({"PROMPT_RECALL": "false"}, ["/v1/scope-bindings/resolve", "/v1/sources/content"], ""),
+        (
+            {"PROMPT_RECALL": "true", "CAPTURE_PROMPTS": "false"},
+            ["/v1/scope-bindings/resolve", "/v1/context/prepare"],
+            "prepared context",
+        ),
+        ({"PROMPT_RECALL": "false", "CAPTURE_PROMPTS": "false"}, [], ""),
+    ],
+)
+def test_prompt_recall_and_capture_are_switched_separately(
+    hook_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    environment: dict[str, str],
+    paths: list[str],
+    context: str,
+) -> None:
+    requests: list[str] = []
+    responses = {
+        "/v1/scope-bindings/resolve": (200, _SCOPE_BODY),
+        "/v1/context/prepare": (200, json.dumps(_prepared()).encode()),
+        "/v1/sources/content": (202, b'{"status": "accepted", "position": 1}'),
+    }
+
+    class RecordingHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            requests.append(self.path)
+            status, body = responses[self.path]
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    with _serve(RecordingHandler) as server_url:
+        monkeypatch.setenv("POWERCONTEXT_WORKBUDDY_SERVER_URL", server_url)
+        for name, value in environment.items():
+            monkeypatch.setenv(f"POWERCONTEXT_WORKBUDDY_{name}", value)
+        output, errors = _run_main(
+            hook_module,
+            monkeypatch,
+            {**_payload(_host_message("Which service owns the retry budget?")), "cwd": str(tmp_path)},
+        )
+
+    assert requests == paths
+    assert json.loads(output)["hookSpecificOutput"]["additionalContext"] == context
+    if not context:
+        assert errors == ""
+
+
 def test_prompt_hook_fails_open_within_the_http_budget_when_recall_reads_drip(
     hook_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,

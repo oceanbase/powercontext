@@ -43,7 +43,6 @@ from powercontext.builtin.persistence.processing_intents import ArtifactProcessi
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.sqlite.topic_memory_index import SQLiteTopicMemoryFTSIndex
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
     BUILTIN_TABLES,
@@ -70,6 +69,7 @@ from powercontext.builtin.sources import SourceCursor
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import SOURCE_ADAPTERS, NoteSource
 from tests.builtin.runtime.test_topic_memory_processing import _content, _stages
+from tests.processing_claims import claim_intent, hold_claim
 
 BINDING = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 SCOPE = "topic-security-scope"
@@ -97,9 +97,9 @@ def test_scope_authorized_topic_publication_rolls_back_then_same_generation_retr
                 await pending.raise_source(connection, SCOPE, BINDING, source.journal_position)
                 await pending.request_flush(connection, SCOPE, BINDING)
                 intent = await ArtifactProcessingIntentRepository().request(connection, SCOPE, BINDING)
-                term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "topic-worker")
+                await claim_intent(connection, SCOPE, BINDING, "worker-1")
             assignment = ArtifactProcessingWorkAssignment(
-                BINDING, SCOPE, "topic-memory", intent.requested_generation, term.fence("single-process"), "worker-1"
+                BINDING, SCOPE, "topic-memory", intent.requested_generation, "worker-1"
             )
 
             def processor(commit_authorizer):
@@ -283,9 +283,7 @@ def test_scope_authority_alone_commits_an_update_to_an_existing_topic(tmp_path) 
                         body="updated zircon",
                     ),
                 )
-                term = await ArtifactProcessingLeaseRepository().start_single_process_term(
-                    connection, "topic-evolution"
-                )
+                await hold_claim(connection, SCOPE, BINDING, "worker-evolution")
                 await SourceCursorRepository().save(
                     connection, SCOPE, BINDING, SourceCursor(sequence=1), expected_generation=None
                 )
@@ -331,7 +329,6 @@ def test_scope_authority_alone_commits_an_update_to_an_existing_topic(tmp_path) 
                     claimed_flush_generation=1,
                     cursor_generation=1,
                     wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-                    fence=term.fence("single-process"),
                     worker_id="worker-evolution",
                 )
                 completion = await processor.process(assignment)

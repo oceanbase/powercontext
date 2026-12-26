@@ -134,6 +134,13 @@ is separate from its five-minute response-correlation deadline. Pass it as `requ
 Current policy, identity, and retained context dependencies are checked again. A release permit cannot authorize a
 new request, and correlation never extends the send deadline. These permits do not provide exactly-once execution.
 
+While protection is `disabled`, an allowed `before_send` also returns `early_release: true`. It permits the executor
+to forward the response of that request to its caller while it arrives, because this mode inspects no response. The
+permission belongs to that one request and is settled before any byte is forwarded; Core does not interrupt a response
+that is already being forwarded. The executor still calls `before_release` with the complete response, which
+correlates it with the request binding. In `shadow`, `advisory`, and `enforcing` modes the field is absent and the
+executor releases nothing before `before_release` allows it.
+
 The public carrier currently supports complete JSON. With explicit `allow_streaming=true`, the local protected
 transport also supports OpenAI Chat SSE with a single choice and Responses SSE ending in a successful
 `response.completed` event. Other streaming profiles are withheld. It buffers and checks the complete stream before

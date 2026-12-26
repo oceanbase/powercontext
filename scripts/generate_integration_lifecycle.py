@@ -25,6 +25,7 @@ import argparse
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,7 @@ _OPENCODE = "integrations/opencode/plugins/powercontext"
 _PI = "integrations/pi/plugins/powercontext"
 _KIMI_CODE = "integrations/kimi-code/plugins/powercontext"
 _ZCODE = "integrations/zcode/plugins/powercontext"
+_ANTIGRAVITY = "integrations/antigravity/plugins/powercontext"
 # The SDK adapters and Bub install with the PowerContext package, but they also support released cores that predate
 # powercontext_integration_lifecycle, so each keeps a private copy beside its own modules.
 _BUB = "integrations/bub/src/powercontext_bub"
@@ -50,7 +52,11 @@ _PYDANTIC_AI = "integrations/pydantic-ai/src/powercontext_pydantic_ai"
 # Claude Code and Codex ship the whole package, so a module added to the source reaches both without an entry here.
 # The copies use another name than the source, so a process that has already imported the source, such as the test
 # suite, still loads the plugin's own copy.
-PACKAGE_COPIES = (f"{_CLAUDE_CODE}/powercontext_lifecycle", f"{_CODEX}/powercontext_lifecycle")
+PACKAGE_COPIES = (
+    f"{_CLAUDE_CODE}/powercontext_lifecycle",
+    f"{_CODEX}/powercontext_lifecycle",
+    f"{_ANTIGRAVITY}/powercontext_lifecycle",
+)
 # WorkBuddy, Hermes, Bub, and the SDK adapters ship single modules where their hooks, installers, and imports already
 # expect them.
 COPIES = {
@@ -89,6 +95,16 @@ TYPESCRIPT_COPIES = {
         f"{_DSH}/src/git-worktree.ts",
         f"{_OPENCODE}/src/git-worktree.ts",
         f"{_PI}/src/git-worktree.ts",
+    ),
+    "memory-compatibility.ts": (
+        f"{_DSH}/src/memory-compatibility.ts",
+        f"{_OPENCODE}/src/memory-compatibility.ts",
+        f"{_PI}/src/memory-compatibility.ts",
+    ),
+    "memory-operations.ts": (
+        f"{_DSH}/src/memory-operations.ts",
+        f"{_OPENCODE}/src/memory-operations.ts",
+        f"{_PI}/src/memory-operations.ts",
     ),
     "prompt-privacy.ts": (
         f"{_DSH}/src/prompt-privacy.ts",
@@ -169,6 +185,9 @@ _TYPESCRIPT_ONLY = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*[!:]|\bfunction\b|\([^()]*:[^()]*\)\s*(?::[^=]*)?=>|"
     r"\bas\s+\S|\bsatisfies\b|\b(?:private|protected|public|readonly)\s+\w|[\w$)\]]!(?!=)|\w<(?![<=])"
 )
+# Static, side-effect, dynamic imports and re-exports, matching the test on master.
+_TYPESCRIPT_SPECIFIER = re.compile(r"""\b(?:from|import)\s*\(?\s*['"]([^'"]+)['"]""")
+_IMPORT_TYPE_STATEMENT = re.compile(r"""\bimport\s+type\b[^;]*?\bfrom\s*['"]([^'"]+)['"]""", re.S)
 # Stands in for every character of a comment or literal, so that no pattern matches inside one.
 _MASK = "\0"
 _CASE = re.compile(r"\s*case\b")
@@ -422,9 +441,50 @@ def render(source: Path, target: str) -> str:
     return "".join([*lines[:header], "\n" if header else "", marker, *lines[header:]])
 
 
+def typescript_import_problems(text: str, target_has: Callable[[str], bool]) -> list[str]:
+    """Return every disallowed or missing-sibling specifier in a lifecycle source."""
+
+    problems: list[str] = []
+    allowed_spans: list[tuple[int, int]] = []
+    for match in _IMPORT_TYPE_STATEMENT.finditer(text):
+        specifier = match.group(1)
+        allowed_spans.append((match.start(), match.end()))
+        if specifier.startswith("node:"):
+            continue
+        if not specifier.startswith("./") or "/" in specifier[2:] or "\\" in specifier[2:]:
+            problems.append(f"type import {specifier!r} must name a sibling module")
+            continue
+        if not target_has(specifier[2:]):
+            problems.append(f"type import {specifier!r} has no sibling in every target plugin")
+    for match in _TYPESCRIPT_SPECIFIER.finditer(text):
+        specifier = match.group(1)
+        if specifier.startswith("node:"):
+            continue
+        if any(start <= match.start() < end for start, end in allowed_spans):
+            continue
+        problems.append(f"import {specifier!r} is not a Node.js built-in or an allowed import type")
+    return problems
+
+
+def validate_typescript_imports() -> None:
+    """Allow Node built-ins and typed imports from a sibling every target plugin has."""
+
+    for module, targets in TYPESCRIPT_COPIES.items():
+        source = TYPESCRIPT_SOURCE / module
+        target_paths = tuple(targets)
+
+        def target_has(sibling: str, target_paths: tuple[str, ...] = target_paths) -> bool:
+            return all((ROOT / target).parent.joinpath(sibling).is_file() for target in target_paths)
+
+        problems = typescript_import_problems(source.read_text(encoding="utf-8"), target_has)
+        if problems:
+            raise SystemExit("\n".join(f"{source.relative_to(ROOT)}: {problem}" for problem in problems))
+
+
 def expected_copies() -> dict[Path, str]:
     """Return every copy the generator writes, keyed by its path."""
 
+    validate_typescript_imports()
     # The package copies hold the top-level modules only, so a subpackage would be left out.
     if nested := sorted(SOURCE.glob("*/**/*.py")):
         raise SystemExit("\n".join([NESTED_MESSAGE, *(f"  {path.relative_to(ROOT)}" for path in nested)]))

@@ -37,13 +37,16 @@ from .client import (
     PowerContextInvalidResponseError,
     PowerContextTransportError,
 )
-from .git_worktree import workspace_paths
+from .git_worktree import SHARED_WORKSPACE_INTEGRATION, workspace_identity, workspace_locations
 from .helpers import (
     CAPTURE_COVERAGE_KEY,
     capture_coverage,
 )
 from .helpers import (
     DEFAULT_BASE_URL as _DEFAULT_BASE_URL,
+)
+from .helpers import (
+    DEFAULT_GENERATION_TIMEOUT as _DEFAULT_GENERATION_TIMEOUT,
 )
 from .helpers import (
     DEFAULT_MAX_BYTES as _DEFAULT_MAX_BYTES,
@@ -109,6 +112,12 @@ except ImportError:  # pragma: no cover - only useful when browsing the plugin s
 
 logger = logging.getLogger(__name__)
 
+# ``powercontext setup hermes`` accepts the same names; the first one that is set wins.
+_SERVER_URL_ENVIRONMENT_NAMES = (
+    "POWERCONTEXT_HERMES_BASE_URL",
+    "POWERCONTEXT_HERMES_SERVER_URL",
+    "POWERCONTEXT_HERMES_ENDPOINT",
+)
 _MAX_MEMORY_WRITE_QUEUE = 128
 _MEMORY_WRITE_DRAIN_TIMEOUT = 5.0
 _DIAGNOSTIC_COOLDOWN_SECONDS = 60.0
@@ -206,6 +215,17 @@ def _precompress_snapshot_after_capture(
         if entries[start : start + len(new_entries)] == new_entries:
             return current_fingerprints[: start + captured_count]
     return captured_fingerprints
+
+
+def _shared_workspace_binding_key(path: str) -> dict[str, str] | None:
+    identity = workspace_identity(path)
+    if identity is None:
+        return None
+    return {
+        "integration": SHARED_WORKSPACE_INTEGRATION,
+        "kind": "workspace",
+        "external_id": identity,
+    }
 
 
 def _workspace_binding_key(path: str) -> dict[str, str]:
@@ -398,6 +418,13 @@ class PowerContextMemoryProvider(MemoryProvider):
                 "key": "timeout",
                 "description": "HTTP timeout in seconds",
                 "default": str(int(_DEFAULT_TIMEOUT)),
+                "type": "number",
+                "minimum": 0.1,
+            },
+            {
+                "key": "generation_timeout",
+                "description": "HTTP timeout in seconds for operations that run a Server-side model",
+                "default": str(int(_DEFAULT_GENERATION_TIMEOUT)),
                 "type": "number",
                 "minimum": 0.1,
             },
@@ -678,28 +705,45 @@ class PowerContextMemoryProvider(MemoryProvider):
     def _scope_binding_keys(self) -> list[dict[str, str]]:
         """Return the keys that resolution tries in order.
 
-        They are the session's, the workspace's, and, in a linked Git worktree, the same directory's in the main
-        checkout.
+        At both the current checkout and a linked worktree's main checkout, the shared workspace key precedes Hermes's
+        own legacy workspace key.
         """
 
         keys = []
         if self._session_id:
             keys.append({"integration": "hermes", "kind": "session", "external_id": self._session_id})
-        keys.extend(_workspace_binding_key(path) for path in workspace_paths(self._scope_binding_cwd, git_root=False))
+        for shared_root, host_path in workspace_locations(self._scope_binding_cwd, git_root=False):
+            shared_key = _shared_workspace_binding_key(shared_root)
+            if shared_key is not None:
+                keys.append(shared_key)
+            if host_path is not None:
+                keys.append(_workspace_binding_key(host_path))
         return keys
 
     def _bind_workspace_scope(self, scope_id: str) -> None:
-        response = self._client.set_scope_binding(_workspace_binding_key(self._scope_binding_cwd), scope_id)
+        shared_root, _host_path = workspace_locations(self._scope_binding_cwd, git_root=False)[0]
+        shared_key = _shared_workspace_binding_key(shared_root)
+        if shared_key is None:
+            raise InvalidScopeBindingError
+        response = self._client.set_scope_binding(shared_key, scope_id)
         if response.get("scope_id") != scope_id:
             raise InvalidScopeBindingError
         self._bound_scope_id = scope_id
         self._switch_scope(scope_id)
 
     def _clear_workspace_scope(self) -> bool:
-        response = self._client.clear_scope_binding(_workspace_binding_key(self._scope_binding_cwd))
-        cleared = response.get("cleared")
-        if not isinstance(cleared, bool):
-            raise InvalidScopeBindingError
+        shared_root, _host_path = workspace_locations(self._scope_binding_cwd, git_root=False)[0]
+        cleared_any = False
+        shared_key = _shared_workspace_binding_key(shared_root)
+        keys_to_clear = [
+            key for key in (shared_key, _workspace_binding_key(self._scope_binding_cwd)) if key is not None
+        ]
+        for key in keys_to_clear:
+            response = self._client.clear_scope_binding(key)
+            cleared = response.get("cleared")
+            if not isinstance(cleared, bool):
+                raise InvalidScopeBindingError
+            cleared_any = cleared_any or cleared
         resolved = self._client.resolve_scope_binding(
             explicit_scope_id=self._explicit_scope_id,
             binding_keys=self._scope_binding_keys(),
@@ -710,7 +754,7 @@ class PowerContextMemoryProvider(MemoryProvider):
         self._bound_scope_id = ""
         self._default_scope_id = scope_id
         self._switch_scope(scope_id)
-        return cleared
+        return cleared_any
 
     def _load_memory_map(self) -> dict[str, dict[str, Any]]:
         if self._memory_map_path is None:
@@ -738,8 +782,11 @@ class PowerContextMemoryProvider(MemoryProvider):
     @staticmethod
     def _server_url(config: dict[str, Any]) -> str:
         saved = load_client_settings("hermes")
+        for name in _SERVER_URL_ENVIRONMENT_NAMES:
+            if value := os.environ.get(name, "").strip():
+                return value
         fallback = os.environ.get("POWERCONTEXT_CLIENT_SERVER_URL") or saved.get("server_url") or _DEFAULT_BASE_URL
-        return str(_config_value(config, "base_url", "POWERCONTEXT_HERMES_BASE_URL", fallback))
+        return str(config.get("base_url", fallback))
 
     def _make_client(self, config: dict[str, Any]) -> PowerContextClient:
         authorization = _config_value(config, "authorization", "POWERCONTEXT_HERMES_AUTHORIZATION")
@@ -766,6 +813,10 @@ class PowerContextMemoryProvider(MemoryProvider):
             authorization=authorization,
             allow_insecure_http=allow_insecure_http,
             timeout=_as_float(_config_value(config, "timeout", "POWERCONTEXT_HERMES_TIMEOUT"), _DEFAULT_TIMEOUT),
+            generation_timeout=_as_float(
+                _config_value(config, "generation_timeout", "POWERCONTEXT_HERMES_GENERATION_TIMEOUT"),
+                _DEFAULT_GENERATION_TIMEOUT,
+            ),
         )
 
     def system_prompt_block(self) -> str:

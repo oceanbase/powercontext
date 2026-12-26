@@ -403,6 +403,23 @@ pub async fn commit_all(
     if !status.trim().is_empty() {
         // `.pc-mate/` holds controller bookkeeping such as `outcome.json`; it is evidence for the
         // supervisor, not part of the change under review.
+        let staged_bookkeeping = git_checked(
+            &record.directory,
+            &[
+                "diff".into(),
+                "--cached".into(),
+                "--name-only".into(),
+                "--".into(),
+                ".pc-mate".into(),
+            ],
+        )
+        .await?;
+        if !staged_bookkeeping.trim().is_empty() {
+            anyhow::bail!("refusing to commit staged controller bookkeeping in .pc-mate");
+        }
+        // Git can report an ignored directory named by a literal exclusion as an add error even
+        // while staging the other files. Glob character classes avoid naming the ignored path
+        // literally and exclude both the directory and a file with that name.
         git_checked(
             &record.directory,
             &[
@@ -410,7 +427,8 @@ pub async fn commit_all(
                 "-A".to_string(),
                 "--".to_string(),
                 ".".to_string(),
-                ":(exclude).pc-mate".to_string(),
+                ":(exclude,glob).pc-mat[e]".to_string(),
+                ":(exclude,glob).pc-mat[e]/**".to_string(),
             ],
         )
         .await?;
@@ -1839,6 +1857,83 @@ mod tests {
             .unwrap();
         assert!(!again.committed);
         assert_eq!(again.head, outcome.head);
+    }
+
+    #[tokio::test]
+    async fn ignored_controller_bookkeeping_does_not_block_a_commit() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-ignored",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join(".gitignore"), ".pc-mate/\n").unwrap();
+        let bookkeeping = record.directory.join(".pc-mate");
+        std::fs::create_dir_all(&bookkeeping).unwrap();
+        std::fs::write(bookkeeping.join("outcome.json"), "{}\n").unwrap();
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+
+        let outcome = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+        assert!(outcome.committed);
+        assert!(outcome
+            .changed_files
+            .iter()
+            .any(|name| name.contains("src.txt")));
+        assert!(outcome
+            .changed_files
+            .iter()
+            .all(|name| !name.contains(".pc-mate")));
+        assert!(bookkeeping.join("outcome.json").is_file());
+    }
+
+    #[tokio::test]
+    async fn staged_controller_bookkeeping_cannot_enter_a_commit() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-staged-bookkeeping",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        let bookkeeping = record.directory.join(".pc-mate");
+        std::fs::create_dir_all(&bookkeeping).unwrap();
+        std::fs::write(bookkeeping.join("outcome.json"), "{}\n").unwrap();
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        run_git(&record.directory, &["add", "--", ".pc-mate/outcome.json"]);
+
+        let error = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("staged controller bookkeeping"));
+        assert_eq!(
+            git_checked(&record.directory, &["rev-parse".into(), "HEAD".into()])
+                .await
+                .unwrap()
+                .trim(),
+            record.base
+        );
+        assert!(bookkeeping.join("outcome.json").is_file());
     }
 
     #[tokio::test]

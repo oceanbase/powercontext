@@ -24,9 +24,12 @@ from powercontext.builtin.artifacts.experience import (
     ExperienceIncubationCandidate,
     ExperienceIncubationInput,
     ExperienceIncubationOutput,
+    FailureRecord,
+    FailureSignature,
+    FailureVerification,
     LLMExperienceCandidatePipeline,
 )
-from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError
+from powercontext.builtin.inference import GenerationResult, InferenceBudgetExceededError, InvalidInferenceOutputError
 from powercontext.builtin.sources import ContentSource
 from powercontext.sources import SourceMaterialization, SourceRef
 
@@ -64,6 +67,53 @@ def _proposal() -> ExperienceContent:
     )
 
 
+def _failure_proposal() -> ExperienceContent:
+    failure = FailureRecord(
+        signature=FailureSignature(recall_cue="strict configuration check"),
+        repair_surface="acceptance_check",
+        verification=FailureVerification(condition="Configuration changed", check_subject="strict configuration check"),
+    )
+    return _proposal().model_copy(update={"failure": failure})
+
+
+def test_narrative_lesson_keeps_its_text_and_sources_without_duplicate_failure_tracking() -> None:
+    proposal = _failure_proposal()
+    generator = _Generator(
+        ExperienceIncubationOutput(
+            candidates=(
+                ExperienceIncubationCandidate(proposal=proposal),
+                ExperienceIncubationCandidate(proposal=_proposal(), evidence_ids=("source:content/task-1",)),
+            )
+        )
+    )
+    pipeline = LLMExperienceCandidatePipeline(generator)
+    (candidate,) = asyncio.run(pipeline.incubate((_source("task-1"),)))
+    assert len(generator.inputs) == 1
+    assert candidate.proposal == _proposal()
+    assert candidate.sources == (SourceRef(source_type="content", source_id="task-1"),)
+
+
+@pytest.mark.parametrize("structured", ['  {"status":"failed"}', '{"broken":', ' \ufeff{"broken":', "schema-tagged"])
+def test_only_the_cited_narratives_can_omit_failure_tracking(structured) -> None:
+    task = _source("task-2", content=structured)
+    if structured == "schema-tagged":
+        task.metadata["schema"] = "powercontext.task-outcome.v1"
+    first, second = "source:content/task-1", "source:content/task-2"
+    proposal = _failure_proposal()
+    generator = _Generator(
+        ExperienceIncubationOutput(
+            candidates=tuple(
+                ExperienceIncubationCandidate(proposal=proposal, evidence_ids=ids)
+                for ids in ((first,), (second,), (first, second))
+            )
+        )
+    )
+    pipeline = LLMExperienceCandidatePipeline(generator)
+    narrative, structured_only, mixed = asyncio.run(pipeline.incubate((_source("task-1"), task)))
+    assert narrative.proposal == _proposal()
+    assert structured_only.proposal == mixed.proposal == proposal
+
+
 def test_pipeline_maps_only_bounded_task_outcomes_to_exact_source_refs() -> None:
     async def scenario() -> None:
         generator = _Generator(
@@ -83,14 +133,30 @@ def test_pipeline_maps_only_bounded_task_outcomes_to_exact_source_refs() -> None
 
         candidates = await pipeline.incubate((
             _source("ordinary", kind="prompt"),
-            _source("task-1", content="x" * (MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 10)),
+            _source("task-1", content="x" * (MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS - 1)),
         ))
 
         assert len(generator.inputs) == 1
         assert generator.inputs[0].evidence[0].evidence_id == "source:content/task-1"
-        assert len(generator.inputs[0].evidence[0].content) == MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS
+        assert len(generator.inputs[0].evidence[0].content) == MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS - 1
         assert candidates[0].proposal == _proposal()
         assert candidates[0].sources == (SourceRef(source_type="content", source_id="task-1"),)
+
+    asyncio.run(scenario())
+
+
+def test_pipeline_rejects_a_task_outcome_that_exceeds_the_case_bound() -> None:
+    async def scenario() -> None:
+        generator = _Generator(ExperienceIncubationOutput(candidates=()))
+        pipeline = LLMExperienceCandidatePipeline(generator)
+
+        with pytest.raises(InferenceBudgetExceededError) as rejected:
+            await pipeline.incubate((_source("task-1", content="x" * (MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 1)),))
+
+        assert rejected.value.decision.operation == "experience.incubate"
+        assert rejected.value.decision.dimension == "input_bytes"
+        assert rejected.value.decision.estimated_value == MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 1
+        assert generator.inputs == []
 
     asyncio.run(scenario())
 

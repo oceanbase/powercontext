@@ -194,6 +194,7 @@ def test_agent_menu_repeats_with_configured_agents_removed(monkeypatch) -> None:
         "pi",
         "hermes",
         "workbuddy",
+        "antigravity",
         "none",
     )
     assert "Capture user prompts as Sources?" not in ui.prompts
@@ -428,6 +429,27 @@ def test_existing_environment_can_be_reused_without_retyping_models(tmp_path: Pa
     assert "Edit selected modules" in result.output
     assert "Confirm every setting" in result.output
     assert len(list(tmp_path.glob("server.env.bak-*"))) == 1
+
+
+def test_switching_to_sqlite_removes_database_pool_limits(tmp_path: Path) -> None:
+    output = tmp_path / "server.env"
+    output.write_text(
+        "POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\n"
+        "POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=16\n"
+        "POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=8\n"
+        "POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25\n"
+    )
+    result = CliRunner().invoke(
+        app,
+        ["init", "--language", "en", "--output", str(output)],
+        input=f"sqlite\n{tmp_path / 'context.db'}\nreuse\ny\n",
+    )
+    assert result.exit_code == 0, result.output
+    saved = parse_environment(output.read_text())
+    assert saved["POWERCONTEXT_SERVER_DATABASE_KIND"] == "sqlite"
+    assert "POWERCONTEXT_SERVER_DATABASE_POOL_SIZE" not in saved
+    assert "POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW" not in saved
+    assert "POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT" not in saved
 
 
 def test_eof_never_falls_back_to_a_template(tmp_path: Path) -> None:

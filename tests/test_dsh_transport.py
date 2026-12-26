@@ -97,12 +97,13 @@ def dsh_native_api_profile(dsh_config_boot, tmp_path, monkeypatch):
     carrier = tmp_path / "carrier"
     package = carrier / "node_modules/@deepseek-ai/dsh"
     package.mkdir(parents=True)
+    version = json.loads((dsh_config_boot.parent.parent / "package.json").read_text())["version"]
     (package / "package.json").write_text(
         json.dumps({
             "name": "@deepseek-ai/dsh",
             "dependencies": {
-                "@deepseek-ai/dsh-app-boot": "0.2.0-rc.2",
-                "@deepseek-ai/dsh-plugin-manager": "0.2.0-rc.2",
+                "@deepseek-ai/dsh-app-boot": version,
+                "@deepseek-ai/dsh-plugin-manager": version,
             },
         })
     )
@@ -732,12 +733,6 @@ def test_installed_bundle_uses_the_native_transport_override(dsh_profile, tmp_pa
     assert resolve_host_transport("dsh") == ("http://memory.example", True)
 
 
-def test_unreadable_bundle_is_not_assumed_to_be_unrelated(dsh_profile):
-    (dsh_profile / "package.json").write_text(json.dumps({"dsh": {"profile": {"bundles": ["missing-bundle"]}}}))
-    with pytest.raises(ValueError, match="Cannot read"):
-        read_dsh_settings(prospective=True)
-
-
 def test_remote_http_consent_and_environment_precedence(dsh_profile, monkeypatch):
     write_patch(
         dsh_profile,
@@ -948,6 +943,169 @@ def compatibility_profile(profile, tmp_path, *, incompatible="custom-bundle"):
     return source
 
 
+@pytest.mark.parametrize("bundle_state", ["retired-missing", "retired-installed", "other-platform", "unreadable"])
+def test_inspection_uses_effective_native_bundle_layers(dsh_native_api_profile, tmp_path, capsys, bundle_state):
+    profile = dsh_native_api_profile
+    compatibility_profile(profile, tmp_path, incompatible="none")
+    custom = profile / "node_modules/custom-bundle"
+    manifest = profile / "package.json"
+    metadata = json.loads(manifest.read_text())
+    custom_metadata = json.loads((custom / "package.json").read_text())
+    (custom / "cordis.patch.yml").write_text(
+        "- insert:\n    - id: powercontext-dsh\n      name: powercontext-dsh\n      config: {}\n"
+    )
+    bundle_name = "custom-bundle"
+    if bundle_state.startswith("retired"):
+        bundle_name = "@deepseek-ai/dsh-experimental-schedule-bundle"
+        metadata["dsh"]["profile"]["bundles"][1] = bundle_name
+        if bundle_state == "retired-installed":
+            retired = profile / "node_modules" / bundle_name
+            retired.parent.mkdir()
+            custom.rename(retired)
+            custom = retired
+            custom_metadata["name"] = bundle_name
+    elif bundle_state == "other-platform":
+        custom_metadata["dsh"]["bundle"]["platforms"] = ["darwin" if os.name == "nt" else "win32"]
+    else:
+        custom_metadata["dsh"]["bundle"]["patch"] = "private-patch-location.yml"
+    (custom / "package.json").write_text(json.dumps(custom_metadata))
+    manifest.write_text(json.dumps(metadata, indent=4) + "\n")
+    write_patch(profile, "- id: powercontext-dsh\n  config:\n    baseUrl: https://profile.example\n")
+    (profile.parents[1] / "cordis.patch.yml").write_text(
+        "- id: powercontext-dsh\n  config:\n    baseUrl: https://home.example\n"
+    )
+    original = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    assert read_dsh_settings(require_installed=True) == {"baseUrl": "https://home.example"}
+    warning = capsys.readouterr().err
+    if bundle_state.startswith("retired"):
+        assert bundle_name not in warning
+    else:
+        assert f"its patches were not applied: {bundle_name}" in warning
+        assert "private-patch-location" not in warning
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == original
+
+
+def test_uninstalled_optional_bundle_is_skipped_but_powercontext_bundle_is_required(dsh_native_api_profile, capsys):
+    manifest = dsh_native_api_profile / "package.json"
+    manifest.write_text(json.dumps({"dsh": {"profile": {"bundles": ["missing-bundle"]}}}))
+    assert read_dsh_settings(prospective=True) == {}
+    assert "its patches were not applied: missing-bundle" in capsys.readouterr().err
+
+    manifest.write_text(json.dumps({"dsh": {"profile": {"bundles": ["powercontext-dsh"]}}}))
+    with pytest.raises(ValueError, match="PowerContext cannot be loaded"):
+        read_dsh_settings(require_installed=True)
+
+
+@pytest.mark.parametrize("loader", ["absent", "strict", "skips"])
+def test_older_dsh_loaders_keep_their_bundle_selection(
+    dsh_native_api_profile, dsh_config_boot, tmp_path, capsys, loader
+):
+    profile = dsh_native_api_profile
+    compatibility_profile(profile, tmp_path, incompatible="none")
+    boot = tmp_path / "carrier/node_modules/@deepseek-ai/dsh-app-boot"
+    wrapper = boot / "wrapper.mjs"
+    native = json.dumps(dsh_config_boot.as_uri())
+    if loader == "absent":
+        adapter = "export const loadProfileDirectory = undefined;\n"
+    else:
+        adapter = (
+            f"import {{ loadProfileDirectory as loadNative }} from {native};\n"
+            "export function loadProfileDirectory(...args) {\n"
+            "  const { skippedBundles, ...profile } = loadNative(...args);\n"
+            f"  if ({str(loader == 'strict').lower()} && skippedBundles.length) throw new Error('cannot load bundle');\n"
+            "  return profile;\n}\n"
+        )
+    wrapper.write_text(f"export * from {native};\n{adapter}")
+    (boot / "package.json").write_text(json.dumps({"type": "module", "main": str(wrapper)}))
+
+    settings = {"baseUrl": "https://unexpected.example"}
+    assert read_dsh_settings(require_installed=True) == settings
+    manifest = profile / "package.json"
+    metadata = json.loads(manifest.read_text())
+    metadata["dsh"]["profile"]["bundles"].append("missing-bundle")
+    manifest.write_text(json.dumps(metadata))
+    before = manifest.read_bytes()
+
+    if loader == "skips":
+        assert read_dsh_settings(require_installed=True) == settings
+        assert "DSH skipped a profile bundle; its patches were not applied: missing-bundle" in capsys.readouterr().err
+    else:
+        with pytest.raises(ValueError, match="Cannot read or compose DSH configuration"):
+            read_dsh_settings(require_installed=True)
+    assert manifest.read_bytes() == before
+
+
+def test_unreadable_compatibility_file_applies_no_exemptions(dsh_native_api_profile, tmp_path, capsys):
+    profile = dsh_native_api_profile
+    compatibility_profile(profile, tmp_path)
+    (profile / "compatibility.json").mkdir()
+
+    assert read_dsh_settings(require_installed=True) == {}
+    assert "DSH skipped an incompatible profile bundle; its patches were not applied: custom-bundle" in (
+        capsys.readouterr().err
+    )
+    assert (profile / "compatibility.json").is_dir()
+
+
+def test_active_hoisted_bundle_still_contributes_its_transport(dsh_native_api_profile, tmp_path):
+    profile = dsh_native_api_profile
+    compatibility_profile(profile, tmp_path, incompatible="none")
+    modules = profile.parents[1] / "node_modules"
+    modules.mkdir()
+    custom = modules / "custom-bundle"
+    shutil.move(profile / "node_modules/custom-bundle", custom)
+    (custom / "cordis.patch.yml").rename(modules / "shared.patch.yml")
+    package = custom / "package.json"
+    bundle_metadata = json.loads(package.read_text())
+    bundle_metadata["dsh"]["bundle"]["patch"] = "../shared.patch.yml"
+    package.write_text(json.dumps(bundle_metadata))
+
+    installation = tmp_path / "carrier/node_modules/installation-bundle"
+    installation.mkdir()
+    (installation / "package.json").write_text(
+        json.dumps({"name": "installation-bundle", "dsh": {"bundle": {"patch": "cordis.patch.yml"}}})
+    )
+    (installation / "cordis.patch.yml").write_text(
+        "- id: powercontext-dsh\n  config:\n    baseUrl: https://installation.example\n"
+    )
+    manifest = profile / "package.json"
+    metadata = json.loads(manifest.read_text())
+    metadata["dsh"]["profile"]["bundles"].insert(1, "installation-bundle")
+    manifest.write_text(json.dumps(metadata))
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    settings = read_dsh_settings(require_installed=True)
+    assert settings["baseUrl"] == "https://unexpected.example"
+    with pytest.raises(ValueError, match="baseUrl conflicts"):
+        validate_dsh_setup_transport(settings, "https://selected.example", False)
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+
+
+def test_unexpected_bundle_resolution_error_is_not_treated_as_a_missing_optional_bundle(
+    dsh_native_api_profile, dsh_config_boot, tmp_path
+):
+    compatibility_profile(dsh_native_api_profile, tmp_path, incompatible="none")
+    boot = tmp_path / "carrier/node_modules/@deepseek-ai/dsh-app-boot"
+    wrapper = boot / "wrapper.mjs"
+    native = json.dumps(dsh_config_boot.as_uri())
+    wrapper.write_text(
+        f"export * from {native};\n"
+        f"import {{ resolveBundleDir as resolveNative }} from {native};\n"
+        "export function resolveBundleDir(bin, name, anchor, profile) {\n"
+        '  if (name === "custom-bundle") throw new Error("private-upstream-detail");\n'
+        "  return resolveNative(bin, name, anchor, profile);\n}\n"
+    )
+    (boot / "package.json").write_text(json.dumps({"type": "module", "main": str(wrapper)}))
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    with pytest.raises(ValueError, match="Installed DSH cannot resolve bundle metadata") as error:
+        read_dsh_settings(require_installed=True)
+
+    assert "private-upstream-detail" not in str(error.value)
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+
+
 def test_incompatible_third_party_bundle_is_excluded_from_first_and_repeated_setup(
     dsh_native_api_profile, tmp_path, monkeypatch, installed_agent_checks
 ):
@@ -964,7 +1122,8 @@ def test_incompatible_third_party_bundle_is_excluded_from_first_and_repeated_set
         )
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["hosts"]["dsh"]["setup"] == "complete"
-        assert "incompatible third-party bundle" in result.stderr
+        assert "incompatible profile bundle" in result.stderr
+        assert "DSH skipped" not in result.stdout
         assert json.loads((tmp_path / "clients.json").read_text())["hosts"]["dsh"]["server_url"] == (
             "https://selected.example"
         )
@@ -986,11 +1145,14 @@ def test_incompatible_powercontext_bundle_is_rejected(dsh_native_api_profile, tm
     assert not (tmp_path / "clients.json").exists()
 
 
-def test_version_exemption_keeps_third_party_transport_overrides(dsh_native_api_profile, tmp_path, monkeypatch):
+def test_version_exemption_keeps_third_party_transport_overrides(
+    dsh_native_api_profile, dsh_config_boot, tmp_path, monkeypatch
+):
     from powercontext.cli import dsh
 
     source = compatibility_profile(dsh_native_api_profile, tmp_path)
-    (dsh_native_api_profile / "compatibility.json").write_text(json.dumps({"custom-bundle@1.0.0": ["0.2.0-rc.2"]}))
+    version = json.loads((dsh_config_boot.parent.parent / "package.json").read_text())["version"]
+    (dsh_native_api_profile / "compatibility.json").write_text(json.dumps({"custom-bundle@1.0.0": [version]}))
     installer = Mock()
     monkeypatch.setattr(dsh, "_run_dsh", installer)
     result = CliRunner().invoke(
@@ -1080,3 +1242,160 @@ def test_explicit_web_doctor_does_not_read_desktop_environment_profile(
     assert host["ok"] is True
     assert host["checks"]["plugin_memory_protocol"]["status"] == "ok"
     assert host["checks"]["plugin_memory_protocol"]["checks"]["memory_protocol"] == "atomic-artifact-v1"
+
+
+# DSH 0.2.2's configuration API surface, reduced to what dsh_config.mjs calls. Bundles resolve like packages,
+# from the installation first and then from the profile. Patch files are JSON, which is valid YAML, and
+# composition applies inserts and config merges in layer order.
+SYNTHETIC_APP_BOOT = """\
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+export function readProfileManifest(owner, dir) { return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) }
+export function resolveBundleDir(owner, name, anchor, dir) {
+  for (let start of [dirname(anchor), dir]) {
+    for (; dirname(start) !== start; start = dirname(start)) {
+      if (existsSync(join(start, 'node_modules', name, 'package.json'))) return join(start, 'node_modules', name)
+    }
+  }
+  throw new Error(`powercontext: cannot resolve profile bundle ${JSON.stringify(name)} from the dsh installation or profile`)
+}
+export function loadOverlayPatches(owner, file) { return JSON.parse(readFileSync(file, 'utf8')) }
+export function composeEntries(layers, warn) {
+  const rows = []
+  for (const patch of layers.flat()) {
+    if (patch.insert) rows.push(...patch.insert.map(row => ({ ...row })))
+    else {
+      const row = rows.find(row => row.id === patch.id)
+      if (row) row.config = { ...row.config, ...patch.config }
+      else warn(`no entry ${patch.id}`)
+    }
+  }
+  return rows
+}
+"""
+
+# DSH releases that compose a profile directory natively; dsh_config.mjs then reads bundle layers through it.
+SYNTHETIC_PROFILE_LOADER = """\
+export function loadProfileDirectory(owner, dir, anchor) {
+  const bundles = readProfileManifest(owner, dir).dsh?.profile?.bundles ?? []
+  const layers = bundles.map(packageName => {
+    const packageDir = resolveBundleDir(owner, packageName, anchor, dir)
+    const patch = join(packageDir, readProfileManifest(owner, packageDir).dsh.bundle.patch)
+    return { packageName, packageDir, patches: loadOverlayPatches(owner, patch) }
+  })
+  return { layers, skippedBundles: [] }
+}
+"""
+
+# The official bundle lists live in their own package since DSH 0.2.2, not in dsh-app-boot.
+SYNTHETIC_OFFICIAL_BUNDLES = """\
+export const PROFILE_TEMPLATES = { web: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } }
+export const DEFAULT_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base']
+"""
+
+
+@pytest.fixture(params=["bundle_layers", "profile_loader"])
+def dsh_022_carrier(tmp_path, monkeypatch, request):
+    """An npm-style DSH 0.2.2 installation that only the real configuration helper reads; it never runs.
+
+    It is composed once through the individual bundle-layer APIs and once through ``loadProfileDirectory``.
+    """
+    if not which("node"):
+        pytest.skip("Configuration inspection requires Node.js")
+    modules = tmp_path / "carrier/node_modules/@deepseek-ai"
+    boot = SYNTHETIC_APP_BOOT + (SYNTHETIC_PROFILE_LOADER if request.param == "profile_loader" else "")
+    packages = {
+        "dsh": ({"name": "@deepseek-ai/dsh"}, {}),
+        "dsh-app-boot": ({"type": "module", "main": "index.js"}, {"index.js": boot}),
+        "dsh-official-bundles": ({"type": "module", "main": "index.js"}, {"index.js": SYNTHETIC_OFFICIAL_BUNDLES}),
+        **{
+            name: (
+                {"name": f"@deepseek-ai/{name}", "dsh": {"bundle": {"patch": "cordis.patch.yml"}}},
+                {"cordis.patch.yml": "[]"},
+            )
+            for name in ("dsh-base", "dsh-web-app")
+        },
+    }
+    for name, (manifest, files) in packages.items():
+        (modules / name).mkdir(parents=True)
+        (modules / name / "package.json").write_text(json.dumps(manifest))
+        for file, content in files.items():
+            (modules / name / file).write_text(content)
+    executable = tmp_path / "carrier/dsh"
+    executable.write_text("// Configuration inspection fixture; not an executable host.\n")
+    for key in list(os.environ):
+        if key.startswith("POWERCONTEXT_") or key == "DSH_PROFILE":
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    return executable
+
+
+@pytest.mark.parametrize(
+    ("name", "bundles"),
+    [
+        ("example-acp", ["@deepseek-ai/dsh-base"]),
+        ("web", ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]),
+        # Names of inherited object properties have no shipped template either.
+        ("constructor", ["@deepseek-ai/dsh-base"]),
+        ("toString", ["@deepseek-ai/dsh-base"]),
+    ],
+)
+def test_absent_profile_is_initialized_with_existing_home_patches(
+    dsh_022_carrier, tmp_path, monkeypatch, installed_agent_checks, name, bundles
+):
+    import powercontext.cli.dsh as dsh
+
+    home = tmp_path / "dsh"
+    home.mkdir()
+    (home / "cordis.patch.yml").write_text("[]")
+    profile = home / "profiles" / name
+    source = plugin_source(tmp_path)
+    (source / "cordis.patch.yml").write_text(
+        json.dumps([{"insert": [{"id": "powercontext-dsh", "name": "powercontext-dsh", "config": {}}]}])
+    )
+
+    def native(*arguments, executable=None):
+        # `dsh plugin add` initializes an absent profile from its shipped template, or for any other name from
+        # the default bundles, then adds the plugin.
+        assert arguments[:4] == ("plugin", "--profile", name, "add")
+        assert executable == str(dsh_022_carrier.resolve())
+        assert not profile.exists()
+        shutil.copytree(source, profile / "node_modules/powercontext-dsh")
+        (profile / "package.json").write_text(
+            json.dumps({
+                "dependencies": {"powercontext-dsh": f"link:{source.as_posix()}"},
+                "dsh": {"profile": {"bundles": [*bundles, "powercontext-dsh"]}},
+            })
+        )
+        return ""
+
+    installer = Mock(side_effect=native)
+    monkeypatch.setattr(dsh, "_run_dsh", installer)
+    result = CliRunner().invoke(
+        create_cli([setup_app]),
+        [
+            "setup",
+            "dsh",
+            "--profile",
+            name,
+            "--dsh-command",
+            str(dsh_022_carrier),
+            "--source",
+            str(source),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    installer.assert_called_once()
+    assert json.loads(result.stdout)["hosts"]["dsh"]["result"]["profile"] == name
+    assert (home / "cordis.patch.yml").read_text() == "[]"
+
+
+def test_desktop_profile_is_never_initialized_with_default_bundles(dsh_022_carrier, tmp_path):
+    (tmp_path / "dsh").mkdir()
+    (tmp_path / "dsh/cordis.patch.yml").write_text("[]")
+    with pytest.raises(ValueError, match="Cannot determine the DSH profile bundle list"):
+        read_dsh_settings(profile="desktop", prospective=True, executable=str(dsh_022_carrier))

@@ -4,8 +4,9 @@ An always-on maintainer agent for a GitHub repository and Feishu conversations.
 It runs a supervisor over an agent: the supervisor takes messages in, waits
 for a conversation to go quiet, assesses the burst, and hands accepted work to
 an agent that works inside its own Git worktree. The agent's report comes
-back as a reply in the conversation it came from. A GitHub issue or comment is
-still written only after a configured maintainer approves the exact text.
+back as a reply in the conversation it came from. GitHub writes normally wait
+for a configured maintainer to approve the exact text. An operator may opt in
+to automatic creation of explicitly requested issues from selected Feishu groups.
 
 This is an independent Rust sub-program at the repository root. It does not
 import the Python package, does not connect to PowerContext tables, and is not an
@@ -28,8 +29,10 @@ fresh installation responds to nothing and writes nothing.
 
 - Evidence is read from one public PowerContext Scope through
   `POST /v1/context/prepare`; GitHub issues are read through the public API.
-  GitHub issue, comment and label writes require maintainer approval. PR
-  creation and review invitations use `github.pullRequest`.
+  GitHub comment and label writes require maintainer approval. Issue writes
+  also require approval unless `github.issueAutoCreate` is enabled for an
+  explicit request in a selected Feishu group. PR creation and review
+  invitations use `github.pullRequest`.
 - pc-mate keeps its own memory in PowerContext, not in a file of its own. A
   lesson from an implementation is written with `POST /v1/memory/remember`, and
   the prompts read it back with `POST /v1/memory/search`. The memory Scope is
@@ -68,9 +71,10 @@ fresh installation responds to nothing and writes nothing.
   token lifetime of at most one hour. A pull request additionally needs
   `pull_requests: write` on the installation, or a token of the submitter's
   own.
-- Every GitHub issue, comment and label write is stored as a pending action
-  whose approval binds the target, the exact text and the case version. The
-  approval request is sent only to `feishu.approvalChat`.
+- GitHub comment, label and approved issue writes are stored as pending actions
+  whose approval binds the target, exact text and case version. The approval
+  request is sent only to `feishu.approvalChat`. Opt-in direct issue requests
+  use a separate durable reservation before sending and do not ask for approval.
 - Public reply text never contains an approval token. The command is shown
   only in the private approval chat.
 - Credentials stay in the process environment. The controller passes only an
@@ -83,6 +87,8 @@ fresh installation responds to nothing and writes nothing.
 
 1. Poll open GitHub issues or consume Feishu `im.message.receive_v1` events.
 2. Skip self/bot messages, disallowed chats, ignored labels, and seen events.
+   Feishu accepts text, images, and the plain-text rendering of rich-text (`post`)
+   messages from `lark-cli`, including topic-group posts.
 3. Take the message in. The supervisor stores it once and queues it for its
    thread. A message is never answered twice.
 4. Wait for the conversation to go quiet. Consecutive messages about one
@@ -360,9 +366,9 @@ Three things are pc-mate's own and stay that way:
 - **Memory** is PowerContext's, read with `/v1/memory/search` and written with
   `/v1/memory/remember`. pc-mate keeps no separate memory layer of its own; the
   local keynotes file is only the offline fallback.
-- **Sources and approvals** stay on pc-mate's contract: GitHub writes are
-  pending actions confirmed in `feishu.approvalChat`, and every message is
-  keyed by its conversation and case.
+- **Sources and approvals** stay on pc-mate's contract: approved GitHub writes
+  are confirmed in `feishu.approvalChat`, while opt-in direct issue commands
+  have their own durable send record.
 
 The **agent runs in a Git worktree**, so the code it changes is never the
 shared checkout's. The worktree is the sandbox boundary.
@@ -531,6 +537,14 @@ See `settings.example.yaml`. The important switches are:
 - `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
   queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
+- `github.issueAutoCreate`: when enabled, an explicitly addressed issue command
+  from a member of a group in `feishu.taskChats` creates an issue in the
+  configured repository without per-issue approval. It requires GitHub and
+  Feishu to be enabled and `github.writeMode: approved`. Comment and label
+  writes still require approval. This opt-in departs from the issue approval
+  rule in RFC 2919; it is off by default. When it is off, the explicit issue
+  command reports that automatic creation is disabled; ordinary triage does
+  not create issue proposals.
 - `github.allowed` filters GitHub issue authors and comment authors by login.
 - `feishu.allowed` filters Feishu senders by `open_id`.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
@@ -543,6 +557,45 @@ See `settings.example.yaml`. The important switches are:
   switch unless `github.enabled`, `operator.enabled` and `operator.push` are on,
   the submitter is named, `maxReviewRounds` is at least 1, and
   `reviewPollSeconds` is at least 30.
+- `feishu.allGroupMembers`: receive mentions from any member of any Feishu group
+  the bot has joined. Unlisted group members get inferred, answer-only authority;
+  listed senders retain explicit authority. This option requires `observe` or
+  `response` mode so that unlisted senders cannot initiate implementation. It
+  does not enable direct messages or change GitHub community access.
+- `feishu.taskChats`: list Feishu group chat IDs whose members may request
+  implementation by explicitly mentioning the bot. Membership is checked by
+  the source of each group message; it does not grant authority in other groups,
+  direct messages, or permission to approve GitHub writes. Unmentioned topic
+  follow-ups remain read-only. This setting works independently of
+  `feishu.allGroupMembers` and defaults to an empty list.
+- A group mention receives a best-effort raised-hand reaction as soon as it is accepted, before
+  model work begins. Feishu replies mention the sender of the message being answered, including
+  topic follow-ups. Reaction failure does not block the answer; the app needs the
+  `im:message.reactions:write_only` permission or another permission accepted by the reaction API.
+- `feishu.topicFollowups`: after the bot is mentioned in a Feishu topic, accept later
+  participant messages in that topic without another mention. Follow-ups are read-only;
+  explicit requests and participants have separate work-item identities. The application
+  needs the `im:message.group_msg` permission to receive unmentioned group messages.
+  Its context cache holds at most 20 messages per topic, for 30 days of inactivity;
+  expired entries are cleaned up as messages arrive. Existing event and work-item records
+  follow their own retention rules. Messages outside activated topics are not stored or sent
+  to the model by this feature. After the context expires, a new mention starts it again.
+  When Feishu supplies only a root message ID, an existing addressed reply chain can also
+  continue under the same answer-only rules.
+- With the Codex agent, images in an addressed Feishu message or an active topic
+  are downloaded using the app's `im:resource` permission and attached to the model
+  request. A later question in the same topic can use earlier images from the topic
+  context. Up to four recent images are used, with a limit of 10 MiB each; PNG, JPEG,
+  GIF and WebP are accepted. Temporary copies are removed after the agent run. If an
+  image cannot be supplied, the model is told it is unavailable. In a regular group,
+  include the question and image in the same rich-text message.
+- A Feishu message containing only links receives a request for clarification; it
+  cannot start implementation based on earlier topic messages or images. Include
+  the question or intended action with the link to continue normally.
+- Feishu answers follow the latest person's message language, or an explicitly requested
+  response language. A clearly different writing system triggers one bounded read-only review
+  before sending; code spans, code blocks, and URLs must be preserved. Ambiguous or same-script
+  languages rely on the answer model, and the original answer is retained if review fails.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
   transports flatten the callback and drop the structured `mentions` array. When
@@ -585,17 +638,37 @@ See `settings.example.yaml`. The important switches are:
 
 ### Who may start work
 
-A non-empty `allowed` list limits intake to those accounts. An empty list
-disables the channel's sender filter, and `triage.allowCommunity` then controls
-whether eligible unlisted messages can reach triage. Add Feishu testers to
-`feishu.allowed` to restrict `response` mode to those senders. A listed Feishu
-sender who addresses the bot can make an explicit request. GitHub reports and
-other eligible requests are inferred. Inferred requests can receive replies in
-`response` mode and can start implementation in `auto` mode.
+A non-empty `allowed` list limits intake to those accounts, except that
+`feishu.allGroupMembers` admits mentions from unlisted group members for
+answer-only work in `response` mode. An empty list disables the channel's sender
+filter, and `triage.allowCommunity` controls other eligible unlisted traffic.
+A listed Feishu sender who addresses the bot can make an explicit request.
+An addressed message from a member of a group in `feishu.taskChats` is also an
+explicit request in that group. Approvers remain the people in
+`feishu.maintainers`.
+GitHub reports and other eligible requests are inferred. Inferred requests can
+receive replies in `response` mode and can start implementation in `auto` mode.
 
 `maintainers` grants permission to resolve a case and, on Feishu, approve a
 public write. With a non-empty Feishu allowlist, include maintainers who need
 to send approval commands in `feishu.allowed` as well.
+
+With `github.issueAutoCreate` on, a group member can mention the bot and send
+the following command. The supplied title and body are published as written;
+this does not turn every bug report or feature discussion into an issue.
+
+```text
+创建 issue
+标题：登录失败
+内容：登录后页面显示错误，请检查登录流程。
+```
+
+The title is limited to 120 characters and the body to 12,000. An identical
+title and body submitted through this path reuse the stored result, but this is
+not semantic duplicate detection against existing GitHub issues. If the network
+result is unknown or the process stops during a send, pc-mate does not retry;
+check GitHub before submitting again. A definite failure can be retried by
+sending a new request.
 
 `pc-mate worktree list` shows every case worktree, and
 `pc-mate worktree remove <case-id>` removes one after saving whatever only it
@@ -682,9 +755,9 @@ ends at a pull request instead:
   A failed or no-change run can retry within `github.pullRequest.maxReviewRounds`.
   Polling ends on approval, closure,
   merge, exhaustion of the round budget, or the 24-hour review deadline.
-- The pull request is not a pending action. The issue and comment writes wait
-  for a maintainer in `feishu.approvalChat`; the pull request does not, because
-  the switch and the account are the authorization.
+- The pull request is not a pending action. Comments and ordinary issue writes
+  wait for a maintainer in `feishu.approvalChat`; an opt-in direct issue command
+  and a pull request do not wait for individual approval.
 
 ## Testing and troubleshooting
 

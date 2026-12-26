@@ -15,12 +15,12 @@
  */
 
 import { createRequire } from "node:module";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer, request } from "node:http";
 import { request as request$1 } from "node:https";
@@ -1780,6 +1780,28 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	get_deployment_prompt_assignment: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/prompt-assignment",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	set_deployment_prompt_assignment: {
+		method: "PUT",
+		path: "/v1/scopes/{scope_id}/prompt-assignment",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	get_prompt_configuration: {
 		method: "GET",
 		path: "/v1/scopes/{scope_id}/prompts/{prompt_key}",
@@ -2348,11 +2370,14 @@ function requireService(ctx, name$1) {
 
 //#endregion
 //#region src/memory-compatibility.ts
-const MEMORY_PROTOCOL_RECOVERY = "Update the PowerContext CLI/SDK and plugin to a release compatible with the Server; run powercontext setup dsh for the affected profile, then fully restart the host and rerun Doctor. Search again for an Atomic Memory artifact reference before retrying. Do not drop collection CAS preconditions or automatically replay writes.";
+/** Build the host-specific recovery instruction for an incompatible Memory protocol. */
+function memoryProtocolRecovery(setupCommand) {
+	return `Update the PowerContext CLI/SDK and plugin to a release compatible with the Server; run powercontext setup ${setupCommand} for the affected profile, then fully restart the host and rerun Doctor. Search again for an Atomic Memory artifact reference before retrying. Do not drop collection CAS preconditions or automatically replay writes.`;
+}
 function record$2(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function memoryProtocolCheck(contracts, projection = "server-info") {
+function memoryProtocolCheck(contracts, projection, setupCommand) {
 	const memory = record$2(contracts) ? contracts["memory.explicit"] : void 0;
 	const version = record$2(memory) ? projection === "openapi" ? memory : memory.version : void 0;
 	return record$2(version) && version.major === 1 && Number.isInteger(version.minor) && Number(version.minor) >= 0 ? {
@@ -2363,7 +2388,7 @@ function memoryProtocolCheck(contracts, projection = "server-info") {
 		ok: false,
 		code: "memory_protocol_mismatch",
 		message: "The Server does not declare the Atomic Memory protocol required by this plugin. Health checks alone do not establish compatibility.",
-		recovery: MEMORY_PROTOCOL_RECOVERY
+		recovery: memoryProtocolRecovery(setupCommand)
 	};
 }
 
@@ -2453,7 +2478,7 @@ function responseDiagnostic(event, outcome, error) {
 		event,
 		outcome,
 		http_status: error.statusCode,
-		...error.statusCode === 422 && error.code === "legacy_memory_operation_unsupported" ? { recovery: MEMORY_PROTOCOL_RECOVERY } : {},
+		...error.statusCode === 422 && error.code === "legacy_memory_operation_unsupported" ? { recovery: memoryProtocolRecovery("dsh") } : {},
 		...error.requestId ? { request_id: error.requestId } : {},
 		...code ? { error_code: code } : {},
 		...error.statusCode === 409 && code === "scope_binding_target_missing" ? { recovery: SCOPE_BINDING_TARGET_MISSING_RECOVERY } : {}
@@ -2598,6 +2623,295 @@ function validatePreparedContext(response, path = "/v1/context/prepare", maxByte
 }
 
 //#endregion
+//#region src/git-worktree.ts
+const SHARED_WORKSPACE_INTEGRATION = "shared";
+const GIT_ARGUMENTS = [
+	"rev-parse",
+	"--show-toplevel",
+	"--path-format=absolute",
+	"--git-dir",
+	"--git-common-dir"
+];
+const UNKNOWN_FORMAT = "\n--path-format=absolute";
+const BARE_ARGUMENTS = ["rev-parse", "--is-bare-repository"];
+const runGit = promisify(execFile);
+/**
+* Return the paths whose workspace bindings apply to `directory`, the worktree's own first.
+*
+* The first path is the one the host has always keyed: with `gitRoot`, the Git top level as Git prints it, or
+* `directory` outside a work tree; otherwise `directory` itself. In a linked worktree of a non-bare repository, a
+* second path follows from the main worktree: its root with `gitRoot`, otherwise the path at `directory`'s position in
+* it. Each host keys both paths the way it keys the first, so the second matches a binding made in the main checkout,
+* and resolves them in this order, so the worktree's own binding wins. Binding and clearing use only the first.
+*
+* A linked worktree's Git directory differs from the common directory, and its main worktree is the parent of the
+* common directory when that directory is named `.git` and Git confirms that the repository is not bare. A main
+* checkout, including one whose Git directory is separate, gets no second path, and neither do bare repositories,
+* including one in a directory named `.git`, and submodules. A linked worktree of a checkout with a separate Git
+* directory falls back to the parent of that directory, since Git records no other main worktree. A second path that
+* is the same directory as `directory` is left out. Both Git calls together stay within `timeout`.
+*/
+/** Normalize Windows extended-length prefixes and drive-letter casing so Python and Node.js hash identical paths. */
+function normalizeWindowsRealPath(value, win32) {
+	if (!(win32 === void 0 ? process.platform === "win32" : win32)) return value;
+	let resolved = value;
+	if (resolved.slice(0, 8).toUpperCase() === "\\\\?\\UNC\\") resolved = "\\\\" + resolved.slice(8);
+	else if (resolved.slice(0, 4) === "\\\\?\\" && /^[A-Za-z]:/u.test(resolved.slice(4, 6))) resolved = resolved.slice(4);
+	if (/^[a-z]:/u.test(resolved)) resolved = resolved.slice(0, 1).toUpperCase() + resolved.slice(1);
+	return resolved;
+}
+/** Return the OS-canonical real path of an existing `directory`, or `undefined` when unavailable. */
+function realWorkspacePath(directory) {
+	if (!directory) return void 0;
+	let expanded = directory;
+	if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+		const home = homedir();
+		expanded = expanded === "~" ? home : join(home, expanded.slice(2));
+	}
+	const input = isAbsolute(expanded) ? expanded : process.cwd() + sep + expanded;
+	try {
+		const resolved = realpathSync.native(input);
+		if (!statSync(resolved).isDirectory()) return void 0;
+		return normalizeWindowsRealPath(resolved);
+	} catch {
+		return;
+	}
+}
+/** Return the lowercase hex SHA-256 of the UTF-8 canonical real path of an existing `directory`. */
+function workspaceIdentity(directory) {
+	const canonical = realWorkspacePath(directory);
+	if (canonical === void 0) return void 0;
+	if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(canonical)) return void 0;
+	return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+function guardedGitTop(directory, top) {
+	if (!top) return "";
+	const topReal = realWorkspacePath(top);
+	if (topReal === void 0) return "";
+	if (topReal !== realWorkspacePath(directory) && (dirname(topReal) === topReal || topReal === realWorkspacePath(homedir()))) return "";
+	return top;
+}
+/**
+* Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
+*
+* `sharedRoot` is always the Git top level inside a work tree (unless guarded by home/filesystem-root rules), or
+* `directory` outside Git. When the shared guard blocks Git root climbing in a linked worktree, the main-checkout
+* fallback still preserves `hostPath` with an empty `sharedRoot`. `hostPath` preserves the host's legacy rule from
+* the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or links back to
+* `directory`.
+*/
+async function workspaceLocations(directory, gitRoot, timeout) {
+	const deadline = Date.now() + timeout;
+	const [sharedRawTop = "", legacyRawTop = "", gitDir = "", common = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
+	const top = guardedGitTop(directory, sharedRawTop);
+	const sharedOwn = top || directory;
+	const hostOwn = gitRoot ? legacyRawTop || directory : directory;
+	if (!sharedRawTop || !common) return [[sharedOwn, hostOwn]];
+	const sharedMain = mainWorktreeRoot(sharedRawTop, gitDir, common);
+	const legacyMain = mainWorktreeRoot(legacyRawTop, gitDir, common);
+	if (sharedMain === void 0 && legacyMain === void 0) return [[sharedOwn, hostOwn]];
+	if ((await gitOutput(directory, [
+		"--git-dir",
+		common,
+		...BARE_ARGUMENTS
+	], deadline - Date.now())).trim() !== "false") return [[sharedOwn, hostOwn]];
+	const hostMain = legacyMain === void 0 ? void 0 : gitRoot ? legacyMain : mainWorktreeSubdir(directory, legacyRawTop, legacyMain);
+	const sharedSecond = !top || sharedMain === void 0 ? "" : sharedMain;
+	if (!sharedSecond && hostMain === void 0) return [[sharedOwn, hostOwn]];
+	return hostMain === void 0 ? [[sharedOwn, hostOwn], [sharedSecond]] : [[sharedOwn, hostOwn], [sharedSecond, hostMain]];
+}
+/** Return what `workspaceLocations` returns, for hosts whose hooks compute their keys synchronously. */
+function workspaceLocationsSync(directory, gitRoot, timeout) {
+	const deadline = Date.now() + timeout;
+	const [sharedRawTop = "", legacyRawTop = "", gitDir = "", common = ""] = gitPaths(gitOutputSync(directory, GIT_ARGUMENTS, timeout));
+	const top = guardedGitTop(directory, sharedRawTop);
+	const sharedOwn = top || directory;
+	const hostOwn = gitRoot ? legacyRawTop || directory : directory;
+	if (!sharedRawTop || !common) return [[sharedOwn, hostOwn]];
+	const sharedMain = mainWorktreeRoot(sharedRawTop, gitDir, common);
+	const legacyMain = mainWorktreeRoot(legacyRawTop, gitDir, common);
+	if (sharedMain === void 0 && legacyMain === void 0) return [[sharedOwn, hostOwn]];
+	if (gitOutputSync(directory, [
+		"--git-dir",
+		common,
+		...BARE_ARGUMENTS
+	], deadline - Date.now()).trim() !== "false") return [[sharedOwn, hostOwn]];
+	const hostMain = legacyMain === void 0 ? void 0 : gitRoot ? legacyMain : mainWorktreeSubdir(directory, legacyRawTop, legacyMain);
+	const sharedSecond = !top || sharedMain === void 0 ? "" : sharedMain;
+	if (!sharedSecond && hostMain === void 0) return [[sharedOwn, hostOwn]];
+	return hostMain === void 0 ? [[sharedOwn, hostOwn], [sharedSecond]] : [[sharedOwn, hostOwn], [sharedSecond, hostMain]];
+}
+function existingDirectory(directory) {
+	if (!directory) return false;
+	try {
+		return statSync(directory, { throwIfNoEntry: false })?.isDirectory() === true;
+	} catch {
+		return false;
+	}
+}
+async function gitOutput(directory, args, timeout) {
+	if (timeout <= 0 || !existingDirectory(directory)) return "";
+	try {
+		return (await runGit("git", [
+			"-C",
+			directory,
+			...args
+		], {
+			encoding: "utf8",
+			timeout,
+			windowsHide: true
+		})).stdout;
+	} catch {
+		return "";
+	}
+}
+function gitOutputSync(directory, args, timeout) {
+	if (timeout <= 0 || !existingDirectory(directory)) return "";
+	try {
+		return execFileSync("git", [
+			"-C",
+			directory,
+			...args
+		], {
+			encoding: "utf8",
+			timeout,
+			windowsHide: true,
+			stdio: [
+				"ignore",
+				"pipe",
+				"ignore"
+			]
+		});
+	} catch {
+		return "";
+	}
+}
+function gitPaths(output) {
+	const lines = output.replace(/\r\n/gu, "\n").replace(/\n+$/u, "");
+	const commonSplit = lines.lastIndexOf("\n");
+	const rest = commonSplit < 0 ? "" : lines.slice(0, commonSplit);
+	const gitDirSplit = rest.lastIndexOf("\n");
+	const head = gitDirSplit < 0 ? "" : rest.slice(0, gitDirSplit);
+	if (head.endsWith(UNKNOWN_FORMAT)) {
+		const rawHead = head.slice(0, -23);
+		return [
+			rawHead.replace(/\r+$/u, ""),
+			rawHead.trim(),
+			"",
+			""
+		];
+	}
+	return [
+		head.replace(/\r+$/u, ""),
+		head.trim(),
+		rest.slice(gitDirSplit + 1),
+		lines.slice(commonSplit + 1)
+	];
+}
+function mainWorktreeRoot(top, gitDir, common) {
+	if (!top || !gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return void 0;
+	const commonDirectory = realPath(common);
+	if (realPath(gitDir) === commonDirectory || basename(commonDirectory) !== ".git") return void 0;
+	const mainRoot = dirname(commonDirectory);
+	return mainRoot === realPath(top) ? void 0 : mainRoot;
+}
+function mainWorktreeSubdir(directory, top, mainRoot) {
+	if (!top) return void 0;
+	const position = relative(realPath(top), realPath(directory));
+	if (position === ".." || position.startsWith(".." + sep) || isAbsolute(position)) return void 0;
+	const main = join(mainRoot, position);
+	return realPath(main) === realPath(directory) ? void 0 : main;
+}
+function realPath(path) {
+	try {
+		return realpathSync(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
+//#endregion
+//#region src/scope.ts
+const UNSCOPED_MESSAGE = "PowerContext could not resolve the current Scope.";
+const GIT_TIMEOUT_MS = 500;
+const SHARED_KEY_CACHE_LIMIT = 256;
+const sharedKeys = /* @__PURE__ */ new Map();
+function sessionCwd(cwd) {
+	const value = cwd?.trim();
+	return value ? value : void 0;
+}
+function cacheSharedWorkspaceKey(cwd, key$1) {
+	if (sharedKeys.has(cwd)) sharedKeys.delete(cwd);
+	else if (sharedKeys.size >= SHARED_KEY_CACHE_LIMIT) {
+		const oldest = sharedKeys.keys().next().value;
+		if (oldest !== void 0) sharedKeys.delete(oldest);
+	}
+	sharedKeys.set(cwd, key$1);
+	return key$1;
+}
+function sharedWorkspaceBindingKey(cwd) {
+	if (!sharedKeys.has(cwd)) {
+		const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd];
+		const externalId = workspaceIdentity(sharedRoot);
+		return cacheSharedWorkspaceKey(cwd, externalId === void 0 ? void 0 : {
+			integration: SHARED_WORKSPACE_INTEGRATION,
+			kind: "workspace",
+			external_id: externalId
+		});
+	}
+	return sharedKeys.get(cwd);
+}
+function legacyWorkspaceBindingKey(cwd) {
+	return {
+		integration: "dsh",
+		kind: "workspace",
+		external_id: createHash("sha256").update(resolve(cwd)).digest("hex")
+	};
+}
+/** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
+async function workspaceBindingKeys(cwd) {
+	const keys = [];
+	const locations = await workspaceLocations(cwd, false, GIT_TIMEOUT_MS);
+	let ownSharedKey;
+	for (const [index, [sharedRoot = cwd, hostPath]] of locations.entries()) {
+		const externalId = workspaceIdentity(sharedRoot);
+		if (externalId !== void 0) {
+			const sharedKey = {
+				integration: SHARED_WORKSPACE_INTEGRATION,
+				kind: "workspace",
+				external_id: externalId
+			};
+			if (index === 0) ownSharedKey = sharedKey;
+			keys.push(sharedKey);
+		}
+		if (hostPath !== void 0) keys.push(legacyWorkspaceBindingKey(hostPath));
+	}
+	cacheSharedWorkspaceKey(cwd, ownSharedKey);
+	return keys;
+}
+function formatScopeRouting(scopeId, cwd) {
+	const workspace = sessionCwd(cwd);
+	const bindingKey = workspace ? sharedWorkspaceBindingKey(workspace) : void 0;
+	return [
+		"PowerContext host Scope routing is authoritative for this DSH session.",
+		`Use exactly this scope_id for every mcp__powercontext__ operation that accepts one: ${JSON.stringify(scopeId)}.`,
+		bindingKey ? `The workspace binding key already used by the host is ${JSON.stringify(bindingKey)}.` : "No workspace binding key is available for this session.",
+		"Do not call mcp__powercontext__resolve_scope_binding with allow_default=true to select another Scope.",
+		"If this routing metadata is unavailable, report the Scope as unavailable instead of guessing an identifier."
+	].join("\n");
+}
+async function resolveScopeId(client, cwd, configuredScopeId, signal, allowDefault = true) {
+	const workspace = sessionCwd(cwd);
+	const value = (await client.request("resolve_scope_binding", {
+		explicit_scope_id: configuredScopeId,
+		...allowDefault ? {} : { allow_default: false },
+		binding_keys: workspace ? await workspaceBindingKeys(workspace) : []
+	}, signal)).value;
+	const scopeId = value && typeof value === "object" ? value.scope_id : void 0;
+	return typeof scopeId === "string" && scopeId.trim() ? scopeId : void 0;
+}
+
+//#endregion
 //#region src/doctor.ts
 const CORE_OPERATIONS = [
 	"get_liveness",
@@ -2729,7 +3043,7 @@ function operationFailure(operation, error) {
 		let result;
 		if (error.statusCode === 401) result = check(operation, "authentication_failed", "The Server rejected authentication for this operation.", "Set POWERCONTEXT_DSH_AUTHORIZATION to the intended Server credential and restart the DSH process so it receives the override.");
 		else if (error.statusCode === 403) result = check(operation, "authorization_failed", "The authenticated principal is not allowed to perform this operation.", "Check the principal permissions for this operation and selected Scope on the running Server.");
-		else if (error.statusCode === 422 && code === "legacy_memory_operation_unsupported") result = check(operation, code, "The request uses the unsupported legacy Memory collection protocol.", MEMORY_PROTOCOL_RECOVERY);
+		else if (error.statusCode === 422 && code === "legacy_memory_operation_unsupported") result = check(operation, code, "The request uses the unsupported legacy Memory collection protocol.", memoryProtocolRecovery("dsh"));
 		else if (error.statusCode === 404 && error.code === void 0) result = check(operation, "required_route_missing", "The required operation returned HTTP 404 without a domain error code.", "Check this operation in the Server API and proxy route table, the plugin base-path setting, and the installed Server/plugin refs. A 404 alone cannot identify which configuration is wrong.");
 		else if (error.statusCode === 404 && code === "scope_not_found") result = check(operation, code, "The Server could not find the requested Scope.", "Check POWERCONTEXT_DSH_SCOPE_ID first, then the session workspace binding and Server default Scope. Select an existing Scope explicitly; Doctor does not change bindings.");
 		else if (error.statusCode === 404) result = code ? check(operation, code, "The Server returned a recognized domain-level HTTP 404 for this operation.", "Inspect the selected resource and Scope in the Server. This domain response does not establish a missing HTTP route.") : check(operation, "unclassified_not_found", "The operation returned HTTP 404 with an unrecognized error code.", "Use the operation and request ID in the Server logs. This response cannot distinguish a missing resource from a missing route; inspect the contract check separately.");
@@ -2848,7 +3162,7 @@ function routes(response, flush) {
 	const operation = "openapi_document";
 	const body = response.value;
 	if (response.status !== 200 || !record$1(body) || typeof body.openapi !== "string" || !body.openapi.startsWith("3.") || !record$1(body.paths)) invalid(operation, response, "openapi");
-	const memory = memoryProtocolCheck(body["x-powercontext-feature-contracts"], "openapi");
+	const memory = memoryProtocolCheck(body["x-powercontext-feature-contracts"], "openapi", "dsh");
 	if (!memory.ok) return {
 		...check(operation, memory.code, memory.message, memory.recovery),
 		http_status: response.status,
@@ -2885,7 +3199,7 @@ function nativeMcpCatalog(catalog, scope) {
 	if (!Array.isArray(schemas)) return check(operation, "tool_catalog_invalid", "The DSH tool catalog returned an invalid schema list.", "Update the active DSH tools runtime and inspect its tool registry.", "degraded");
 	const mcpTools = schemas.flatMap((schema) => record$1(schema) && typeof schema.name === "string" ? [schema.name] : []).filter((name$1) => name$1.startsWith("mcp__"));
 	const powerContextTools = mcpTools.filter((name$1) => name$1.startsWith("mcp__powercontext__"));
-	if (powerContextTools.some((name$1) => ["mcp__powercontext__revise_memory_entry", "mcp__powercontext__retire_memory_entry"].includes(name$1))) return check(operation, "legacy_memory_operation_unsupported", "The running tool catalog still exposes legacy Memory collection mutations.", MEMORY_PROTOCOL_RECOVERY);
+	if (powerContextTools.some((name$1) => ["mcp__powercontext__revise_memory_entry", "mcp__powercontext__retire_memory_entry"].includes(name$1))) return check(operation, "legacy_memory_operation_unsupported", "The running tool catalog still exposes legacy Memory collection mutations.", memoryProtocolRecovery("dsh"));
 	if (powerContextTools.length) return {
 		...check(operation, "native_mcp_tools_visible", "The active DSH tool catalog exposes native PowerContext MCP tools.", void 0, "ok"),
 		tools: powerContextTools
@@ -2930,7 +3244,8 @@ async function diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope) {
 	let scopeId;
 	checks.scope = await probe("resolve_scope_binding", async () => {
 		scopeId = await runtime.resolveScope(cwd, signal);
-		return scopeId ? check("resolve_scope_binding", "scope_resolved", "The Server resolved the current session Scope.", void 0, "ok") : check("resolve_scope_binding", "unscoped", "Scope resolution returned no usable Scope.", "Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.");
+		if (!scopeId) return check("resolve_scope_binding", "unscoped", "Scope resolution returned no usable Scope.", "Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.");
+		return check("resolve_scope_binding", "scope_resolved", "The Server resolved the current session Scope.", void 0, "ok");
 	});
 	checks.prepare = scopeId ? await probe("prepare_context", async () => {
 		const response = await runtime.client.request("prepare_context", {
@@ -2948,6 +3263,36 @@ async function diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope) {
 		}
 		return observed("prepare_context", response, prepared.status, prepared.status === "empty" ? "The prepare route returned a valid empty result." : "The prepare route returned valid context; Doctor discarded the content without injecting it.");
 	}) : check("prepare_context", "scope_unavailable", "Not checked because the current Scope could not be resolved.", "Resolve the Scope check first.", "skipped");
+	if (scopeId && checks.scope.state === "ok" && !signal?.aborted) if (runtime.config.scopeId) checks.scope.matched_key = "explicit";
+	else {
+		const workspace = sessionCwd(cwd);
+		if (workspace) {
+			const keySignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(1500)]) : AbortSignal.timeout(1500);
+			let keyProbeFailed = false;
+			for (const candidate of await workspaceBindingKeys(workspace)) {
+				if (keySignal.aborted) {
+					keyProbeFailed = true;
+					break;
+				}
+				try {
+					const single = await runtime.client.request("resolve_scope_binding", {
+						explicit_scope_id: void 0,
+						allow_default: false,
+						binding_keys: [candidate]
+					}, keySignal);
+					if (record$1(single.value) && typeof single.value.scope_id === "string" ? single.value.scope_id.trim() : "") {
+						checks.scope.matched_key = `${candidate.integration}:${candidate.kind}:${candidate.external_id}`;
+						break;
+					}
+				} catch (error) {
+					if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === "scope_not_found") continue;
+					keyProbeFailed = true;
+					break;
+				}
+			}
+			if (!keyProbeFailed && !checks.scope.matched_key) checks.scope.matched_key = "default";
+		}
+	}
 	checks.mcp_catalog = nativeMcpCatalog(toolCatalog, toolScope);
 	return {
 		ok: Object.entries(checks).every(([name$1, value]) => name$1 === "mcp_catalog" && value.code !== "legacy_memory_operation_unsupported" || value.state === "ok"),
@@ -2970,6 +3315,10 @@ var MemoryOperationError = class extends Error {
 		this.code = code;
 	}
 };
+const DEFAULT_HINTS = {
+	revision: "Use the content ETag returned by pc_memory_get for this exact current revision.",
+	stateVersion: "Supply the current state_version from search, list or pc_memory_state."
+};
 function atomicReference(value) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new MemoryOperationError("invalid_request", "Supply the exact Atomic Memory artifact reference.");
 	const ref = value;
@@ -2980,8 +3329,8 @@ function atomicReference(value) {
 		revision: ref.revision
 	};
 }
-/** Translate maintained control-plane Memory operations at their identity and write boundary. */
-async function requestMemoryOperation(client, operationId, payload, scopeId, signal) {
+/** Translate maintained Memory operations at their identity and write boundary. */
+async function requestMemoryOperation(client, operationId, payload, scopeId, signal, hints = DEFAULT_HINTS) {
 	const body = payload ?? {};
 	if (operationId === "list_memory_entries") return client.request("list_atomic_memories", {
 		scope_id: scopeId,
@@ -3015,7 +3364,7 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 		}, signal);
 	}
 	if (operationId === "revise_memory_entry") {
-		if (typeof body.if_match !== "string" || body.if_match !== `"revision:${ref.revision}"`) throw new MemoryOperationError("invalid_request", "Read this exact current Atomic Memory revision and copy its returned content ETag unchanged.");
+		if (typeof body.if_match !== "string" || body.if_match !== `"revision:${ref.revision}"`) throw new MemoryOperationError("invalid_request", hints.revision);
 		return client.request("replace_artifact", {
 			...identity,
 			if_match: body.if_match,
@@ -3025,7 +3374,7 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 			}
 		}, signal);
 	}
-	if (typeof body.state_version !== "number" || !Number.isSafeInteger(body.state_version) || body.state_version < 0) throw new MemoryOperationError("invalid_request", "Supply the current state_version returned by search, list or the Atomic Memory state read.");
+	if (typeof body.state_version !== "number" || !Number.isSafeInteger(body.state_version) || body.state_version < 0) throw new MemoryOperationError("invalid_request", hints.stateVersion);
 	return client.request("change_atomic_memory_lifecycle", {
 		scope_id: scopeId,
 		target: {
@@ -3125,7 +3474,7 @@ function mapServerErrorCore(error) {
 		ok: false,
 		code: error.code,
 		message: "This request uses the unsupported legacy Memory collection protocol.",
-		recovery: MEMORY_PROTOCOL_RECOVERY,
+		recovery: memoryProtocolRecovery("dsh"),
 		status: 422,
 		...requestIdField(error.requestId)
 	};
@@ -3359,7 +3708,10 @@ async function invokeOperation(client, operationId, payload, scopeId, signal, on
 	if (hasSecretContent(id, body, client.authorization)) return toToolResult(new SecretRejectedError());
 	try {
 		if (signal?.aborted) throw new TransportError("", signal.reason);
-		return encodeSuccess(await requestMemoryOperation(client, id, body, scopeId, signal) ?? await client.request(id, body, signal));
+		return encodeSuccess(await requestMemoryOperation(client, id, body, scopeId, signal, {
+			revision: "Read this exact current Atomic Memory revision and copy its returned content ETag unchanged.",
+			stateVersion: "Supply the current state_version returned by search, list or the Atomic Memory state read."
+		}) ?? await client.request(id, body, signal));
 	} catch (error) {
 		try {
 			await onFailure?.(error);
@@ -3373,143 +3725,6 @@ async function reportDirectFailure(runtime, event, error) {
 		if (diagnostic) await runtime.log(diagnostic);
 	} catch {}
 	return toToolResult(error);
-}
-
-//#endregion
-//#region src/git-worktree.ts
-const GIT_ARGUMENTS = [
-	"rev-parse",
-	"--show-toplevel",
-	"--path-format=absolute",
-	"--git-dir",
-	"--git-common-dir"
-];
-const UNKNOWN_FORMAT = "\n--path-format=absolute";
-const BARE_ARGUMENTS = ["rev-parse", "--is-bare-repository"];
-const runGit = promisify(execFile);
-/**
-* Return the paths whose workspace bindings apply to `directory`, the worktree's own first.
-*
-* The first path is the one the host has always keyed: with `gitRoot`, the Git top level as Git prints it, or
-* `directory` outside a work tree; otherwise `directory` itself. In a linked worktree of a non-bare repository, a
-* second path follows from the main worktree: its root with `gitRoot`, otherwise the path at `directory`'s position in
-* it. Each host keys both paths the way it keys the first, so the second matches a binding made in the main checkout,
-* and resolves them in this order, so the worktree's own binding wins. Binding and clearing use only the first.
-*
-* A linked worktree's Git directory differs from the common directory, and its main worktree is the parent of the
-* common directory when that directory is named `.git` and Git confirms that the repository is not bare. A main
-* checkout, including one whose Git directory is separate, gets no second path, and neither do bare repositories,
-* including one in a directory named `.git`, and submodules. A linked worktree of a checkout with a separate Git
-* directory falls back to the parent of that directory, since Git records no other main worktree. A second path that
-* is the same directory as `directory` is left out. Both Git calls together stay within `timeout`.
-*/
-async function workspacePaths(directory, gitRoot, timeout) {
-	const deadline = Date.now() + timeout;
-	const [top = "", gitDir = "", common = ""] = gitPaths(await gitOutput([
-		"-C",
-		directory,
-		...GIT_ARGUMENTS
-	], timeout));
-	const first = gitRoot && top ? top : directory;
-	const main = mainPath(directory, top, gitDir, common, gitRoot);
-	if (main === void 0) return [first];
-	return (await gitOutput([
-		"-C",
-		directory,
-		"--git-dir",
-		common,
-		...BARE_ARGUMENTS
-	], deadline - Date.now())).trim() === "false" ? [first, main] : [first];
-}
-async function gitOutput(args, timeout) {
-	if (timeout <= 0) return "";
-	try {
-		return (await runGit("git", args, {
-			encoding: "utf8",
-			timeout,
-			windowsHide: true
-		})).stdout;
-	} catch {
-		return "";
-	}
-}
-function gitPaths(output) {
-	const lines = output.replace(/\r\n/gu, "\n").replace(/\n+$/u, "");
-	const commonSplit = lines.lastIndexOf("\n");
-	const rest = commonSplit < 0 ? "" : lines.slice(0, commonSplit);
-	const gitDirSplit = rest.lastIndexOf("\n");
-	const head = gitDirSplit < 0 ? "" : rest.slice(0, gitDirSplit);
-	if (head.endsWith(UNKNOWN_FORMAT)) return [
-		head.slice(0, -23).trim(),
-		"",
-		""
-	];
-	return [
-		head.trim(),
-		rest.slice(gitDirSplit + 1),
-		lines.slice(commonSplit + 1)
-	];
-}
-function mainPath(directory, top, gitDir, common, gitRoot) {
-	if (!top || !gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return void 0;
-	const commonDirectory = realPath(common);
-	if (realPath(gitDir) === commonDirectory || basename(commonDirectory) !== ".git") return void 0;
-	const mainRoot = dirname(commonDirectory);
-	const worktreeRoot = realPath(top);
-	if (mainRoot === worktreeRoot) return void 0;
-	if (gitRoot) return mainRoot;
-	const position = relative(worktreeRoot, realPath(directory));
-	if (position === ".." || position.startsWith(".." + sep) || isAbsolute(position)) return void 0;
-	const main = join(mainRoot, position);
-	return realPath(main) === realPath(directory) ? void 0 : main;
-}
-function realPath(path) {
-	try {
-		return realpathSync(path);
-	} catch {
-		return resolve(path);
-	}
-}
-
-//#endregion
-//#region src/scope.ts
-const UNSCOPED_MESSAGE = "PowerContext could not resolve the current Scope.";
-const GIT_TIMEOUT_MS = 500;
-function sessionCwd(cwd) {
-	const value = cwd?.trim();
-	return value ? value : void 0;
-}
-function workspaceBindingKey(cwd) {
-	return {
-		integration: "dsh",
-		kind: "workspace",
-		external_id: createHash("sha256").update(resolve(cwd)).digest("hex")
-	};
-}
-/** Return the workspace keys that resolution tries in order, with a linked worktree's main checkout after its own. */
-async function workspaceBindingKeys(cwd) {
-	return (await workspacePaths(cwd, false, GIT_TIMEOUT_MS)).map(workspaceBindingKey);
-}
-function formatScopeRouting(scopeId, cwd) {
-	const workspace = sessionCwd(cwd);
-	const bindingKey = workspace ? workspaceBindingKey(workspace) : void 0;
-	return [
-		"PowerContext host Scope routing is authoritative for this DSH session.",
-		`Use exactly this scope_id for every mcp__powercontext__ operation that accepts one: ${JSON.stringify(scopeId)}.`,
-		bindingKey ? `The workspace binding key already used by the host is ${JSON.stringify(bindingKey)}.` : "No workspace binding key is available for this session.",
-		"Do not call mcp__powercontext__resolve_scope_binding with allow_default=true to select another Scope.",
-		"If this routing metadata is unavailable, report the Scope as unavailable instead of guessing an identifier."
-	].join("\n");
-}
-async function resolveScopeId(client, cwd, configuredScopeId, signal, allowDefault = true) {
-	const workspace = sessionCwd(cwd);
-	const value = (await client.request("resolve_scope_binding", {
-		explicit_scope_id: configuredScopeId,
-		...allowDefault ? {} : { allow_default: false },
-		binding_keys: workspace ? await workspaceBindingKeys(workspace) : []
-	}, signal)).value;
-	const scopeId = value && typeof value === "object" ? value.scope_id : void 0;
-	return typeof scopeId === "string" && scopeId.trim() ? scopeId : void 0;
 }
 
 //#endregion
@@ -4047,6 +4262,7 @@ function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
 	if (config.updateHold !== void 0 && typeof config.updateHold !== "boolean") throw new Error("updateHold must be a boolean");
+	if (config.gatewayProvider !== void 0 && typeof config.gatewayProvider !== "string") throw new Error("gatewayProvider must be a string");
 	const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes;
 	if (maxBytes < 512 || maxBytes > 32768) throw new Error("maxBytes must be between 512 and 32768");
 	return {
@@ -4064,6 +4280,7 @@ function resolveConfig(config = {}, env = process.env) {
 		requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
 		maxBytes,
 		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? config.promptRecall ?? DEFAULTS.promptRecall,
+		gatewayProvider: envString(env, "POWERCONTEXT_DSH_GATEWAY_PROVIDER") ?? optionalText(config.gatewayProvider),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
 		flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
@@ -6005,6 +6222,7 @@ function createRuntime(ctx, config) {
 }
 function createSessionScopeResolver(runtime) {
 	const cache = /* @__PURE__ */ new Map();
+	const promptScopes = /* @__PURE__ */ new Map();
 	const keyFor = (sessionId, cwd) => sessionId ? `session:${sessionId}` : `cwd:${cwd ?? ""}`;
 	const resolve$1 = async (request$2, refresh) => {
 		const key$1 = keyFor(request$2.sessionId, request$2.cwd);
@@ -6019,13 +6237,34 @@ function createSessionScopeResolver(runtime) {
 		return scopeId;
 	};
 	return {
-		forPreStep: (request$2) => resolve$1(request$2, true),
+		forPrompt: (sessionId) => async (request$2) => {
+			const attempt = (promptScopes.get(sessionId)?.attempt ?? 0) + 1;
+			promptScopes.set(sessionId, {
+				scopeId: void 0,
+				attempt
+			});
+			const scopeId = await resolve$1(request$2, true);
+			if (promptScopes.get(sessionId)?.attempt === attempt) promptScopes.set(sessionId, {
+				scopeId,
+				attempt
+			});
+			return scopeId;
+		},
 		forTool: (request$2) => resolve$1(request$2, false),
+		forGateway: (sessionId) => {
+			if (!sessionId) return {
+				scopeId: void 0,
+				attempt: 0
+			};
+			return promptScopes.get(sessionId) ?? {
+				scopeId: void 0,
+				attempt: 0
+			};
+		},
 		current: (sessionId, cwd) => {
 			const cached = cache.get(keyFor(sessionId, cwd));
 			return cached && cached.cwd === cwd ? cached.scopeId : void 0;
-		},
-		forSession: (sessionId) => cache.get(keyFor(sessionId, void 0))?.scopeId
+		}
 	};
 }
 /** Runtime-context name of the Scope routing that the plugin contributes while prompt recall is off. */
@@ -6050,13 +6289,14 @@ function registerScopeRoutingContext(ctx, currentScope) {
 		}
 	});
 }
-function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope, sessions) {
+function registerRecall(ctx, runtime, createUserMessage, resolvePromptScope, sessions) {
 	if (sessions) ctx.on("agent/created", ((payload) => {
 		sessions.update(payload.agent, payload.agent.model?.current()?.provider === GATEWAY_PROVIDER);
 	}));
 	ctx.on("agent/pre-step", (async (payload, next) => {
 		const onGateway = sessions !== void 0 && payload.modelSelection?.provider === GATEWAY_PROVIDER;
 		sessions?.update(payload.agent, onGateway);
+		const resolveSessionScope = resolvePromptScope(payload.agent.session.header.id);
 		return runRecallPreStep({
 			messages: payload.messages,
 			next,
@@ -6113,36 +6353,46 @@ const CONVERSATION_HEADER = "X-PowerContext-Conversation-ID";
 const HEADER_VALUE = /^[\x21-\x7e]{1,256}$/;
 /** With the value `internal`, the gateway neither prepares, injects nor captures the request as a turn. */
 const TURN_HEADER = "X-PowerContext-Turn";
-/** The Scope in which the gateway recalls and captures the request; without it the gateway uses its own default. */
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
 const SCOPE_HEADER = "X-PowerContext-Scope-ID";
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/;
 /**
 * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
 * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
 * conversation, so they are marked internal instead. The hook is synchronous and must not throw.
 *
-* A request on the plugin's gateway route also names the Scope that the step's pre-step resolved. When that
-* resolution failed or found no Scope, the request is marked internal: the gateway forwards it without memory
-* rather than recalling from, or capturing into, its own default Scope.
+* A request to a gateway-bound provider, internal ones included, also carries the Scope that the session's latest
+* prompt resolved in its pre-step. When that prompt resolved no Scope, resolved one whose ID the gateway does not
+* accept, or cannot be identified, the request is marked internal instead, so the gateway neither prepares nor
+* captures it in its default Scope.
 */
-function registerGatewayHeaders(ctx, options) {
+function registerGatewayHeaders(ctx, runtime, options) {
+	const reported = /* @__PURE__ */ new Map();
 	ctx.on("llm-pi-ai/request-headers", ((request$2, _headers, next) => {
 		const result = next();
-		const onRoute = options.routeScope !== void 0 && request$2.provider === GATEWAY_PROVIDER;
-		if (!options.everyProvider && !onRoute) return result;
-		if (request$2.purpose !== void 0) {
-			result.set(TURN_HEADER, "internal");
-			return result;
-		}
-		const conversation = typeof request$2.sessionId === "string" ? request$2.sessionId : void 0;
-		if (onRoute) {
-			const scopeId = conversation === void 0 ? void 0 : options.routeScope?.(conversation);
-			if (!scopeId || !HEADER_VALUE.test(scopeId)) {
-				result.set(TURN_HEADER, "internal");
-				return result;
+		const bound = options.gatewayBound(request$2.provider);
+		if (!options.everyProvider && !bound) return result;
+		const conversation = request$2.sessionId;
+		let internal = request$2.purpose !== void 0;
+		if (bound) {
+			const sessionId = typeof conversation === "string" ? conversation : "";
+			const resolved = options.promptScope(sessionId);
+			if (resolved.scopeId !== void 0 && GATEWAY_SCOPE_ID.test(resolved.scopeId)) result.set(SCOPE_HEADER, resolved.scopeId);
+			else {
+				internal = true;
+				if (reported.get(sessionId) !== resolved.attempt) {
+					reported.set(sessionId, resolved.attempt);
+					const reason = resolved.scopeId === void 0 ? "scope_unresolved" : "scope_id_unsupported";
+					logSafely(runtime.log, {
+						event: "gateway_scope",
+						outcome: "skipped",
+						reason
+					});
+				}
 			}
-			result.set(SCOPE_HEADER, scopeId);
 		}
-		if (conversation !== void 0 && HEADER_VALUE.test(conversation)) result.set(CONVERSATION_HEADER, conversation);
+		if (internal) result.set(TURN_HEADER, "internal");
+		else if (typeof conversation === "string" && HEADER_VALUE.test(conversation)) result.set(CONVERSATION_HEADER, conversation);
 		return result;
 	}));
 }
@@ -6171,18 +6421,15 @@ async function apply(ctx, config) {
 	const route = runtime.config.gateway;
 	const sessions = route ? createGatewaySessions((execute) => ctx.effect(execute)) : void 0;
 	registerGuidance(ctx, route ? GATEWAY_PROVIDER : void 0);
-	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep, sessions);
-	const routeScope = route ? sessionScope.forSession : void 0;
-	if (!runtime.config.promptRecall) {
-		registerGatewayHeaders(ctx, {
-			everyProvider: true,
-			routeScope
-		});
-		registerScopeRoutingContext(ctx, sessionScope.current);
-	} else if (route) registerGatewayHeaders(ctx, {
-		everyProvider: false,
-		routeScope
+	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPrompt, sessions);
+	const gatewayProvider = runtime.config.promptRecall ? void 0 : runtime.config.gatewayProvider;
+	const gatewayBound = (provider) => route !== void 0 && provider === GATEWAY_PROVIDER || gatewayProvider !== void 0 && provider === gatewayProvider;
+	if (!runtime.config.promptRecall || route) registerGatewayHeaders(ctx, runtime, {
+		everyProvider: !runtime.config.promptRecall,
+		gatewayBound,
+		promptScope: sessionScope.forGateway
 	});
+	if (!runtime.config.promptRecall) registerScopeRoutingContext(ctx, sessionScope.current);
 	if (route) registerGatewayRoute(ctx, route, runtime.log);
 	registerCommands(ctx, runtime);
 	if (runtime.config.promptRecall) registerCompanionMemory(ctx, runtime, sessions?.onGateway);

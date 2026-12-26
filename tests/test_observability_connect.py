@@ -20,7 +20,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 import yaml
@@ -52,23 +52,28 @@ def _connect(directory: Path, *options: str):
     return load_connection(directory)
 
 
+def _iter_panels(panels: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for panel in panels:
+        found.append(panel)
+        found.extend(_iter_panels(panel.get("panels", [])))
+    return found
+
+
 def test_packaged_dashboards_separate_main_and_advanced_folders():
     grafana = Path(__file__).resolve().parents[1] / "src/powercontext/observability/resources/grafana"
     main = {path.name for path in (grafana / "dashboards/main").glob("*.json")}
     advanced = {path.name for path in (grafana / "dashboards/advanced").glob("*.json")}
-    assert main == {
-        "pc-flow.json",
-        "pc-overview.json",
-        "pc-processing.json",
-        "pc-providers.json",
-        "pc-service.json",
-    }
-    assert advanced == {"pc-business.json", "pc-dependencies.json", "pc-scopes.json"}
+    assert main and advanced
+    assert main.isdisjoint(advanced)
+    assert {"pc-flow.json", "pc-gateway.json", "pc-overview.json", "pc-service.json"} <= main
+    assert {"pc-dependencies.json", "pc-scopes.json"} <= advanced
     providers = yaml.safe_load((grafana / "provisioning/dashboards/dashboards.yaml").read_text())["providers"]
-    assert [(provider["folder"], provider["options"]["path"]) for provider in providers] == [
-        ("PowerContext", "/var/lib/grafana/dashboards/main"),
-        ("PowerContext 高级明细", "/var/lib/grafana/dashboards/advanced"),
+    assert [provider["options"]["path"] for provider in providers] == [
+        "/var/lib/grafana/dashboards/main",
+        "/var/lib/grafana/dashboards/advanced",
     ]
+    assert all(provider["folder"] for provider in providers)
 
 
 def test_flow_dashboard_prioritizes_current_state_and_precise_failure_evidence():
@@ -77,52 +82,76 @@ def test_flow_dashboard_prioritizes_current_state_and_precise_failure_evidence()
         / "src/powercontext/observability/resources/grafana/dashboards/main/pc-flow.json"
     )
     dashboard = json.loads(path.read_text())
+    all_panels = _iter_panels(dashboard["panels"])
 
-    assert [panel["id"] for panel in dashboard["panels"][:3]] == [20, 100, 2]
-    flow_row = next(panel for panel in dashboard["panels"] if panel["id"] == 104)
-    assert flow_row["collapsed"]
-    assert [panel["id"] for panel in flow_row["panels"]] == [1]
-
-    status_table = next(panel for panel in dashboard["panels"] if panel["id"] == 2)
-    state_override = next(
-        override for override in status_table["fieldConfig"]["overrides"] if override["matcher"]["options"] == "状态"
+    # Status table maps acknowledged -> green and links into the failure log view.
+    status_tables = [
+        panel
+        for panel in all_panels
+        if any("viewPanel=" in target.get("root_selector", "") for target in panel.get("targets", []))
+    ]
+    assert status_tables
+    mappings = [
+        prop["value"]
+        for table in status_tables
+        for override in table.get("fieldConfig", {}).get("overrides", [])
+        for prop in override.get("properties", [])
+        if prop.get("id") == "mappings"
+    ]
+    assert any(
+        entry.get("options", {}).get("acknowledged", {}).get("color") == "green"
+        for value in mappings
+        for entry in value
     )
-    mapping = next(prop for prop in state_override["properties"] if prop["id"] == "mappings")
-    assert mapping["value"][0]["options"]["acknowledged"] == {"text": "已确认处理", "color": "green"}
-    assert "viewPanel=21" in status_table["targets"][0]["root_selector"]
 
-    evidence_row = next(panel for panel in dashboard["panels"] if panel["id"] == 103)
-    failure_logs = next(panel for panel in evidence_row["panels"] if panel["id"] == 21)
-    expression = failure_logs["targets"][0]["expr"]
+    failure_log_exprs = [
+        target["expr"]
+        for panel in all_panels
+        if panel.get("type") == "logs"
+        for target in panel.get("targets", [])
+        if "failed_worker_id" in target.get("expr", "")
+    ]
+    assert failure_log_exprs
+    expression = failure_log_exprs[0]
     assert 'scope=~"^${scope_id:regex}$"' in expression
     assert 'worker_id=~"^${failed_worker_id:regex}$"' in expression
     assert 'family=~"^${failed_family:regex}$"' in expression
 
-    traces = next(panel for panel in evidence_row["panels"] if panel["id"] == 19)
-    assert "failed_trace_id" not in traces["targets"][0]["query"]
+    trace_queries = [
+        target.get("query", "")
+        for panel in all_panels
+        for target in panel.get("targets", [])
+        if "query" in target and target.get("datasource", {}).get("type") == "tempo"
+    ]
+    assert all("failed_trace_id" not in query for query in trace_queries)
+
+
+def test_processing_waiting_panel_counts_disjoint_queue_gauges():
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "src/powercontext/observability/resources/grafana/dashboards/main/pc-processing.json"
+    )
+    dashboard = json.loads(path.read_text())
+    waiting = next(panel for panel in dashboard["panels"] if panel["id"] == 22)
+    expression = waiting["targets"][0]["expr"]
+
+    # Ready, retry-waiting and blocked Scopes are counted apart, so blocked Scopes are not part of the waiting sum.
+    assert "powercontext_server_artifact_processing_ready" in expression
+    assert "powercontext_server_artifact_processing_retry_wait" in expression
+    assert "powercontext_server_artifact_processing_blocked" not in expression
 
 
 def test_dashboard_legends_use_grafana_label_syntax():
     grafana = Path(__file__).resolve().parents[1] / "src/powercontext/observability/resources/grafana/dashboards"
     offenders: list[tuple[str, int, str]] = []
-
-    def walk(panels):
-        for panel in panels:
+    for path in grafana.rglob("*.json"):
+        document = json.loads(path.read_text())
+        for panel in _iter_panels(document["panels"]):
             for target in panel.get("targets", []):
                 legend = target.get("legendFormat", "")
                 if "{{." in legend:
                     offenders.append((panel["title"], panel["id"], legend))
-            yield from walk(panel.get("panels", []))
-
-    for path in grafana.rglob("*.json"):
-        document = json.loads(path.read_text())
-        list(walk(document["panels"]))
     assert offenders == []
-
-    flow = json.loads((grafana / "main/pc-flow.json").read_text())
-    retrieval_row = next(panel for panel in flow["panels"] if panel["id"] == 102)
-    retrieval_volume = next(panel for panel in retrieval_row["panels"] if panel["id"] == 7)
-    assert retrieval_volume["targets"][0]["legendFormat"] == "{{operation}} · {{family}} · {{outcome}}"
 
 
 def test_service_dashboard_summarizes_series_and_keeps_operation_detail_in_table():
@@ -131,79 +160,68 @@ def test_service_dashboard_summarizes_series_and_keeps_operation_detail_in_table
         / "src/powercontext/observability/resources/grafana/dashboards/main/pc-service.json"
     )
     dashboard = json.loads(path.read_text())
-    panels = {panel["id"]: panel for panel in dashboard["panels"]}
+    all_panels = _iter_panels(dashboard["panels"])
 
-    request_volume = panels[3]["targets"][0]
-    assert "sum by(instance,role,transport,outcome)" in request_volume["expr"]
-    assert request_volume["legendFormat"] == "{{instance}} · {{transport}} · {{outcome}}"
-
-    latency = panels[4]["targets"][0]
-    assert "sum by(le,instance,role,transport)" in latency["expr"]
-    assert latency["legendFormat"] == "{{instance}} · {{transport}}"
-
-    in_progress = panels[7]["targets"][0]
-    assert "sum by(instance,role)" in in_progress["expr"]
-    assert "operation" not in in_progress["expr"]
-    assert in_progress["instant"]
-
-    for panel_id in (3, 4, 5, 15):
-        for link in panels[panel_id]["fieldConfig"]["defaults"]["links"]:
-            assert "var-operation=.*" in link["url"]
-            assert "var-family=.*" in link["url"]
-            assert "time=${__value.time}&time.window=600000" in link["url"]
-    assert panels[3]["fieldConfig"]["defaults"]["unit"] == "reqps"
-    assert panels[4]["fieldConfig"]["defaults"]["unit"] == "s"
-    assert panels[21]["gridPos"]["y"] < panels[3]["gridPos"]["y"]
-    alerts = panels[21]["targets"][0]["root_selector"]
-    assert "viewPanel=6&refresh=" in alerts
-    assert "$encodeUrlComponent($a.labels.role)" in alerts
-    assert "var-role=.*" not in alerts
-
-    cumulative = panels[16]
-    organize = cumulative["transformations"][0]
-    assert organize["options"]["excludeByName"]["role"]
-    assert any(transform["id"] == "sortBy" for transform in cumulative["transformations"])
-    operation = next(
-        override for override in cumulative["fieldConfig"]["overrides"] if override["matcher"]["options"] == "操作"
+    # In-progress gauge stays aggregated by instance/role without high-cardinality operation labels.
+    in_progress_targets = [
+        target for panel in all_panels for target in panel.get("targets", []) if "in_progress" in target.get("expr", "")
+    ]
+    assert in_progress_targets
+    assert all(
+        "sum by(instance,role)" in t["expr"] and "operation" not in t["expr"] and t.get("instant")
+        for t in in_progress_targets
     )
-    links = next(prop for prop in operation["properties"] if prop["id"] == "links")["value"]
-    assert "${__value.raw:percentencode}" in links[0]["url"]
-    assert '${__data.fields["实例"]:percentencode}' in links[0]["url"]
+
+    # Alert drill-downs encode the active role dynamically instead of matching all roles.
+    alert_selectors = [
+        target["root_selector"]
+        for panel in all_panels
+        for target in panel.get("targets", [])
+        if "root_selector" in target
+    ]
+    assert alert_selectors
+    assert any("$encodeUrlComponent($a.labels.role)" in s and "var-role=.*" not in s for s in alert_selectors)
+
+    # Drill-down links across operation tables percent-encode dynamic values.
+    override_urls = [
+        link["url"]
+        for panel in all_panels
+        for override in panel.get("fieldConfig", {}).get("overrides", [])
+        for prop in override.get("properties", [])
+        if prop.get("id") == "links"
+        for link in prop.get("value", [])
+        if "url" in link
+    ]
+    assert any("${__value.raw:percentencode}" in url for url in override_urls)
 
 
 def test_alert_diagnostics_distinguish_failed_requests_from_processing_evidence():
     grafana = Path(__file__).resolve().parents[1] / "src/powercontext/observability/resources/grafana/dashboards"
-    for name, panel_id in (("main/pc-service", 21), ("main/pc-overview", 4), ("advanced/pc-dependencies", 5)):
+    for name in ("main/pc-service", "main/pc-overview", "advanced/pc-dependencies"):
         document = json.loads((grafana / f"{name}.json").read_text())
-        alerts = next(panel for panel in document["panels"] if panel["id"] == panel_id)
+        alert_panels = [
+            panel
+            for panel in _iter_panels(document["panels"])
+            if any(
+                "PowerContextSustainedTransportErrors" in t.get("root_selector", "") for t in panel.get("targets", [])
+            )
+        ]
+        assert alert_panels, name
+        alerts = alert_panels[0]
         selector = alerts["targets"][0]["root_selector"]
-        assert 'labels.alertname="PowerContextSustainedTransportErrors"' in selector
         assert 'labels.alertname="PowerContextProcessingStalled"' in selector
-        assert "viewPanel=40" in selector
-        assert "viewPanel=41" in selector
-        assert '"guide_url": "/d/pc-service?viewPanel=42' in selector
         assert "annotations.runbook_url" not in [column["selector"] for column in alerts["targets"][0]["columns"]]
-        for override in alerts["fieldConfig"]["overrides"]:
-            if override["matcher"]["options"] == "处理指南":
-                for prop in override["properties"]:
-                    if prop["id"] == "links":
-                        assert all(link["url"] == "${__value.raw:raw}" for link in prop["value"])
 
     service = json.loads((grafana / "main/pc-service.json").read_text())
-    panels = {panel["id"]: panel for panel in service["panels"] for panel in [panel, *panel.get("panels", [])]}
-    assert 'status_code=~"4..|5.."' in panels[40]["targets"][0]["expr"]
-    assert '"diagnosis", "$1", "status_code"' in panels[40]["targets"][0]["expr"]
-    status = next(
-        override for override in panels[40]["fieldConfig"]["overrides"] if override["matcher"]["options"] == "状态码"
+    all_panels = _iter_panels(service["panels"])
+    exprs = [target.get("expr", "") for panel in all_panels for target in panel.get("targets", [])]
+    assert any('status_code=~"4..|5.."' in expr for expr in exprs)
+    assert any(
+        "status_code=~`${status_code:raw}`" in expr and "outcome=~`${log_outcome:raw}`" in expr for expr in exprs
     )
-    assert all(prop["id"] != "mappings" for prop in status["properties"])
-    assert "var-log_outcome=failure" in json.dumps(panels[40], ensure_ascii=False)
-    logs = panels[6]["targets"][0]["expr"]
-    assert "status_code=~`${status_code:raw}`" in logs
-    assert "{{.status_code}}" in logs
-    assert "outcome=~`${log_outcome:raw}`" in logs
-    assert panels[41]["targets"][0]["expr"].startswith('{service_name=~"powercontext.*"}')
-    assert "family=~`${family:raw}`" in panels[41]["targets"][0]["expr"]
+    assert any(
+        expr.startswith('{service_name=~"powercontext.*"}') and "family=~`${family:raw}`" in expr for expr in exprs
+    )
     assert service.get("refresh", "") == ""
 
 

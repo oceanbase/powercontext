@@ -76,6 +76,7 @@ from powercontext.http._generated.models import (
     CreateSubjectSourceRequest,
     CreateSubjectSourceResponse,
     CreateWorkContractRequest,
+    DeploymentPromptAssignment,
     DownloadRemoteSkillPackageRequest,
     DreamRun,
     DreamRunPage,
@@ -213,6 +214,7 @@ from powercontext.http._generated.models import (
     SearchTopicMemoryResponse,
     ServerInfo,
     SetDefaultScopeRequest,
+    SetDeploymentPromptAssignment,
     SetScopeBindingRequest,
     SkillArtifact,
     SkillGovernance,
@@ -248,7 +250,7 @@ from powercontext.http._generated.models import (
 OPENAPI_VERSION = "3.0.3"
 API_TITLE = "PowerContext API"
 API_DESCRIPTION = "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities."
-API_VERSION = "1.6.1"
+API_VERSION = "1.6.4"
 FEATURE_CONTRACTS: dict[str, dict[str, JsonValue]] = {
     "connection.identity": {"version": {"major": 1, "minor": 0}, "operations": ["get_connection_identity"]},
     "access.principal": {"version": {"major": 1, "minor": 0}, "operations": ["get_access_principal"]},
@@ -653,12 +655,19 @@ GET_READINESS = Operation[None, ReadinessResponse](
     scope_mode="none",
     responses={
         200: {
-            "description": "Required Server bindings are ready; optional capabilities may be degraded.",
+            "description": "The Server can accept traffic. The status is ready or degraded.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         503: {
-            "description": "Required Server bindings are not ready.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "description": "A required check failed (status not_ready), or HTTP admission rejected the "
+            "request before evaluating readiness (error code server_overloaded).",
+            "headers": {
+                "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                "Retry-After": {
+                    "description": "Seconds to wait before retrying when HTTP admission rejects a request at capacity.",
+                    "schema": {"type": "integer", "minimum": 0.0},
+                },
+            },
         },
     },
     access=None,
@@ -2496,6 +2505,7 @@ LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
     scope_mode="none",
     responses={
         426: {"$ref": "#/components/responses/ClientUpgradeRequired"},
+        400: {"$ref": "#/components/responses/BadRequest"},
         200: {
             "description": "The requested Dream state.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
@@ -3988,6 +3998,56 @@ LIST_ARTIFACT_REVISIONS = Operation[ListArtifactRevisionsRequest, ArtifactRevisi
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
+)
+
+GET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[None, DeploymentPromptAssignment](
+    method="GET",
+    path="/v1/scopes/{scope_id}/prompt-assignment",
+    operation_id="get_deployment_prompt_assignment",
+    request_type=None,
+    request_location=None,
+    path_parameters=("scope_id",),
+    response_type=DeploymentPromptAssignment,
+    success_status=200,
+    summary="Read the Scope deployment guidance assignment.",
+    tags=("prompts",),
+    scope_mode="none",
+    responses={
+        200: {"description": "Current Scope assignment, with revision zero when no assignment has been stored."},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+        500: {"$ref": "#/components/responses/InternalError"},
+    },
+    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+)
+
+SET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[SetDeploymentPromptAssignment, DeploymentPromptAssignment](
+    method="PUT",
+    path="/v1/scopes/{scope_id}/prompt-assignment",
+    operation_id="set_deployment_prompt_assignment",
+    request_type=SetDeploymentPromptAssignment,
+    request_location="body",
+    path_parameters=("scope_id",),
+    response_type=DeploymentPromptAssignment,
+    success_status=200,
+    summary="Set or clear the Scope deployment guidance assignment.",
+    tags=("prompts",),
+    scope_mode="none",
+    responses={
+        200: {"description": "Current Scope assignment, with revision zero when no assignment has been stored."},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+        500: {"$ref": "#/components/responses/InternalError"},
+    },
+    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
 GET_PROMPT_CONFIGURATION = Operation[None, PromptConfiguration](

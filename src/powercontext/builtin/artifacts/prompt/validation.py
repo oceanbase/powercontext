@@ -56,6 +56,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
+    TopicMemoryGenerationError,
     TopicMemoryGlobalInput,
     TopicMemoryGlobalOutput,
     TopicMemoryHistoricalSlot,
@@ -70,6 +71,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryReductionOutput,
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
+    bind_evidence,
 )
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
 from powercontext.sources import SourceRef
@@ -111,6 +113,7 @@ def validate_demonstration(value: BaseModel, output: BaseModel) -> None:  # noqa
             _require(0 < len(selected) <= value.max_results and len(set(selected)) == len(selected))
             _require(set(selected) <= set(ranks))
     elif isinstance(value, ExperienceIncubationInput) and isinstance(output, ExperienceIncubationOutput):
+        _require(not output.has_unexpected_fields())
         evidence = _identities(item.evidence_id for item in value.evidence)
         for candidate in output.candidates:
             _require(bool(candidate.evidence_ids) and set(candidate.evidence_ids) <= evidence)
@@ -128,7 +131,15 @@ def validate_demonstration(value: BaseModel, output: BaseModel) -> None:  # noqa
             )
     elif isinstance(value, HandoffGenerationInput) and isinstance(output, HandoffGenerationOutput):
         _handoff(value, output)
-    elif isinstance(value, TopicMemoryProbeInput) and isinstance(output, TopicMemoryProbeOutput):
+    else:
+        try:
+            _topic_memory(value, output)
+        except TopicMemoryGenerationError as error:
+            raise ValueError(error.code) from error
+
+
+def _topic_memory(value: BaseModel, output: BaseModel) -> None:
+    if isinstance(value, TopicMemoryProbeInput) and isinstance(output, TopicMemoryProbeOutput):
         _topic_memory_probe(value, output)
     elif isinstance(value, TopicMemoryGlobalInput) and isinstance(output, TopicMemoryGlobalOutput):
         _topic_memory_global(value, output)
@@ -198,7 +209,8 @@ def _handoff(value: HandoffGenerationInput, output: HandoffGenerationOutput) -> 
 
 def _topic_memory_probe(value: TopicMemoryProbeInput, output: TopicMemoryProbeOutput) -> None:
     evidence = _identities(item.evidence_id for item in value.evidence)
-    for probe in output.probes:
+    for item in output.probes:
+        probe = bind_evidence(item, evidence)
         _require(bool(probe.evidence_ids) and set(probe.evidence_ids) <= evidence)
 
 
@@ -208,62 +220,25 @@ def _topic_memory_global(value: TopicMemoryGlobalInput, output: TopicMemoryGloba
         candidate_id for probe in value.probes for candidate_id in probe.candidate_ids
     }
     targets: set[str] = set()
-    proposal_ids: set[str] = set()
-    for proposal in output.proposals:
+    proposals = tuple(bind_evidence(item, evidence) for item in output.proposals)
+    for proposal in proposals:
         _require(bool(proposal.evidence_ids) and set(proposal.evidence_ids) <= evidence)
         if proposal.candidate_id is not None:
             _require(proposal.candidate_id in candidates and proposal.candidate_id not in targets)
             targets.add(proposal.candidate_id)
-        if proposal.proposal_id is not None:
-            _require(proposal.proposal_id not in proposal_ids)
-            proposal_ids.add(proposal.proposal_id)
     _admit_topic_proposals(
-        value.evidence, output.proposals, value.historical, stage_ids=(item.probe_id for item in value.probes)
+        value.evidence, proposals, value.historical, stage_ids=(item.probe_id for item in value.probes)
     )
 
 
 def _topic_memory_planner(value: TopicMemoryPlannerInput, output: TopicMemoryPlannerOutput) -> None:
-    probes = {probe.probe_id: probe for probe in value.probes}
-    _identities(probes)
-    candidates = {preview.candidate_id for preview in value.historical} | {
-        candidate_id for probe in value.probes for candidate_id in probe.candidate_ids
-    }
-    assigned: set[str] = set()
-    item_by_probe: dict[str, int] = {}
-    for index, item in enumerate(output.items):
-        for probe_id in item.probe_ids:
-            _require(probe_id in probes and probe_id not in assigned)
-            assigned.add(probe_id)
-            item_by_probe[probe_id] = index
-    _require(assigned == set(probes))
-    selected: set[str] = set()
-    for item in output.items:
-        if item.candidate_id is None:
-            continue
-        _require(item.candidate_id in candidates and item.candidate_id not in selected)
-        selected.add(item.candidate_id)
-        for probe_id in item.probe_ids:
-            _require(item.candidate_id in probes[probe_id].candidate_ids)
-    for probe in value.probes:
-        # The runtime rejects plans that split probes sharing a candidate across
-        # items, whether or not any item selects that candidate as its target.
-        for candidate_id in probe.candidate_ids:
-            items = {item_by_probe[other.probe_id] for other in value.probes if candidate_id in other.candidate_ids}
-            _require(len(items) == 1)
+    _identities(probe.probe_id for probe in value.probes)
+    output.normalized_items(value)
 
 
 def _topic_memory_evolve(value: TopicMemoryEvolveInput, output: TopicMemoryEvolveOutput) -> None:
-    evidence = {item.evidence_id for item in value.evidence} | {
-        evidence_id for temporary in value.temporary for evidence_id in temporary.evidence_ids
-    }
-    proposal = output.proposal
+    proposal = output.normalized_proposal(value)
     if proposal is not None:
-        _require(bool(proposal.evidence_ids) and set(proposal.evidence_ids) <= evidence)
-        _require(
-            proposal.candidate_id is None
-            if value.historical is None
-            else proposal.candidate_id == value.historical.candidate_id
-        )
         _admit_topic_proposals(
             value.evidence,
             (proposal,),
@@ -275,56 +250,25 @@ def _topic_memory_evolve(value: TopicMemoryEvolveInput, output: TopicMemoryEvolv
 
 def _topic_memory_temporary(value: TopicMemoryTemporaryInput, output: TopicMemoryTemporaryOutput) -> None:
     evidence = _identities(item.evidence_id for item in value.evidence)
-    proposal_ids: set[str] = set()
-    for proposal in output.proposals:
+    proposals = tuple(bind_evidence(item, evidence) for item in output.proposals)
+    for proposal in proposals:
         _require(proposal.candidate_id is None)
         _require(bool(proposal.evidence_ids) and set(proposal.evidence_ids) <= evidence)
-        if proposal.proposal_id is not None:
-            _require(proposal.proposal_id not in proposal_ids)
-            proposal_ids.add(proposal.proposal_id)
-    _admit_topic_proposals(value.evidence, output.proposals, stage_ids=(value.work_id,))
+    _admit_topic_proposals(value.evidence, proposals, stage_ids=(value.work_id,))
 
 
 def _topic_memory_reduce(value: TopicMemoryReductionInput, output: TopicMemoryReductionOutput) -> None:
-    temporary = bool(value.temporary)
-    items = value.temporary if temporary else value.probes
-    result = output.temporary if temporary else output.probe
-    other = output.probe if temporary else output.temporary
-    if result is None or other is not None:
-        raise ValueError("demonstration violates the operation's reference or output contract")  # noqa: TRY003
-    _require(sorted(output.covered_indices) == list(range(len(items))))
-    _require(set(result.evidence_ids) == {evidence_id for item in items for evidence_id in item.evidence_ids})
+    result = output.normalized_result(value)
     if isinstance(result, TopicMemoryProposal):
-        _require(result.candidate_id is None and result.proposal_id is None)
         _admit_topic_proposals((), (result,), intermediate=value.temporary)
 
 
 def _topic_memory_reconcile(value: TopicMemoryReconcileInput, output: TopicMemoryReconcileOutput) -> None:
-    inputs = value.proposals
-    outputs = output.proposals
-    input_ids = {item.proposal_id for item in inputs}
-    input_targets = {item.candidate_id for item in inputs if item.candidate_id is not None}
-    # The runtime allows an unbound proposal to gain a target from the supplied
-    # historical slots; existing assignments must stay fixed.
-    allowed_targets = input_targets | {slot.candidate_id for slot in value.historical}
-    input_evidence = {evidence_id for item in inputs for evidence_id in item.evidence_ids}
-    output_ids = [item.proposal_id for item in outputs]
-    _require(None not in output_ids and set(output_ids) <= input_ids and len(output_ids) == len(set(output_ids)))
-    output_targets = [item.candidate_id for item in outputs if item.candidate_id is not None]
-    _require(
-        input_targets <= set(output_targets)
-        and set(output_targets) <= allowed_targets
-        and len(output_targets) == len(set(output_targets))
+    normalized = output.normalized_proposals(value)
+    supplied_ids = (item.proposal_id for item in output.proposals if item.proposal_id is not None)
+    _admit_topic_proposals(
+        (), normalized, value.historical, value.proposals, stage_ids=(value.component_id, *supplied_ids)
     )
-    output_by_id = {item.proposal_id: item for item in outputs if item.proposal_id is not None}
-    for item in inputs:
-        if item.candidate_id is not None:
-            _require(
-                item.proposal_id in output_by_id and output_by_id[item.proposal_id].candidate_id == item.candidate_id
-            )
-    for item in outputs:
-        _require(set(item.evidence_ids) <= input_evidence)
-    _admit_topic_proposals((), outputs, value.historical, inputs, stage_ids=(value.component_id,))
 
 
 def _admit_topic_proposals(

@@ -143,6 +143,11 @@ class OceanBaseConfig(BaseModel):
     ]
     echo: bool = False
     pool_pre_ping: bool = True
+    pool_size: int = Field(default=32, ge=1, description="Maximum reusable connections per engine")
+    max_overflow: int = Field(default=0, ge=0, description="Extra temporary connections allowed per engine")
+    pool_timeout: float = Field(
+        default=30.0, gt=0, allow_inf_nan=False, description="Seconds to wait for a connection when the pool is full"
+    )
 
     @field_validator("url")
     @classmethod
@@ -168,10 +173,13 @@ class OceanBaseProfile:
         *,
         tables: tuple[Table, ...],
         _archive_recovery: bool = False,
+        _spawned_worker: bool = False,
     ) -> AsyncIterator[OceanBaseProfile]:
         """Create, initialize and exclusively own an official OceanBase engine."""
 
-        async with cls._connect(config, tables=tables, provision=True, _archive_recovery=_archive_recovery) as profile:
+        async with cls._connect(
+            config, tables=tables, provision=True, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+        ) as profile:
             yield profile
 
     @classmethod
@@ -196,6 +204,7 @@ class OceanBaseProfile:
         tables: tuple[Table, ...],
         provision: bool,
         _archive_recovery: bool = False,
+        _spawned_worker: bool = False,
     ) -> AsyncIterator[OceanBaseProfile]:
         _register_official_dialect()
         url = _validate_oceanbase_url(config.url.get_secret_value())
@@ -213,7 +222,9 @@ class OceanBaseProfile:
             else:
                 await require_existing_database(engine, name=name)
             async with _initialized_profile(
-                cls(database=database, tables=tables), _archive_recovery=_archive_recovery
+                cls(database=database, tables=tables),
+                _archive_recovery=_archive_recovery,
+                _spawned_worker=_spawned_worker,
             ) as profile:
                 yield profile
         finally:
@@ -258,17 +269,22 @@ def _create_engine(config: OceanBaseConfig, url: URL) -> AsyncEngine:
         echo=config.echo,
         hide_parameters=True,
         pool_pre_ping=config.pool_pre_ping,
+        pool_size=config.pool_size,
+        max_overflow=config.max_overflow,
+        pool_timeout=config.pool_timeout,
     )
 
 
 @asynccontextmanager
 async def _initialized_profile(
-    profile: OceanBaseProfile, *, _archive_recovery: bool = False
+    profile: OceanBaseProfile, *, _archive_recovery: bool = False, _spawned_worker: bool = False
 ) -> AsyncIterator[OceanBaseProfile]:
     try:
         async with profile.database.transaction() as connection:
             await _require_mysql_tenant(connection)
-        await assert_dream_schema_ready(profile.database.engine, _archive_recovery=_archive_recovery)
+        await assert_dream_schema_ready(
+            profile.database.engine, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+        )
         if profile.tables:
             await prepare_topic_memory_recovery_schema(
                 profile.database.engine, initialize=any(table.name == BUDGET for table in profile.tables)

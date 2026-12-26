@@ -105,7 +105,8 @@ impl OpsCallObservation {
                     reply
                         .status
                         .as_ref()
-                        .and_then(|status| status.observation.components.as_ref())
+                        .and_then(|status| status.observation.as_ref())
+                        .and_then(|observation| observation.components.as_ref())
                         .and_then(|components| components.installation_stage)
                 })
                 .or(progress.1);
@@ -133,7 +134,7 @@ impl OpsCallObservation {
             });
             return;
         }
-        let _ = dropped.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        let _ = dropped.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             Some(n.saturating_add(1))
         });
     }

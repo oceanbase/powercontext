@@ -53,11 +53,12 @@ Memories cannot be read or written while disconnected. The Memories page uses th
 
 ### 3.3 Services and Agents
 
-While disconnected, this module owns installation and connection. The page says no service or Agent is available and offers “Install service” and “Connect service”. The flows themselves stay inside their dialogs. Do not add an intermediate page:
+While disconnected, this module owns installation and connection. The service strip offers “Install service” and “Connect service”. The Agent cards and prompts in Section 6.4 remain available. The flows themselves stay inside their dialogs. Do not add an intermediate page:
 
-- Local path: explain the install location and startup behavior. After completion, create the default space and return to Home.
-- Existing-service path: collect the service address and authentication details. After the check succeeds, activate the connection and enter the default space.
+- Local path: show the Ops plan with the Server version, address, paths and login startup setting for approval. Once installation finishes, verify Server readiness, connection identity and the exact public default Space before returning to Home.
+- Existing-service path: collect the service address and authentication details. After the check succeeds, activate the connection. If the default space lookup is unavailable to the current identity, use the space picker to choose an authorized space.
 - Show progress and errors in the dialog while it is open. After submitting an existing-service connection, you can close the dialog while verification continues. Desktop reports the result without reopening the dialog.
+- A local operation can continue after the dialog closes. Choose **View local service operation** to reopen it. If Desktop reopens after an interruption, the dialog checks the retained operation before asking for approval of a recovery plan. If only the connection check failed, retry the connection from the dialog.
 
 ![Disconnected Services and Agents explaining that none are available, with install and connect actions](../../assets/desktop-interface/disconnected-services.png)
 
@@ -65,7 +66,7 @@ While disconnected, this module owns installation and connection. The page says 
 
 ### 4.1 Space with no Agent and no data
 
-The top of Home shows the current service and space. The content first explains that this space has no local Agent yet and offers the primary action. The memory overview on the right shows a real zero. The usage area explains that the period has no activity. Do not invent a trend.
+The top of Home shows the current service and space. Home offers the same setup guidance as Services & Agents. An unchecked connection tells us nothing about which Agents are installed. The memory overview on the right shows a real zero. The usage area explains that the period has no activity. Do not invent a trend.
 
 ![Connected Home with no Agent and no memories: empty overview, zero counts, and no activity](../../assets/desktop-interface/connected-home-empty.png)
 
@@ -112,14 +113,15 @@ When there are many sources or the content is long, the detail can expand. The e
 
 ### 6.1 Local service
 
-The local service region has four layers:
+The local service region has three parts. Agent cards appear separately (Section 6.4).
 
 1. **Service information**: type, running status, address, and more actions.
-2. **Local Agents**: only Agents associated with this service. The user can connect one, change its binding, change capture, or delete the connection.
-3. **Start automatically**: a local-service capability. It does not appear for a remote service.
-4. **Model configuration**: separate status for the generation model and the embedding model.
+2. **Start automatically**: a local-service capability. It does not appear for a remote service.
+3. **Model configuration**: separate status for the generation model and the embedding model.
 
-More actions include edit connection, check status, start, stop, restart, and uninstall. A dangerous action requires a second confirmation.
+Saved connections offer edit, check and remove actions. A confirmed Desktop-managed registration also offers the applicable start, stop and restart actions. On Windows, the managed service can enable or disable login startup. Desktop shows the current native plan before each change. **Remove service registration** stops and unregisters the service and preserves its installed runtime, configuration and memory data. Its confirmation states this scope. After the selected managed service restarts, Desktop checks the original identity and reopens the same Space if it remains accessible.
+
+When the service manager confirms the registration is absent and the retained runtime and configuration are usable, choose **Register service** to review a new registration plan. If you write a memory draft during a background restart, Desktop asks before discarding it to reopen the Space. Declining keeps the draft and skips automatic reconnection.
 
 ![Local service with service information, associated Agents, automatic startup, and model configuration](../../assets/desktop-interface/local-service.png)
 
@@ -136,11 +138,20 @@ The API key stays in Desktop secure storage. It does not enter the prompt, chat 
 
 ### 6.3 Remote service
 
-The remote-service region keeps the address, connection status, more actions, and Agent association. It does not offer process control or start-on-login. When no Agent is associated, show an empty state and keep “Connect local Agent”.
+The remote service strip shows the address, connection status and available service actions. Process control and start-on-login belong to the local service. Agent setup remains available independently of the selected service.
 
 If this computer has no local service, the local region separately shows its empty state and install entry. Installation, process control, and start-on-login belong to the local service. They are not part of the remote service's own information.
 
 ![Remote service only: an empty local region, with the remote address, status, and no associated Agent](../../assets/desktop-interface/remote-service.png)
+
+### 6.4 Agent connections
+
+**Services & Agents** always shows [Codex](../docs/integrations/codex.md) and [MiniMax Code](../docs/integrations/minimax.md), even while detection is unavailable or the service is offline. Only a successful check can report a missing default configuration and show the official host installation link. Another profile may still exist. MCP configuration alone cannot confirm plugin enablement or memory use.
+
+1. Choose **Get setup prompt** on the host card, including when using another profile. For other clients, choose **Connect another Agent** and select the host. Choose **Other MCP-compatible Agent** explicitly for generic guidance.
+2. Review the prompt. **Include service address** adds the active service base URL when available. A loopback address refers to the machine running the target client. Changing hosts clears this choice and the copy status.
+3. **Copy prompt** copies exactly the preview. It leaves the configuration and connection status unchanged. Paste it into the intended session. Check the target and shared settings before approving changes. Authorize only through a trusted credential interface.
+4. Save a memory and try finding it in a new session. Copying a prompt provides no evidence of a successful connection.
 
 ## 7. Settings
 
@@ -186,18 +197,21 @@ Every example name, address, time, and count is design mock data. The product re
 - Moving between disconnected and connected changes data state only. It does not return to an older page.
 - After a service or space change, Home, Memories, and Services use the same context.
 - Memory details open on the right by default. Expanding is the second reading mode of that detail.
-- A local service and a remote service do not show actions that do not belong to them.
+- A remote-only connection shows a separate local install entry. An independently installed loopback connection has connection actions. Native lifecycle actions require a confirmed managed registration.
 - Light and dark themes keep the same information structure. Status colors and illustration backgrounds use the theme tokens.
 - Dialog titles are left-aligned. Fields, buttons, Alerts, and focus follow `desktop/DESIGN.md`.
 - Keyboard access covers navigation, menus, filters, closing details, and dialogs. Screenshots do not replace keyboard or screen-reader acceptance.
 
 ## Implementation boundary
 
-This is a design and interaction description. The current mocks can show the interface completely. Memory listing, Agent management, model configuration, local service control, and system notifications still need their formal interfaces or Tauri implementations. Accepting the screens does not accept those interfaces or the host behavior.
+This is a design and interaction description. The development preview illustrates the full interface. Native availability depends on the build, platform and owning interface.
 
-Native connection management supports checking, editing, and removing saved local and remote connections. A connection check verifies reachability, identity, and compatibility. Readiness requires a separate probe. Service installation, Agent management, model configuration, service lifecycle, and system notifications are unavailable in the corresponding native UI until wired to their owning interfaces.
+Native connection management supports checking, editing, and removing saved local and remote connections. A connection check verifies reachability, identity, and compatibility. Readiness requires a separate probe. Managed Server installation and service controls require a trusted [Ops provision](../docs/operate/local-server-ops.md#desktop-native-bridge) and supported platform. Opening the default Space additionally requires an exact [Server resource qualification](desktop-product-resources.md). A build without managed resources can still connect to an existing Server.
 
 Open Desktop at login on Windows and macOS reads and changes the operating system registration for Desktop. This setting controls the Desktop application.
 
-After a temporary outage, **Retry read** on Home verifies the original service identity and reopens the same space before loading statistics. To activate a saved service from its action menu, choose **Use this connection** to check it and enter its default space. **Check connection status** leaves the current service and space selection unchanged.
-When changing the address of a Bearer connection, enter the credential for the new address. Desktop keeps the credential's existing storage mode.
+After a temporary outage, **Retry read** on Home verifies the original service identity and reopens the same space before loading statistics. On restart, Desktop automatically reopens the last space when the saved endpoint, Server deployment (`server_id`), signed-in identity, and space access still match. If the service is temporarily unreachable, Home offers **Retry**. If only space access has changed, Desktop keeps the verified service active and prompts you to choose another space from the top bar. If the service identity has changed or cannot be verified, Home explains why confirmation is needed and lets you confirm a saved service there (showing a service dropdown only when multiple saved services exist) or open **Manage connections**, then choose a space in the top bar. To activate a saved service manually from **Services & Agents**, choose **Use this connection** from its action menu, then select an authorized space. Quick Connect opens an accessible default space when available. **Check connection status** leaves the current service and space selection unchanged.
+
+If the space list is unavailable and you know an authorized space's full ID, choose **Select space by ID** in the space menu. This requires a connection that supports exact space lookup. The service checks your access before Desktop opens the space.
+
+When changing the address of a Bearer connection, enter the credential for the new address. Desktop clears the credential typed for the previous address and keeps the credential's existing storage mode.

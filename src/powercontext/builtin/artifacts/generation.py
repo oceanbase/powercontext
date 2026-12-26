@@ -12,16 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared bounded input contract for reviewed Artifact generation."""
+"""Shared evidence contracts for Artifact generation."""
 
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
 MAX_GENERATION_EVIDENCE = 32
 MAX_GENERATION_EVIDENCE_CHARS = 64_000
+
+
+def require_candidate_citations(schema: dict[str, Any]) -> None:
+    """Keep asking the provider for citations even when Core can repair a single-source omission."""
+    schema["additionalProperties"] = False
+    schema["required"].append("evidence_ids")
+    schema["properties"]["evidence_ids"]["minItems"] = 1
 
 
 class GenerationEvidenceKind(StrEnum):
@@ -32,12 +40,15 @@ class GenerationEvidenceKind(StrEnum):
 
 
 class GenerationEvidence(BaseModel):
-    """One exact bounded evidence projection."""
+    """One exact evidence projection.
+
+    Evidence that does not fit the contract bound is rejected before generation
+    instead of being shortened, so a Candidate never reflects partial evidence.
+    """
 
     evidence_id: str
     kind: GenerationEvidenceKind
     content: str = Field(min_length=1, max_length=MAX_GENERATION_EVIDENCE_CHARS)
-    truncated: bool = False
 
 
 class ArtifactGenerationInput(BaseModel):

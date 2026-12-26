@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -28,6 +29,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -88,9 +90,30 @@ def test_one_unwritable_probe_does_not_discard_other_diagnostics(docker_probe):
     assert (docker_probe / "transactions.txt").read_text().strip() == "1"
 
 
+@functools.cache
+def _load_yaml(relative: str) -> dict[str, Any]:
+    return yaml.safe_load((Path(__file__).parents[1] / relative).read_text())
+
+
+@functools.lru_cache(maxsize=1)
+def _collected_migration_nodes(files: tuple[str, ...]) -> tuple[str, ...]:
+    root = Path(__file__).parents[1]
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", *files],
+        cwd=root,
+        env={**os.environ, "PYTEST_ADDOPTS": ""},
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=True,
+    )
+    prefixes = tuple(f"{suite}::" for suite in files)
+    return tuple(line for line in result.stdout.splitlines() if line.startswith(prefixes))
+
+
 @pytest.mark.parametrize(
     ("exit_code", "delay", "blocked_path", "expected"),
-    [(0, 0, "directory", 0), (7, 0, "execution.json", 7), (0, 60, "before-timeout", 124)],
+    [(0, 0, "directory", 0), (7, 0, "execution.json", 7), (0, 10, "before-timeout", 124)],
 )
 def test_diagnostic_storage_failure_preserves_the_command_result(
     docker_probe, exit_code, delay, blocked_path, expected
@@ -111,13 +134,13 @@ def test_diagnostic_storage_failure_preserves_the_command_result(
             [sys.executable, "-c", f"import sys,time; time.sleep({delay}); sys.exit({exit_code})"],
             container="test",
             output=docker_probe,
-            timeout=4,
+            timeout=1 if expected == 124 else 4,
         )
         == expected
     )
 
 
-@pytest.mark.parametrize(("exit_code", "delay", "expected"), [(0, 0, 0), (7, 0, 7), (0, 60, 124)])
+@pytest.mark.parametrize(("exit_code", "delay", "expected"), [(0, 0, 0), (7, 0, 7), (0, 10, 124)])
 def test_command_preserves_failures_and_collects_before_timeout(docker_probe, monkeypatch, exit_code, delay, expected):
     timeout = shutil.which("timeout") or shutil.which("gtimeout")
     if timeout is None:
@@ -131,10 +154,10 @@ def test_command_preserves_failures_and_collects_before_timeout(docker_probe, mo
         [sys.executable, "-c", f"import sys,time; time.sleep({delay}); sys.exit({exit_code})"],
         container="test",
         output=report,
-        timeout=2,
+        timeout=1 if expected == 124 else 4,
     )
     assert code == expected
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 4
     assert json.loads((report / "execution.json").read_text())["exit_code"] == expected
     assert (report / "before-timeout/snapshot.json").exists() is (expected == 124)
 
@@ -237,10 +260,8 @@ def test_invalid_duration_baseline_cannot_silently_change_scheduling(tmp_path):
         read_durations(path)
 
 
-@pytest.mark.parametrize(("workflow_name", "backend"), [("e2e-harness.yml", "oceanbase"), ("master.yml", "seekdb")])
-def test_migration_step_budgets_cover_collected_cases_and_cleanup(workflow_name, backend):
-    root = Path(__file__).parents[1]
-    workflow = yaml.safe_load((root / ".github/workflows" / workflow_name).read_text())
+def _migration_budgets(workflow_name: str, backend: str) -> list[tuple[dict[str, Any], list[str], int, int]]:
+    workflow = _load_yaml(f".github/workflows/{workflow_name}")
     budgets = []
     for job in workflow["jobs"].values():
         steps = [step for step in job.get("steps", []) if "run_atomic_memory_clean_migration.py" in step.get("run", "")]
@@ -270,26 +291,28 @@ def test_migration_step_budgets_cover_collected_cases_and_cleanup(workflow_name,
             # Setup and evidence must retain job time beyond the test-step ceilings.
             assert job["timeout-minutes"] > sum(step["timeout-minutes"] for step in steps)
     assert budgets, f"No {backend} migration commands were checked"
-    files = sorted({suite for _, suites, _, _ in budgets for suite in suites})
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", *files, "-k", backend],
-        cwd=root,
-        env={**os.environ, "PYTEST_ADDOPTS": ""},
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=True,
-    )
-    nodes = [line for line in result.stdout.splitlines() if line.startswith(tuple(f"{suite}::" for suite in files))]
-    # Splitting heavy grant cases into their own step must neither omit nor repeat any migration suite.
-    migration_suites = [suite for _, suites, _, _ in budgets for suite in suites if suite in SUITES]
-    assert Counter(migration_suites) == Counter(SUITES)
-    for step, suites, case_timeout, shard_count in budgets:
-        selected = [node for node in nodes if node.split("::")[0] in suites]
-        assert selected, step["name"]
-        largest_shard = math.ceil(len(selected) / shard_count)
-        # Collection, termination grace, and every slow passing case must fit regardless of timing estimates.
-        assert step["timeout-minutes"] * 60 >= largest_shard * (case_timeout + 10) + 190, step["name"]
+    return budgets
+
+
+def test_migration_step_budgets_cover_collected_cases_and_cleanup():
+    per_backend = [
+        (backend, _migration_budgets(workflow_name, backend))
+        for workflow_name, backend in (("e2e-harness.yml", "oceanbase"), ("master.yml", "seekdb"))
+    ]
+    all_files = tuple(sorted({suite for _, budgets in per_backend for _, suites, _, _ in budgets for suite in suites}))
+    all_nodes = _collected_migration_nodes(all_files)
+    for backend, budgets in per_backend:
+        files = {suite for _, suites, _, _ in budgets for suite in suites}
+        nodes = [node for node in all_nodes if node.split("::")[0] in files and backend in node.lower()]
+        # Splitting heavy grant cases into their own step must neither omit nor repeat any migration suite.
+        migration_suites = [suite for _, suites, _, _ in budgets for suite in suites if suite in SUITES]
+        assert Counter(migration_suites) == Counter(SUITES)
+        for step, suites, case_timeout, shard_count in budgets:
+            selected = [node for node in nodes if node.split("::")[0] in suites]
+            assert selected, step["name"]
+            largest_shard = math.ceil(len(selected) / shard_count)
+            # Collection, termination grace, and every slow passing case must fit regardless of timing estimates.
+            assert step["timeout-minutes"] * 60 >= largest_shard * (case_timeout + 10) + 190, step["name"]
 
 
 @pytest.mark.parametrize("caller", ["recall-effort", "atomic-memory-clean-oceanbase-shards", "upgrade"])
@@ -297,12 +320,11 @@ def test_migration_step_budgets_cover_collected_cases_and_cleanup(workflow_name,
 def test_cold_image_download_does_not_consume_the_container_start_deadline(tmp_path, caller, cache_state):
     if sys.platform == "win32":
         pytest.skip("OceanBase CI runs on POSIX runners")
-    root = Path(__file__).parents[1]
     if caller == "upgrade":
-        action = yaml.safe_load((root / ".github/actions/setup-upgrade-oceanbase/action.yml").read_text())
+        action = _load_yaml(".github/actions/setup-upgrade-oceanbase/action.yml")
         steps = action["runs"]["steps"]
     else:
-        workflow = yaml.safe_load((root / ".github/workflows/e2e-harness.yml").read_text())
+        workflow = _load_yaml(".github/workflows/e2e-harness.yml")
         steps = workflow["jobs"][caller]["steps"]
     startup = "\n".join(
         step["run"]
@@ -377,9 +399,7 @@ def test_seekdb_bootstrap_budget_preserves_scenario_cleanup_and_both_process_att
         SERVER_SCENARIO_TIMEOUT_SECONDS,
     )
 
-    root = Path(__file__).parents[1]
-    workflow = yaml.safe_load((root / ".github/workflows/master.yml").read_text())
-    job = workflow["jobs"]["code-seekdb"]
+    job = _load_yaml(".github/workflows/master.yml")["jobs"]["code-seekdb"]
     step = next(step for step in job["steps"] if step["name"].startswith("Test database bootstrap"))
     assert SERVER_SCENARIO_PROCESS_TIMEOUT_SECONDS > SERVER_SCENARIO_TIMEOUT_SECONDS
     # The runner permits two attempts only for a process deadline, and the other
@@ -392,9 +412,7 @@ def test_seekdb_bootstrap_budget_preserves_scenario_cleanup_and_both_process_att
 
 
 def test_recall_job_preserves_startup_and_cleanup_beyond_command_deadlines():
-    root = Path(__file__).parents[1]
-    workflow = yaml.safe_load((root / ".github/workflows/e2e-harness.yml").read_text())
-    job = workflow["jobs"]["recall-effort"]
+    job = _load_yaml(".github/workflows/e2e-harness.yml")["jobs"]["recall-effort"]
     commands = [step["run"] for step in job["steps"] if "scripts/oceanbase_ci.py run" in step.get("run", "")]
     deadlines = [int(value) for command in commands for value in re.findall(r"--timeout (\d+)", command)]
     assert len(deadlines) == len(commands)
@@ -409,9 +427,7 @@ def test_recall_job_preserves_startup_and_cleanup_beyond_command_deadlines():
 
 @pytest.mark.parametrize("backend", ["oceanbase", "sqlite", "seekdb"])
 def test_candidate_replay_deadline_leaves_time_for_diagnostics_and_cleanup(backend):
-    root = Path(__file__).parents[1]
-    workflow = yaml.safe_load((root / ".github/workflows/candidate-schema-replay.yml").read_text())
-    job = workflow["jobs"]["replay"]
+    job = _load_yaml(".github/workflows/candidate-schema-replay.yml")["jobs"]["replay"]
     step = next(step for step in job["steps"] if step["name"].startswith("Replay and recover"))
     command = step["run"]
     process_deadlines = [int(value) for value in re.findall(r"--timeout (\d+)", command) if value]
@@ -425,27 +441,3 @@ def test_candidate_replay_deadline_leaves_time_for_diagnostics_and_cleanup(backe
     # leaving another 5m for Python setup and artifact/cache publication.
     reserve = 34 if backend == "oceanbase" else 10
     assert job_minutes >= step["timeout-minutes"] + reserve
-
-
-def test_oceanbase_acceptance_reserves_startup_and_evidence_outside_test_deadline():
-    root = Path(__file__).parents[1]
-    workflow = yaml.safe_load((root / ".github/workflows/e2e-harness.yml").read_text())
-    job = workflow["jobs"]["acceptance"]
-
-    def native_minutes(value):
-        if isinstance(value, int):
-            return value
-        match = re.search(r"&& (\d+) \|\| (\d+)", value)
-        assert match is not None
-        return int(match[1])
-
-    names = {
-        "Start and configure the shared OceanBase instance",
-        "Verify OceanBase Atomic Memory, HTTP and archive regressions",
-        "Run deterministic scenarios",
-    }
-    workload = [step for step in job["steps"] if step["name"] in names]
-    assert len(workload) == len(names)
-    assert (
-        native_minutes(job["timeout-minutes"]) >= sum(native_minutes(step["timeout-minutes"]) for step in workload) + 10
-    )

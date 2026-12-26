@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -61,7 +61,7 @@ from powercontext.builtin.artifacts.atomic_memory.models import (
 from powercontext.builtin.artifacts.atomic_memory.restoration import AtomicMemoryPreviewSigner
 from powercontext.builtin.artifacts.atomic_memory.search import AtomicArtifactSearchRequest, plan_atomic_search
 from powercontext.builtin.artifacts.atomic_memory.service import AtomicMemoryService
-from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_json, normalize_query
+from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_model_json, normalize_query
 from powercontext.builtin.artifacts.memory.models import MemoryQueryEmbedding
 from powercontext.builtin.artifacts.memory.reranking import MemoryReranker
 from powercontext.builtin.artifacts.search import (
@@ -69,7 +69,6 @@ from powercontext.builtin.artifacts.search import (
     AdmissionCounts,
     AdmissionFloor,
     RecallChannelWeights,
-    analyze_text,
     unit_l2_cosine_similarity,
 )
 from powercontext.builtin.inference import (
@@ -94,7 +93,6 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     AtomicMemoryProjectionPublisher,
     AtomicMemorySearchMode,
     AtomicMemorySearchRequest,
-    atomic_memory_embedding_input,
     atomic_memory_embedding_input_hash,
     combine_atomic_memory_channels,
 )
@@ -140,7 +138,6 @@ _SEARCH_HIT_COLUMNS = (
     "kind",
     "text",
     "content_hash",
-    "searchable_text",
     "embedding_input_hash",
     "profile_fingerprint",
     "projection_format",
@@ -886,6 +883,7 @@ class ScopedAtomicMemory:
         embedding_timeout_seconds: float | None = None,
         allow_embedding: bool = True,
         artifact_request: AtomicArtifactSearchRequest | None = None,
+        _on_query_embedding: Callable[[MemoryQueryEmbedding], None] | None = None,
     ) -> AtomicMemorySearchPage:
         application = self.application
         plan = None
@@ -921,6 +919,8 @@ class ScopedAtomicMemory:
             public_search=artifact_request is not None,
         )
         embedding_wait_seconds = asyncio.get_running_loop().time() - started
+        if _on_query_embedding is not None and query_embedding is not None:
+            _on_query_embedding(query_embedding)
         channel_weights = application.recall_channel_weights if mode == "hybrid" else None
         profile = application.index.capabilities.embedding_profile if vector is not None else None
         # Inference finishes before the business snapshot opens. Builtin policy
@@ -1021,6 +1021,7 @@ class ScopedAtomicMemory:
         The current projection still supplies the body and filters before LIMIT.
         An inconsistent candidate fails the search; it is never silently dropped
         or replaced with authority content. Every authority read is batched.
+        Lexical text is maintained by projection publication and analyzer upgrades.
         """
         if not hits:
             return ()
@@ -1063,7 +1064,7 @@ class ScopedAtomicMemory:
                 raise ArtifactSearchContractError("atomic-memory", "Selected result has another Artifact Family")
             projection = projected[hit.artifact_ref.artifact_id]
             content = artifact.content
-            payload_hash = sha256(canonical_json(content.model_dump(mode="json", by_alias=True))).hexdigest()
+            payload_hash = sha256(canonical_model_json(content)).hexdigest()
             input_hash = (
                 None if profile_fingerprint is None else atomic_memory_embedding_input_hash(content.kind, content.text)
             )
@@ -1073,8 +1074,6 @@ class ScopedAtomicMemory:
                 or projection["kind"] != content.kind
                 or projection["text"] != content.text
                 or projection["content_hash"] != payload_hash
-                or projection["searchable_text"]
-                != analyze_text(atomic_memory_embedding_input(content.kind, content.text))
                 or (verify_vectors and projection["embedding_input_hash"] != input_hash)
                 or (verify_vectors and projection["profile_fingerprint"] != profile_fingerprint)
                 or projection["projection_format"] != ATOMIC_MEMORY_PROJECTION_FORMAT

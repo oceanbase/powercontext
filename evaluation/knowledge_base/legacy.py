@@ -34,7 +34,18 @@ def main() -> int:
     parser.add_argument("checkout", type=Path, help="Checkout whose legacy parse entry point will be exercised")
     parser.add_argument("--export", type=Path, help="Save the exported hashes instead of comparing with the baseline")
     args = parser.parse_args()
-    sys.path.insert(0, str(args.checkout.resolve() / "plugins" / "knowledge-base"))
+    plugin_root = args.checkout.resolve() / "plugins" / "knowledge-base"
+    import_root = next(
+        (
+            candidate
+            for candidate in (plugin_root, plugin_root / "runtime")
+            if (candidate / "pc_knowledge_base").is_dir()
+        ),
+        None,
+    )
+    if import_root is None:
+        raise SystemExit(f"No pc_knowledge_base package under {plugin_root}")  # noqa: TRY003
+    sys.path.insert(0, str(import_root))
     parse = import_module("pc_knowledge_base.content").parse
     files, _ = generate()
     cases = {"service.md": files["service.md"], "service.markdown": files["service.md"]}

@@ -198,6 +198,27 @@ impl Gateway {
         chunked_response: bool,
         combined: bool,
     ) -> Self {
+        Self::start_with_env(
+            caps,
+            deployment_limit,
+            injection,
+            steering,
+            chunked_response,
+            combined,
+            &[],
+        )
+        .await
+    }
+
+    async fn start_with_env(
+        caps: Value,
+        deployment_limit: usize,
+        injection: Option<bool>,
+        steering: bool,
+        chunked_response: bool,
+        combined: bool,
+        extra_env: &[(&str, &str)],
+    ) -> Self {
         let state = Arc::new(Receiver {
             caps,
             check_limit: AtomicUsize::new(CONTEXT_CHECK_BODY_LIMIT),
@@ -216,6 +237,7 @@ impl Gateway {
                     "content": "准".repeat(128), "content_bytes": 384},
                 "reuse": {"schema": "powercontext.context-reuse.v1", "expires_at": "2999-01-01T00:00:00Z", "binding": "reuse"}
             })) }))
+            .route("/metrics", get(|| async { "fixture_core_metric 1\n" }))
             .route("/echo", post(echo))
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
@@ -249,6 +271,9 @@ impl Gateway {
             command.env("PC_GATEWAY_INJECTION", if injection { "on" } else { "off" });
         }
         command.env("PC_GATEWAY_MAX_CONCURRENT", "1");
+        for (name, value) in extra_env {
+            command.env(name, value);
+        }
         let uds = combined.then(|| {
             let path = files.path().join("core.sock");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -425,6 +450,13 @@ async fn capability_contract_and_positive_integer_capacity_are_required() {
     let mut wrong_version = capabilities(json!(1024));
     wrong_version["context_protection"]["check_versions"] = json!(["future.v2"]);
     invalid.push(wrong_version);
+    let mut contradictory = capabilities(json!(1024));
+    contradictory["context_protection"]["check_versions"] = json!([
+        "powercontext.context-check.v1",
+        "powercontext.gateway-independent.v1"
+    ]);
+    contradictory["context_protection"]["enforcing"] = json!(true);
+    invalid.push(contradictory);
     let mut wrong_payload = capabilities(json!(1024));
     wrong_payload["context_protection"]["payload_versions"] = json!([]);
     invalid.push(wrong_payload);
@@ -772,6 +804,35 @@ async fn echo(State(state): State<Arc<Receiver>>, mut body: Body) -> (StatusCode
 }
 
 #[tokio::test]
+async fn combined_deployment_keeps_the_core_metrics_route() {
+    let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, true).await;
+    let client = reqwest::Client::new();
+    let core_metrics = client
+        .get(format!("{}/metrics", gateway.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(core_metrics, "fixture_core_metric 1\n");
+
+    let gateway_metrics = client
+        .get(format!("{}/gateway/metrics", gateway.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(gateway_metrics.contains("powercontext_gateway_in_flight 0"));
+}
+
+#[tokio::test]
 async fn fallback_keeps_its_capacity_and_active_sse_cannot_starve_models() {
     let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, true).await;
     // A fallback request can exceed the confirmed model capacity without being buffered as a model call.
@@ -902,4 +963,64 @@ async fn shutdown_bounds_an_indefinite_fallback_sse_in_the_real_gateway_process(
     );
     assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 0);
     eprintln!("linux HTTP/1 controlled UDS SSE budget=25/30s elapsed={elapsed:?} exit={status}");
+}
+
+#[tokio::test]
+async fn shutdown_bounds_an_indefinite_fallback_sse_with_minimal_exit_margin() {
+    let mut gateway = Gateway::start_with_env(
+        capabilities(json!(4096)),
+        8192,
+        Some(false),
+        false,
+        false,
+        true,
+        &[
+            ("PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS", "1"),
+            ("PC_GATEWAY_SHUTDOWN_EXIT_SECONDS", "2"),
+        ],
+    )
+    .await;
+    let mut response = reqwest::Client::new()
+        .get(format!("{}/sse", gateway.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    assert!(
+        response.chunk().await.unwrap().is_some(),
+        "confirm active streaming before signalling"
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(
+        unsafe { libc::kill(gateway.process.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = loop {
+        if let Some(status) = gateway.process.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "fixture kill cannot supply product exit evidence"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    let elapsed = started.elapsed();
+    assert!(
+        status.success(),
+        "ordinary SSE owner join must exit 0 rather than panic: {status}; {}",
+        gateway.take_stderr()
+    );
+    assert!(
+        (Duration::from_millis(900)..Duration::from_secs(3)).contains(&elapsed),
+        "{elapsed:?}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), response.chunk())
+            .await
+            .unwrap()
+            .is_err(),
+        "an unfinished stream must not be reported as complete"
+    );
 }

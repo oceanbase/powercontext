@@ -162,5 +162,3 @@ Server 版本、OS 构建号、WebKit 版本、架构、负责人、步骤和结
 在较新 macOS 上构建或运行应用无法代替最低版本验收。
 
 当前产物用于内部验证。Developer ID 签名、公证、干净机器安装、输入法、辅助功能和应用内 Keychain 提示仍需单独验收。
-
-部署与 `sqlite-atomic-d9a78567-v1` 匹配的 Server 后，在连接页选择该配置并重新检查连接，才能选择 Scope。

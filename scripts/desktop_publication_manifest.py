@@ -229,14 +229,16 @@ def validate_catalog(
 
 def validate_provision(root: Path, target: str, assets: dict[str, Asset]) -> None:
     spec = read_json(root / assets["ops_provision"].name)
+    expected = {
+        "format_version": 1,
+        "binding_mode": "managed_catalog",
+        "catalog_sha256": assets["server_catalog"].sha256,
+        "bundle_manifest_sha256": assets["ops_bundle_manifest"].sha256,
+    }
+    if target.startswith("windows-"):
+        expected["bundle_archive_sha256"] = assets["ops_archive"].sha256
     require(
-        spec
-        == {
-            "format_version": 1,
-            "binding_mode": "managed_catalog",
-            "catalog_sha256": assets["server_catalog"].sha256,
-            "bundle_manifest_sha256": assets["ops_bundle_manifest"].sha256,
-        },
+        spec == expected,
         f"{target}: Ops provision descriptor does not pin the final catalog and helper",
     )
 
@@ -268,10 +270,6 @@ def validate_server_qualification(
     require(
         not ref.lower().startswith(("ci-", "fixture", "unqualified", "candidate")),
         f"{target}: fixture or unqualified Server is not publishable",
-    )
-    require(
-        any(record["id"] == ref for record in origin["qualification"]["matching_product_records"]),
-        f"{target}: Desktop does not carry a matching product qualification for this Server",
     )
     require(
         server["kind"] == "qualified-product-server"

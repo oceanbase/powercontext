@@ -2,6 +2,7 @@
 title: DeepSeek Harness
 description: Install the PowerContext DeepSeek Harness plugin, configure scoped recall and prompt capture, and verify its native tools.
 status: community
+icon: deepseek
 ---
 
 # DeepSeek Harness
@@ -64,8 +65,8 @@ the Server from the same ref as well, and restart DSH after reinstalling the plu
 `hosts.dsh.result.plugin_path` and run `git -C <plugin_path> rev-parse HEAD` to record the plugin commit;
 record the Server checkout commit separately.
 
-`powercontext setup dsh` asks for `web` or `desktop` in an interactive terminal. Without a terminal, or with
-`--json`, an omitted profile defaults to `web`. Explicit selection never prompts:
+Without `--profile`, setup, doctor, and removal use the profile saved for the selected DSH home, or `web` when that
+home has none. Select a profile explicitly with `--profile`:
 
 ```bash
 powercontext setup dsh --profile web
@@ -73,10 +74,16 @@ powercontext setup dsh --profile desktop
 powercontext doctor dsh --profile desktop
 ```
 
-Web installs under `$DSH_HOME/profiles/web`; Desktop installs under `$DSH_HOME/profiles/desktop`
-(`DSH_HOME` defaults to `~/.dsh`). Setup calls `dsh plugin --profile <profile> add`, which installs the package
-and enables its bundle in that profile's `package.json`. The bundle supplies its own patch. Setup preserves
-both profiles' user `cordis.patch.yml` files and does not enable the plugin in the other profile.
+Each profile installs under `$DSH_HOME/profiles/<profile>` (`DSH_HOME` defaults to `~/.dsh`). Setup calls
+`dsh plugin --profile <profile> add`, which installs the package and enables its bundle in that profile's
+`package.json`. The bundle supplies its own patch. Setup preserves every profile's user `cordis.patch.yml` and does
+not enable the plugin in other profiles.
+
+Profiles other than `desktop`, such as `tui` or a profile that another application creates, are set up the way Web
+is: through the npm/pnpm `dsh` on PATH, or the command that `--dsh-command` names. A profile name starts with a
+letter or digit and contains only letters, digits, `.`, `_`, and `-`. When the profile does not exist yet,
+`dsh plugin` creates it with the bundles of the DSH profile template of that name, or with DSH's default bundles for
+any other name; before that, setup checks those bundles together with the existing patches in the DSH home.
 
 Desktop requires its **Desktop-installed command**, not npm/pnpm dsh. Open Desktop once to initialize its
 profile, use **Manage dsh Command…** to install the command, open a new terminal, then fully quit Desktop
@@ -93,9 +100,10 @@ unpackaged development launchers are not. Desktop inspection uses the applicatio
 configuration APIs without booting plugins. Registration success does not establish running-host readiness:
 reopen Desktop and run `/pc doctor`. Setup does not start the Server or quit Desktop for you.
 
-Saved `hosts.dsh` connection settings and `$DSH_HOME/powercontext/credentials.json` are shared between Web
-and Desktop. Use the same Server for both; changing the shared URL affects either profile that has no native
-override. Credentials remain bound to their saved Server URL. Install into each profile separately if you use both.
+The profiles of one DSH home share the saved `hosts.dsh` connection settings and
+`$DSH_HOME/powercontext/credentials.json`. Use the same Server for all of them; changing the shared URL affects every
+profile that has no native override. Credentials remain bound to their saved Server URL. Install into each profile
+separately if you use more than one.
 
 Existing UI and model patches can remain in place. Setup checks the composed PowerContext connection settings;
 see [remote connection configuration](../operate/connect-remote-server.md) for conflicts and dynamic configuration limits.
@@ -108,7 +116,8 @@ Enabled include files must already exist. Cycles, unsupported file types or URLs
 and unverifiable group children fail before connection settings or credentials are saved.
 
 An unset, empty, or whitespace-only `DSH_HOME` selects `~/.dsh`. A nonblank path keeps its leading and trailing
-spaces. These rules apply to configuration inspection, stored credentials, and plugin dependency lookup.
+spaces. These rules apply to configuration inspection, stored credentials, plugin dependency lookup, and the saved
+record that setup, doctor, and removal use.
 
 Setup does not start the Server. Restart DSH after installation.
 The model-facing PowerContext surface is registered through DSH's native `@deepseek-ai/dsh-mcp-client`.
@@ -126,6 +135,45 @@ than treating it as a Server error. The same report includes Server diagnostics,
 `hosts.dsh.checks`, start or correct the selected Server, and rerun `powercontext doctor dsh --json`. This command
 includes separate Server probes; registration itself does not prove running-session connectivity. Restart DSH and
 use `/pc doctor` to verify the active session.
+
+### Other DSH homes
+
+An application can run DSH with its own `DSH_HOME`. Run setup, doctor, and removal with the same `DSH_HOME` to
+connect, check, or disconnect that home:
+
+```bash
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --profile example-acp
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext doctor dsh
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --remove
+```
+
+Each home keeps its own Skill, credential, and saved profile and DSH command, so connecting one home does not
+replace another home's connection. The Server URL and HTTP consent in `hosts.dsh` stay shared by every home,
+because the plugin reads them without knowing its home. Run each command with the DSH command that manages that
+home on PATH, or pass `--dsh-command`. `powercontext doctor` without agent names checks DSH only when the selected
+home has a record, so another home's connection does not show up as a failed check of `~/.dsh`.
+
+The Client settings record the default home `~/.dsh` in the top-level `profile` and `dsh_command` fields of
+`hosts.dsh`, which earlier releases also read. Every other home has a record under `hosts.dsh.homes`, keyed by
+its resolved absolute path:
+
+```json
+{
+  "server_url": "http://127.0.0.1:8000",
+  "allow_insecure_http": false,
+  "profile": "web",
+  "dsh_command": null,
+  "homes": {
+    "/Users/me/Library/Application Support/Example/dsh": {"profile": "example-acp", "dsh_command": null}
+  }
+}
+```
+
+The top-level fields always belong to the default home, including a record from an earlier release that has no
+`homes`, or only the Server URL. A record that an earlier release saved while `DSH_HOME` named another directory is
+therefore read as the default home's. To record that home, rerun `powercontext setup dsh` with that `DSH_HOME` and
+the same `--profile`, plus `--dsh-command` if the original setup used one; without `--profile`, setup records `web`
+for a home that has no record.
 
 ## Start the Server and the host
 
@@ -525,12 +573,14 @@ the complete `handoff` member, then pass that exact value to `mcp__powercontext_
 `selection: "prepared"`. No preliminary Source capture is needed. In the separate low-level capture/activate/finalize
 flow, pass activation's top-level `draft` to finalization and transfer the complete native finalization result unchanged.
 
-The plugin resolves one Server-owned Scope in this order: `POWERCONTEXT_DSH_SCOPE_ID`, a durable binding for the
-session workspace, then the Server default. The workspace path is hashed only as an external binding key. A missing
-workspace therefore uses the Server default instead of the Harness process directory. In a linked Git worktree that
-has no workspace binding of its own, the binding of the same directory in the main checkout applies, so a checkout's
-binding also covers its linked worktrees. That fallback comes from the real path that Git reports, so it matches a
-checkout binding made from a path without symlinks.
+The plugin resolves one Server-owned Scope in this order: `POWERCONTEXT_DSH_SCOPE_ID`, the checkout's cross-host
+`shared` workspace binding (real Git root path) ahead of DSH's legacy directory binding, then the Server default. The
+workspace path is hashed only as an external binding key. A missing workspace therefore uses the Server default instead
+of the Harness process directory. Binding a checkout once through `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`
+or another host's workspace helper applies in DSH across subdirectories and symlinks, and in a linked Git worktree that
+has no workspace binding of its own, the main checkout's binding applies. Clearing a checkout binding from the CLI or
+any host removes `shared` for every host (hosts with older pre-upgrade bindings return to them); re-bind with
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`.
 
 The plugin calls `POST /v1/context/prepare` once before the model analyzes the prompt, unless prompt recall is off.
 Explicit `remember_memory` calls do not require a model.
@@ -637,7 +687,8 @@ When DeepSeek Harness sends its model requests through the PowerContext gateway,
 context for each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway
 forwards and rejects a prepared-context block that the gateway did not inject, even in a non-enforcing mode. The
 plugin's recall adds such a block to the session as a snapshot message, and DSH sends the session's history with
-every later request. Core rejects that request with HTTP 422, the gateway returns HTTP 503 `gate_paused`, and the turn
+every later request. Core rejects that request with HTTP 422, the Gateway returns a non-retryable HTTP 400
+`gate_rejected` with `reason_codes: ["context-binding-required"]`, and the turn
 fails before the model receives it.
 
 Keep the plugin defaults where DSH calls its model directly, because the gateway does not carry that traffic. To route
@@ -732,23 +783,24 @@ terminal stream and captures the completed turn.
 
 ### Turn the plugin's prompt recall and capture off
 
-Turn the plugin's prompt-time recall and prompt capture off before starting DSH:
+Turn the plugin's prompt-time recall and prompt capture off, and name the gateway provider, before starting DSH:
 
 ```bash
 export POWERCONTEXT_DSH_PROMPT_RECALL=false
 export POWERCONTEXT_DSH_CAPTURE_PROMPTS=false
+export POWERCONTEXT_DSH_GATEWAY_PROVIDER=powercontext-gateway
 dsh web
 ```
 
-The plugin patch settings `promptRecall` and `capturePrompts` do the same. With recall off, the plugin sends no
-preparation request and adds no message to the step. The gateway takes the latest user message that is not a
-standalone host reminder as the turn's message, so any other message added after the prompt would replace the prompt
-as the gateway's recall query and captured user text. The plugin therefore adds the Scope routing to DSH's runtime
-context instead, which DSH sends as a `<system-reminder>` user message after the step's messages. DSH sends the runtime
-context on a session's first request and again only when any part of it changes, such as the Scope, the approval
-policy, or a compaction that replaced it, so a later prompt stays the last user message while the context is
-unchanged. The plugin does not provide the [companion memory service](#read-only-companion-memory-service) either,
-because that service returns a prepared-context block.
+The plugin patch settings `promptRecall`, `capturePrompts`, and `gatewayProvider` do the same. With recall off, the
+plugin sends no preparation request and adds no message to the step. The gateway takes the latest user message that is
+not a standalone host reminder as the turn's message, so any other message added after the prompt would replace the
+prompt as the gateway's recall query and captured user text. The plugin therefore adds the Scope routing to DSH's
+runtime context instead, which DSH sends as a `<system-reminder>` user message after the step's messages. DSH sends the
+runtime context on a session's first request and again only when any part of it changes, such as the Scope, the approval
+policy, or a compaction that replaced it, so a later prompt stays the last user message while the context is unchanged.
+The plugin does not provide the [companion memory service](#read-only-companion-memory-service) either, because that
+service returns a prepared-context block.
 
 The plugin still resolves the Scope for each prompt and still captures prompts while
 `POWERCONTEXT_DSH_CAPTURE_PROMPTS` is `true`; with both off, it sends only Scope resolution for a prompt. The MCP
@@ -774,6 +826,28 @@ does not capture it as a turn.
 DSH sends these headers to whichever provider serves the request, including one it calls directly; the gateway does
 not forward them upstream. DSH's Responses requests already carry the session ID as `prompt_cache_key` unless the
 provider sets `cacheRetention: "none"`.
+
+`POWERCONTEXT_DSH_GATEWAY_PROVIDER` names the `llm-pi-ai` provider that points at the gateway, by its key under
+`providers`. While recall is off, the plugin sends the Scope it resolves for the session's workspace, the one `/pc`
+prints, as `X-PowerContext-Scope-ID` on every request to that provider, compaction, session-title, and auto-review
+requests included. The gateway then prepares and captures turns in that Scope instead of `PC_GATEWAY_DEFAULT_SCOPE`,
+and Core checks each request in it. Requests to any other provider carry no Scope header, except requests on the
+[model route](#choose-the-gateway-per-session-the-model-route). The plugin resolves the Scope once per prompt, before
+the prompt's first model request, so a changed binding applies from the next prompt. Every request of the prompt uses
+that result, even when an MCP tool call resolves the Scope again later in the prompt. While the variable is unset and
+no model route is configured, requests carry no Scope header, and the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`.
+
+The plugin sends a request to the gateway provider with `X-PowerContext-Turn: internal` and no Scope or conversation
+header when the session's latest prompt resolved no Scope, when it resolved a Scope whose ID the header cannot carry,
+which can happen with a Scope from an early release, or when the request cannot be matched to a resolved prompt: it
+has no session ID, or no prompt of its session has resolved the Scope yet.
+The gateway neither prepares, injects nor captures an internal request, so it gives such a turn no recall and does
+not capture it, instead of preparing and capturing it in `PC_GATEWAY_DEFAULT_SCOPE`. Core still checks the request
+before the gateway sends it and before the gateway releases the response, in `PC_GATEWAY_DEFAULT_SCOPE`. The plugin
+logs one `gateway_scope` diagnostic for such a prompt, with `reason: scope_unresolved` or
+`reason: scope_id_unsupported`. For a Scope whose ID the header cannot carry, the plugin's own prompt capture and MCP
+tools still use that Scope. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope) for the IDs
+the header can carry.
 
 Restart DSH after changing these settings, then start a new session. A session in which the plugin recalled context
 keeps that context in its history, and DSH resends it with later requests, so Core rejects them. The gateway removes
@@ -831,10 +905,16 @@ The plugin decides its behavior from the model selected for each step:
 | [Read-only companion memory service](#read-only-companion-memory-service) | `unavailable` for that session | Unchanged |
 | Gateway headers | Sent | Not sent |
 
-On this route the plugin sends the Scope it resolved for the session in `X-PowerContext-Scope-ID`, so the gateway
-prepares and captures in the same Scope as the `/pc` commands instead of `PC_GATEWAY_DEFAULT_SCOPE`. When Scope
-resolution fails, times out, or finds nothing, the plugin sends `X-PowerContext-Turn: internal` for that request:
-the gateway only forwards it, the turn uses no memory, and nothing reaches the gateway's default Scope.
+Requests on this route follow the same Scope rules as requests to the provider that
+`POWERCONTEXT_DSH_GATEWAY_PROVIDER` names, described in
+[Turn the plugin's prompt recall and capture off](#turn-the-plugins-prompt-recall-and-capture-off). Each request,
+compaction, session-title, and auto-review requests included, carries the Scope that the session's latest prompt
+resolved, the one `/pc` prints, as `X-PowerContext-Scope-ID`, so the gateway prepares and captures in the same Scope as
+the `/pc` commands instead of `PC_GATEWAY_DEFAULT_SCOPE`. The plugin still resolves the Scope in each prompt's pre-step
+on the route, with its own recall and capture off. When that resolution fails, times out, finds nothing, or returns a
+Scope whose ID the header cannot carry, the request carries `X-PowerContext-Turn: internal` and no Scope or
+conversation header: the gateway only forwards it, the turn uses no memory and is not captured, and Core checks it in
+`PC_GATEWAY_DEFAULT_SCOPE`.
 
 Known limits:
 
@@ -859,16 +939,26 @@ default. Set:
 - When Core enforces authentication, `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
   `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
   and `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope that requests
-  select with `X-PowerContext-Scope-ID`. Because the gateway captures turns, use `scope.contributor` rather than
+  select with `X-PowerContext-Scope-ID`. With the model route or `POWERCONTEXT_DSH_GATEWAY_PROVIDER`, those are the
+  workspace Scopes that the plugin sends. Because the gateway captures turns, use `scope.contributor` rather than
   `scope.viewer`. See
   [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 - `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
-- `PC_GATEWAY_DEFAULT_SCOPE` to the Scope this plugin resolves for the workspace, which `/pc` prints.
+- `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests that carry no Scope header. Without the model route and with
+  `POWERCONTEXT_DSH_GATEWAY_PROVIDER` unset, set it to the Scope this plugin resolves for the workspace, which `/pc`
+  prints.
 
-The plugin does not send `X-PowerContext-Scope-ID`, so the gateway prepares and captures every conversation in the one
-Scope set by `PC_GATEWAY_DEFAULT_SCOPE`, not in the Scope this plugin resolves for each workspace. For the gateway's
-authentication settings and request size limit, see
-[Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries).
+Requests on the model route and requests to the provider that `POWERCONTEXT_DSH_GATEWAY_PROVIDER` names carry the
+Scope that their prompt resolved. When the prompt has no usable Scope, they carry `X-PowerContext-Turn: internal`
+instead: the gateway neither prepares nor captures them, and Core checks them in `PC_GATEWAY_DEFAULT_SCOPE`. When
+neither is configured, no request carries a Scope header, so the gateway prepares and captures every conversation in
+`PC_GATEWAY_DEFAULT_SCOPE`, not in the Scope this plugin resolves for each workspace.
+
+The gateway key does not limit which Scope a request selects: any client that can call the gateway can select any
+Scope that the gateway's Core credential can access; see
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope). When Core enforces authentication, grant
+these roles on a new workspace's Scope before DSH works there. For the gateway's authentication settings and request
+size limit, see [Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries).
 
 ## Connect to an authenticated local Server
 
@@ -903,24 +993,25 @@ powercontext setup dsh --remove
 powercontext setup dsh --remove --profile desktop
 ```
 
-Removal applies to the saved profile, or to the profile that `--profile` selects. It unregisters `powercontext-dsh`, and
-`powercontext-dsh-pet` when registered, with `dsh plugin --profile <profile> remove`, then deletes the package link and
-any source checkout that setup cloned. A checkout that anything else still links to stays: another package in any DSH
-profile, including this one, an entry in OpenCode's TUI config, or a Codex or Claude Code marketplace set up with
-`--source` pointing into it. So does any checkout while another agent's configuration can't be read, and the result
-names what kept it. The profile's `cordis.patch.yml` and the dsh-pet memory state stay, including a
+Removal applies to the selected DSH home: to the profile saved for that home, or to the profile that `--profile`
+selects. It unregisters `powercontext-dsh`, and `powercontext-dsh-pet` when registered, with
+`dsh plugin --profile <profile> remove`, then deletes the package link and any source checkout that setup cloned.
+A checkout that anything else still links to stays: another package in any DSH profile of this home or another
+saved home, including this profile, an entry in OpenCode's TUI config, or a Codex or Claude Code marketplace set up
+with `--source` pointing into it. So does any checkout while another agent's configuration can't be read, and the
+result names what kept it. The profile's `cordis.patch.yml` and the dsh-pet memory state stay, including a
 `powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) the plugin registered; run
 `/pc route remove` before removing. When the patch still declares the route, the removal result says so; setup does
-not rewrite the file. Fully quit DSH Desktop before
-removing the plugin from its profile.
+not rewrite the file. Fully quit DSH Desktop before removing the plugin from its profile.
 
-While another profile still registers the plugin, the shared Skill, the stored credential, and the saved connection
-stay; the result names each such profile and the command that removes it. They also stay while another profile's
-manifest can't be read; the result names the manifest, so fix or delete that profile and run removal again. If the
-profile's DSH command is unavailable, removal still deletes PowerContext's files and shared state and prints the
-`dsh plugin` commands to run later. For the Desktop profile, run them with the Desktop-installed dsh, or rerun removal
-with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` on Windows). See
-[CLI](../develop/interfaces.md#cli) for what removal keeps.
+While another profile of the same home still registers the plugin, the home's Skill, stored credential, and saved
+record stay; the result names each such profile and the command that removes it. They also stay while another
+profile's manifest can't be read; the result names the manifest, so fix or delete that profile and run removal
+again. Removing the last profile of a home drops that home's record; the shared Server URL and HTTP consent go only
+with the last home's record. If the profile's DSH command is unavailable, removal still deletes PowerContext's files
+and shared state and prints the `dsh plugin` commands to run later. For the Desktop profile, run them with the
+Desktop-installed dsh, or rerun removal with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh`
+(`dsh.cmd` on Windows). See [CLI](../develop/interfaces.md#cli) for what removal keeps.
 
 ## Environment variables
 
@@ -931,6 +1022,7 @@ with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` o
 | `POWERCONTEXT_DSH_SCOPE_ID` | unset | Explicit existing Scope before workspace binding and Server default |
 | `POWERCONTEXT_DSH_AUTHORIZATION` | unset | Complete `Bearer <token>` header for MCP and lifecycle HTTP requests |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | Prepare and add context before each model step and provide the companion memory service; `false` leaves prompt-time context to the gateway and sends the gateway conversation and internal-turn headers |
+| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | unset | `llm-pi-ai` provider that routes through the gateway; while prompt recall is off, its requests, like those on the model route, carry the prompt's Scope as `X-PowerContext-Scope-ID`, or `X-PowerContext-Turn: internal` when the prompt has no usable Scope; requests to other providers carry no Scope header |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | Capture user prompts as Source evidence |
 | `POWERCONTEXT_DSH_GATEWAY_URL` | unset | The gateway's API root; when set, the plugin registers the `powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) |
 | `POWERCONTEXT_DSH_GATEWAY_MODELS` | unset | Models the route offers: names separated by commas, or a JSON array with `contextWindow` and `maxTokens` |

@@ -16,7 +16,7 @@
 
 import { parseArgs } from 'node:util'
 import { queryObservations } from '../shared/observations.mjs'
-import { resolveScope } from '../shared/scope.mjs'
+import { isScopeId, resolveScope } from '../shared/scope.mjs'
 import { loadSettings } from '../shared/settings.mjs'
 import { failureCode, HOOK_BUDGET_MS, request } from '../shared/transport.mjs'
 
@@ -58,6 +58,32 @@ try {
       checks.prepare_probe = { status: 'ok', code: body.status }
     } catch (error) { checks.prepare_probe = { status: 'failed', code: failureCode(error) } }
   }
+  if (scope) {
+    if (settings.explicitScopeId) {
+      checks.scope_probe.matched_key = 'explicit'
+    } else if (!settings.remoteWorkspace) {
+      const keySignal = AbortSignal.timeout(1200)
+      let keyProbeFailed = false
+      for (const candidate of scope.keys) {
+        try {
+          const single = await request(settings, 'POST', '/v1/scope-bindings/resolve', {
+            explicit_scope_id: null, binding_keys: [candidate], allow_default: false,
+          }, keySignal)
+          if (single.status === 200 && isScopeId(single.body.scope_id)) {
+            checks.scope_probe.matched_key = `${candidate.integration}:${candidate.kind}:${candidate.external_id}`
+            break
+          }
+        } catch (error) {
+          if (error?.message === 'http_404') continue
+          keyProbeFailed = true
+          break
+        }
+      }
+      if (!keyProbeFailed && !checks.scope_probe.matched_key) {
+        checks.scope_probe.matched_key = 'default'
+      }
+    }
+  }
   const dataDir = values['data-dir'] ?? process.env.ZCODE_PLUGIN_DATA
   if (dataDir) {
     try {
@@ -74,6 +100,12 @@ try {
     } catch { checks.runtime = { status: 'failed', code: 'runtime_state_unavailable' } }
   } else checks.runtime = { status: 'skipped', code: 'not_observed' }
   checks.mcp_session = { status: 'skipped', code: 'not_observed' }
-} catch { checks.probe = { status: 'failed', code: 'invalid_arguments' } }
+} catch (error) {
+  if (error?.message === 'invalid_settings') {
+    // Every probe and the runtime comparison need the settings, so none of them ran.
+    for (const name of ['server', 'protected_api', 'scope_probe', 'runtime']) checks[name] = { status: 'failed', code: 'invalid_settings' }
+    checks.mcp_session = { status: 'skipped', code: 'not_observed' }
+  } else checks.probe = { status: 'failed', code: 'invalid_arguments' }
+}
 console.log(JSON.stringify({ schema: 'powercontext.zcode.diagnostics.v2', checks }))
 if (Object.values(checks).some(check => check.status === 'failed')) process.exitCode = 1

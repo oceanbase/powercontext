@@ -18,18 +18,17 @@ import asyncio
 import hashlib
 import json
 import os
-import shutil
 from uuid import uuid4
 
 import httpx
 
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server, wait_for
-from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P
+from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
 
 def test_replacements_require_document_authority_and_edits_cannot_follow_forget(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + GATED_EMBEDDING)
     identities = []
@@ -226,7 +225,7 @@ import asyncio, os
 from pathlib import Path
 _original_embed = _FixtureEmbedding.embed
 async def _gated_embed(self, values, query=False):
-    if 'GATED_EDIT' in values:
+    if not query and any(value.splitlines()[-1:] == ['GATED_EDIT'] for value in values):
         gate = Path(os.environ['KNOWLEDGE_BASE_TEST_GATE'])
         (gate / 'waiting').touch()
         while not (gate / 'release').exists():

@@ -24,6 +24,7 @@ import pytest
 from powercontext.builtin.artifacts.experience import ExperienceCandidateInput
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES
+from powercontext.builtin.runtime.prepared_context import PreparedContextBuild, PreparedContextBuilder
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.limits import MAX_SCOPE_ID_LENGTH
@@ -201,6 +202,10 @@ def test_invalid_scopes_are_rejected_without_changing_cached_resources(scope_id:
                 contexts.skill_publications(invalid_scope, "target-1", "skill-1")
             with pytest.raises(ValueError, match=message):
                 await contexts.get(invalid_scope)
+            with pytest.raises(ValueError, match=message):
+                await contexts.estimate_recall_tokens(
+                    invalid_scope, PreparedContextBuild(context=PreparedContextBuilder().empty(), origins=())
+                )
             with pytest.raises(ValueError, match=message):
                 await contexts.process_memory(invalid_scope, 1)
             with pytest.raises(ValueError, match=message):
