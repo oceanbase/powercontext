@@ -24,7 +24,7 @@ powercontext setup claude-code --source oceanbase/powercontext --ref master \
 powercontext setup claude-code --server-url http://192.0.2.10:8000 --allow-insecure-http --json
 ```
 
-上述命令中的 `claude-code` 可替换为 `codex`、`dsh`、`openclaw`、`opencode`、`pi`、`hermes` 或 `workbuddy`。
+上述命令中的 `claude-code` 可替换为 `codex`、`dsh`、`kimi-code`、`openclaw`、`opencode`、`pi`、`hermes` 或 `workbuddy`。
 
 `setup codex dsh`（多 Agent 安装）与 `config agent codex dsh`（调整已有连接）同样支持这两个选项。
 
@@ -70,6 +70,10 @@ DSH `setup` 保留已有的界面、模型及其他无关的 `cordis.patch.yml` 
 - **安装前检查**：按原有 bundle 顺序和启用规则，校验 PowerContext 的 `baseUrl`、`allowInsecureHttp` 以及安装后会启用的完整 bundle 组合（含旧版 DSH 可能重新启用的依赖）。配置冲突、动态 PowerContext 字段、被禁用或不唯一的条目及不可读 bundle 会直接报错；遇到宿主会跳过的第三方不兼容 bundle 时会告警并排除其 patch（若已配置版本豁免则保留并继续校验）。检查过程不会修改用户 patch、启动插件或执行 `!!js`。
 - **安装后读回验证**：安装完成后重新读取实际启用的配置，校验通过才保存连接设置和凭据。若校验失败，命令报错并保留原有连接设置（不会回滚原生包安装，请在重启前检查已修改的 DSH profile）。
 - **独立检测限制**：Profile 与凭据共用 `DSH_HOME`（未设置、空值或纯空格默认使用 `~/.dsh`）。独立 CLI 的 `doctor` 仅检查静态启用的 bundle，无法读取运行中 DSH 会话通过 `--patch` 注入的临时参数；需在对应会话内执行 `/pc doctor`。对无法解析的配置组合（含 JSON5/include），`doctor` 均按未知或失败处理。
+
+### Kimi Code
+
+`setup` 同样会配置 MCP 与 Hook 两处地址。Hook 只读取 setup 保存在已安装插件中的允许状态，因此 `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP` 在运行 setup 时生效，在运行 Kimi 时不起作用。详见 [Kimi Code](../integrations/kimi-code.md#通过明文-http-连接远程-server)。
 
 ### 其他适配器与宿主
 

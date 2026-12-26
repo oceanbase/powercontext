@@ -369,7 +369,7 @@ _PLUGIN_HOSTS = [
         "POWERCONTEXT_PI_ALLOW_INSECURE_HTTP",
         "POWERCONTEXT_PI_SCOPE_ID",
     ),
-    # Kimi Code's plugin has no plain-HTTP consent: it accepts plain HTTP on loopback only, where the harness relays.
+    # Kimi Code's plugin has no environment variable for plain-HTTP consent: the harness relays over loopback instead.
     _PluginHost(
         "kimi-code",
         "POWERCONTEXT_E2E_KIMI_CODE_MODEL",
@@ -1375,7 +1375,7 @@ def test_kimi_code_on_arm_installs_the_plugin_as_setup_does(monkeypatch, tmp_pat
 @_needs_node
 @pytest.mark.parametrize("server_url", ["http://host-gateway:8000", "https://powercontext.test"])
 def test_kimi_code_plugin_accepts_the_settings_the_harness_writes(monkeypatch, tmp_path: Path, server_url: str) -> None:
-    # The plugin accepts plain HTTP only on loopback and otherwise stays inactive, so a container that reaches the
+    # Without saved consent the plugin accepts plain HTTP only on loopback, so a container that reaches the
     # Server at host-gateway must give it the relay's address.
     _mounted_kimi_plugin(monkeypatch, tmp_path)
     plugin_url = harbor_kimi_code.plugin_endpoint(server_url)[0]

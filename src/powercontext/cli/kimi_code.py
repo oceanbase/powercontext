@@ -33,9 +33,8 @@ from urllib.parse import urlsplit
 from powercontext.cli.guidance import SKILL_DIRECTORY, guidance_region, preserve_installed_guidance
 from powercontext.cli.installation import publish, write_json
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, SetupError
-from powercontext.cli.transport import remove_connection, setup_transport_updates
+from powercontext.cli.transport import is_remote_http, remove_connection, setup_transport_updates
 from powercontext.client.transport_policy import normalize_client_url
-from powercontext.transport import is_loopback_host
 
 PLUGIN_RELATIVE = Path("integrations/kimi-code/plugins/powercontext")
 OWNER_MARKER = ".powercontext-owned"
@@ -104,17 +103,8 @@ def _registry(path: Path) -> dict[str, Any]:
 
 def _endpoint(value: str) -> str:
     endpoint = normalize_client_url(value).removesuffix("/mcp").rstrip("/")
-    parsed = urlsplit(endpoint)
-    if (
-        parsed.path
-        or parsed.query
-        or parsed.fragment
-        or parsed.username
-        or parsed.password
-        or parsed.scheme not in {"http", "https"}
-        or (parsed.scheme == "http" and not is_loopback_host(parsed.hostname or ""))
-    ):
-        raise SetupError("Kimi Server URL must be a loopback HTTP or HTTPS origin")  # noqa: TRY003
+    if urlsplit(endpoint).path:
+        raise SetupError("Kimi Server URL must be an HTTP(S) origin without path, credentials, query, or fragment")  # noqa: TRY003
     return endpoint
 
 
@@ -300,9 +290,18 @@ class KimiInstaller:
         destination = kimi_home() / "plugins/managed/powercontext"
         previous, scope, capture, supplied_token, profile = self._preferences
         endpoint = connection.server_url
+        runtime = destination / "shared/runtime.mjs"
+        if is_remote_http(endpoint) and not (runtime.is_file() and b"allow_insecure_http" in runtime.read_bytes()):
+            # An older installed Hook ignores the consent and would refuse this Server on every prompt.
+            message = (
+                "The Kimi plugin is missing or predates plaintext HTTP consent; "
+                "install or update it with powercontext setup kimi-code"
+            )
+            raise SetupError(message)
         use_token = supplied_token or (endpoint == previous.get("server_url") and previous.get("use_token") is True)
         settings = {
             "server_url": endpoint,
+            "allow_insecure_http": connection.allow_insecure_http,
             "scope_id": scope,
             "capture_prompts": capture,
             "use_token": use_token,
