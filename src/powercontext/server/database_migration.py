@@ -43,7 +43,7 @@ from powercontext.service.model import ServiceError
 
 BackupPolicy = Literal["auto", "manual", "skip"]
 Bundle = Annotated[
-    Literal["server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"],
+    Literal["server", "gateway-state", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"],
     typer.Option(help="Select the registered domain bundle; readiness covers only that bundle."),
 ]
 EnvFile = Annotated[Path | None, typer.Option(help="Read the same environment file as the deployed Server.")]
@@ -196,7 +196,7 @@ def apply(
         policy: BackupPolicy = backup or "auto"
         initial = runner.plan(backup_policy=policy, shared_database=shared_database)
         _check_previous_run(initial, acknowledge_previous_run)
-        if initial.state == "ready" and (not manage_service or bundle != "server"):
+        if initial.state == "ready" and (not manage_service or bundle not in {"server", "gateway-state"}):
             _write_payload(runner.verify())
             return
         service = (
@@ -248,7 +248,9 @@ def _inspect(
     evidence_dir: Path | None,
     lock_coordination: Literal["single-host"] | None,
     verify: bool,
-    bundle: Literal["server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"] = "server",
+    bundle: Literal[
+        "server", "gateway-state", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"
+    ] = "server",
     migration_id: str = "rfc1515",
     batch_size: int = 100,
 ) -> None:
@@ -324,7 +326,7 @@ def _write_confirmation(reviewed: MigrationPlan, policy: BackupPolicy) -> None:
 
 
 def _service_scope(env_file: Path | None, *, bundle: str, settings: ServerSettings) -> dict[str, object]:
-    if bundle != "server":
+    if bundle not in {"server", "gateway-state"}:
         raise MigrationError(
             "service_unsupported",
             "This partial acceptance bundle cannot establish complete Server readiness or switch a business service.",

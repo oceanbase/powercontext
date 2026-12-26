@@ -15,7 +15,11 @@
 use crate::RenderError;
 use serde_json::{json, Value};
 
-pub(super) fn adapt(body: &mut Value, message_list_key: &str) -> Result<(), RenderError> {
+pub(super) fn adapt(
+    body: &mut Value,
+    message_list_key: &str,
+    preserve_output_limit: bool,
+) -> Result<(), RenderError> {
     if message_list_key != "input" {
         return Err(RenderError::UnsupportedField {
             renderer: "codex-subscription",
@@ -27,9 +31,11 @@ pub(super) fn adapt(body: &mut Value, message_list_key: &str) -> Result<(), Rend
     let fields = body.as_object_mut().ok_or(RenderError::InvalidRenderPlan {
         renderer: "subscription",
     })?;
-    // The endpoint rejects a requested output limit. The Codex CLI sends none, but other
-    // agents set one on every request, so it is left out instead of failing their turns.
-    fields.remove("max_output_tokens");
+    // Keep legacy compatibility for endpoints that reject explicit limits.
+    // Protected requests must carry the original bound through both render passes.
+    if !preserve_output_limit {
+        fields.remove("max_output_tokens");
+    }
     // Codex uses its own sampling and cache defaults for these unsupported options.
     for field in ["temperature", "top_p", "prompt_cache_options"] {
         fields.remove(field);

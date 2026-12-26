@@ -108,6 +108,9 @@ from powercontext.server.context import current_principal, current_request_id
 from powercontext.server.cursor_secret import resolve_cursor_secret
 from powercontext.server.dashboard import mount_dashboard
 from powercontext.server.dream_access import DreamAccess
+from powercontext.server.gateway_epoch_api import mount_gateway_epoch_api
+from powercontext.server.gateway_epochs import EpochStore
+from powercontext.server.gateway_sessions import mount_gateway_tools
 from powercontext.server.http_limits import HttpAdmissionMiddleware, HttpRequestBodyLimitMiddleware
 from powercontext.server.identity import ServerIdentityRepository
 from powercontext.server.info import server_info
@@ -439,6 +442,7 @@ def create_server_app(  # noqa: C901
             app.state.capabilities = capabilities
             app.state.capability_provider = current_capabilities
             app.state.server_info = server_info(server_id)
+            await _initialize_gateway_epoch_state(app, runtime, resolved, resources)
             await readiness_probe()
             if metrics is not None:
                 await resources.enter_async_context(readiness_probe.monitor())
@@ -585,6 +589,23 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
             deployment_id=server_id,
         )
     return server_id
+
+
+async def _initialize_gateway_epoch_state(
+    app: FastAPI, runtime: BuiltinRuntime, settings: ServerSettings, resources: AsyncExitStack
+) -> None:
+    token = settings.gateway_state_token
+    if token is None:
+        return
+    store = EpochStore(runtime.primary_database)
+    await store.initialize()
+    await resources.enter_async_context(store.periodic_cleanup())
+    app.state.gateway_epoch_store = store
+    mount_gateway_epoch_api(app, store, token.get_secret_value())
+    if settings.gateway_tool_key is not None:
+        mount_gateway_tools(
+            app, token=token.get_secret_value(), storage_key=bytes.fromhex(settings.gateway_tool_key.get_secret_value())
+        )
 
 
 def _resolve_security_providers(

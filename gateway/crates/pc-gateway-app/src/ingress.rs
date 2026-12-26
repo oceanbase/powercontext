@@ -332,6 +332,7 @@ pub async fn extract(
     };
     let call = ManagedCall {
         live: None,
+        epoch: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: scope_id.to_owned(),
         target_profile: profile.to_owned(),
@@ -596,6 +597,16 @@ async fn ingress_common(
             protocol,
         ),
     };
+    // Only a local window refusal with a confirmed zero-send lifecycle
+    // permits a Harness to rebuild the request and submit it once.
+    if response.extensions().get::<WindowRefusal>().is_some()
+        && observation.snapshot().model_send == pc_gateway_core::ModelSendState::NoSend
+    {
+        response.headers_mut().insert(
+            "x-pc-window-refusal",
+            axum::http::HeaderValue::from_static("no-send"),
+        );
+    }
     if response.extensions().get::<ModelContent>().is_some() {
         let first_content = if response.extensions().get::<LiveContent>().is_some() {
             crate::evidence_body::FirstContent::Arriving(protocol)
@@ -860,12 +871,29 @@ async fn ingress_model(
         upstream_headers.extend(codex_task_headers(&headers, metadata.as_ref()));
     }
     drop(metadata);
-    let conversation = if internal {
-        None
-    } else {
-        header_conversation_id(&headers, &format)
-            .map(|identity| channel.conversation_identity(identity))
+    let host_conversation = header_conversation_id(&headers, &format);
+    let epoch_session = match (&state.epochs, &host_conversation) {
+        (None, _) => None,
+        (Some(epochs), Some(identity)) => Some((epochs, epochs.session(scope_id, identity))),
+        (Some(_), None) => {
+            let has_session_carrier = [
+                CONVERSATION_ID_HEADER,
+                CLAUDE_CODE_SESSION_HEADER,
+                CLAUDE_CODE_AGENT_HEADER,
+                OPENCODE_SESSION_HEADER,
+                CODEX_THREAD_ID_HEADER,
+            ]
+            .iter()
+            .any(|name| headers.contains_key(*name));
+            if has_session_carrier {
+                return epoch_context_error_response(format);
+            }
+            return epoch_error_response(pc_gateway_core::EpochError::Conflict, format);
+        }
     };
+    let conversation = host_conversation
+        .filter(|_| !internal)
+        .map(|identity| channel.conversation_identity(identity));
     let injection = if internal || subscription_kind == Some(pc_gateway_auth::Subscription::Gemini)
     {
         Injection::Off
@@ -915,17 +943,47 @@ async fn ingress_model(
     let guidance_anchor = identity
         .filter(|_| track_guidance)
         .and_then(|_| pc_gateway_core::message_anchor(&canonical));
+    let unguided_body = track_guidance.then_some(body);
+    if let Some(conversation_id) = &conversation {
+        telemetry.bind_session(scope_id, conversation_id);
+    }
+    let epoch = if let Some((epochs, session)) = epoch_session {
+        let compatibility = serde_json::json!([
+            channel_protocol(&channel, &format),
+            channel_profile(&channel, &format),
+            upstream_model,
+            "epoch-v1"
+        ])
+        .to_string();
+        let current = match epochs.resolve(&session).await {
+            Ok(epoch) if epoch.compatibility == compatibility => epoch,
+            Ok(_) => {
+                return epoch_error_response(pc_gateway_core::EpochError::Conflict, format);
+            }
+            Err(error) => return epoch_error_response(error, format),
+        };
+        match epochs
+            .acquire(session, &current, control.observation().call_id())
+            .await
+        {
+            Ok(epoch) => Some(epoch),
+            Err(error) => return epoch_error_response(error, format),
+        }
+    } else {
+        None
+    };
     let omitted = match identity.zip(guidance_anchor) {
-        Some((id, anchor)) => channel.executor.omit_turn_guidance(
+        Some((id, anchor)) => channel.executor.omit_turn_guidance_with_epoch(
             scope_id,
             id,
             anchor,
             &canonical.model,
             exceeds_limit,
+            epoch.as_ref(),
         ),
         None => exceeds_limit,
     };
-    if omitted {
+    if let Some(body) = unguided_body.filter(|_| omitted) {
         if exceeds_limit {
             tracing::warn!("optional guidance and memory omitted at the model input limit");
         }
@@ -939,8 +997,6 @@ async fn ingress_model(
             canonical.stream = client_stream;
         }
     }
-    drop(body);
-
     let inject_context = !internal
         && !omitted
         && injects(
@@ -952,12 +1008,11 @@ async fn ingress_model(
     if injection_enabled && !inject_context && !omitted {
         tracing::warn!("context injection skipped: no conversation identity");
     }
-    if let Some(conversation_id) = &conversation {
-        telemetry.bind_session(scope_id, conversation_id);
-    }
     let mut call = ManagedCall {
         live: None,
-        degrade_policy: if state.target_posture == TargetPosture::Compatible
+        epoch,
+        degrade_policy: if state.epochs.is_none()
+            && state.target_posture == TargetPosture::Compatible
             && routes.degradation_allowed
             && subscription_kind != Some(pc_gateway_auth::Subscription::Claude)
         {
@@ -997,7 +1052,10 @@ async fn ingress_model(
     // The connection owns a live execution until the last frame or cancellation.
     // A managed route may only forward a native Chat stream on Core's approval.
     if let Some(owner) = owner.filter(|_| {
-        call.request.stream && native_stream && (independent || matches!(format, Format::Chat))
+        call.epoch.is_none()
+            && call.request.stream
+            && native_stream
+            && (independent || matches!(format, Format::Chat))
     }) {
         let (mut output, mut reply) = pc_gateway_transport::LiveOutput::channel();
         if subscription_kind == Some(Subscription::Grok) && matches!(format, Format::Responses) {
@@ -1222,6 +1280,9 @@ fn parse_request(
         }
     }
 }
+
+#[derive(Clone)]
+struct WindowRefusal;
 
 fn model_response(
     outcome: ManagedOutcome,
@@ -1966,7 +2027,12 @@ async fn upstream_channel(
                 Some(pc_gateway_protocol::SubscriptionProtocol::Grok)
             }
             Some(pc_gateway_auth::Subscription::Codex) => {
-                Some(pc_gateway_protocol::SubscriptionProtocol::Codex)
+                use pc_gateway_protocol::SubscriptionProtocol;
+                Some(if channel.executor.requires_privacy_coverage() {
+                    SubscriptionProtocol::CodexWithOutputLimit
+                } else {
+                    SubscriptionProtocol::Codex
+                })
             }
             Some(pc_gateway_auth::Subscription::Kimi) => {
                 Some(pc_gateway_protocol::SubscriptionProtocol::Kimi)
@@ -2324,6 +2390,30 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
 }
 
 /// 结果映射：不存在静默成功；降级直通必须显式标记。
+fn epoch_error_response(error: pc_gateway_core::EpochError, format: Format) -> Response {
+    respond(
+        pc_gateway_core::epoch_outcome(error),
+        match format {
+            Format::Chat => OutputProtocol::OpenAiChat,
+            Format::Responses => OutputProtocol::OpenAiResponses,
+        },
+    )
+}
+
+fn epoch_context_error_response(format: Format) -> Response {
+    respond(
+        ManagedOutcome::GateRejected {
+            status: 400,
+            code: Some("invalid_epoch_context".into()),
+            reason_codes: vec!["invalid_epoch_context".into()],
+        },
+        match format {
+            Format::Chat => OutputProtocol::OpenAiChat,
+            Format::Responses => OutputProtocol::OpenAiResponses,
+        },
+    )
+}
+
 fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
     let first_content = match &outcome {
         ManagedOutcome::Released {
@@ -2402,11 +2492,22 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             } else {
                 StatusCode::BAD_REQUEST
             };
-            (
-                status,
-                Json(serde_json::json!({ "decision": "withhold", "reason_codes": reason_codes })),
-            )
-                .into_response()
+            // Only Core can identify a model-window refusal. A transport
+            // byte limit or a policy refusal must not trigger compaction.
+            let window_exceeded = !retryable && reason_codes == ["context_window_exceeded"];
+            let mut body = json!({ "decision": "withhold", "reason_codes": reason_codes });
+            if window_exceeded {
+                body["error"] = json!({
+                    "type": "invalid_request_error",
+                    "code": "context_length_exceeded",
+                    "message": "The request exceeds the model context window."
+                });
+            }
+            let mut response = (status, Json(body)).into_response();
+            if window_exceeded {
+                response.extensions_mut().insert(WindowRefusal);
+            }
+            response
         }
         ManagedOutcome::SendIndeterminate => (
             StatusCode::BAD_GATEWAY,
@@ -2440,14 +2541,21 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
         )
             .into_response(),
         ManagedOutcome::GateRejected {
-            code, reason_codes, ..
+            status,
+            code,
+            reason_codes,
         } => {
             let mut payload =
                 serde_json::json!({ "decision": "gate_rejected", "reason_codes": reason_codes });
             if let Some(code) = code {
                 payload["code"] = serde_json::Value::String(code);
             }
-            (StatusCode::BAD_REQUEST, Json(payload)).into_response()
+            let status = if status == 409 {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(payload)).into_response()
         }
     };
     response
@@ -2554,8 +2662,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_core_window_refusal_signals_compaction_without_usage() {
+        for protocol in [OutputProtocol::OpenAiResponses, OutputProtocol::OpenAiChat] {
+            let response = respond(
+                ManagedOutcome::Withheld {
+                    reason_codes: vec!["context_window_exceeded".into()],
+                    retryable: false,
+                },
+                protocol,
+            );
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["code"], "context_length_exceeded");
+            assert_eq!(body["decision"], "withhold");
+            assert_eq!(body["reason_codes"], json!(["context_window_exceeded"]));
+            assert!(body.get("usage").is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn deterministic_withholds_are_bad_requests_and_preserve_reasons() {
         for reasons in [
+            vec!["context_window_exceeded", "target_unsupported"],
+            vec!["request_payload_too_large"],
             vec!["target_unsupported"],
             vec!["context-refresh-required"],
             vec!["invalid_response_encoding"],
@@ -2598,6 +2730,19 @@ pub(crate) mod tests {
                 StatusCode::CONFLICT,
             );
         }
+    }
+
+    #[test]
+    fn epoch_conflicts_remain_http_conflicts() {
+        let response = respond(
+            ManagedOutcome::GateRejected {
+                status: 409,
+                code: Some("epoch_conflict".into()),
+                reason_codes: vec!["epoch_conflict".into()],
+            },
+            OutputProtocol::OpenAiResponses,
+        );
+        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 
     pub(crate) async fn lifecycle_router(
@@ -2765,6 +2910,7 @@ pub(crate) mod tests {
             )),
             evidence,
             api_key: Some("gateway-key".into()),
+            epochs: None,
             models_upstream: None,
             injection: Injection::Off,
             inject_responses: false,
@@ -3383,6 +3529,7 @@ pub(crate) mod tests {
             )),
             evidence,
             api_key: Some("gateway-key".into()),
+            epochs: None,
             models_upstream: None,
             injection: Injection::Off,
             inject_responses: false,

@@ -160,7 +160,7 @@ OPENAI_API_KEY=
 - Without an embedding model, delete the last four lines. For an embedding API other than OpenAI, rewrite the embedding lines as described in [Configure models](configure-models.md).
 - Leave the `OPENAI_API_KEY=` line empty and ask the user to fill it in with an editor. Continue after the user confirms.
 - Wrap the JSON value in single quotes; otherwise configuration parsing strips its double quotes.
-- Inference protection must stay `disabled` with the `approved-codex` target. Codex subscription requests carry no output limit, and enabled protection withholds them.
+- Inference protection must stay `disabled` with the `approved-codex` target. the stock Codex client in this setup supplies no output limit, so enforcing protection withholds its requests.
 
 Validate the configuration and register the personal service. The service starts at login: a systemd user service on Linux, a LaunchAgent on macOS.
 
@@ -361,7 +361,7 @@ Ask these questions at once, and state the defaults:
 | Cost guidance (Steering) | On | You want the model to avoid repeated reads and calls | Applies to both Responses and Chat Completions. It can be replaced with the team's own instruction file of up to 4096 bytes |
 | Prefix extraction | On with the Gateway | You want memory generation to reuse the prefix the Agent has already cached, so less input is paid for twice | Requires capture, with the Gateway and the Server on the same host. Extraction requests go to the Gateway's upstream account and are billed; when reuse is not cheaper, normal generation is used. See [Memory extraction over the cached prefix](../operate/deploy-server.md#memory-extraction-over-the-cached-prefix) |
 | One-pass memory processing | Used with prefix extraction | You want extraction, reconciliation and re-checks done in one conversation | When off, candidates are processed one at a time. Over the prefix, the existing memories being compared are also sent to the Gateway's upstream model and account |
-| Inference protection | `disabled` | You need privacy and compliance checks before and after every model call | In `enforcing` mode, requests without an output limit are withheld. Codex sends no output limit, so every Codex request through the Gateway is withheld. See [Inference privacy protection](../operate/inference-protection.md) |
+| Inference protection | `disabled` | You need privacy and compliance checks before and after every model call | In `enforcing` mode, requests without an output limit are withheld. This Codex setup omits the limit. A custom host can supply `max_output_tokens` on supported endpoints. See [Inference privacy protection](../operate/inference-protection.md) |
 
 ### Install
 

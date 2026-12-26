@@ -289,6 +289,59 @@ def test_mysql_topic_bundle_refuses_managed_server_storage(backend: _BackendTarg
     assert not list(backend.evidence_directory.rglob("topic-memory-recovery.json"))
 
 
+def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.gateway_sessions import (
+        GatewayReplayBlock,
+        GatewaySessionRepository,
+    )
+    from powercontext.builtin.persistence.oceanbase import OceanBaseProfile
+    from powercontext.builtin.persistence.seekdb import SeekDBProfile
+
+    _load_full_server_baseline(backend)
+    runner = deployment_runner(
+        ServerSettings(database=backend.config),
+        bundle="gateway-state",
+        evidence_dir=backend.evidence_directory,
+        lock_coordination="single-host" if isinstance(backend.config, OceanBaseConfig) else None,
+    )
+    assert isinstance(runner, MySQLMigrationRunner)
+    assert _apply(runner, policy="manual").changed
+    assert runner.verify().state == "ready"
+
+    async def scenario():
+        opened = (
+            OceanBaseProfile.open(backend.config, tables=())
+            if isinstance(backend.config, OceanBaseConfig)
+            else SeekDBProfile.open(backend.config, tables=())
+        )
+        async with opened as profile:
+            from powercontext.server.gateway_epochs import EpochSpec, EpochStore, Session
+
+            store = EpochStore(profile.database, clock=lambda: 1000)
+            repository = GatewaySessionRepository(store, storage_key=b"k" * 32)
+            identity = Session("deployment", "api_key:owner", "scope", "history")
+            epoch = await store.open(
+                identity, EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat")
+            )
+            execution = await store.acquire(identity, epoch.handle, epoch.version, "writer")
+            from powercontext.builtin.persistence.gateway_tools import ToolIdentity, ToolReceipts
+
+            tools = ToolReceipts(store, b"k" * 32)
+            call = ToolIdentity.bind(identity, "thread", "turn", "call", "a" * 64)
+            claim = await tools.lookup(identity, epoch.handle, call, claim=True)
+            await tools.complete(identity, epoch.handle, call, claim["owner"], {"success": True})
+            assert (await tools.lookup(identity, epoch.handle, call, claim=True))["result"] == {"success": True}
+            block = GatewayReplayBlock("message", 1, 0, 2**31 - 1, b"\x00\xffexact", b"binding", b"metadata")
+            async with profile.database.engine.begin() as connection:
+                assert await repository.put_block(connection, identity, execution, block)
+            async with profile.database.engine.connect() as connection:
+                assert await repository.blocks_page(connection, identity, epoch.handle) == (block,)
+                assert await repository.blocks_page(connection, identity, epoch.handle, after=(0, 2**31 - 1, 1)) == ()
+
+    asyncio.run(scenario())
+    assert not _apply(runner, policy="manual").changed
+
+
 def test_mysql_managed_identity_initialization_requires_no_ddl(backend: _BackendTarget) -> None:
     from powercontext.builtin.persistence.oceanbase import OceanBaseProfile
     from powercontext.builtin.persistence.seekdb import SeekDBProfile

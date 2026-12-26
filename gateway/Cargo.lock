@@ -1020,6 +1020,7 @@ dependencies = [
  "pc-gateway-transport",
  "pc-gateway-types",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

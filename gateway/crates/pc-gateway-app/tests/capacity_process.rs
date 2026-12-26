@@ -239,6 +239,7 @@ impl Gateway {
             })) }))
             .route("/metrics", get(|| async { "fixture_core_metric 1\n" }))
             .route("/echo", post(echo))
+            .fallback(|uri: axum::http::Uri| async move { (StatusCode::FORBIDDEN, uri.to_string()) })
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
             .route("/provider", post(provider)).with_state(state.clone());
@@ -830,6 +831,26 @@ async fn combined_deployment_keeps_the_core_metrics_route() {
         .await
         .unwrap();
     assert!(gateway_metrics.contains("powercontext_gateway_in_flight 0"));
+}
+
+#[tokio::test]
+async fn fallback_isolates_private_routes_and_preserves_public_uris() {
+    let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, true).await;
+    for path in [
+        "/_powercontext/private",
+        "/_powercontext/private/fixture",
+        "/_powercontext/priv%61te/fixture",
+        "/fixture/..//_powercontext/./private/fixture",
+        "/fixture/%zz",
+    ] {
+        let (status, _) = gateway.request(path, String::new(), true).await;
+        assert_eq!(status, 404, "{path}");
+    }
+    let public = "/_powercontext/private-notes/a%2Fb?name=one%20two";
+    assert_eq!(
+        gateway.request(public, String::new(), false).await,
+        (403, public.to_owned())
+    );
 }
 
 #[tokio::test]
