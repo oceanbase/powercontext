@@ -40,6 +40,7 @@ _PURPOSE = "gateway-compaction-v1"
 
 class _Snapshot(_Request):
     handle: str = Field(min_length=1, max_length=64)
+    native_item: str | None = Field(default=None, min_length=1, max_length=128)
     history_digest: str = Field(pattern="^[0-9a-f]{64}$")
 
 
@@ -47,7 +48,7 @@ class _Adopt(_Snapshot):
     ticket: str = Field(min_length=1, max_length=65536)
     host_thread: str | None = Field(default=None, min_length=1, max_length=128)
     summary_digest: str = Field(pattern="^[0-9a-f]{64}$")
-    adopted_history: list[dict[str, object]] = Field(min_length=1, max_length=1)
+    adopted_history: list[dict[str, object]] = Field(min_length=1, max_length=128)
 
 
 async def _snapshot(request, session, handle, storage_key):
@@ -106,6 +107,31 @@ async def _snapshot(request, session, handle, storage_key):
     )
 
 
+def _validate_adoption(command: _Adopt) -> None:
+    summary = command.adopted_history[-1]
+    content = summary.get("content")
+    if command.native_item is None:
+        if len(command.adopted_history) != 1 or set(summary) != {"role", "content"} or summary["role"] != "assistant":
+            raise EpochConflict
+    else:
+        if not command.host_thread or any(entry.get("role") != "user" for entry in command.adopted_history):
+            raise EpochConflict
+        if (
+            not isinstance(content, list)
+            or len(content) != 1
+            or not isinstance(content[0], dict)
+            or content[0].get("type") != "input_text"
+        ):
+            raise EpochConflict
+        content = content[0].get("text")
+    if (
+        not isinstance(content, str)
+        or not content.strip()
+        or sha256(content.encode()).hexdigest() != command.summary_digest
+    ):
+        raise EpochConflict
+
+
 async def _operate(request, session, command, storage_key):
     from powercontext.server.app import _context_binding_identity
 
@@ -117,20 +143,13 @@ async def _operate(request, session, command, storage_key):
         "handle": command.handle,
         "history": command.history_digest,
     }
+    if command.native_item is not None:
+        identity["native_item"] = command.native_item
     if not isinstance(command, _Adopt):
         source, items, deadline = await _snapshot(request, session, command.handle, storage_key)
         ticket = codec.seal(dict(**identity, source=source), purpose=_PURPOSE, expires_at=deadline)
         return {"ticket": ticket, "revision": source["revision"], "blocks": items}
-    summary = command.adopted_history[0]
-    content = summary.get("content")
-    if (
-        set(summary) != {"role", "content"}
-        or summary["role"] != "assistant"
-        or not isinstance(content, str)
-        or not content.strip()
-        or sha256(content.encode()).hexdigest() != command.summary_digest
-    ):
-        raise EpochConflict
+    _validate_adoption(command)
     transition = "compact-" + sha256(command.ticket.encode()).hexdigest()
     evidence = [transition, identity, command.adopted_history]
     if command.host_thread is not None:
@@ -141,10 +160,17 @@ async def _operate(request, session, command, storage_key):
     except EpochConflict:
         # An expired ticket can identify an existing receipt, never authorize a new switch.
         claims = codec.open(command.ticket, purpose=_PURPOSE, now=datetime.now(UTC))
-        if any(claims.get(k) != v for k, v in identity.items()):
+        if claims.get("native_item") != command.native_item or any(claims.get(k) != v for k, v in identity.items()):
             raise EpochConflict from None
         source, _, _ = await _snapshot(request, session, command.handle, storage_key)
-        if source != claims["source"]:
+        expected = claims["source"]
+        if command.native_item is not None:
+            # Only the single internal summary may run between snapshot and adoption.
+            expected = {**expected, "version": expected["version"] + 1}
+            current = await store.resolve(session, handle=command.handle)
+            if current.execution_state != "completed":
+                raise EpochConflict from None
+        if source != expected:
             raise EpochConflict from None
         spec = EpochSpec(
             establishment_reference=reference, expires_at=source["expires"], compatibility=source["compatibility"]

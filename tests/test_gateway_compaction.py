@@ -163,3 +163,66 @@ def test_corrupt_or_uncertain_checkpoint_never_reissues_a_model_call(tmp_path):
         path.write_bytes(path.read_bytes()[:-1])
         with pytest.raises(InvalidTag):
             CompactionHarness.recover(model, **options)
+
+
+def test_native_trigger_reserves_headroom_and_includes_the_cold_turn_and_summary():
+    from dataclasses import replace
+    from fractions import Fraction
+
+    from powercontext.client.gateway_compaction import CompactionTrial, codex_compaction_settings
+
+    trial = CompactionTrial(
+        trigger_tokens=5100,
+        stable_input=33054,
+        stable_cached=31761,
+        compact_input=12276,
+        compact_cached=7747,
+        cached_price_bps=1000,
+        summary_cost_tokens=0,
+    )
+
+    def limit(sample):
+        return codex_compaction_settings(window_tokens=16000, reserve_tokens=2000, trial=sample)[
+            "model_auto_compact_token_limit"
+        ]
+
+    assert trial.savings() == Fraction(-8346, 10)
+    assert limit(None) == limit(trial) == 14000
+    saving = replace(trial, cached_price_bps=2000)
+    assert limit(saving) == 5100
+    assert limit(replace(saving, summary_cost_tokens=1600)) == 14000
+    assert limit(replace(saving, trigger_tokens=15500)) == 14000
+    with pytest.raises(ValueError, match="usage"):
+        limit(replace(trial, stable_cached=40000))
+
+
+def test_native_summary_requires_matching_events_and_actual_adopted_history():
+    from powercontext.client.gateway_compaction import CodexAutoCompaction
+
+    def control(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"generation": "active"})
+        assert request.url.path.endswith("/snapshot")
+        return httpx.Response(200, json={"ticket": "handoff", "blocks": []})
+
+    with httpx.Client(transport=httpx.MockTransport(control), base_url="http://core") as core:
+        host = CompactionHarness(
+            core, state_token=secrets.token_hex(), scope="scope", conversation="session", handle="old", history=[]
+        )
+        controller = CodexAutoCompaction(host, "thread")
+        item = {"type": "contextCompaction", "id": "compact"}
+        params = {"threadId": "thread", "turnId": "turn", "item": item}
+        body = {"store": False, "input": [{"role": "user", "content": "prompt"}]}
+        controller.observe({"method": "item/started", "params": {**params, "threadId": "other"}})
+        with pytest.raises(TimeoutError):
+            controller.before_request(body, timeout=0)
+        controller.observe({"method": "item/started", "params": params})
+        assert controller.before_request(body)[1] == {"X-PowerContext-Turn": "internal"}
+        summary = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "retained"}]}
+        controller.observe({"method": "rawResponseItem/completed", "params": {**params, "item": summary}})
+        controller.observe({"method": "item/completed", "params": params})
+        assert host.handle == "old"
+        controller.observe({"method": "item/completed", "params": {**params, "item": {"type": "userMessage"}}})
+        with pytest.raises(ValueError, match="adopted prefix"):
+            controller.before_request(body)
+        assert host.handle == "old"

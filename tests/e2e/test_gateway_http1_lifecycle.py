@@ -72,6 +72,7 @@ class _Provider(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _ProviderHandler)
         self.protocol = protocol
         self.reply = reply
+        self.usage = None
         self.lock = Lock()
         self.sends = 0
         self.hold = False
@@ -108,6 +109,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
             }
             if provider.protocol == "openai-chat"
             else {
+                **({"usage": provider.usage} if provider.usage else {}),
                 "id": "resp-local",
                 "object": "response",
                 "model": "test",
@@ -306,7 +308,7 @@ def _model_request(protocol):
 
 
 @contextmanager
-def _lifecycle_core(tmp_path, uds, endpoint, protocol, *, epoch_key=None, forbidden_values=()):
+def _lifecycle_core(tmp_path, uds, endpoint, protocol, *, epoch_key=None, forbidden_values=(), native_codex=False):
     environment = _environment(tmp_path)
     environment["POWERCONTEXT_SERVER_INFERENCE"] = json.dumps({
         "protection": {
@@ -317,10 +319,11 @@ def _lifecycle_core(tmp_path, uds, endpoint, protocol, *, epoch_key=None, forbid
                     "endpoint": endpoint,
                     "model": "test",
                     "protocol": protocol,
-                    "context_window_tokens": 65536,
+                    "context_window_tokens": 160000 if native_codex else 65536,
+                    "allowed_cache_retention": ["provider-default"] if native_codex else [],
                     "max_output_tokens": 64,
                     "validated_utf8_token_bound": True,
-                    "allow_streaming": protocol == "openai-chat",
+                    "allow_streaming": native_codex or protocol == "openai-chat",
                 }
             },
         }

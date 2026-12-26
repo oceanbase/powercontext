@@ -22,8 +22,11 @@ import os
 import tempfile
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import dataclass
+from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import httpx
@@ -392,3 +395,173 @@ class CompactionHarness:
             self._sending = False
             self._save()
         return response
+
+
+@dataclass(frozen=True)
+class CompactionTrial:
+    """Paired totals over the same horizon. Include the cold first turn in both arms."""
+
+    trigger_tokens: int
+    stable_input: int
+    stable_cached: int
+    compact_input: int
+    compact_cached: int
+    cached_price_bps: int
+    summary_cost_tokens: int
+
+    def savings(self) -> Fraction:
+        """Net benefit in equivalent full-price input tokens, including the summary call."""
+        if (
+            self.trigger_tokens <= 0
+            or not 0 <= self.cached_price_bps <= 10_000
+            or self.summary_cost_tokens < 0
+            or not 0 <= self.stable_cached <= self.stable_input
+            or not 0 <= self.compact_cached <= self.compact_input
+            or min(self.stable_input, self.compact_input) == 0
+        ):
+            raise ValueError("invalid paired usage")  # noqa: TRY003
+        discount = Fraction(10_000 - self.cached_price_bps, 10_000)
+        return (
+            self.stable_input
+            - self.compact_input
+            - discount * (self.stable_cached - self.compact_cached)
+            - self.summary_cost_tokens
+        )
+
+
+def codex_compaction_settings(
+    *, window_tokens: int, reserve_tokens: int, trial: CompactionTrial | None = None
+) -> dict[str, int | str]:
+    """Select a total-context trigger for a Codex thread. Never delay past the host reserve."""
+    if not 0 < reserve_tokens < window_tokens:
+        raise ValueError("invalid context reserve")  # noqa: TRY003
+    limit = window_tokens - reserve_tokens
+    if trial is not None and trial.savings() > 0:
+        limit = min(limit, trial.trigger_tokens)
+    return {"model_auto_compact_token_limit": limit, "model_auto_compact_token_limit_scope": "total"}
+
+
+class CodexAutoCompaction:
+    """Single-thread app-server controller. Serialize notifications and outbound Responses calls."""
+
+    def __init__(self, host: CompactionHarness, thread: str):
+        if not thread or host.thread_id not in (None, thread) or host._sending:
+            raise ValueError("inactive Codex thread")  # noqa: TRY003
+        self.host = host
+        self.thread = thread
+        self._ready = Event()
+        self._item: tuple[str, str] | None = None
+        self._source: dict[str, Any] | None = None
+        self._summary: str | None = None
+        self._completed = False
+
+    def observe(self, notification: dict[str, Any]) -> None:
+        """Consume experimental raw events only from this trusted app-server connection."""
+        params = notification.get("params", {})
+        if params.get("threadId") != self.thread:
+            return
+        method = notification.get("method")
+        item = params.get("item", {})
+        turn = params.get("turnId")
+        if method == "item/completed" and item.get("type") == "userMessage":
+            self._ready.set()
+        elif item.get("type") == "contextCompaction" and method in ("item/started", "item/completed"):
+            self._event(method, turn, item.get("id"))
+        elif method == "rawResponseItem/completed" and self._item and not self._completed:
+            if turn != self._item[0] or item.get("role") != "assistant":
+                return
+            parts = item.get("content", [])
+            if self._source is None or self._summary or len(parts) != 1 or parts[0].get("type") != "output_text":
+                raise ValueError("ambiguous native summary")  # noqa: TRY003
+            text = parts[0].get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("missing native summary")  # noqa: TRY003
+            self._summary = text
+        elif method == "turn/completed" and self._item and params["turn"]["status"] != "completed":
+            raise RuntimeError("native compaction interrupted")  # noqa: TRY003
+
+    def _event(self, method: str, turn: str, item: str) -> None:
+        if not turn or not item:
+            raise ValueError("missing compaction identity")  # noqa: TRY003
+        if method == "item/started" and self._item is None:
+            self._item = turn, item
+            self._ready.set()
+        elif method == "item/completed" and self._item == (turn, item) and self._summary and not self._completed:
+            self._completed = True
+        else:
+            raise ValueError("unexpected compaction event")  # noqa: TRY003
+
+    def before_request(self, body: dict[str, Any], *, timeout: float = 5) -> tuple[dict[str, Any], dict[str, str]]:
+        """Run before dispatch. Stop the controller on any exception, never retry the request."""
+        # The HTTP request can arrive before the RPC reader handles its notification.
+        if not self._ready.wait(timeout):
+            raise TimeoutError("missing Codex request event")  # noqa: TRY003
+        self._ready.clear()
+        if self._item is None:
+            return body, {}
+        history = body.get("input")
+        if (
+            body.get("store") is not False
+            or not isinstance(history, list)
+            or not history
+            or "previous_response_id" in body
+        ):
+            raise ValueError("requires inline Responses history")  # noqa: TRY003
+        if self._source is None:
+            # Native summarization can change tools. Use a host-owned extract
+            # on an internal call, never replay against a different prefix.
+            source = {
+                "handle": self.host.handle,
+                "history_digest": _digest([self.thread, self._item, history]),
+                "native_item": self._item[1],
+            }
+            snapshot = self.host._post("snapshot", source)
+            self._source = {**source, "ticket": snapshot["ticket"]}
+            self.host._sending = True
+            self.host._save()
+            if any(block["content"] for block in snapshot["blocks"]):
+                note = {"role": "assistant", "content": extract_summary([], snapshot["blocks"])}
+                body = {**body, "input": [*history[:-1], note, history[-1]]}
+            return body, {"X-PowerContext-Turn": "internal"}
+        if not self._completed or not self._summary:
+            raise RuntimeError("awaiting native compaction completion")  # noqa: TRY003
+        baseline = self._baseline(history, self._summary)
+        self._adopt(baseline)
+        self._item = self._source = self._summary = None
+        self._completed = False
+        return body, {}
+
+    @staticmethod
+    def _baseline(history: History, summary: str) -> History:
+        # Local Codex compaction retains user messages followed by the wrapped summary.
+        for index, entry in enumerate(history):
+            if entry.get("role") != "user":
+                break
+            parts = entry.get("content")
+            if (
+                isinstance(parts, list)
+                and len(parts) == 1
+                and parts[0].get("type") == "input_text"
+                and parts[0].get("text", "").endswith("\n" + summary)
+                and index + 1 < len(history)
+                and history[index + 1].get("role") == "developer"
+            ):
+                return deepcopy(history[: index + 1])
+        raise ValueError("native summary absent from adopted prefix")  # noqa: TRY003
+
+    def _adopt(self, baseline: History) -> None:
+        source = self._source
+        if source is None:
+            raise RuntimeError("missing snapshot")  # noqa: TRY003
+        host = self.host
+        content = baseline[-1]["content"][0]["text"]
+        host._pending = {
+            **source,
+            "host_thread": self.thread,
+            "adopted_history": baseline,
+            "summary_digest": sha256(content.encode()).hexdigest(),
+        }
+        host._current = baseline
+        host._sending = False
+        host._save()
+        host.confirm()
