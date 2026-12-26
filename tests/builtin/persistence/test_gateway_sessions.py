@@ -431,3 +431,48 @@ def test_caller_owned_transition_rolls_back_then_replays_without_replacing_succe
                 assert await repo.blocks(conn, session, recovered.handle) == (new_block,)
 
     asyncio.run(scenario())
+
+
+def test_tool_claim_race_reconciliation_and_bounded_expiry(tmp_path: Path) -> None:
+    from powercontext.builtin.persistence.gateway_tools import ToolConflict, ToolIdentity, ToolReceipts
+    from powercontext.builtin.persistence.tables import GATEWAY_TOOL_CALLS_TABLE as tools
+
+    async def scenario() -> None:
+        path = tmp_path / "claims.db"
+        now = 1000
+        session = Session("deployment", "service:host", "scope", "conversation")
+        async with _open(path) as first, _open(path) as second:
+            store = EpochStore(first.database, clock=lambda: now)
+            peer = EpochStore(second.database, clock=lambda: now)
+            peer.generation = store.generation
+            epoch = await store.open(
+                session, EpochSpec(establishment_reference="start", expires_at=100000, compatibility="chat")
+            )
+            journals = [ToolReceipts(server, b"k" * 32) for server in (store, peer)]
+            keys = [ToolIdentity.bind(session, "thread", str(i), "call", "a" * 64) for i in range(3)]
+            claims = await asyncio.gather(*(j.lookup(session, epoch.handle, keys[0], claim=True) for j in journals))
+            assert sorted(c["state"] for c in claims) == ["claimed", "pending"]
+            owner = next(c["owner"] for c in claims if c["state"] == "claimed")
+            receipt = next(c["receipt"] for c in claims if c["state"] == "pending")
+            result = {"success": True, "text": "verified-effect"}
+            journal = journals[0]
+            async with first.database.transaction() as conn:
+                await journal.reconcile(conn, keys[0], receipt, result)
+                assert b"verified-effect" not in await conn.scalar(select(tools.c.result))
+            with pytest.raises(ToolConflict):
+                await journal.complete(session, epoch.handle, keys[0], owner, {"success": False})
+            assert (await journals[1].lookup(session, epoch.handle, keys[0], claim=True))["result"] == result
+            await journal.lookup(session, epoch.handle, keys[1], claim=True)
+            claim = await journal.lookup(session, epoch.handle, keys[2], claim=True)
+            await journal.complete(session, epoch.handle, keys[2], claim["owner"], result)
+            assert await store.cleanup() == 0
+            now += 86400
+            assert await store.cleanup(limit=1) == 1
+            assert await store.cleanup(limit=1) == 1
+            assert await store.cleanup() == 0
+            assert (await journal.lookup(session, epoch.handle, keys[0], claim=False))["state"] == "absent"
+            assert (await journal.lookup(session, epoch.handle, keys[1], claim=True))["state"] == "pending"
+            with pytest.raises(ToolConflict):
+                await journal.complete(session, epoch.handle, keys[0], owner, result)
+
+    asyncio.run(scenario())

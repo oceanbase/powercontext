@@ -492,8 +492,10 @@
     "objects": [
       "ix_pc_gateway_expiry",
       "ix_pc_gateway_replay_blocks_order",
+      "ix_pc_gateway_tool_expiry",
       "pc_gateway_conversations",
-      "pc_gateway_replay_blocks"
+      "pc_gateway_replay_blocks",
+      "pc_gateway_tool_calls"
     ],
     "sqlite": "schemas/sqlite-000.json",
     "mysql": "schemas/mysql-000.json"

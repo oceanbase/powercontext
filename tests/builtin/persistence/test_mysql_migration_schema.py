@@ -103,7 +103,7 @@ def server_schema() -> MySQLSchema:
 def test_replay_recovery_requires_active_intent_and_exact_ddl_prefix(server_schema: MySQLSchema) -> None:
     database = _ReflectedDatabase({})
     statements = server_schema.replay_recovery(_inventory(database), active=False).pending_statements
-    conversation, _expiry, blocks, index = statements
+    conversation, _expiry, blocks, index, tools, expiry = statements
     database.tables["pc_gateway_replay_blocks"] = blocks
     with pytest.raises(MigrationError, match="incompatible_schema"):
         server_schema.replay_recovery(_inventory(database), active=True)
@@ -112,7 +112,13 @@ def test_replay_recovery_requires_active_intent_and_exact_ddl_prefix(server_sche
     )
     with pytest.raises(MigrationError, match="recovery_required"):
         server_schema.replay_recovery(_inventory(database), active=False)
-    assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == (index,)
+    assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == (index, tools, expiry)
+    database.tables["pc_gateway_replay_blocks"] = (
+        blocks.rstrip()[:-1].rstrip()
+        + ", KEY ix_pc_gateway_replay_blocks_order (epoch_handle, message_position, insertion_position, ordinal))"
+    )
+    database.tables["pc_gateway_tool_calls"] = tools
+    assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == (expiry,)
 
 
 def test_server_schema_accepts_compatible_extensions_without_changing_evidence(server_schema: MySQLSchema) -> None:

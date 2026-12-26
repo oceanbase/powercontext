@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from collections.abc import Callable
 from copy import deepcopy
@@ -27,12 +28,12 @@ from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
 from threading import Event
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-_ROOT = "/private/gateway-sessions/v1/compaction/"
+_ROOT = "/private/gateway-sessions/v1/"
 History = list[dict[str, Any]]
 
 
@@ -261,6 +262,8 @@ class CompactionHarness:
     def _post(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         generation = self._core.get("/_powercontext/private/gateway-epochs/process", headers=self._headers)
         body = {**self._session, **payload, "generation": generation.raise_for_status().json()["generation"]}
+        if operation in ("snapshot", "adopt"):
+            operation = "compaction/" + operation
         route = "/_powercontext/private/gateway-epochs/resolve" if operation == "resolve" else _ROOT + operation
         response = self._core.post(route, headers=self._headers, json=body)
         return response.raise_for_status().json()
@@ -597,7 +600,7 @@ class CodexAutoCompaction:
     def run_tool(
         self,
         event: dict[str, Any],
-        journal: ToolJournal,
+        journal: ToolJournal | Literal["server"],
         execute: Callable[[], dict[str, Any]],
     ) -> dict[str, Any]:
         """Consume one authorized tool RPC instead of observe and recover its exact result."""
@@ -609,6 +612,29 @@ class CodexAutoCompaction:
         if not isinstance(call, str) or not isinstance(turn, str):
             raise TypeError("invalid tool identity")  # noqa: TRY003
         self._check_invocation(params)
+        if journal == "server":
+            claim = {
+                "handle": self.host.handle,
+                "thread": self.thread,
+                "turn": turn,
+                "call": call,
+                "signature": self._invocations[call],
+            }
+            response = self.host._post("tools/claim", claim)
+            if response.get("state") == "completed":
+                return response["result"]
+            owner = response.get("owner")
+            if (
+                response.get("state") != "claimed"
+                or not isinstance(owner, str)
+                or not re.fullmatch("[0-9a-f]{64}", owner)
+            ):
+                raise RuntimeError("unresolved tool execution")  # noqa: TRY003
+            result = execute()
+            ack = self.host._post("tools/complete", {**claim, "owner": owner, "result": result})
+            if ack.get("state") != "completed":
+                raise RuntimeError("unconfirmed tool execution")  # noqa: TRY003
+            return result
         identity = {**self.host._session, "thread": self.thread, "turn": turn, "format": "codex-tool-v1"}
         return journal._run(identity, call, self._invocations[call], execute)
 

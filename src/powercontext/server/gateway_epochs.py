@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import PersistenceError
+from powercontext.builtin.persistence.gateway_tools import cleanup_tools
 from powercontext.builtin.persistence.schema import create_tables
 from powercontext.builtin.persistence.tables import GATEWAY_CONVERSATIONS_TABLE as EPOCHS
 from powercontext.builtin.persistence.tables import GATEWAY_PERSISTENCE_TABLES
@@ -352,18 +353,18 @@ class EpochStore:
 
     async def cleanup(self, limit: int = CLEANUP_LIMIT) -> int:
         columns = EPOCHS.c
-        cutoff = int(self.clock()) - RECOVERY_SECONDS
+        limit = min(max(limit, 0), CLEANUP_LIMIT)
+        now = int(self.clock())
+        cutoff = now - RECOVERY_SECONDS
         eligible = (columns.owner.is_(None), columns.expires_at <= cutoff, columns.updated_at <= cutoff)
         async with self.database.transaction() as connection:
             handles = await connection.scalars(
-                select(columns.handle)
-                .where(*eligible)
-                .order_by(columns.expires_at)
-                .limit(min(max(limit, 0), CLEANUP_LIMIT))
+                select(columns.handle).where(*eligible).order_by(columns.expires_at).limit(limit)
             )
             expired = handles.all()
+            removed = await cleanup_tools(connection, now, limit - len(expired)) if len(expired) < limit else 0
             if not expired:
-                return 0
+                return removed
             batch = columns.handle.in_(expired)
             await connection.execute(
                 update(EPOCHS)
@@ -371,7 +372,7 @@ class EpochStore:
                 .values(lifecycle="expired", active_key=None)
             )
             result = await connection.execute(delete(EPOCHS).where(batch, *eligible, columns.lifecycle != "active"))
-            return result.rowcount
+            return removed + result.rowcount
 
     async def resolve(
         self, session: Session, *, handle: str | None = None, establishment_reference: str | None = None
@@ -454,10 +455,24 @@ class EpochStore:
         Use the same primary database transaction for all writes. SQLite needs
         a write to acquire the lock. Check expiry after any lock wait.
         """
+        await self._lock_epoch(connection, self._execution_conditions(session, execution, "preparing"))
+
+    async def lock_active(self, connection: AsyncConnection, session: Session, handle: str) -> None:
+        self._check_generation(session)
+        columns = EPOCHS.c
+        await self._lock_epoch(
+            connection,
+            [
+                columns.handle == handle,
+                columns.active_key == session.key,
+                columns.process_generation == self.generation,
+            ],
+        )
+
+    async def _lock_epoch(self, connection: AsyncConnection, conditions: list[ColumnElement[bool]]) -> None:
         if not connection.in_transaction():
             raise EpochConflict
         columns = EPOCHS.c
-        conditions = self._execution_conditions(session, execution, "preparing")
         if connection.dialect.name == "sqlite":
             statement = update(EPOCHS).where(*conditions).values(version=columns.version).returning(columns.expires_at)
         else:

@@ -20,7 +20,7 @@ The full Server framework uses two normalization checkpoints before its shared m
 - **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`.
 - **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4` through a separate frozen source bridge.
 
-The shared revision `000` follows `v1_6_4` on both paths. The Server migration creates both Gateway tables when upgrading to `000` with `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` configured. Without the token, the default migration skips both tables. If the database already reached `000` without them, explicitly provision them before enabling the token. To provision replay storage, use `--bundle gateway-state` for every step, including verification. This runs the full Server migration and can also add the component to a database already at the Server head. Stop writers and follow the same backup and coordination requirements as for Server maintenance.
+The shared revision `000` follows `v1_6_4` on both paths. The Server migration creates all three Gateway tables when upgrading to `000` with `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` configured. Without the token, the default migration skips all three tables. If the database already reached `000` without them, explicitly provision them before enabling the token. To provision replay storage, use `--bundle gateway-state` for every step, including verification. This runs the full Server migration and can also add the component to a database already at the Server head. Stop writers and follow the same backup and coordination requirements as for Server maintenance.
 
 ```bash
 powercontext server db-migrate plan --bundle gateway-state --env-file .env
@@ -28,7 +28,7 @@ powercontext server db-migrate apply --bundle gateway-state --env-file .env
 powercontext server db-migrate verify --bundle gateway-state --env-file .env
 ```
 
-The component verifies `pc_gateway_conversations` and `pc_gateway_replay_blocks`, including the Epoch expiry and replay ordering indexes. Running the default bundle later leaves these tables and their contents in place. Provisioning storage does not enable a model route or the development IPC interface.
+The component verifies `pc_gateway_conversations`, `pc_gateway_replay_blocks` and `pc_gateway_tool_calls`, including the Epoch expiry, replay ordering and tool receipt expiry indexes. Rebuild development databases created with an earlier unpublished `000` layout. Running the default bundle later leaves these tables and their contents in place. Provisioning storage does not enable a model route or the development IPC interface.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.

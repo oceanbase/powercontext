@@ -30,7 +30,6 @@ import pytest
 from powercontext.client.gateway_compaction import (
     CodexAutoCompaction,
     CompactionHarness,
-    ToolJournal,
     codex_compaction_settings,
 )
 from tests.e2e.test_gateway_http1_lifecycle import (
@@ -107,7 +106,7 @@ def _run_codex(executable, directory, gateway, host, statuses):
                 timer.start()
                 try:
                     controller = _start_thread(proc, host)
-                    journal = ToolJournal(home, secrets.token_bytes(32))
+                    journal = "server"
                     for number in range(2):
                         _turn(proc, controller, number, journal)
                     assert host.thread_id == controller.thread

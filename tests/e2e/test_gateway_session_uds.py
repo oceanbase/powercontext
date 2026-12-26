@@ -16,11 +16,14 @@
 
 import base64
 import json
+import multiprocessing
 import secrets
 import sqlite3
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -30,6 +33,28 @@ from powercontext.server.gateway_sessions import PREFIX
 from tests.e2e import test_server_uds as uds
 
 pytestmark = pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="UDS required")
+
+
+def _host_tool(socket_path, token, scope, handle, marker):
+    from powercontext.client.gateway_compaction import CodexAutoCompaction, CompactionHarness
+
+    def execute():
+        # A second dispatch from another process would fail exclusive creation.
+        marker.touch(exist_ok=False)
+        return {"success": True, "contentItems": [{"text": "saved"}]}
+
+    with httpx.Client(
+        transport=httpx.HTTPTransport(uds=str(socket_path)), base_url="http://localhost", headers=uds._HEADERS
+    ) as core:
+        host = CompactionHarness(
+            core, state_token=token, scope=scope, conversation="conversation", handle=handle, history=[]
+        )
+        controller = CodexAutoCompaction(host, "worker")
+        params = {"threadId": "worker", "turnId": "turn"}
+        item = {"type": "function_call", "call_id": "id", "name": "create", "arguments": "{}"}
+        controller.observe({"method": "rawResponseItem/completed", "params": {**params, "item": item}})
+        event = {"method": "item/tool/call", "params": {**params, "callId": "id", "tool": "create", "arguments": {}}}
+        return controller.run_tool(event, "server", execute)
 
 
 def test_gateway_sessions_persist_over_uds(tmp_path, short_tmp_path, monkeypatch):
@@ -127,7 +152,11 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
             assert response.status_code == 201, response.text
 
         grant("server-token")
-        session = {"scope_id": scope_id, "conversation_id": "conversation", "generation": generation(client)}
+        session = {
+            "scope_id": scope_id,
+            "conversation_id": "powercontext:conversation",
+            "generation": generation(client),
+        }
 
         def acquire(headers):
             response = client.post(
@@ -150,6 +179,37 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
 
         execution = acquire({})
         identity = {**session, "handle": execution["handle"]}
+
+        def run_fresh_host():
+            with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as pool:
+                return pool.submit(
+                    _host_tool,
+                    socket_path,
+                    environment["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"],
+                    scope_id,
+                    execution["handle"],
+                    tmp_path / "tool-effect",
+                ).result(timeout=30)
+
+        assert run_fresh_host() == {"success": True, "contentItems": [{"text": "saved"}]}
+        assert (tmp_path / "tool-effect").exists()
+        tools = PREFIX + "/tools/"
+        call = {**identity, "thread": "thread", "turn": "turn", "call": "call", "signature": "a" * 64}
+        assert client.post(tools + "status", json=call).json() == {"state": "absent"}
+        claimed = client.post(tools + "claim", json=call).json()
+        assert claimed["state"] == "claimed"
+        pending = client.post(tools + "claim", json=call).json()
+        assert pending["state"] == "pending" and "owner" not in pending
+        for change in ({"signature": "b" * 64}, {"call": "replacement"}):
+            assert client.post(tools + "claim", json={**call, **change}).status_code == 409
+        result = {"success": True, "contentItems": [{"text": "receipt-secret"}]}
+        completion = {**call, "owner": claimed["owner"], "result": result}
+        assert client.post(tools + "complete", json={**completion, "owner": pending["receipt"]}).status_code == 409
+        assert client.post(tools + "complete", json=completion).status_code == 200
+        assert client.post(tools + "complete", json=completion).status_code == 200
+        assert client.post(tools + "complete", json={**completion, "result": {"success": False}}).status_code == 409
+        interrupted = {**call, "turn": "interrupted"}
+        assert client.post(tools + "claim", json=interrupted).json()["state"] == "claimed"
         block = {
             **session,
             "execution": execution,
@@ -201,6 +261,9 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
             ).json()["created"]
             is True
         )
+        assert client.post(
+            tools + "status", json={**call, "handle": other_execution["handle"]}, headers=other_headers
+        ).json() == {"state": "absent"}
         second_scope = client.post(
             "/v1/scopes",
             json={
@@ -231,7 +294,14 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
     # A fresh Server process must read the same bytes, not an in-memory projection.
     with uds._running_server(tmp_path, socket_path, environment) as (_, client):
         identity["generation"] = generation(client)
+        assert run_fresh_host() == {"success": True, "contentItems": [{"text": "saved"}]}
         assert client.post(put, json=block).status_code == 412
+        assert client.post(tools + "claim", json=call).status_code == 412
+        assert client.post(tools + "claim", json={**call, **identity}).json() == {
+            "state": "completed",
+            "result": result,
+        }
+        assert client.post(tools + "claim", json={**interrupted, **identity}).json()["state"] == "pending"
         page = client.post(read, json=identity)
         assert page.status_code == 200, page.text
         assert page.json()["blocks"] == [expected]

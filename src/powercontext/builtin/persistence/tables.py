@@ -1593,7 +1593,21 @@ GATEWAY_REPLAY_BLOCKS_TABLE = Table(
     CheckConstraint("format_version > 0", name="ck_pc_gateway_replay_blocks_format_version"),
 )
 
-GATEWAY_PERSISTENCE_TABLES = (GATEWAY_CONVERSATIONS_TABLE, GATEWAY_REPLAY_BLOCKS_TABLE)
+# Tool receipts span Epoch switches. Pending effects must outlive Epoch cleanup.
+GATEWAY_TOOL_CALLS_TABLE = Table(
+    "pc_gateway_tool_calls",
+    SHARED_METADATA,
+    Column("call_key", identity_string(64), primary_key=True),
+    Column("invocation_key", identity_string(64), nullable=False),
+    Column("claim_hash", identity_string(64), nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+    Column("expires_at", BigInteger),
+    Column("result", LargeBinary().with_variant(MEDIUMBLOB(), "mysql")),
+    UniqueConstraint("invocation_key", name="uq_pc_gateway_tool_invocation"),
+    Index("ix_pc_gateway_tool_expiry", "expires_at", "call_key"),
+)
+
+GATEWAY_PERSISTENCE_TABLES = (GATEWAY_CONVERSATIONS_TABLE, GATEWAY_REPLAY_BLOCKS_TABLE, GATEWAY_TOOL_CALLS_TABLE)
 
 LEXICAL_PROJECTION_VERSIONS_TABLE = Table(
     "pc_lexical_projection_versions",

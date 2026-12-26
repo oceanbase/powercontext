@@ -28,7 +28,8 @@ import binascii
 from dataclasses import asdict
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from cryptography.exceptions import InvalidTag
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import Field, ValidationError, field_validator
 
 from powercontext.builtin.authz import AccessAction, ResourceRef
@@ -41,6 +42,7 @@ from powercontext.builtin.persistence.gateway_sessions import (
     GatewayReplayBlock,
     GatewaySessionRepository,
 )
+from powercontext.builtin.persistence.gateway_tools import ToolConflict, ToolIdentity, ToolReceipts
 from powercontext.builtin.sources import validate_scope_id
 from powercontext.server.context import current_authentication, is_internal_bridge
 from powercontext.server.gateway_epoch_api import SessionRequest, authorized_session, gateway_channel
@@ -196,6 +198,19 @@ async def _dispatch(request: Request, storage_key: bytes, *, write: bool):  # no
         raise HTTPException(500, "invalid_stored_block") from error
 
 
+class _ToolRequest(_Request):
+    handle: str = Field(min_length=1, max_length=64)
+    thread: Identifier
+    turn: Identifier
+    call: Identifier
+    signature: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class _ToolCompletion(_ToolRequest):
+    owner: str = Field(pattern="^[0-9a-f]{64}$")
+    result: dict[str, object]
+
+
 def install_gateway_session_dev_routes(app: FastAPI, *, token: str, storage_key: bytes) -> None:
     """Explicitly mount dev/test routes; never called by the production factory.
 
@@ -214,10 +229,40 @@ def install_gateway_session_dev_routes(app: FastAPI, *, token: str, storage_key:
     async def read(request: Request):
         return await _dispatch(request, storage_key, write=False)
 
+    from powercontext.server.app import _authorize_checks, _require_access_control
     from powercontext.server.gateway_compaction import mount_compaction
+
+    async def tools(request: Request, response: Response, operation: Literal["claim", "status", "complete"]):
+        response.headers["Cache-Control"] = "no-store"
+        body = await _private_body(request)
+        try:
+            command = (_ToolCompletion if operation == "complete" else _ToolRequest).model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, "invalid_tool_request") from None
+        scope = ResourceRef.scope(command.scope_id)
+        await _authorize_checks(
+            request,
+            _require_access_control(request),
+            ((AccessAction.SCOPE_READ, scope), (AccessAction.SCOPE_CONTRIBUTE, scope)),
+            operation="gateway_tools",
+        )
+        store = request.app.state.gateway_epoch_store
+        session = await authorized_session(request, command, store)
+        identity = ToolIdentity.bind(session, command.thread, command.turn, command.call, command.signature)
+        receipts = ToolReceipts(store, storage_key)
+        try:
+            if isinstance(command, _ToolCompletion):
+                await receipts.complete(session, command.handle, identity, command.owner, command.result)
+                return {"state": "completed"}
+            return await receipts.lookup(session, command.handle, identity, claim=operation == "claim")
+        except (EpochConflict, ToolConflict, InvalidTag, ValueError):
+            raise HTTPException(409, "tool_conflict") from None
 
     dependencies = [Depends(gateway_channel(token))]
     mount_compaction(app, token=token, storage_key=storage_key)
+    app.add_api_route(
+        PREFIX + "/tools/{operation}", tools, methods=["POST"], dependencies=dependencies, include_in_schema=False
+    )
     app.add_api_route(PREFIX + "/blocks/put", put, methods=["POST"], dependencies=dependencies, include_in_schema=False)
     app.add_api_route(
         PREFIX + "/blocks/read", read, methods=["POST"], dependencies=dependencies, include_in_schema=False

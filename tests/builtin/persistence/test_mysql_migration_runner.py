@@ -324,6 +324,13 @@ def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
                 identity, EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat")
             )
             execution = await store.acquire(identity, epoch.handle, epoch.version, "writer")
+            from powercontext.builtin.persistence.gateway_tools import ToolIdentity, ToolReceipts
+
+            tools = ToolReceipts(store, b"k" * 32)
+            call = ToolIdentity.bind(identity, "thread", "turn", "call", "a" * 64)
+            claim = await tools.lookup(identity, epoch.handle, call, claim=True)
+            await tools.complete(identity, epoch.handle, call, claim["owner"], {"success": True})
+            assert (await tools.lookup(identity, epoch.handle, call, claim=True))["result"] == {"success": True}
             block = GatewayReplayBlock("message", 1, 0, 0, b"\x00\xffexact", b"binding", b"metadata")
             async with profile.database.engine.begin() as connection:
                 assert await repository.put_block(connection, identity, execution, block)
