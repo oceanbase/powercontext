@@ -1,0 +1,4702 @@
+{
+  "schema": "powercontext.unicode-contract.snapshot.v1",
+  "snapshot_id": "1751255699029bfc227cdcbc4b4587d33071a9144935d8ab1ddc5f91b01b5083",
+  "snapshot_id_algorithm": "UTF-8 JSON; sort_keys=true; separators=(',', ':'); ensure_ascii=false; allow_nan=false; SHA-256 over those exact bytes",
+  "manifest": {
+    "contract_id": "PC-RUST-2739",
+    "contract_version": "2026-11-22.1",
+    "contract_content_sha256": "bfb6df8f25df322197e946e4cae6ee7709cc5614c932f1e3ae56031ac37b9545",
+    "repository": {
+      "identity": "github.com:DoubleCore/powercontext.git",
+      "head": "c686fc6dbb2e27720d3589d685dbe900593e8b1f",
+      "worktree": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204",
+      "platform": "Windows-10-10.0.19045-SP0",
+      "machine": "AMD64"
+    },
+    "git": {
+      "status_command": [
+        "git",
+        "status",
+        "--porcelain=v2",
+        "--untracked-files=all"
+      ],
+      "status_porcelain_v2": "1 .M N... 100644 100644 100644 d801a34d81c4e1aff1572400ef50d537f0f168b5 d801a34d81c4e1aff1572400ef50d537f0f168b5 rust/unicode-contract/README.md\n1 .M N... 100644 100644 100644 2b1c7884f97b52bd6f10f8ad865adfc40ab89541 2b1c7884f97b52bd6f10f8ad865adfc40ab89541 rust/unicode-contract/REPORT.md\n1 .M N... 100644 100644 100644 56b0729c37706fa6adeb906d05c183bae90d897b 56b0729c37706fa6adeb906d05c183bae90d897b rust/unicode-contract/evidence/candidate-inventory.json\n1 .M N... 100644 100644 100644 778b137ce5148f95c468489e79dbaf877af99d03 778b137ce5148f95c468489e79dbaf877af99d03 rust/unicode-contract/evidence/cpython-3.11-replay.json\n1 .M N... 100644 100644 100644 778b137ce5148f95c468489e79dbaf877af99d03 778b137ce5148f95c468489e79dbaf877af99d03 rust/unicode-contract/evidence/cpython-3.11.json\n1 .M N... 100644 100644 100644 0771bc2ce752091fbeb6df26fb8a9c6ab1fc7d45 0771bc2ce752091fbeb6df26fb8a9c6ab1fc7d45 rust/unicode-contract/evidence/cpython-3.12-replay.json\n1 .M N... 100644 100644 100644 0771bc2ce752091fbeb6df26fb8a9c6ab1fc7d45 0771bc2ce752091fbeb6df26fb8a9c6ab1fc7d45 rust/unicode-contract/evidence/cpython-3.12.json\n1 .M N... 100644 100644 100644 3b8dba6cd8133f1889d198126a55883862e9ae07 3b8dba6cd8133f1889d198126a55883862e9ae07 rust/unicode-contract/evidence/cpython-3.13-replay.json\n1 .M N... 100644 100644 100644 3b8dba6cd8133f1889d198126a55883862e9ae07 3b8dba6cd8133f1889d198126a55883862e9ae07 rust/unicode-contract/evidence/cpython-3.13.json\n1 .M N... 100644 100644 100644 cb42f4dd9bdae10a4c778bec8a0d8a8da19cff59 cb42f4dd9bdae10a4c778bec8a0d8a8da19cff59 rust/unicode-contract/evidence/cpython-3.14-replay.json\n1 .M N... 100644 100644 100644 cb42f4dd9bdae10a4c778bec8a0d8a8da19cff59 cb42f4dd9bdae10a4c778bec8a0d8a8da19cff59 rust/unicode-contract/evidence/cpython-3.14.json\n1 .M N... 100644 100644 100644 ce32d18f4a64896951cfec3e0f12932199e31623 ce32d18f4a64896951cfec3e0f12932199e31623 rust/unicode-contract/evidence/generator-3.11.json\n1 .M N... 100644 100644 100644 1a85982ae42afee09b9cb9b07f0f37beccb1b898 1a85982ae42afee09b9cb9b07f0f37beccb1b898 rust/unicode-contract/evidence/generator-3.12.json\n1 .M N... 100644 100644 100644 541158e59532e25736671e951b5f2007489874df 541158e59532e25736671e951b5f2007489874df rust/unicode-contract/evidence/generator-3.13.json\n1 .M N... 100644 100644 100644 828158e70664d69a5f32ea5427a3e89dd3dec0f7 828158e70664d69a5f32ea5427a3e89dd3dec0f7 rust/unicode-contract/evidence/generator-3.14.json\n1 .M N... 100644 100644 100644 c7f202178df4cccbd7382331df82125ee30cb9b4 c7f202178df4cccbd7382331df82125ee30cb9b4 rust/unicode-contract/evidence/matrix.json\n1 .M N... 100644 100644 100644 9f9330091599d32515e7a82d138a28eaf2c857ed 9f9330091599d32515e7a82d138a28eaf2c857ed rust/unicode-contract/evidence/negative-3.11.json\n1 .M N... 100644 100644 100644 f1ba75f6b6eb653c16d231e32171c1837cf23d4f f1ba75f6b6eb653c16d231e32171c1837cf23d4f rust/unicode-contract/evidence/negative-3.12.json\n1 .M N... 100644 100644 100644 68087c19e7e37cdf232e5f19af0d951baa16b910 68087c19e7e37cdf232e5f19af0d951baa16b910 rust/unicode-contract/evidence/negative-3.13.json\n1 .M N... 100644 100644 100644 dc662bf04bb4995df222c2fa7c2d6b47905ff63b dc662bf04bb4995df222c2fa7c2d6b47905ff63b rust/unicode-contract/evidence/negative-3.14.json\n1 .M N... 100644 100644 100644 784bf42245b575544c56edeb5ee715d8d1b0aeeb 784bf42245b575544c56edeb5ee715d8d1b0aeeb rust/unicode-contract/evidence/public-metadata.json\n1 .M N... 100644 100644 100644 fd4a470eed1695e1db18df98a53300745e004e41 fd4a470eed1695e1db18df98a53300745e004e41 rust/unicode-contract/fixtures/cases.json\n1 .M N... 100644 100644 100644 175e3c544e7d8c133549569fe307bc1483ff0174 175e3c544e7d8c133549569fe307bc1483ff0174 rust/unicode-contract/probes/candidate_inventory.py\n1 .M N... 100644 100644 100644 78e1196452aae49600219f971ea8d424e09990f7 78e1196452aae49600219f971ea8d424e09990f7 rust/unicode-contract/probes/contract_probe.py\n1 .M N... 100644 100644 100644 2c8e062913e9f208064c0247e44802080b19e2ea 2c8e062913e9f208064c0247e44802080b19e2ea rust/unicode-contract/probes/generator_probe.py\n1 .M N... 100644 100644 100644 62d65eac14e16908105f783a22c681c7b6b87b46 62d65eac14e16908105f783a22c681c7b6b87b46 rust/unicode-contract/probes/negative_controls.py\n1 .M N... 100644 100644 100644 31970e154473431ff4d5744024fe4dd4bc7b9152 31970e154473431ff4d5744024fe4dd4bc7b9152 rust/unicode-contract/probes/pyver.py\n1 .M N... 100644 100644 100644 77ecc31f11d8dacce41d0706f7e7879d5edb7693 77ecc31f11d8dacce41d0706f7e7879d5edb7693 rust/unicode-contract/probes/run_matrix.py\n? rust/unicode-contract/evidence/snapshot.json\n? rust/unicode-contract/probes/snapshot.py\n? rust/unicode-contract/tests/test_probe_contracts.py\n",
+      "status_sha256": "7fba0b3dc278c2c77a5e84fbbde2900ea49427f30288db80b120589515f45b26",
+      "diff_cached": {
+        "command": [
+          "git",
+          "diff",
+          "--cached",
+          "--binary",
+          "--no-ext-diff",
+          "HEAD"
+        ],
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "diff_worktree": {
+        "command": [
+          "git",
+          "diff",
+          "--binary",
+          "--no-ext-diff"
+        ],
+        "bytes": 251610,
+        "sha256": "10a7ced36fb83ef6854dda9bf3dd84ed62f0f57a7bd2adc14be8767bafc21fb1"
+      },
+      "phase": "snapshot ID is computed while report/evidence binding fields contain PENDING; the final delivery seal covers their actual-ID bytes and final raw Git state",
+      "untracked_files": [
+        {
+          "path": "rust/unicode-contract/evidence/snapshot.json",
+          "type": "self_referential_snapshot",
+          "mode": "100644",
+          "filesystem_mode": "0o666",
+          "raw_sha256": null,
+          "reason": "own raw hash is impossible; canonical ID and delivery seal bind this document"
+        },
+        {
+          "path": "rust/unicode-contract/probes/snapshot.py",
+          "type": "file",
+          "mode": "100644",
+          "filesystem_mode": "0o666",
+          "bytes": 28488,
+          "sha256": "13789d88a1a499e1c523c873550cf3e402672061a796121d77ff210603f2c46c",
+          "lf_bytes": 28488,
+          "lf_sha256": "13789d88a1a499e1c523c873550cf3e402672061a796121d77ff210603f2c46c"
+        },
+        {
+          "path": "rust/unicode-contract/tests/test_probe_contracts.py",
+          "type": "file",
+          "mode": "100644",
+          "filesystem_mode": "0o666",
+          "bytes": 9313,
+          "sha256": "e9053af4ac4826e386df165648389f34fe4a47f10e70682b4ab809d3188850b4",
+          "lf_bytes": 9313,
+          "lf_sha256": "e9053af4ac4826e386df165648389f34fe4a47f10e70682b4ab809d3188850b4"
+        }
+      ],
+      "untracked_self_exclusion": "rust/unicode-contract/evidence/snapshot.json",
+      "submodules": {
+        "status_raw": "",
+        "status_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "gitlinks": []
+      }
+    },
+    "environment": {
+      "whitelist": [
+        "CI",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "NO_COLOR",
+        "NUMBER_OF_PROCESSORS",
+        "PATH",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "PYTHONHASHSEED",
+        "PYTHONHOME",
+        "PYTHONIOENCODING",
+        "PYTHONPATH",
+        "PYTHONUTF8",
+        "PYTHONDONTWRITEBYTECODE",
+        "SYSTEMROOT",
+        "TERM",
+        "UV_CACHE_DIR",
+        "UV_PROJECT_ENVIRONMENT",
+        "UV_PYTHON",
+        "VIRTUAL_ENV",
+        "WINDIR"
+      ],
+      "values": {
+        "CI": null,
+        "LANG": "zh_CN.UTF-8",
+        "LC_ALL": null,
+        "LC_CTYPE": null,
+        "NO_COLOR": null,
+        "NUMBER_OF_PROCESSORS": "16",
+        "PATH": "C:\\Users\\AORUS\\anaconda3\\condabin;C:\\Users\\AORUS\\bin;C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\local\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Users\\AORUS\\bin;C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Users\\AORUS\\AppData\\Local\\hermes\\hermes-agent\\venv\\Scripts;C:\\Users\\AORUS\\AppData\\Local\\Microsoft\\WinGet\\Links;C:\\Users\\AORUS\\AppData\\Local\\hermes\\hermes-agent\\.hermes\\bin;C:\\Users\\AORUS\\AppData\\Local\\hermes\\installs\\953771c8fe2e25d6\\environments\\2de8919dd2404338a3ac76f700d63b85\\venv\\Scripts;C:\\Program Files\\Eclipse Adoptium\\jdk-17.0.18.8-hotspot\\bin;D:\\Program\\ShadowBot;C:\\Python313\\Scripts;C:\\Python313;C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Windows\\System32\\WindowsPowerShell\\v1.0;C:\\Windows\\System32\\OpenSSH;D:\\Program\\Cursor\\cursor\\resources\\app\\bin;C:\\Program Files\\Git\\cmd;D:\\Program\\MySQL\\bin;D:\\Program\\nodejs;C:\\ProgramData\\chocolatey\\bin;C:\\Users\\AORUS\\anaconda3;C:\\Users\\AORUS\\anaconda3\\Scripts;C:\\Users\\AORUS\\anaconda3\\Library\\bin;D:\\Program\\WechatDeveloper\\微信web开发者工具\\dll;D:\\Program\\Strawberry\\c\\bin;D:\\Program\\Strawberry\\perl\\site\\bin;D:\\Program\\Strawberry\\perl\\bin;D:\\Program\\mlktex\\miktex\\bin\\x64;D:\\Program\\mlktex\\miktex\\bin\\x64;D:\\Android\\SDK\\platform-tools;D:\\Android\\SDK\\cmdline-tools\\latest\\bin;C:\\Program Files\\GitHub CLI;C:\\Program Files\\Pandoc;C:\\Program Files\\Tailscale;D:\\Program\\AWS;D:\\Program\\AWSsam\\bin;C:\\Program Files\\Go\\bin;C:\\Program Files\\dotnet;C:\\Program Files\\Docker\\Docker\\resources\\bin;C:\\Users\\AORUS\\scoop\\apps\\maven\\current\\bin;C:\\Users\\AORUS\\agy-proxy;C:\\Users\\AORUS\\AppData\\Local\\agy\\bin;D:\\Program\\DevEco Studio\\sdk\\default\\openharmony\\toolchains;C:\\Users\\AORUS\\.cargo\\bin;C:\\Users\\AORUS\\.grok\\bin;C:\\Users\\AORUS\\AppData\\Local\\Nowledge Mem CLI\\bin;C:\\Users\\AORUS\\scoop\\apps\\temurin21-jdk\\current\\bin;C:\\Users\\AORUS\\scoop\\shims;C:\\Users\\AORUS\\AppData\\Local\\hermes\\node;C:\\Users\\AORUS\\AppData\\Local\\hermes\\bin;C:\\Users\\AORUS\\AppData\\Local\\AtomCode;D:\\Program\\Microsoft VS Code\\bin;C:\\Users\\AORUS\\AppData\\Roaming\\npm;C:\\Users\\AORUS\\AppData\\Roaming\\Python\\Python313\\Scripts;C:\\Users\\AORUS\\AppData\\Local\\Programs\\Cua\\cua-driver\\bin;C:\\Users\\AORUS\\AppData\\Local\\Programs\\workbench;C:\\Users\\AORUS\\.local\\bin;C:\\Users\\AORUS\\AppData\\Local\\SubCast\\bin;D:\\Tools\\google-cloud-sdk\\bin;C:\\Users\\AORUS\\AppData\\Local\\Programs\\openUBMC Studio\\bin;C:\\Users\\AORUS\\AppData\\Local\\hermes\\tools\\python-3.14.9+20261021-win32-x64;C:\\Users\\AORUS\\AppData\\Local\\hermes\\tools\\cua-driver-0.52.0-win32-x64;C:\\Users\\AORUS\\AppData\\Local\\hermes\\tools\\ffmpeg-9.0.1-win32-x64\\bin;C:\\Users\\AORUS\\AppData\\Local\\hermes\\tools\\npm-12.2.2-win32-x64;C:\\Users\\AORUS\\AppData\\Local\\hermes\\tools\\pnpm-12.15.0-win32-x64;C:\\Users\\AORUS\\AppData\\Local\\hermes\\tools\\node-26.12.1-win32-x64;C:\\Users\\AORUS\\AppData\\Local\\hermes\\tools\\ripgrep-15.2.0-win32-x64;C:\\Program Files\\Git\\usr\\bin\\vendor_perl;C:\\Program Files\\Git\\usr\\bin\\core_perl",
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PY;.PYW",
+        "PROCESSOR_ARCHITECTURE": "AMD64",
+        "PYTHONHASHSEED": null,
+        "PYTHONHOME": null,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONPATH": null,
+        "PYTHONUTF8": "1",
+        "PYTHONDONTWRITEBYTECODE": null,
+        "SYSTEMROOT": "C:\\Windows",
+        "TERM": "xterm-256color",
+        "UV_CACHE_DIR": null,
+        "UV_PROJECT_ENVIRONMENT": null,
+        "UV_PYTHON": null,
+        "VIRTUAL_ENV": null,
+        "WINDIR": "C:\\Windows"
+      },
+      "python": "3.14.10 (main, Oct 26 2026, 14:10:46) [MSC v.1944 64 bit (AMD64)]",
+      "python_info": [
+        3,
+        14,
+        10,
+        "final",
+        0
+      ],
+      "executable": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-314\\Scripts\\python.exe",
+      "recorded_runtime_inputs": [
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/__init__.py",
+          "bytes": 19809,
+          "sha256": "b47cefcfd0bf683b0c708c1de0328df83be2c35264637c442106e79d739fb7f3",
+          "lf_bytes": 19809,
+          "lf_sha256": "b47cefcfd0bf683b0c708c1de0328df83be2c35264637c442106e79d739fb7f3",
+          "roles": [
+            "jieba_module",
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/__main__.py",
+          "bytes": 2371,
+          "sha256": "a65d20e25ba1a46d9b2ec347c3805c8f99aa0e7e0e7962d133a90397b31b6f07",
+          "lf_bytes": 2371,
+          "lf_sha256": "a65d20e25ba1a46d9b2ec347c3805c8f99aa0e7e0e7962d133a90397b31b6f07",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/_compat.py",
+          "bytes": 2785,
+          "sha256": "ce079f41be19a25857607275336073703a3fa116c66472821a1f6f53472a6023",
+          "lf_bytes": 2785,
+          "lf_sha256": "ce079f41be19a25857607275336073703a3fa116c66472821a1f6f53472a6023",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/analyse/__init__.py",
+          "bytes": 501,
+          "sha256": "e136293cb1979bed752085887c98368500566bfb45036a88b09998b913e70301",
+          "lf_bytes": 501,
+          "lf_sha256": "e136293cb1979bed752085887c98368500566bfb45036a88b09998b913e70301",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/analyse/analyzer.py",
+          "bytes": 1403,
+          "sha256": "461244a181abe1398d85cb4763372007b4ecdfa7cd9b6eec62879190d4950e9d",
+          "lf_bytes": 1403,
+          "lf_sha256": "461244a181abe1398d85cb4763372007b4ecdfa7cd9b6eec62879190d4950e9d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/analyse/idf.txt",
+          "bytes": 6200957,
+          "sha256": "501b70ec56c34d90f3f590f1918ca4b1bd617d5b46cd99bd6d17c7de6e4f80ed",
+          "lf_bytes": 6200957,
+          "lf_sha256": "501b70ec56c34d90f3f590f1918ca4b1bd617d5b46cd99bd6d17c7de6e4f80ed",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/analyse/textrank.py",
+          "bytes": 3772,
+          "sha256": "b0709b5032453622eb8ea6b87845b0cc40eac1b5301deecc80aba530b64b16c4",
+          "lf_bytes": 3772,
+          "lf_sha256": "b0709b5032453622eb8ea6b87845b0cc40eac1b5301deecc80aba530b64b16c4",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/analyse/tfidf.py",
+          "bytes": 4310,
+          "sha256": "68dd362657c0edc29616e8f883449208d14b2b4756d1605022ef086489f8b4ae",
+          "lf_bytes": 4310,
+          "lf_sha256": "68dd362657c0edc29616e8f883449208d14b2b4756d1605022ef086489f8b4ae",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/dict.txt",
+          "bytes": 5071852,
+          "sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "lf_bytes": 5071852,
+          "lf_sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "roles": [
+            "jieba_dictionary",
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/finalseg/__init__.py",
+          "bytes": 2659,
+          "sha256": "2168475bf522c0dae9d0a5e2bcb63c11b8c15931a622035cb8905d1e77e94f84",
+          "lf_bytes": 2659,
+          "lf_sha256": "2168475bf522c0dae9d0a5e2bcb63c11b8c15931a622035cb8905d1e77e94f84",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/finalseg/prob_emit.p",
+          "bytes": 1275441,
+          "sha256": "1e1d1d835b0c77d234acaa6afa23a13ffce597a295be0d7a1ece6a0d440dcf08",
+          "lf_bytes": 1275441,
+          "lf_sha256": "1e1d1d835b0c77d234acaa6afa23a13ffce597a295be0d7a1ece6a0d440dcf08",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/finalseg/prob_emit.py",
+          "bytes": 1321732,
+          "sha256": "27d46b1c9efe4dd148fde8be042a21be40e3562d0c7f1273f9de7abae12ebb8d",
+          "lf_bytes": 1321732,
+          "lf_sha256": "27d46b1c9efe4dd148fde8be042a21be40e3562d0c7f1273f9de7abae12ebb8d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/finalseg/prob_start.p",
+          "bytes": 109,
+          "sha256": "dfd45976dd4f8f2bc12535a680a178bf9e75eaa38bdfdcb844469e54468d6245",
+          "lf_bytes": 109,
+          "lf_sha256": "dfd45976dd4f8f2bc12535a680a178bf9e75eaa38bdfdcb844469e54468d6245",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/finalseg/prob_start.py",
+          "bytes": 93,
+          "sha256": "14c5706ced5cd3b42eb4873d4b88f7f52a7bdf80fbd767bc4423d361e20c5330",
+          "lf_bytes": 93,
+          "lf_sha256": "14c5706ced5cd3b42eb4873d4b88f7f52a7bdf80fbd767bc4423d361e20c5330",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/finalseg/prob_trans.p",
+          "bytes": 260,
+          "sha256": "ea7f50162ffa01db4973c7a8120b3c0233fbc5819fc0d617513535f1f2c7fedc",
+          "lf_bytes": 260,
+          "lf_sha256": "ea7f50162ffa01db4973c7a8120b3c0233fbc5819fc0d617513535f1f2c7fedc",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/finalseg/prob_trans.py",
+          "bytes": 241,
+          "sha256": "54dfbc252ed71480d4f0cdfdf516ecfbe44efd0f6c3c64b158e7039f2906c91b",
+          "lf_bytes": 241,
+          "lf_sha256": "54dfbc252ed71480d4f0cdfdf516ecfbe44efd0f6c3c64b158e7039f2906c91b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/__init__.py",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "lf_bytes": 0,
+          "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/creator.py",
+          "bytes": 1476,
+          "sha256": "c8841f01b8551daaa5dc7baf0e43f769ace68f3dacde7f6eb95613a6f970c22c",
+          "lf_bytes": 1476,
+          "lf_sha256": "c8841f01b8551daaa5dc7baf0e43f769ace68f3dacde7f6eb95613a6f970c22c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/crfw",
+          "bytes": 13478,
+          "sha256": "1883c72d43449227dc301a56fd9d22dedcb3536ce5032700d5ea23be4f56587b",
+          "lf_bytes": 13478,
+          "lf_sha256": "1883c72d43449227dc301a56fd9d22dedcb3536ce5032700d5ea23be4f56587b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_0.b_0",
+          "bytes": 1561,
+          "sha256": "815e0a25669ea66f6cf58a719fbe09eeb8007ad5cdc7c28b73fdf5640aea475e",
+          "lf_bytes": 1561,
+          "lf_sha256": "815e0a25669ea66f6cf58a719fbe09eeb8007ad5cdc7c28b73fdf5640aea475e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_0.w_0",
+          "bytes": 196636,
+          "sha256": "f07f01d3ff0a5e9b93b623a28fda050e16010640a5516cd83b0501add0b7b435",
+          "lf_bytes": 196634,
+          "lf_sha256": "872e4fad7ca8103e3b41f518a3f064536a3264905406e5b1fd23927787cc895a",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_1.b_0",
+          "bytes": 1561,
+          "sha256": "c3f42160370292134e7ddb21dadb30b9320b324204e1038a437ea51b05d53312",
+          "lf_bytes": 1561,
+          "lf_sha256": "c3f42160370292134e7ddb21dadb30b9320b324204e1038a437ea51b05d53312",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_1.w_0",
+          "bytes": 196636,
+          "sha256": "147454ee4c8e960e168347dd76bdc08c9bb865896c4bfbbb5a9d090693852f3a",
+          "lf_bytes": 196635,
+          "lf_sha256": "78029159d53cbf703c179b580623b40a0270ad73d0c653039f6e4c6c5ff31e09",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_2.b_0",
+          "bytes": 1561,
+          "sha256": "f83b10a5e1b53deef130c68df5d385ed0412351012af5415ee8cb4b055041696",
+          "lf_bytes": 1561,
+          "lf_sha256": "f83b10a5e1b53deef130c68df5d385ed0412351012af5415ee8cb4b055041696",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_2.w_0",
+          "bytes": 393244,
+          "sha256": "514f9904cda432864b5f1faa257be1f1d24c205e29eb97e968dd38b425297f1d",
+          "lf_bytes": 393241,
+          "lf_sha256": "1f63784e628811e698dfcbfafd458cc916208dc20277707f02fd97c972b24621",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_3.b_0",
+          "bytes": 1561,
+          "sha256": "9d7e41b09e929f3817148687fd03d17c239887bff18a5599b87cbd2b4290af8c",
+          "lf_bytes": 1561,
+          "lf_sha256": "9d7e41b09e929f3817148687fd03d17c239887bff18a5599b87cbd2b4290af8c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_3.w_0",
+          "bytes": 393244,
+          "sha256": "a8fb02bf59bd971abc47872c11482fbee242343639a6bddd6e559c3c9c009492",
+          "lf_bytes": 393243,
+          "lf_sha256": "aa8d776d31cad40bc8c31a45048fdcc771be2329513d0cb843f8b0f843c425f8",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_4.b_0",
+          "bytes": 252,
+          "sha256": "899a1aba22b4cb1f23cf703d0061c024a661ff33523bf4bb1cb3cafcf8444ecb",
+          "lf_bytes": 252,
+          "lf_sha256": "899a1aba22b4cb1f23cf703d0061c024a661ff33523bf4bb1cb3cafcf8444ecb",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/fc_4.w_0",
+          "bytes": 58395,
+          "sha256": "9a5666f104851dddb51bedf267d7b829e71f26a257be4f67cdc08c7d861e3c30",
+          "lf_bytes": 58394,
+          "lf_sha256": "704c92d1e5eca5e877fdc1b28e1dad40a118d8258c6fb1db7a6dfdd3d835150e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/gru_0.b_0",
+          "bytes": 1563,
+          "sha256": "3940a09d14029870b442c55841cd2f4d4ea4ac7142221ebb50eeaea78aaae839",
+          "lf_bytes": 1563,
+          "lf_sha256": "3940a09d14029870b442c55841cd2f4d4ea4ac7142221ebb50eeaea78aaae839",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/gru_0.w_0",
+          "bytes": 196636,
+          "sha256": "b9822a37d80c79f77f28a7395e3d04f00c9834a9b21d37f535a38c4a5fd7b720",
+          "lf_bytes": 196631,
+          "lf_sha256": "9cd72323328e74a0cefb7b873193781f392cfe7877089278ea8c7e7a7b970ab5",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/gru_1.b_0",
+          "bytes": 1563,
+          "sha256": "ed17bdf16b928323d23b7652fca9003362908909360a874cc3cbe6f2a68eae12",
+          "lf_bytes": 1563,
+          "lf_sha256": "ed17bdf16b928323d23b7652fca9003362908909360a874cc3cbe6f2a68eae12",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/gru_1.w_0",
+          "bytes": 196636,
+          "sha256": "1d2e72eefdea8649929a9b625716643e18cad11530b270af412ea237e6778351",
+          "lf_bytes": 196635,
+          "lf_sha256": "5d323f5325168d3a56fc6946416cf60b1a2e9171fbe8bad1729d8f7cd26fc835",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/gru_2.b_0",
+          "bytes": 1563,
+          "sha256": "cda019c833a1abf4986dec6dfa04e4115acdbf589c4ad5151277c4958338712e",
+          "lf_bytes": 1563,
+          "lf_sha256": "cda019c833a1abf4986dec6dfa04e4115acdbf589c4ad5151277c4958338712e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/gru_2.w_0",
+          "bytes": 196636,
+          "sha256": "f38ae5d2a94eee65c41232ba834ad0b7ab63de739664c01a33dcec608932f664",
+          "lf_bytes": 196633,
+          "lf_sha256": "4c80df22dabee2ed2ed889b8ef33017e1d39910987ab78dd3791cba38c707b0b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/gru_3.b_0",
+          "bytes": 1563,
+          "sha256": "5dee386ee162fc417024886ac83d4d4659baa08bc75a3acb0940c4310c7cb5da",
+          "lf_bytes": 1563,
+          "lf_sha256": "5dee386ee162fc417024886ac83d4d4659baa08bc75a3acb0940c4310c7cb5da",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/gru_3.w_0",
+          "bytes": 196636,
+          "sha256": "91f837f6deaa75ba877f048bedd987198a1f635c061b85c39cd773ea6e69136b",
+          "lf_bytes": 196634,
+          "lf_sha256": "93b0d34e0ccd40b2e84fbf2ce7276c5dd93c44d66337a68f9f5e3570cd282f63",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/model_baseline/word_emb",
+          "bytes": 10721821,
+          "sha256": "3b65cdc2d4ebd78f03bbfe8747162c1e63f5b1c821d08f0ec695248c40f8be38",
+          "lf_bytes": 10721724,
+          "lf_sha256": "0bbb1cbc8fa672f7b45e6d40e7c2b5628eaa1d5bb48b6a1756ff245312c5ee51",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/nets.py",
+          "bytes": 4371,
+          "sha256": "279bce3f6e2fbcceb6a41c3fafe9df4aa60055eaa2af497134adccd07ea461ca",
+          "lf_bytes": 4371,
+          "lf_sha256": "279bce3f6e2fbcceb6a41c3fafe9df4aa60055eaa2af497134adccd07ea461ca",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/predict.py",
+          "bytes": 2626,
+          "sha256": "4099d712d1b9544a0641ceba16dfdeb01129307953a4e39b4fd914d95d077a9e",
+          "lf_bytes": 2626,
+          "lf_sha256": "4099d712d1b9544a0641ceba16dfdeb01129307953a4e39b4fd914d95d077a9e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/reader_small.py",
+          "bytes": 3123,
+          "sha256": "1294cd258cbce4255968bb657ae33e1b5482035a30382def7445898c542dd91d",
+          "lf_bytes": 3123,
+          "lf_sha256": "1294cd258cbce4255968bb657ae33e1b5482035a30382def7445898c542dd91d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/tag.dic",
+          "bytes": 425,
+          "sha256": "ae35d28de6256118b80174526f03de95d3227f3219b4170e1dc8aa010908ea4a",
+          "lf_bytes": 425,
+          "lf_sha256": "ae35d28de6256118b80174526f03de95d3227f3219b4170e1dc8aa010908ea4a",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/utils.py",
+          "bytes": 4319,
+          "sha256": "68599cde5cec228891ce822e310c99207a231b3ad120286480864dacab82eb46",
+          "lf_bytes": 4319,
+          "lf_sha256": "68599cde5cec228891ce822e310c99207a231b3ad120286480864dacab82eb46",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/lac_small/word.dic",
+          "bytes": 197910,
+          "sha256": "0d21d1e11490c1f74b3dbb5d291213593dcf443dad742027551972f7ef0d9f25",
+          "lf_bytes": 197910,
+          "lf_sha256": "0d21d1e11490c1f74b3dbb5d291213593dcf443dad742027551972f7ef0d9f25",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/__init__.py",
+          "bytes": 9652,
+          "sha256": "accf3cf3442bfd3dd9cf5d3543bf2c6966b41177a214e40eab62b6a574a9fc8b",
+          "lf_bytes": 9652,
+          "lf_sha256": "accf3cf3442bfd3dd9cf5d3543bf2c6966b41177a214e40eab62b6a574a9fc8b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/char_state_tab.p",
+          "bytes": 2113902,
+          "sha256": "c0ef4bb3d698eed188225d430ac291000b30c3d6e253a538d26b7ac9687424b1",
+          "lf_bytes": 2113902,
+          "lf_sha256": "c0ef4bb3d698eed188225d430ac291000b30c3d6e253a538d26b7ac9687424b1",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/char_state_tab.py",
+          "bytes": 1618015,
+          "sha256": "9de75c6c08fcb9b72d6546fcfc7c23a6385152a5515c7cd3fad6aedd0f1c0a6c",
+          "lf_bytes": 1618015,
+          "lf_sha256": "9de75c6c08fcb9b72d6546fcfc7c23a6385152a5515c7cd3fad6aedd0f1c0a6c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/prob_emit.p",
+          "bytes": 3231234,
+          "sha256": "449b2304b6c73034187d3c8a6f26a7a20037f4ab45659844acd0ef2114171fa8",
+          "lf_bytes": 3231234,
+          "lf_sha256": "449b2304b6c73034187d3c8a6f26a7a20037f4ab45659844acd0ef2114171fa8",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/prob_emit.py",
+          "bytes": 3987090,
+          "sha256": "dd82a34938b4059be6026ffed621c3f7121013ae587038269ee8419bdaaada81",
+          "lf_bytes": 3987090,
+          "lf_sha256": "dd82a34938b4059be6026ffed621c3f7121013ae587038269ee8419bdaaada81",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/prob_start.p",
+          "bytes": 8312,
+          "sha256": "0fb0fbc6b1840d35a5a8499cff0ae75e06af788e348f9b4b8b9630804cd6cf09",
+          "lf_bytes": 8312,
+          "lf_sha256": "0fb0fbc6b1840d35a5a8499cff0ae75e06af788e348f9b4b8b9630804cd6cf09",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/prob_start.py",
+          "bytes": 7204,
+          "sha256": "b43aaebcd8b21c2d7e9f67efaeb22c26835e47083356cba0c23ef6d9a37eb8f2",
+          "lf_bytes": 7204,
+          "lf_sha256": "b43aaebcd8b21c2d7e9f67efaeb22c26835e47083356cba0c23ef6d9a37eb8f2",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/prob_trans.p",
+          "bytes": 141551,
+          "sha256": "236726f5a4efc2f023652925ca1e94f1fe4bfcb9d60224e9db3de0135b21385b",
+          "lf_bytes": 141551,
+          "lf_sha256": "236726f5a4efc2f023652925ca1e94f1fe4bfcb9d60224e9db3de0135b21385b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/prob_trans.py",
+          "bytes": 247312,
+          "sha256": "24328e8b81388f3b0eed6127f597cad8ef9f54cbd44efe1db486e0c2ddd0cbbc",
+          "lf_bytes": 247312,
+          "lf_sha256": "24328e8b81388f3b0eed6127f597cad8ef9f54cbd44efe1db486e0c2ddd0cbbc",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Lib/site-packages/jieba/posseg/viterbi.py",
+          "bytes": 1610,
+          "sha256": "aaa6dc08186cd4bffcbdfc4e1602a1c7c22e7176b5e532dab595ce08bf3329e7",
+          "lf_bytes": 1610,
+          "lf_sha256": "aaa6dc08186cd4bffcbdfc4e1602a1c7c22e7176b5e532dab595ce08bf3329e7",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/pyvenv.cfg",
+          "bytes": 197,
+          "sha256": "e49c5cf45998ee6022754c27e883f9c2c2f4a91099a57893de2b65b8be566ad2",
+          "lf_bytes": 197,
+          "lf_sha256": "e49c5cf45998ee6022754c27e883f9c2c2f4a91099a57893de2b65b8be566ad2",
+          "roles": [
+            "matrix_pyvenv"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-311/Scripts/python.exe",
+          "bytes": 46592,
+          "sha256": "f49cecb37a06d0ab39dc97e958c38cffca79a37032dcc233beda2a3a001fbc30",
+          "lf_bytes": 46591,
+          "lf_sha256": "211a04fd6a0be05d3a3d00f46146d4d4d3d7589ec1e57881458d10d87e00d099",
+          "roles": [
+            "matrix_interpreter"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/__init__.py",
+          "bytes": 19809,
+          "sha256": "b47cefcfd0bf683b0c708c1de0328df83be2c35264637c442106e79d739fb7f3",
+          "lf_bytes": 19809,
+          "lf_sha256": "b47cefcfd0bf683b0c708c1de0328df83be2c35264637c442106e79d739fb7f3",
+          "roles": [
+            "jieba_module",
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/__main__.py",
+          "bytes": 2371,
+          "sha256": "a65d20e25ba1a46d9b2ec347c3805c8f99aa0e7e0e7962d133a90397b31b6f07",
+          "lf_bytes": 2371,
+          "lf_sha256": "a65d20e25ba1a46d9b2ec347c3805c8f99aa0e7e0e7962d133a90397b31b6f07",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/_compat.py",
+          "bytes": 2785,
+          "sha256": "ce079f41be19a25857607275336073703a3fa116c66472821a1f6f53472a6023",
+          "lf_bytes": 2785,
+          "lf_sha256": "ce079f41be19a25857607275336073703a3fa116c66472821a1f6f53472a6023",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/analyse/__init__.py",
+          "bytes": 501,
+          "sha256": "e136293cb1979bed752085887c98368500566bfb45036a88b09998b913e70301",
+          "lf_bytes": 501,
+          "lf_sha256": "e136293cb1979bed752085887c98368500566bfb45036a88b09998b913e70301",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/analyse/analyzer.py",
+          "bytes": 1403,
+          "sha256": "461244a181abe1398d85cb4763372007b4ecdfa7cd9b6eec62879190d4950e9d",
+          "lf_bytes": 1403,
+          "lf_sha256": "461244a181abe1398d85cb4763372007b4ecdfa7cd9b6eec62879190d4950e9d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/analyse/idf.txt",
+          "bytes": 6200957,
+          "sha256": "501b70ec56c34d90f3f590f1918ca4b1bd617d5b46cd99bd6d17c7de6e4f80ed",
+          "lf_bytes": 6200957,
+          "lf_sha256": "501b70ec56c34d90f3f590f1918ca4b1bd617d5b46cd99bd6d17c7de6e4f80ed",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/analyse/textrank.py",
+          "bytes": 3772,
+          "sha256": "b0709b5032453622eb8ea6b87845b0cc40eac1b5301deecc80aba530b64b16c4",
+          "lf_bytes": 3772,
+          "lf_sha256": "b0709b5032453622eb8ea6b87845b0cc40eac1b5301deecc80aba530b64b16c4",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/analyse/tfidf.py",
+          "bytes": 4310,
+          "sha256": "68dd362657c0edc29616e8f883449208d14b2b4756d1605022ef086489f8b4ae",
+          "lf_bytes": 4310,
+          "lf_sha256": "68dd362657c0edc29616e8f883449208d14b2b4756d1605022ef086489f8b4ae",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/dict.txt",
+          "bytes": 5071852,
+          "sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "lf_bytes": 5071852,
+          "lf_sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "roles": [
+            "jieba_dictionary",
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/finalseg/__init__.py",
+          "bytes": 2659,
+          "sha256": "2168475bf522c0dae9d0a5e2bcb63c11b8c15931a622035cb8905d1e77e94f84",
+          "lf_bytes": 2659,
+          "lf_sha256": "2168475bf522c0dae9d0a5e2bcb63c11b8c15931a622035cb8905d1e77e94f84",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/finalseg/prob_emit.p",
+          "bytes": 1275441,
+          "sha256": "1e1d1d835b0c77d234acaa6afa23a13ffce597a295be0d7a1ece6a0d440dcf08",
+          "lf_bytes": 1275441,
+          "lf_sha256": "1e1d1d835b0c77d234acaa6afa23a13ffce597a295be0d7a1ece6a0d440dcf08",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/finalseg/prob_emit.py",
+          "bytes": 1321732,
+          "sha256": "27d46b1c9efe4dd148fde8be042a21be40e3562d0c7f1273f9de7abae12ebb8d",
+          "lf_bytes": 1321732,
+          "lf_sha256": "27d46b1c9efe4dd148fde8be042a21be40e3562d0c7f1273f9de7abae12ebb8d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/finalseg/prob_start.p",
+          "bytes": 109,
+          "sha256": "dfd45976dd4f8f2bc12535a680a178bf9e75eaa38bdfdcb844469e54468d6245",
+          "lf_bytes": 109,
+          "lf_sha256": "dfd45976dd4f8f2bc12535a680a178bf9e75eaa38bdfdcb844469e54468d6245",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/finalseg/prob_start.py",
+          "bytes": 93,
+          "sha256": "14c5706ced5cd3b42eb4873d4b88f7f52a7bdf80fbd767bc4423d361e20c5330",
+          "lf_bytes": 93,
+          "lf_sha256": "14c5706ced5cd3b42eb4873d4b88f7f52a7bdf80fbd767bc4423d361e20c5330",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/finalseg/prob_trans.p",
+          "bytes": 260,
+          "sha256": "ea7f50162ffa01db4973c7a8120b3c0233fbc5819fc0d617513535f1f2c7fedc",
+          "lf_bytes": 260,
+          "lf_sha256": "ea7f50162ffa01db4973c7a8120b3c0233fbc5819fc0d617513535f1f2c7fedc",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/finalseg/prob_trans.py",
+          "bytes": 241,
+          "sha256": "54dfbc252ed71480d4f0cdfdf516ecfbe44efd0f6c3c64b158e7039f2906c91b",
+          "lf_bytes": 241,
+          "lf_sha256": "54dfbc252ed71480d4f0cdfdf516ecfbe44efd0f6c3c64b158e7039f2906c91b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/__init__.py",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "lf_bytes": 0,
+          "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/creator.py",
+          "bytes": 1476,
+          "sha256": "c8841f01b8551daaa5dc7baf0e43f769ace68f3dacde7f6eb95613a6f970c22c",
+          "lf_bytes": 1476,
+          "lf_sha256": "c8841f01b8551daaa5dc7baf0e43f769ace68f3dacde7f6eb95613a6f970c22c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/crfw",
+          "bytes": 13478,
+          "sha256": "1883c72d43449227dc301a56fd9d22dedcb3536ce5032700d5ea23be4f56587b",
+          "lf_bytes": 13478,
+          "lf_sha256": "1883c72d43449227dc301a56fd9d22dedcb3536ce5032700d5ea23be4f56587b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_0.b_0",
+          "bytes": 1561,
+          "sha256": "815e0a25669ea66f6cf58a719fbe09eeb8007ad5cdc7c28b73fdf5640aea475e",
+          "lf_bytes": 1561,
+          "lf_sha256": "815e0a25669ea66f6cf58a719fbe09eeb8007ad5cdc7c28b73fdf5640aea475e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_0.w_0",
+          "bytes": 196636,
+          "sha256": "f07f01d3ff0a5e9b93b623a28fda050e16010640a5516cd83b0501add0b7b435",
+          "lf_bytes": 196634,
+          "lf_sha256": "872e4fad7ca8103e3b41f518a3f064536a3264905406e5b1fd23927787cc895a",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_1.b_0",
+          "bytes": 1561,
+          "sha256": "c3f42160370292134e7ddb21dadb30b9320b324204e1038a437ea51b05d53312",
+          "lf_bytes": 1561,
+          "lf_sha256": "c3f42160370292134e7ddb21dadb30b9320b324204e1038a437ea51b05d53312",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_1.w_0",
+          "bytes": 196636,
+          "sha256": "147454ee4c8e960e168347dd76bdc08c9bb865896c4bfbbb5a9d090693852f3a",
+          "lf_bytes": 196635,
+          "lf_sha256": "78029159d53cbf703c179b580623b40a0270ad73d0c653039f6e4c6c5ff31e09",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_2.b_0",
+          "bytes": 1561,
+          "sha256": "f83b10a5e1b53deef130c68df5d385ed0412351012af5415ee8cb4b055041696",
+          "lf_bytes": 1561,
+          "lf_sha256": "f83b10a5e1b53deef130c68df5d385ed0412351012af5415ee8cb4b055041696",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_2.w_0",
+          "bytes": 393244,
+          "sha256": "514f9904cda432864b5f1faa257be1f1d24c205e29eb97e968dd38b425297f1d",
+          "lf_bytes": 393241,
+          "lf_sha256": "1f63784e628811e698dfcbfafd458cc916208dc20277707f02fd97c972b24621",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_3.b_0",
+          "bytes": 1561,
+          "sha256": "9d7e41b09e929f3817148687fd03d17c239887bff18a5599b87cbd2b4290af8c",
+          "lf_bytes": 1561,
+          "lf_sha256": "9d7e41b09e929f3817148687fd03d17c239887bff18a5599b87cbd2b4290af8c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_3.w_0",
+          "bytes": 393244,
+          "sha256": "a8fb02bf59bd971abc47872c11482fbee242343639a6bddd6e559c3c9c009492",
+          "lf_bytes": 393243,
+          "lf_sha256": "aa8d776d31cad40bc8c31a45048fdcc771be2329513d0cb843f8b0f843c425f8",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_4.b_0",
+          "bytes": 252,
+          "sha256": "899a1aba22b4cb1f23cf703d0061c024a661ff33523bf4bb1cb3cafcf8444ecb",
+          "lf_bytes": 252,
+          "lf_sha256": "899a1aba22b4cb1f23cf703d0061c024a661ff33523bf4bb1cb3cafcf8444ecb",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/fc_4.w_0",
+          "bytes": 58395,
+          "sha256": "9a5666f104851dddb51bedf267d7b829e71f26a257be4f67cdc08c7d861e3c30",
+          "lf_bytes": 58394,
+          "lf_sha256": "704c92d1e5eca5e877fdc1b28e1dad40a118d8258c6fb1db7a6dfdd3d835150e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/gru_0.b_0",
+          "bytes": 1563,
+          "sha256": "3940a09d14029870b442c55841cd2f4d4ea4ac7142221ebb50eeaea78aaae839",
+          "lf_bytes": 1563,
+          "lf_sha256": "3940a09d14029870b442c55841cd2f4d4ea4ac7142221ebb50eeaea78aaae839",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/gru_0.w_0",
+          "bytes": 196636,
+          "sha256": "b9822a37d80c79f77f28a7395e3d04f00c9834a9b21d37f535a38c4a5fd7b720",
+          "lf_bytes": 196631,
+          "lf_sha256": "9cd72323328e74a0cefb7b873193781f392cfe7877089278ea8c7e7a7b970ab5",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/gru_1.b_0",
+          "bytes": 1563,
+          "sha256": "ed17bdf16b928323d23b7652fca9003362908909360a874cc3cbe6f2a68eae12",
+          "lf_bytes": 1563,
+          "lf_sha256": "ed17bdf16b928323d23b7652fca9003362908909360a874cc3cbe6f2a68eae12",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/gru_1.w_0",
+          "bytes": 196636,
+          "sha256": "1d2e72eefdea8649929a9b625716643e18cad11530b270af412ea237e6778351",
+          "lf_bytes": 196635,
+          "lf_sha256": "5d323f5325168d3a56fc6946416cf60b1a2e9171fbe8bad1729d8f7cd26fc835",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/gru_2.b_0",
+          "bytes": 1563,
+          "sha256": "cda019c833a1abf4986dec6dfa04e4115acdbf589c4ad5151277c4958338712e",
+          "lf_bytes": 1563,
+          "lf_sha256": "cda019c833a1abf4986dec6dfa04e4115acdbf589c4ad5151277c4958338712e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/gru_2.w_0",
+          "bytes": 196636,
+          "sha256": "f38ae5d2a94eee65c41232ba834ad0b7ab63de739664c01a33dcec608932f664",
+          "lf_bytes": 196633,
+          "lf_sha256": "4c80df22dabee2ed2ed889b8ef33017e1d39910987ab78dd3791cba38c707b0b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/gru_3.b_0",
+          "bytes": 1563,
+          "sha256": "5dee386ee162fc417024886ac83d4d4659baa08bc75a3acb0940c4310c7cb5da",
+          "lf_bytes": 1563,
+          "lf_sha256": "5dee386ee162fc417024886ac83d4d4659baa08bc75a3acb0940c4310c7cb5da",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/gru_3.w_0",
+          "bytes": 196636,
+          "sha256": "91f837f6deaa75ba877f048bedd987198a1f635c061b85c39cd773ea6e69136b",
+          "lf_bytes": 196634,
+          "lf_sha256": "93b0d34e0ccd40b2e84fbf2ce7276c5dd93c44d66337a68f9f5e3570cd282f63",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/model_baseline/word_emb",
+          "bytes": 10721821,
+          "sha256": "3b65cdc2d4ebd78f03bbfe8747162c1e63f5b1c821d08f0ec695248c40f8be38",
+          "lf_bytes": 10721724,
+          "lf_sha256": "0bbb1cbc8fa672f7b45e6d40e7c2b5628eaa1d5bb48b6a1756ff245312c5ee51",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/nets.py",
+          "bytes": 4371,
+          "sha256": "279bce3f6e2fbcceb6a41c3fafe9df4aa60055eaa2af497134adccd07ea461ca",
+          "lf_bytes": 4371,
+          "lf_sha256": "279bce3f6e2fbcceb6a41c3fafe9df4aa60055eaa2af497134adccd07ea461ca",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/predict.py",
+          "bytes": 2626,
+          "sha256": "4099d712d1b9544a0641ceba16dfdeb01129307953a4e39b4fd914d95d077a9e",
+          "lf_bytes": 2626,
+          "lf_sha256": "4099d712d1b9544a0641ceba16dfdeb01129307953a4e39b4fd914d95d077a9e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/reader_small.py",
+          "bytes": 3123,
+          "sha256": "1294cd258cbce4255968bb657ae33e1b5482035a30382def7445898c542dd91d",
+          "lf_bytes": 3123,
+          "lf_sha256": "1294cd258cbce4255968bb657ae33e1b5482035a30382def7445898c542dd91d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/tag.dic",
+          "bytes": 425,
+          "sha256": "ae35d28de6256118b80174526f03de95d3227f3219b4170e1dc8aa010908ea4a",
+          "lf_bytes": 425,
+          "lf_sha256": "ae35d28de6256118b80174526f03de95d3227f3219b4170e1dc8aa010908ea4a",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/utils.py",
+          "bytes": 4319,
+          "sha256": "68599cde5cec228891ce822e310c99207a231b3ad120286480864dacab82eb46",
+          "lf_bytes": 4319,
+          "lf_sha256": "68599cde5cec228891ce822e310c99207a231b3ad120286480864dacab82eb46",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/lac_small/word.dic",
+          "bytes": 197910,
+          "sha256": "0d21d1e11490c1f74b3dbb5d291213593dcf443dad742027551972f7ef0d9f25",
+          "lf_bytes": 197910,
+          "lf_sha256": "0d21d1e11490c1f74b3dbb5d291213593dcf443dad742027551972f7ef0d9f25",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/__init__.py",
+          "bytes": 9652,
+          "sha256": "accf3cf3442bfd3dd9cf5d3543bf2c6966b41177a214e40eab62b6a574a9fc8b",
+          "lf_bytes": 9652,
+          "lf_sha256": "accf3cf3442bfd3dd9cf5d3543bf2c6966b41177a214e40eab62b6a574a9fc8b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/char_state_tab.p",
+          "bytes": 2113902,
+          "sha256": "c0ef4bb3d698eed188225d430ac291000b30c3d6e253a538d26b7ac9687424b1",
+          "lf_bytes": 2113902,
+          "lf_sha256": "c0ef4bb3d698eed188225d430ac291000b30c3d6e253a538d26b7ac9687424b1",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/char_state_tab.py",
+          "bytes": 1618015,
+          "sha256": "9de75c6c08fcb9b72d6546fcfc7c23a6385152a5515c7cd3fad6aedd0f1c0a6c",
+          "lf_bytes": 1618015,
+          "lf_sha256": "9de75c6c08fcb9b72d6546fcfc7c23a6385152a5515c7cd3fad6aedd0f1c0a6c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/prob_emit.p",
+          "bytes": 3231234,
+          "sha256": "449b2304b6c73034187d3c8a6f26a7a20037f4ab45659844acd0ef2114171fa8",
+          "lf_bytes": 3231234,
+          "lf_sha256": "449b2304b6c73034187d3c8a6f26a7a20037f4ab45659844acd0ef2114171fa8",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/prob_emit.py",
+          "bytes": 3987090,
+          "sha256": "dd82a34938b4059be6026ffed621c3f7121013ae587038269ee8419bdaaada81",
+          "lf_bytes": 3987090,
+          "lf_sha256": "dd82a34938b4059be6026ffed621c3f7121013ae587038269ee8419bdaaada81",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/prob_start.p",
+          "bytes": 8312,
+          "sha256": "0fb0fbc6b1840d35a5a8499cff0ae75e06af788e348f9b4b8b9630804cd6cf09",
+          "lf_bytes": 8312,
+          "lf_sha256": "0fb0fbc6b1840d35a5a8499cff0ae75e06af788e348f9b4b8b9630804cd6cf09",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/prob_start.py",
+          "bytes": 7204,
+          "sha256": "b43aaebcd8b21c2d7e9f67efaeb22c26835e47083356cba0c23ef6d9a37eb8f2",
+          "lf_bytes": 7204,
+          "lf_sha256": "b43aaebcd8b21c2d7e9f67efaeb22c26835e47083356cba0c23ef6d9a37eb8f2",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/prob_trans.p",
+          "bytes": 141551,
+          "sha256": "236726f5a4efc2f023652925ca1e94f1fe4bfcb9d60224e9db3de0135b21385b",
+          "lf_bytes": 141551,
+          "lf_sha256": "236726f5a4efc2f023652925ca1e94f1fe4bfcb9d60224e9db3de0135b21385b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/prob_trans.py",
+          "bytes": 247312,
+          "sha256": "24328e8b81388f3b0eed6127f597cad8ef9f54cbd44efe1db486e0c2ddd0cbbc",
+          "lf_bytes": 247312,
+          "lf_sha256": "24328e8b81388f3b0eed6127f597cad8ef9f54cbd44efe1db486e0c2ddd0cbbc",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Lib/site-packages/jieba/posseg/viterbi.py",
+          "bytes": 1610,
+          "sha256": "aaa6dc08186cd4bffcbdfc4e1602a1c7c22e7176b5e532dab595ce08bf3329e7",
+          "lf_bytes": 1610,
+          "lf_sha256": "aaa6dc08186cd4bffcbdfc4e1602a1c7c22e7176b5e532dab595ce08bf3329e7",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/pyvenv.cfg",
+          "bytes": 197,
+          "sha256": "ddb3ced4210e7a6b4b627b12a500a3846a31479ef0faccd015dd47e20b2f584e",
+          "lf_bytes": 197,
+          "lf_sha256": "ddb3ced4210e7a6b4b627b12a500a3846a31479ef0faccd015dd47e20b2f584e",
+          "roles": [
+            "matrix_pyvenv"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-312/Scripts/python.exe",
+          "bytes": 46592,
+          "sha256": "139f31813cb80522cc646d32ba6aea9e3b28e9dcd6b63b606bfe317f4fe8f72e",
+          "lf_bytes": 46591,
+          "lf_sha256": "f8d59dc17efe53c0d16b893e43d316ee6d11fa19dfd781a0edb15cef824e32fa",
+          "roles": [
+            "matrix_interpreter"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/__init__.py",
+          "bytes": 19809,
+          "sha256": "b47cefcfd0bf683b0c708c1de0328df83be2c35264637c442106e79d739fb7f3",
+          "lf_bytes": 19809,
+          "lf_sha256": "b47cefcfd0bf683b0c708c1de0328df83be2c35264637c442106e79d739fb7f3",
+          "roles": [
+            "jieba_module",
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/__main__.py",
+          "bytes": 2371,
+          "sha256": "a65d20e25ba1a46d9b2ec347c3805c8f99aa0e7e0e7962d133a90397b31b6f07",
+          "lf_bytes": 2371,
+          "lf_sha256": "a65d20e25ba1a46d9b2ec347c3805c8f99aa0e7e0e7962d133a90397b31b6f07",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/_compat.py",
+          "bytes": 2785,
+          "sha256": "ce079f41be19a25857607275336073703a3fa116c66472821a1f6f53472a6023",
+          "lf_bytes": 2785,
+          "lf_sha256": "ce079f41be19a25857607275336073703a3fa116c66472821a1f6f53472a6023",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/analyse/__init__.py",
+          "bytes": 501,
+          "sha256": "e136293cb1979bed752085887c98368500566bfb45036a88b09998b913e70301",
+          "lf_bytes": 501,
+          "lf_sha256": "e136293cb1979bed752085887c98368500566bfb45036a88b09998b913e70301",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/analyse/analyzer.py",
+          "bytes": 1403,
+          "sha256": "461244a181abe1398d85cb4763372007b4ecdfa7cd9b6eec62879190d4950e9d",
+          "lf_bytes": 1403,
+          "lf_sha256": "461244a181abe1398d85cb4763372007b4ecdfa7cd9b6eec62879190d4950e9d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/analyse/idf.txt",
+          "bytes": 6200957,
+          "sha256": "501b70ec56c34d90f3f590f1918ca4b1bd617d5b46cd99bd6d17c7de6e4f80ed",
+          "lf_bytes": 6200957,
+          "lf_sha256": "501b70ec56c34d90f3f590f1918ca4b1bd617d5b46cd99bd6d17c7de6e4f80ed",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/analyse/textrank.py",
+          "bytes": 3772,
+          "sha256": "b0709b5032453622eb8ea6b87845b0cc40eac1b5301deecc80aba530b64b16c4",
+          "lf_bytes": 3772,
+          "lf_sha256": "b0709b5032453622eb8ea6b87845b0cc40eac1b5301deecc80aba530b64b16c4",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/analyse/tfidf.py",
+          "bytes": 4310,
+          "sha256": "68dd362657c0edc29616e8f883449208d14b2b4756d1605022ef086489f8b4ae",
+          "lf_bytes": 4310,
+          "lf_sha256": "68dd362657c0edc29616e8f883449208d14b2b4756d1605022ef086489f8b4ae",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/dict.txt",
+          "bytes": 5071852,
+          "sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "lf_bytes": 5071852,
+          "lf_sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "roles": [
+            "jieba_dictionary",
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/finalseg/__init__.py",
+          "bytes": 2659,
+          "sha256": "2168475bf522c0dae9d0a5e2bcb63c11b8c15931a622035cb8905d1e77e94f84",
+          "lf_bytes": 2659,
+          "lf_sha256": "2168475bf522c0dae9d0a5e2bcb63c11b8c15931a622035cb8905d1e77e94f84",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/finalseg/prob_emit.p",
+          "bytes": 1275441,
+          "sha256": "1e1d1d835b0c77d234acaa6afa23a13ffce597a295be0d7a1ece6a0d440dcf08",
+          "lf_bytes": 1275441,
+          "lf_sha256": "1e1d1d835b0c77d234acaa6afa23a13ffce597a295be0d7a1ece6a0d440dcf08",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/finalseg/prob_emit.py",
+          "bytes": 1321732,
+          "sha256": "27d46b1c9efe4dd148fde8be042a21be40e3562d0c7f1273f9de7abae12ebb8d",
+          "lf_bytes": 1321732,
+          "lf_sha256": "27d46b1c9efe4dd148fde8be042a21be40e3562d0c7f1273f9de7abae12ebb8d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/finalseg/prob_start.p",
+          "bytes": 109,
+          "sha256": "dfd45976dd4f8f2bc12535a680a178bf9e75eaa38bdfdcb844469e54468d6245",
+          "lf_bytes": 109,
+          "lf_sha256": "dfd45976dd4f8f2bc12535a680a178bf9e75eaa38bdfdcb844469e54468d6245",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/finalseg/prob_start.py",
+          "bytes": 93,
+          "sha256": "14c5706ced5cd3b42eb4873d4b88f7f52a7bdf80fbd767bc4423d361e20c5330",
+          "lf_bytes": 93,
+          "lf_sha256": "14c5706ced5cd3b42eb4873d4b88f7f52a7bdf80fbd767bc4423d361e20c5330",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/finalseg/prob_trans.p",
+          "bytes": 260,
+          "sha256": "ea7f50162ffa01db4973c7a8120b3c0233fbc5819fc0d617513535f1f2c7fedc",
+          "lf_bytes": 260,
+          "lf_sha256": "ea7f50162ffa01db4973c7a8120b3c0233fbc5819fc0d617513535f1f2c7fedc",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/finalseg/prob_trans.py",
+          "bytes": 241,
+          "sha256": "54dfbc252ed71480d4f0cdfdf516ecfbe44efd0f6c3c64b158e7039f2906c91b",
+          "lf_bytes": 241,
+          "lf_sha256": "54dfbc252ed71480d4f0cdfdf516ecfbe44efd0f6c3c64b158e7039f2906c91b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/__init__.py",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "lf_bytes": 0,
+          "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/creator.py",
+          "bytes": 1476,
+          "sha256": "c8841f01b8551daaa5dc7baf0e43f769ace68f3dacde7f6eb95613a6f970c22c",
+          "lf_bytes": 1476,
+          "lf_sha256": "c8841f01b8551daaa5dc7baf0e43f769ace68f3dacde7f6eb95613a6f970c22c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/crfw",
+          "bytes": 13478,
+          "sha256": "1883c72d43449227dc301a56fd9d22dedcb3536ce5032700d5ea23be4f56587b",
+          "lf_bytes": 13478,
+          "lf_sha256": "1883c72d43449227dc301a56fd9d22dedcb3536ce5032700d5ea23be4f56587b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_0.b_0",
+          "bytes": 1561,
+          "sha256": "815e0a25669ea66f6cf58a719fbe09eeb8007ad5cdc7c28b73fdf5640aea475e",
+          "lf_bytes": 1561,
+          "lf_sha256": "815e0a25669ea66f6cf58a719fbe09eeb8007ad5cdc7c28b73fdf5640aea475e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_0.w_0",
+          "bytes": 196636,
+          "sha256": "f07f01d3ff0a5e9b93b623a28fda050e16010640a5516cd83b0501add0b7b435",
+          "lf_bytes": 196634,
+          "lf_sha256": "872e4fad7ca8103e3b41f518a3f064536a3264905406e5b1fd23927787cc895a",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_1.b_0",
+          "bytes": 1561,
+          "sha256": "c3f42160370292134e7ddb21dadb30b9320b324204e1038a437ea51b05d53312",
+          "lf_bytes": 1561,
+          "lf_sha256": "c3f42160370292134e7ddb21dadb30b9320b324204e1038a437ea51b05d53312",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_1.w_0",
+          "bytes": 196636,
+          "sha256": "147454ee4c8e960e168347dd76bdc08c9bb865896c4bfbbb5a9d090693852f3a",
+          "lf_bytes": 196635,
+          "lf_sha256": "78029159d53cbf703c179b580623b40a0270ad73d0c653039f6e4c6c5ff31e09",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_2.b_0",
+          "bytes": 1561,
+          "sha256": "f83b10a5e1b53deef130c68df5d385ed0412351012af5415ee8cb4b055041696",
+          "lf_bytes": 1561,
+          "lf_sha256": "f83b10a5e1b53deef130c68df5d385ed0412351012af5415ee8cb4b055041696",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_2.w_0",
+          "bytes": 393244,
+          "sha256": "514f9904cda432864b5f1faa257be1f1d24c205e29eb97e968dd38b425297f1d",
+          "lf_bytes": 393241,
+          "lf_sha256": "1f63784e628811e698dfcbfafd458cc916208dc20277707f02fd97c972b24621",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_3.b_0",
+          "bytes": 1561,
+          "sha256": "9d7e41b09e929f3817148687fd03d17c239887bff18a5599b87cbd2b4290af8c",
+          "lf_bytes": 1561,
+          "lf_sha256": "9d7e41b09e929f3817148687fd03d17c239887bff18a5599b87cbd2b4290af8c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_3.w_0",
+          "bytes": 393244,
+          "sha256": "a8fb02bf59bd971abc47872c11482fbee242343639a6bddd6e559c3c9c009492",
+          "lf_bytes": 393243,
+          "lf_sha256": "aa8d776d31cad40bc8c31a45048fdcc771be2329513d0cb843f8b0f843c425f8",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_4.b_0",
+          "bytes": 252,
+          "sha256": "899a1aba22b4cb1f23cf703d0061c024a661ff33523bf4bb1cb3cafcf8444ecb",
+          "lf_bytes": 252,
+          "lf_sha256": "899a1aba22b4cb1f23cf703d0061c024a661ff33523bf4bb1cb3cafcf8444ecb",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/fc_4.w_0",
+          "bytes": 58395,
+          "sha256": "9a5666f104851dddb51bedf267d7b829e71f26a257be4f67cdc08c7d861e3c30",
+          "lf_bytes": 58394,
+          "lf_sha256": "704c92d1e5eca5e877fdc1b28e1dad40a118d8258c6fb1db7a6dfdd3d835150e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/gru_0.b_0",
+          "bytes": 1563,
+          "sha256": "3940a09d14029870b442c55841cd2f4d4ea4ac7142221ebb50eeaea78aaae839",
+          "lf_bytes": 1563,
+          "lf_sha256": "3940a09d14029870b442c55841cd2f4d4ea4ac7142221ebb50eeaea78aaae839",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/gru_0.w_0",
+          "bytes": 196636,
+          "sha256": "b9822a37d80c79f77f28a7395e3d04f00c9834a9b21d37f535a38c4a5fd7b720",
+          "lf_bytes": 196631,
+          "lf_sha256": "9cd72323328e74a0cefb7b873193781f392cfe7877089278ea8c7e7a7b970ab5",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/gru_1.b_0",
+          "bytes": 1563,
+          "sha256": "ed17bdf16b928323d23b7652fca9003362908909360a874cc3cbe6f2a68eae12",
+          "lf_bytes": 1563,
+          "lf_sha256": "ed17bdf16b928323d23b7652fca9003362908909360a874cc3cbe6f2a68eae12",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/gru_1.w_0",
+          "bytes": 196636,
+          "sha256": "1d2e72eefdea8649929a9b625716643e18cad11530b270af412ea237e6778351",
+          "lf_bytes": 196635,
+          "lf_sha256": "5d323f5325168d3a56fc6946416cf60b1a2e9171fbe8bad1729d8f7cd26fc835",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/gru_2.b_0",
+          "bytes": 1563,
+          "sha256": "cda019c833a1abf4986dec6dfa04e4115acdbf589c4ad5151277c4958338712e",
+          "lf_bytes": 1563,
+          "lf_sha256": "cda019c833a1abf4986dec6dfa04e4115acdbf589c4ad5151277c4958338712e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/gru_2.w_0",
+          "bytes": 196636,
+          "sha256": "f38ae5d2a94eee65c41232ba834ad0b7ab63de739664c01a33dcec608932f664",
+          "lf_bytes": 196633,
+          "lf_sha256": "4c80df22dabee2ed2ed889b8ef33017e1d39910987ab78dd3791cba38c707b0b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/gru_3.b_0",
+          "bytes": 1563,
+          "sha256": "5dee386ee162fc417024886ac83d4d4659baa08bc75a3acb0940c4310c7cb5da",
+          "lf_bytes": 1563,
+          "lf_sha256": "5dee386ee162fc417024886ac83d4d4659baa08bc75a3acb0940c4310c7cb5da",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/gru_3.w_0",
+          "bytes": 196636,
+          "sha256": "91f837f6deaa75ba877f048bedd987198a1f635c061b85c39cd773ea6e69136b",
+          "lf_bytes": 196634,
+          "lf_sha256": "93b0d34e0ccd40b2e84fbf2ce7276c5dd93c44d66337a68f9f5e3570cd282f63",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/model_baseline/word_emb",
+          "bytes": 10721821,
+          "sha256": "3b65cdc2d4ebd78f03bbfe8747162c1e63f5b1c821d08f0ec695248c40f8be38",
+          "lf_bytes": 10721724,
+          "lf_sha256": "0bbb1cbc8fa672f7b45e6d40e7c2b5628eaa1d5bb48b6a1756ff245312c5ee51",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/nets.py",
+          "bytes": 4371,
+          "sha256": "279bce3f6e2fbcceb6a41c3fafe9df4aa60055eaa2af497134adccd07ea461ca",
+          "lf_bytes": 4371,
+          "lf_sha256": "279bce3f6e2fbcceb6a41c3fafe9df4aa60055eaa2af497134adccd07ea461ca",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/predict.py",
+          "bytes": 2626,
+          "sha256": "4099d712d1b9544a0641ceba16dfdeb01129307953a4e39b4fd914d95d077a9e",
+          "lf_bytes": 2626,
+          "lf_sha256": "4099d712d1b9544a0641ceba16dfdeb01129307953a4e39b4fd914d95d077a9e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/reader_small.py",
+          "bytes": 3123,
+          "sha256": "1294cd258cbce4255968bb657ae33e1b5482035a30382def7445898c542dd91d",
+          "lf_bytes": 3123,
+          "lf_sha256": "1294cd258cbce4255968bb657ae33e1b5482035a30382def7445898c542dd91d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/tag.dic",
+          "bytes": 425,
+          "sha256": "ae35d28de6256118b80174526f03de95d3227f3219b4170e1dc8aa010908ea4a",
+          "lf_bytes": 425,
+          "lf_sha256": "ae35d28de6256118b80174526f03de95d3227f3219b4170e1dc8aa010908ea4a",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/utils.py",
+          "bytes": 4319,
+          "sha256": "68599cde5cec228891ce822e310c99207a231b3ad120286480864dacab82eb46",
+          "lf_bytes": 4319,
+          "lf_sha256": "68599cde5cec228891ce822e310c99207a231b3ad120286480864dacab82eb46",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/lac_small/word.dic",
+          "bytes": 197910,
+          "sha256": "0d21d1e11490c1f74b3dbb5d291213593dcf443dad742027551972f7ef0d9f25",
+          "lf_bytes": 197910,
+          "lf_sha256": "0d21d1e11490c1f74b3dbb5d291213593dcf443dad742027551972f7ef0d9f25",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/__init__.py",
+          "bytes": 9652,
+          "sha256": "accf3cf3442bfd3dd9cf5d3543bf2c6966b41177a214e40eab62b6a574a9fc8b",
+          "lf_bytes": 9652,
+          "lf_sha256": "accf3cf3442bfd3dd9cf5d3543bf2c6966b41177a214e40eab62b6a574a9fc8b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/char_state_tab.p",
+          "bytes": 2113902,
+          "sha256": "c0ef4bb3d698eed188225d430ac291000b30c3d6e253a538d26b7ac9687424b1",
+          "lf_bytes": 2113902,
+          "lf_sha256": "c0ef4bb3d698eed188225d430ac291000b30c3d6e253a538d26b7ac9687424b1",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/char_state_tab.py",
+          "bytes": 1618015,
+          "sha256": "9de75c6c08fcb9b72d6546fcfc7c23a6385152a5515c7cd3fad6aedd0f1c0a6c",
+          "lf_bytes": 1618015,
+          "lf_sha256": "9de75c6c08fcb9b72d6546fcfc7c23a6385152a5515c7cd3fad6aedd0f1c0a6c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/prob_emit.p",
+          "bytes": 3231234,
+          "sha256": "449b2304b6c73034187d3c8a6f26a7a20037f4ab45659844acd0ef2114171fa8",
+          "lf_bytes": 3231234,
+          "lf_sha256": "449b2304b6c73034187d3c8a6f26a7a20037f4ab45659844acd0ef2114171fa8",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/prob_emit.py",
+          "bytes": 3987090,
+          "sha256": "dd82a34938b4059be6026ffed621c3f7121013ae587038269ee8419bdaaada81",
+          "lf_bytes": 3987090,
+          "lf_sha256": "dd82a34938b4059be6026ffed621c3f7121013ae587038269ee8419bdaaada81",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/prob_start.p",
+          "bytes": 8312,
+          "sha256": "0fb0fbc6b1840d35a5a8499cff0ae75e06af788e348f9b4b8b9630804cd6cf09",
+          "lf_bytes": 8312,
+          "lf_sha256": "0fb0fbc6b1840d35a5a8499cff0ae75e06af788e348f9b4b8b9630804cd6cf09",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/prob_start.py",
+          "bytes": 7204,
+          "sha256": "b43aaebcd8b21c2d7e9f67efaeb22c26835e47083356cba0c23ef6d9a37eb8f2",
+          "lf_bytes": 7204,
+          "lf_sha256": "b43aaebcd8b21c2d7e9f67efaeb22c26835e47083356cba0c23ef6d9a37eb8f2",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/prob_trans.p",
+          "bytes": 141551,
+          "sha256": "236726f5a4efc2f023652925ca1e94f1fe4bfcb9d60224e9db3de0135b21385b",
+          "lf_bytes": 141551,
+          "lf_sha256": "236726f5a4efc2f023652925ca1e94f1fe4bfcb9d60224e9db3de0135b21385b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/prob_trans.py",
+          "bytes": 247312,
+          "sha256": "24328e8b81388f3b0eed6127f597cad8ef9f54cbd44efe1db486e0c2ddd0cbbc",
+          "lf_bytes": 247312,
+          "lf_sha256": "24328e8b81388f3b0eed6127f597cad8ef9f54cbd44efe1db486e0c2ddd0cbbc",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Lib/site-packages/jieba/posseg/viterbi.py",
+          "bytes": 1610,
+          "sha256": "aaa6dc08186cd4bffcbdfc4e1602a1c7c22e7176b5e532dab595ce08bf3329e7",
+          "lf_bytes": 1610,
+          "lf_sha256": "aaa6dc08186cd4bffcbdfc4e1602a1c7c22e7176b5e532dab595ce08bf3329e7",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/pyvenv.cfg",
+          "bytes": 138,
+          "sha256": "9048f8c9f427b2626a851f63249a92993308a6019da771864b8448413d66ada6",
+          "lf_bytes": 138,
+          "lf_sha256": "9048f8c9f427b2626a851f63249a92993308a6019da771864b8448413d66ada6",
+          "roles": [
+            "matrix_pyvenv"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-313/Scripts/python.exe",
+          "bytes": 254696,
+          "sha256": "4febf6a25b0c0fdfad27707e8b89aafc0fb76485e9fe7e0e2b523eb3374e4e4f",
+          "lf_bytes": 254629,
+          "lf_sha256": "bf0b4e4d67e04ada112773db23199868d26aea0b16e37095ca0da0ee94e6fe84",
+          "roles": [
+            "matrix_interpreter"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/__init__.py",
+          "bytes": 19809,
+          "sha256": "b47cefcfd0bf683b0c708c1de0328df83be2c35264637c442106e79d739fb7f3",
+          "lf_bytes": 19809,
+          "lf_sha256": "b47cefcfd0bf683b0c708c1de0328df83be2c35264637c442106e79d739fb7f3",
+          "roles": [
+            "jieba_module",
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/__main__.py",
+          "bytes": 2371,
+          "sha256": "a65d20e25ba1a46d9b2ec347c3805c8f99aa0e7e0e7962d133a90397b31b6f07",
+          "lf_bytes": 2371,
+          "lf_sha256": "a65d20e25ba1a46d9b2ec347c3805c8f99aa0e7e0e7962d133a90397b31b6f07",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/_compat.py",
+          "bytes": 2785,
+          "sha256": "ce079f41be19a25857607275336073703a3fa116c66472821a1f6f53472a6023",
+          "lf_bytes": 2785,
+          "lf_sha256": "ce079f41be19a25857607275336073703a3fa116c66472821a1f6f53472a6023",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/analyse/__init__.py",
+          "bytes": 501,
+          "sha256": "e136293cb1979bed752085887c98368500566bfb45036a88b09998b913e70301",
+          "lf_bytes": 501,
+          "lf_sha256": "e136293cb1979bed752085887c98368500566bfb45036a88b09998b913e70301",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/analyse/analyzer.py",
+          "bytes": 1403,
+          "sha256": "461244a181abe1398d85cb4763372007b4ecdfa7cd9b6eec62879190d4950e9d",
+          "lf_bytes": 1403,
+          "lf_sha256": "461244a181abe1398d85cb4763372007b4ecdfa7cd9b6eec62879190d4950e9d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/analyse/idf.txt",
+          "bytes": 6200957,
+          "sha256": "501b70ec56c34d90f3f590f1918ca4b1bd617d5b46cd99bd6d17c7de6e4f80ed",
+          "lf_bytes": 6200957,
+          "lf_sha256": "501b70ec56c34d90f3f590f1918ca4b1bd617d5b46cd99bd6d17c7de6e4f80ed",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/analyse/textrank.py",
+          "bytes": 3772,
+          "sha256": "b0709b5032453622eb8ea6b87845b0cc40eac1b5301deecc80aba530b64b16c4",
+          "lf_bytes": 3772,
+          "lf_sha256": "b0709b5032453622eb8ea6b87845b0cc40eac1b5301deecc80aba530b64b16c4",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/analyse/tfidf.py",
+          "bytes": 4310,
+          "sha256": "68dd362657c0edc29616e8f883449208d14b2b4756d1605022ef086489f8b4ae",
+          "lf_bytes": 4310,
+          "lf_sha256": "68dd362657c0edc29616e8f883449208d14b2b4756d1605022ef086489f8b4ae",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/dict.txt",
+          "bytes": 5071852,
+          "sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "lf_bytes": 5071852,
+          "lf_sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "roles": [
+            "jieba_dictionary",
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/finalseg/__init__.py",
+          "bytes": 2659,
+          "sha256": "2168475bf522c0dae9d0a5e2bcb63c11b8c15931a622035cb8905d1e77e94f84",
+          "lf_bytes": 2659,
+          "lf_sha256": "2168475bf522c0dae9d0a5e2bcb63c11b8c15931a622035cb8905d1e77e94f84",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/finalseg/prob_emit.p",
+          "bytes": 1275441,
+          "sha256": "1e1d1d835b0c77d234acaa6afa23a13ffce597a295be0d7a1ece6a0d440dcf08",
+          "lf_bytes": 1275441,
+          "lf_sha256": "1e1d1d835b0c77d234acaa6afa23a13ffce597a295be0d7a1ece6a0d440dcf08",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/finalseg/prob_emit.py",
+          "bytes": 1321732,
+          "sha256": "27d46b1c9efe4dd148fde8be042a21be40e3562d0c7f1273f9de7abae12ebb8d",
+          "lf_bytes": 1321732,
+          "lf_sha256": "27d46b1c9efe4dd148fde8be042a21be40e3562d0c7f1273f9de7abae12ebb8d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/finalseg/prob_start.p",
+          "bytes": 109,
+          "sha256": "dfd45976dd4f8f2bc12535a680a178bf9e75eaa38bdfdcb844469e54468d6245",
+          "lf_bytes": 109,
+          "lf_sha256": "dfd45976dd4f8f2bc12535a680a178bf9e75eaa38bdfdcb844469e54468d6245",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/finalseg/prob_start.py",
+          "bytes": 93,
+          "sha256": "14c5706ced5cd3b42eb4873d4b88f7f52a7bdf80fbd767bc4423d361e20c5330",
+          "lf_bytes": 93,
+          "lf_sha256": "14c5706ced5cd3b42eb4873d4b88f7f52a7bdf80fbd767bc4423d361e20c5330",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/finalseg/prob_trans.p",
+          "bytes": 260,
+          "sha256": "ea7f50162ffa01db4973c7a8120b3c0233fbc5819fc0d617513535f1f2c7fedc",
+          "lf_bytes": 260,
+          "lf_sha256": "ea7f50162ffa01db4973c7a8120b3c0233fbc5819fc0d617513535f1f2c7fedc",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/finalseg/prob_trans.py",
+          "bytes": 241,
+          "sha256": "54dfbc252ed71480d4f0cdfdf516ecfbe44efd0f6c3c64b158e7039f2906c91b",
+          "lf_bytes": 241,
+          "lf_sha256": "54dfbc252ed71480d4f0cdfdf516ecfbe44efd0f6c3c64b158e7039f2906c91b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/__init__.py",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "lf_bytes": 0,
+          "lf_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/creator.py",
+          "bytes": 1476,
+          "sha256": "c8841f01b8551daaa5dc7baf0e43f769ace68f3dacde7f6eb95613a6f970c22c",
+          "lf_bytes": 1476,
+          "lf_sha256": "c8841f01b8551daaa5dc7baf0e43f769ace68f3dacde7f6eb95613a6f970c22c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/crfw",
+          "bytes": 13478,
+          "sha256": "1883c72d43449227dc301a56fd9d22dedcb3536ce5032700d5ea23be4f56587b",
+          "lf_bytes": 13478,
+          "lf_sha256": "1883c72d43449227dc301a56fd9d22dedcb3536ce5032700d5ea23be4f56587b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_0.b_0",
+          "bytes": 1561,
+          "sha256": "815e0a25669ea66f6cf58a719fbe09eeb8007ad5cdc7c28b73fdf5640aea475e",
+          "lf_bytes": 1561,
+          "lf_sha256": "815e0a25669ea66f6cf58a719fbe09eeb8007ad5cdc7c28b73fdf5640aea475e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_0.w_0",
+          "bytes": 196636,
+          "sha256": "f07f01d3ff0a5e9b93b623a28fda050e16010640a5516cd83b0501add0b7b435",
+          "lf_bytes": 196634,
+          "lf_sha256": "872e4fad7ca8103e3b41f518a3f064536a3264905406e5b1fd23927787cc895a",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_1.b_0",
+          "bytes": 1561,
+          "sha256": "c3f42160370292134e7ddb21dadb30b9320b324204e1038a437ea51b05d53312",
+          "lf_bytes": 1561,
+          "lf_sha256": "c3f42160370292134e7ddb21dadb30b9320b324204e1038a437ea51b05d53312",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_1.w_0",
+          "bytes": 196636,
+          "sha256": "147454ee4c8e960e168347dd76bdc08c9bb865896c4bfbbb5a9d090693852f3a",
+          "lf_bytes": 196635,
+          "lf_sha256": "78029159d53cbf703c179b580623b40a0270ad73d0c653039f6e4c6c5ff31e09",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_2.b_0",
+          "bytes": 1561,
+          "sha256": "f83b10a5e1b53deef130c68df5d385ed0412351012af5415ee8cb4b055041696",
+          "lf_bytes": 1561,
+          "lf_sha256": "f83b10a5e1b53deef130c68df5d385ed0412351012af5415ee8cb4b055041696",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_2.w_0",
+          "bytes": 393244,
+          "sha256": "514f9904cda432864b5f1faa257be1f1d24c205e29eb97e968dd38b425297f1d",
+          "lf_bytes": 393241,
+          "lf_sha256": "1f63784e628811e698dfcbfafd458cc916208dc20277707f02fd97c972b24621",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_3.b_0",
+          "bytes": 1561,
+          "sha256": "9d7e41b09e929f3817148687fd03d17c239887bff18a5599b87cbd2b4290af8c",
+          "lf_bytes": 1561,
+          "lf_sha256": "9d7e41b09e929f3817148687fd03d17c239887bff18a5599b87cbd2b4290af8c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_3.w_0",
+          "bytes": 393244,
+          "sha256": "a8fb02bf59bd971abc47872c11482fbee242343639a6bddd6e559c3c9c009492",
+          "lf_bytes": 393243,
+          "lf_sha256": "aa8d776d31cad40bc8c31a45048fdcc771be2329513d0cb843f8b0f843c425f8",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_4.b_0",
+          "bytes": 252,
+          "sha256": "899a1aba22b4cb1f23cf703d0061c024a661ff33523bf4bb1cb3cafcf8444ecb",
+          "lf_bytes": 252,
+          "lf_sha256": "899a1aba22b4cb1f23cf703d0061c024a661ff33523bf4bb1cb3cafcf8444ecb",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/fc_4.w_0",
+          "bytes": 58395,
+          "sha256": "9a5666f104851dddb51bedf267d7b829e71f26a257be4f67cdc08c7d861e3c30",
+          "lf_bytes": 58394,
+          "lf_sha256": "704c92d1e5eca5e877fdc1b28e1dad40a118d8258c6fb1db7a6dfdd3d835150e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/gru_0.b_0",
+          "bytes": 1563,
+          "sha256": "3940a09d14029870b442c55841cd2f4d4ea4ac7142221ebb50eeaea78aaae839",
+          "lf_bytes": 1563,
+          "lf_sha256": "3940a09d14029870b442c55841cd2f4d4ea4ac7142221ebb50eeaea78aaae839",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/gru_0.w_0",
+          "bytes": 196636,
+          "sha256": "b9822a37d80c79f77f28a7395e3d04f00c9834a9b21d37f535a38c4a5fd7b720",
+          "lf_bytes": 196631,
+          "lf_sha256": "9cd72323328e74a0cefb7b873193781f392cfe7877089278ea8c7e7a7b970ab5",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/gru_1.b_0",
+          "bytes": 1563,
+          "sha256": "ed17bdf16b928323d23b7652fca9003362908909360a874cc3cbe6f2a68eae12",
+          "lf_bytes": 1563,
+          "lf_sha256": "ed17bdf16b928323d23b7652fca9003362908909360a874cc3cbe6f2a68eae12",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/gru_1.w_0",
+          "bytes": 196636,
+          "sha256": "1d2e72eefdea8649929a9b625716643e18cad11530b270af412ea237e6778351",
+          "lf_bytes": 196635,
+          "lf_sha256": "5d323f5325168d3a56fc6946416cf60b1a2e9171fbe8bad1729d8f7cd26fc835",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/gru_2.b_0",
+          "bytes": 1563,
+          "sha256": "cda019c833a1abf4986dec6dfa04e4115acdbf589c4ad5151277c4958338712e",
+          "lf_bytes": 1563,
+          "lf_sha256": "cda019c833a1abf4986dec6dfa04e4115acdbf589c4ad5151277c4958338712e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/gru_2.w_0",
+          "bytes": 196636,
+          "sha256": "f38ae5d2a94eee65c41232ba834ad0b7ab63de739664c01a33dcec608932f664",
+          "lf_bytes": 196633,
+          "lf_sha256": "4c80df22dabee2ed2ed889b8ef33017e1d39910987ab78dd3791cba38c707b0b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/gru_3.b_0",
+          "bytes": 1563,
+          "sha256": "5dee386ee162fc417024886ac83d4d4659baa08bc75a3acb0940c4310c7cb5da",
+          "lf_bytes": 1563,
+          "lf_sha256": "5dee386ee162fc417024886ac83d4d4659baa08bc75a3acb0940c4310c7cb5da",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/gru_3.w_0",
+          "bytes": 196636,
+          "sha256": "91f837f6deaa75ba877f048bedd987198a1f635c061b85c39cd773ea6e69136b",
+          "lf_bytes": 196634,
+          "lf_sha256": "93b0d34e0ccd40b2e84fbf2ce7276c5dd93c44d66337a68f9f5e3570cd282f63",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/model_baseline/word_emb",
+          "bytes": 10721821,
+          "sha256": "3b65cdc2d4ebd78f03bbfe8747162c1e63f5b1c821d08f0ec695248c40f8be38",
+          "lf_bytes": 10721724,
+          "lf_sha256": "0bbb1cbc8fa672f7b45e6d40e7c2b5628eaa1d5bb48b6a1756ff245312c5ee51",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/nets.py",
+          "bytes": 4371,
+          "sha256": "279bce3f6e2fbcceb6a41c3fafe9df4aa60055eaa2af497134adccd07ea461ca",
+          "lf_bytes": 4371,
+          "lf_sha256": "279bce3f6e2fbcceb6a41c3fafe9df4aa60055eaa2af497134adccd07ea461ca",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/predict.py",
+          "bytes": 2626,
+          "sha256": "4099d712d1b9544a0641ceba16dfdeb01129307953a4e39b4fd914d95d077a9e",
+          "lf_bytes": 2626,
+          "lf_sha256": "4099d712d1b9544a0641ceba16dfdeb01129307953a4e39b4fd914d95d077a9e",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/reader_small.py",
+          "bytes": 3123,
+          "sha256": "1294cd258cbce4255968bb657ae33e1b5482035a30382def7445898c542dd91d",
+          "lf_bytes": 3123,
+          "lf_sha256": "1294cd258cbce4255968bb657ae33e1b5482035a30382def7445898c542dd91d",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/tag.dic",
+          "bytes": 425,
+          "sha256": "ae35d28de6256118b80174526f03de95d3227f3219b4170e1dc8aa010908ea4a",
+          "lf_bytes": 425,
+          "lf_sha256": "ae35d28de6256118b80174526f03de95d3227f3219b4170e1dc8aa010908ea4a",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/utils.py",
+          "bytes": 4319,
+          "sha256": "68599cde5cec228891ce822e310c99207a231b3ad120286480864dacab82eb46",
+          "lf_bytes": 4319,
+          "lf_sha256": "68599cde5cec228891ce822e310c99207a231b3ad120286480864dacab82eb46",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/lac_small/word.dic",
+          "bytes": 197910,
+          "sha256": "0d21d1e11490c1f74b3dbb5d291213593dcf443dad742027551972f7ef0d9f25",
+          "lf_bytes": 197910,
+          "lf_sha256": "0d21d1e11490c1f74b3dbb5d291213593dcf443dad742027551972f7ef0d9f25",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/__init__.py",
+          "bytes": 9652,
+          "sha256": "accf3cf3442bfd3dd9cf5d3543bf2c6966b41177a214e40eab62b6a574a9fc8b",
+          "lf_bytes": 9652,
+          "lf_sha256": "accf3cf3442bfd3dd9cf5d3543bf2c6966b41177a214e40eab62b6a574a9fc8b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/char_state_tab.p",
+          "bytes": 2113902,
+          "sha256": "c0ef4bb3d698eed188225d430ac291000b30c3d6e253a538d26b7ac9687424b1",
+          "lf_bytes": 2113902,
+          "lf_sha256": "c0ef4bb3d698eed188225d430ac291000b30c3d6e253a538d26b7ac9687424b1",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/char_state_tab.py",
+          "bytes": 1618015,
+          "sha256": "9de75c6c08fcb9b72d6546fcfc7c23a6385152a5515c7cd3fad6aedd0f1c0a6c",
+          "lf_bytes": 1618015,
+          "lf_sha256": "9de75c6c08fcb9b72d6546fcfc7c23a6385152a5515c7cd3fad6aedd0f1c0a6c",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/prob_emit.p",
+          "bytes": 3231234,
+          "sha256": "449b2304b6c73034187d3c8a6f26a7a20037f4ab45659844acd0ef2114171fa8",
+          "lf_bytes": 3231234,
+          "lf_sha256": "449b2304b6c73034187d3c8a6f26a7a20037f4ab45659844acd0ef2114171fa8",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/prob_emit.py",
+          "bytes": 3987090,
+          "sha256": "dd82a34938b4059be6026ffed621c3f7121013ae587038269ee8419bdaaada81",
+          "lf_bytes": 3987090,
+          "lf_sha256": "dd82a34938b4059be6026ffed621c3f7121013ae587038269ee8419bdaaada81",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/prob_start.p",
+          "bytes": 8312,
+          "sha256": "0fb0fbc6b1840d35a5a8499cff0ae75e06af788e348f9b4b8b9630804cd6cf09",
+          "lf_bytes": 8312,
+          "lf_sha256": "0fb0fbc6b1840d35a5a8499cff0ae75e06af788e348f9b4b8b9630804cd6cf09",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/prob_start.py",
+          "bytes": 7204,
+          "sha256": "b43aaebcd8b21c2d7e9f67efaeb22c26835e47083356cba0c23ef6d9a37eb8f2",
+          "lf_bytes": 7204,
+          "lf_sha256": "b43aaebcd8b21c2d7e9f67efaeb22c26835e47083356cba0c23ef6d9a37eb8f2",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/prob_trans.p",
+          "bytes": 141551,
+          "sha256": "236726f5a4efc2f023652925ca1e94f1fe4bfcb9d60224e9db3de0135b21385b",
+          "lf_bytes": 141551,
+          "lf_sha256": "236726f5a4efc2f023652925ca1e94f1fe4bfcb9d60224e9db3de0135b21385b",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/prob_trans.py",
+          "bytes": 247312,
+          "sha256": "24328e8b81388f3b0eed6127f597cad8ef9f54cbd44efe1db486e0c2ddd0cbbc",
+          "lf_bytes": 247312,
+          "lf_sha256": "24328e8b81388f3b0eed6127f597cad8ef9f54cbd44efe1db486e0c2ddd0cbbc",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Lib/site-packages/jieba/posseg/viterbi.py",
+          "bytes": 1610,
+          "sha256": "aaa6dc08186cd4bffcbdfc4e1602a1c7c22e7176b5e532dab595ce08bf3329e7",
+          "lf_bytes": 1610,
+          "lf_sha256": "aaa6dc08186cd4bffcbdfc4e1602a1c7c22e7176b5e532dab595ce08bf3329e7",
+          "roles": [
+            "jieba_package_file"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/pyvenv.cfg",
+          "bytes": 197,
+          "sha256": "686d43c4c9dd4b3b3215e6e4493d3b204e1e41d76ef0b2e23f2bd87a0799e4d2",
+          "lf_bytes": 197,
+          "lf_sha256": "686d43c4c9dd4b3b3215e6e4493d3b204e1e41d76ef0b2e23f2bd87a0799e4d2",
+          "roles": [
+            "matrix_pyvenv",
+            "snapshot_generator_pyvenv"
+          ]
+        },
+        {
+          "path": ".powercontext/pc2739-matrix/env-314/Scripts/python.exe",
+          "bytes": 46592,
+          "sha256": "8f450e254b0c294ca4a80a36a1faee1d3ffcf90c6a4448c3577c78dbdda93f18",
+          "lf_bytes": 46591,
+          "lf_sha256": "5c299291533112755bfce717b54e231f0efd47b6bc31a77f8b4537b764f07aa7",
+          "roles": [
+            "matrix_interpreter",
+            "snapshot_generator_executable"
+          ]
+        },
+        {
+          "path": "src/powercontext/__init__.py",
+          "bytes": 3648,
+          "sha256": "955964cc29e268e341acb92d720e8d7be105a32efdb23d318ae8882a577e2888",
+          "lf_bytes": 3520,
+          "lf_sha256": "b75aabd5f9eb551040234d37ccefd7f5dd9c19293cb66407041d18fc9cb9a878",
+          "roles": [
+            "evidence_source:powercontext_file"
+          ]
+        },
+        {
+          "path": "src/powercontext/builtin/artifacts/search.py",
+          "bytes": 18159,
+          "sha256": "b2f6fc10c8c90c09b9ee0b41fade0541c75b2175b7728af386f0de0b4682c230",
+          "lf_bytes": 17715,
+          "lf_sha256": "879272a5355e3ff6bbc47a26409a996ded0614e7122bec2eb3cf05dff1d4f1a0",
+          "roles": [
+            "evidence_source:search_file"
+          ]
+        },
+        {
+          "path": "src/powercontext/builtin/artifacts/topic_memory/chunking.py",
+          "bytes": 7382,
+          "sha256": "b74cb2ffdbb97a64f209f2a8f1c144c4e81a5b8e17f346fadd289eb972a949ba",
+          "lf_bytes": 7187,
+          "lf_sha256": "dfcdf19312512c1a87f1c93e9d30a6b247ee73dc2061f10f85555f63e7b593ac",
+          "roles": [
+            "evidence_source:chunking_file"
+          ]
+        }
+      ]
+    },
+    "dependencies": {
+      "resolution": "importlib.metadata in the generator environment and uv pip list for each matrix interpreter",
+      "generator_installed": [
+        {
+          "name": "aiomysql",
+          "version": "0.3.2"
+        },
+        {
+          "name": "aiosqlite",
+          "version": "0.22.1"
+        },
+        {
+          "name": "alembic",
+          "version": "1.20.0"
+        },
+        {
+          "name": "annotated-types",
+          "version": "0.7.0"
+        },
+        {
+          "name": "anthropic",
+          "version": "2.3.0"
+        },
+        {
+          "name": "anyio",
+          "version": "4.14.2"
+        },
+        {
+          "name": "APScheduler",
+          "version": "3.11.3"
+        },
+        {
+          "name": "attrs",
+          "version": "26.1.0"
+        },
+        {
+          "name": "bracex",
+          "version": "3.0.1"
+        },
+        {
+          "name": "certifi",
+          "version": "2026.10.19"
+        },
+        {
+          "name": "cffi",
+          "version": "2.1.0"
+        },
+        {
+          "name": "charset-normalizer",
+          "version": "3.4.9"
+        },
+        {
+          "name": "click",
+          "version": "8.4.2"
+        },
+        {
+          "name": "colorama",
+          "version": "0.4.6"
+        },
+        {
+          "name": "cryptography",
+          "version": "50.0.0"
+        },
+        {
+          "name": "docstring_parser",
+          "version": "0.18.0"
+        },
+        {
+          "name": "filelock",
+          "version": "3.29.5"
+        },
+        {
+          "name": "genai-prices",
+          "version": "0.2.1"
+        },
+        {
+          "name": "greenlet",
+          "version": "3.5.4"
+        },
+        {
+          "name": "griffelib",
+          "version": "2.1.0"
+        },
+        {
+          "name": "h11",
+          "version": "0.16.0"
+        },
+        {
+          "name": "httpcore",
+          "version": "1.0.9"
+        },
+        {
+          "name": "httpcore2",
+          "version": "2.12.0"
+        },
+        {
+          "name": "httpx",
+          "version": "0.28.1"
+        },
+        {
+          "name": "httpx2",
+          "version": "2.12.0"
+        },
+        {
+          "name": "idna",
+          "version": "3.18"
+        },
+        {
+          "name": "iniconfig",
+          "version": "2.3.0"
+        },
+        {
+          "name": "jieba",
+          "version": "0.42.1"
+        },
+        {
+          "name": "jiter",
+          "version": "0.16.0"
+        },
+        {
+          "name": "jsonschema",
+          "version": "4.26.0"
+        },
+        {
+          "name": "jsonschema-specifications",
+          "version": "2025.9.1"
+        },
+        {
+          "name": "logfire-api",
+          "version": "4.38.0"
+        },
+        {
+          "name": "Mako",
+          "version": "1.4.3"
+        },
+        {
+          "name": "markdown-it-py",
+          "version": "4.2.0"
+        },
+        {
+          "name": "MarkupSafe",
+          "version": "3.0.3"
+        },
+        {
+          "name": "mdurl",
+          "version": "0.1.2"
+        },
+        {
+          "name": "numpy",
+          "version": "2.5.1"
+        },
+        {
+          "name": "openai",
+          "version": "3.42.1"
+        },
+        {
+          "name": "opentelemetry-api",
+          "version": "1.45.2"
+        },
+        {
+          "name": "opentelemetry-sdk",
+          "version": "1.45.2"
+        },
+        {
+          "name": "opentelemetry-semantic-conventions",
+          "version": "0.66b2"
+        },
+        {
+          "name": "orjson",
+          "version": "3.12.0"
+        },
+        {
+          "name": "packaging",
+          "version": "26.3"
+        },
+        {
+          "name": "platformdirs",
+          "version": "4.10.0"
+        },
+        {
+          "name": "pluggy",
+          "version": "1.6.0"
+        },
+        {
+          "name": "powercontext",
+          "version": "1.5.3.dev255+gc686fc6db"
+        },
+        {
+          "name": "pycasbin",
+          "version": "2.8.0"
+        },
+        {
+          "name": "pycparser",
+          "version": "3.0"
+        },
+        {
+          "name": "pydantic",
+          "version": "2.13.4"
+        },
+        {
+          "name": "pydantic-ai-slim",
+          "version": "2.64.0"
+        },
+        {
+          "name": "pydantic-graph",
+          "version": "2.64.0"
+        },
+        {
+          "name": "pydantic-settings",
+          "version": "2.14.2"
+        },
+        {
+          "name": "pydantic_core",
+          "version": "2.46.4"
+        },
+        {
+          "name": "Pygments",
+          "version": "2.20.0"
+        },
+        {
+          "name": "PyMySQL",
+          "version": "1.2.0"
+        },
+        {
+          "name": "pyobvector",
+          "version": "0.2.28"
+        },
+        {
+          "name": "pytest",
+          "version": "9.1.1"
+        },
+        {
+          "name": "python-dotenv",
+          "version": "1.2.2"
+        },
+        {
+          "name": "PyYAML",
+          "version": "6.0.3"
+        },
+        {
+          "name": "referencing",
+          "version": "0.37.0"
+        },
+        {
+          "name": "regex",
+          "version": "2026.7.19"
+        },
+        {
+          "name": "requests",
+          "version": "2.34.2"
+        },
+        {
+          "name": "rfc8785",
+          "version": "0.1.4"
+        },
+        {
+          "name": "rich",
+          "version": "15.0.0"
+        },
+        {
+          "name": "rpds-py",
+          "version": "2026.6.3"
+        },
+        {
+          "name": "ruff",
+          "version": "0.15.20"
+        },
+        {
+          "name": "simpleeval",
+          "version": "1.0.7"
+        },
+        {
+          "name": "sniffio",
+          "version": "1.3.1"
+        },
+        {
+          "name": "SQLAlchemy",
+          "version": "2.0.51"
+        },
+        {
+          "name": "sqlglot",
+          "version": "30.13.0"
+        },
+        {
+          "name": "sqlite-vec",
+          "version": "0.1.9"
+        },
+        {
+          "name": "tiktoken",
+          "version": "0.13.0"
+        },
+        {
+          "name": "truststore",
+          "version": "0.10.4"
+        },
+        {
+          "name": "ty",
+          "version": "0.0.56"
+        },
+        {
+          "name": "typing-inspection",
+          "version": "0.4.2"
+        },
+        {
+          "name": "typing_extensions",
+          "version": "4.16.0"
+        },
+        {
+          "name": "tzdata",
+          "version": "2026.3"
+        },
+        {
+          "name": "tzlocal",
+          "version": "5.4.4"
+        },
+        {
+          "name": "urllib3",
+          "version": "2.8.0"
+        },
+        {
+          "name": "wcmatch",
+          "version": "11.0.1"
+        },
+        {
+          "name": "zstandard",
+          "version": "0.25.0"
+        }
+      ],
+      "matrix": [
+        {
+          "requested_python": "3.11",
+          "packages": [
+            {
+              "name": "aiomysql",
+              "version": "0.3.2"
+            },
+            {
+              "name": "aiosqlite",
+              "version": "0.22.1"
+            },
+            {
+              "name": "alembic",
+              "version": "1.20.0"
+            },
+            {
+              "name": "annotated-types",
+              "version": "0.7.0"
+            },
+            {
+              "name": "anthropic",
+              "version": "2.3.0"
+            },
+            {
+              "name": "anyio",
+              "version": "4.14.2"
+            },
+            {
+              "name": "apscheduler",
+              "version": "3.11.3"
+            },
+            {
+              "name": "attrs",
+              "version": "26.1.0"
+            },
+            {
+              "name": "bracex",
+              "version": "3.0.1"
+            },
+            {
+              "name": "certifi",
+              "version": "2026.10.19"
+            },
+            {
+              "name": "cffi",
+              "version": "2.1.0"
+            },
+            {
+              "name": "charset-normalizer",
+              "version": "3.4.9"
+            },
+            {
+              "name": "click",
+              "version": "8.4.2"
+            },
+            {
+              "name": "colorama",
+              "version": "0.4.6"
+            },
+            {
+              "name": "cryptography",
+              "version": "50.0.0"
+            },
+            {
+              "name": "docstring-parser",
+              "version": "0.18.0"
+            },
+            {
+              "name": "filelock",
+              "version": "3.29.5"
+            },
+            {
+              "name": "genai-prices",
+              "version": "0.2.1"
+            },
+            {
+              "name": "greenlet",
+              "version": "3.5.4"
+            },
+            {
+              "name": "griffelib",
+              "version": "2.1.0"
+            },
+            {
+              "name": "h11",
+              "version": "0.16.0"
+            },
+            {
+              "name": "httpcore",
+              "version": "1.0.9"
+            },
+            {
+              "name": "httpcore2",
+              "version": "2.12.0"
+            },
+            {
+              "name": "httpx",
+              "version": "0.28.1"
+            },
+            {
+              "name": "httpx2",
+              "version": "2.12.0"
+            },
+            {
+              "name": "idna",
+              "version": "3.18"
+            },
+            {
+              "name": "iniconfig",
+              "version": "2.3.0"
+            },
+            {
+              "name": "jieba",
+              "version": "0.42.1"
+            },
+            {
+              "name": "jiter",
+              "version": "0.16.0"
+            },
+            {
+              "name": "jsonschema",
+              "version": "4.26.0"
+            },
+            {
+              "name": "jsonschema-specifications",
+              "version": "2025.9.1"
+            },
+            {
+              "name": "logfire-api",
+              "version": "4.38.0"
+            },
+            {
+              "name": "mako",
+              "version": "1.4.3"
+            },
+            {
+              "name": "markdown-it-py",
+              "version": "4.2.0"
+            },
+            {
+              "name": "markupsafe",
+              "version": "3.0.3"
+            },
+            {
+              "name": "mdurl",
+              "version": "0.1.2"
+            },
+            {
+              "name": "numpy",
+              "version": "2.4.6"
+            },
+            {
+              "name": "openai",
+              "version": "3.42.1"
+            },
+            {
+              "name": "opentelemetry-api",
+              "version": "1.45.2"
+            },
+            {
+              "name": "opentelemetry-sdk",
+              "version": "1.45.2"
+            },
+            {
+              "name": "opentelemetry-semantic-conventions",
+              "version": "0.66b2"
+            },
+            {
+              "name": "orjson",
+              "version": "3.12.0"
+            },
+            {
+              "name": "packaging",
+              "version": "26.3"
+            },
+            {
+              "name": "platformdirs",
+              "version": "4.10.0"
+            },
+            {
+              "name": "pluggy",
+              "version": "1.6.0"
+            },
+            {
+              "name": "powercontext",
+              "version": "1.5.3.dev255+gc686fc6db"
+            },
+            {
+              "name": "pycasbin",
+              "version": "2.8.0"
+            },
+            {
+              "name": "pycparser",
+              "version": "3.0"
+            },
+            {
+              "name": "pydantic",
+              "version": "2.13.4"
+            },
+            {
+              "name": "pydantic-ai-slim",
+              "version": "2.64.0"
+            },
+            {
+              "name": "pydantic-core",
+              "version": "2.46.4"
+            },
+            {
+              "name": "pydantic-graph",
+              "version": "2.64.0"
+            },
+            {
+              "name": "pydantic-settings",
+              "version": "2.14.2"
+            },
+            {
+              "name": "pygments",
+              "version": "2.20.0"
+            },
+            {
+              "name": "pymysql",
+              "version": "1.2.0"
+            },
+            {
+              "name": "pyobvector",
+              "version": "0.2.28"
+            },
+            {
+              "name": "pytest",
+              "version": "9.1.1"
+            },
+            {
+              "name": "python-dotenv",
+              "version": "1.2.2"
+            },
+            {
+              "name": "pyyaml",
+              "version": "6.0.3"
+            },
+            {
+              "name": "referencing",
+              "version": "0.37.0"
+            },
+            {
+              "name": "regex",
+              "version": "2026.7.19"
+            },
+            {
+              "name": "requests",
+              "version": "2.34.2"
+            },
+            {
+              "name": "rfc8785",
+              "version": "0.1.4"
+            },
+            {
+              "name": "rich",
+              "version": "15.0.0"
+            },
+            {
+              "name": "rpds-py",
+              "version": "2026.6.3"
+            },
+            {
+              "name": "ruff",
+              "version": "0.15.20"
+            },
+            {
+              "name": "simpleeval",
+              "version": "1.0.7"
+            },
+            {
+              "name": "sniffio",
+              "version": "1.3.1"
+            },
+            {
+              "name": "sqlalchemy",
+              "version": "2.0.51"
+            },
+            {
+              "name": "sqlglot",
+              "version": "30.13.0"
+            },
+            {
+              "name": "sqlite-vec",
+              "version": "0.1.9"
+            },
+            {
+              "name": "tiktoken",
+              "version": "0.13.0"
+            },
+            {
+              "name": "truststore",
+              "version": "0.10.4"
+            },
+            {
+              "name": "ty",
+              "version": "0.0.56"
+            },
+            {
+              "name": "typing-extensions",
+              "version": "4.16.0"
+            },
+            {
+              "name": "typing-inspection",
+              "version": "0.4.2"
+            },
+            {
+              "name": "tzdata",
+              "version": "2026.3"
+            },
+            {
+              "name": "tzlocal",
+              "version": "5.4.4"
+            },
+            {
+              "name": "urllib3",
+              "version": "2.8.0"
+            },
+            {
+              "name": "wcmatch",
+              "version": "11.0.1"
+            },
+            {
+              "name": "zstandard",
+              "version": "0.25.0"
+            }
+          ]
+        },
+        {
+          "requested_python": "3.12",
+          "packages": [
+            {
+              "name": "aiomysql",
+              "version": "0.3.2"
+            },
+            {
+              "name": "aiosqlite",
+              "version": "0.22.1"
+            },
+            {
+              "name": "alembic",
+              "version": "1.20.0"
+            },
+            {
+              "name": "annotated-types",
+              "version": "0.7.0"
+            },
+            {
+              "name": "anthropic",
+              "version": "2.3.0"
+            },
+            {
+              "name": "anyio",
+              "version": "4.14.2"
+            },
+            {
+              "name": "apscheduler",
+              "version": "3.11.3"
+            },
+            {
+              "name": "attrs",
+              "version": "26.1.0"
+            },
+            {
+              "name": "bracex",
+              "version": "3.0.1"
+            },
+            {
+              "name": "certifi",
+              "version": "2026.10.19"
+            },
+            {
+              "name": "cffi",
+              "version": "2.1.0"
+            },
+            {
+              "name": "charset-normalizer",
+              "version": "3.4.9"
+            },
+            {
+              "name": "click",
+              "version": "8.4.2"
+            },
+            {
+              "name": "colorama",
+              "version": "0.4.6"
+            },
+            {
+              "name": "cryptography",
+              "version": "50.0.0"
+            },
+            {
+              "name": "docstring-parser",
+              "version": "0.18.0"
+            },
+            {
+              "name": "filelock",
+              "version": "3.29.5"
+            },
+            {
+              "name": "genai-prices",
+              "version": "0.2.1"
+            },
+            {
+              "name": "greenlet",
+              "version": "3.5.4"
+            },
+            {
+              "name": "griffelib",
+              "version": "2.1.0"
+            },
+            {
+              "name": "h11",
+              "version": "0.16.0"
+            },
+            {
+              "name": "httpcore",
+              "version": "1.0.9"
+            },
+            {
+              "name": "httpcore2",
+              "version": "2.12.0"
+            },
+            {
+              "name": "httpx",
+              "version": "0.28.1"
+            },
+            {
+              "name": "httpx2",
+              "version": "2.12.0"
+            },
+            {
+              "name": "idna",
+              "version": "3.18"
+            },
+            {
+              "name": "iniconfig",
+              "version": "2.3.0"
+            },
+            {
+              "name": "jieba",
+              "version": "0.42.1"
+            },
+            {
+              "name": "jiter",
+              "version": "0.16.0"
+            },
+            {
+              "name": "jsonschema",
+              "version": "4.26.0"
+            },
+            {
+              "name": "jsonschema-specifications",
+              "version": "2025.9.1"
+            },
+            {
+              "name": "logfire-api",
+              "version": "4.38.0"
+            },
+            {
+              "name": "mako",
+              "version": "1.4.3"
+            },
+            {
+              "name": "markdown-it-py",
+              "version": "4.2.0"
+            },
+            {
+              "name": "markupsafe",
+              "version": "3.0.3"
+            },
+            {
+              "name": "mdurl",
+              "version": "0.1.2"
+            },
+            {
+              "name": "numpy",
+              "version": "2.5.1"
+            },
+            {
+              "name": "openai",
+              "version": "3.42.1"
+            },
+            {
+              "name": "opentelemetry-api",
+              "version": "1.45.2"
+            },
+            {
+              "name": "opentelemetry-sdk",
+              "version": "1.45.2"
+            },
+            {
+              "name": "opentelemetry-semantic-conventions",
+              "version": "0.66b2"
+            },
+            {
+              "name": "orjson",
+              "version": "3.12.0"
+            },
+            {
+              "name": "packaging",
+              "version": "26.3"
+            },
+            {
+              "name": "platformdirs",
+              "version": "4.10.0"
+            },
+            {
+              "name": "pluggy",
+              "version": "1.6.0"
+            },
+            {
+              "name": "powercontext",
+              "version": "1.5.3.dev255+gc686fc6db"
+            },
+            {
+              "name": "pycasbin",
+              "version": "2.8.0"
+            },
+            {
+              "name": "pycparser",
+              "version": "3.0"
+            },
+            {
+              "name": "pydantic",
+              "version": "2.13.4"
+            },
+            {
+              "name": "pydantic-ai-slim",
+              "version": "2.64.0"
+            },
+            {
+              "name": "pydantic-core",
+              "version": "2.46.4"
+            },
+            {
+              "name": "pydantic-graph",
+              "version": "2.64.0"
+            },
+            {
+              "name": "pydantic-settings",
+              "version": "2.14.2"
+            },
+            {
+              "name": "pygments",
+              "version": "2.20.0"
+            },
+            {
+              "name": "pymysql",
+              "version": "1.2.0"
+            },
+            {
+              "name": "pyobvector",
+              "version": "0.2.28"
+            },
+            {
+              "name": "pytest",
+              "version": "9.1.1"
+            },
+            {
+              "name": "python-dotenv",
+              "version": "1.2.2"
+            },
+            {
+              "name": "pyyaml",
+              "version": "6.0.3"
+            },
+            {
+              "name": "referencing",
+              "version": "0.37.0"
+            },
+            {
+              "name": "regex",
+              "version": "2026.7.19"
+            },
+            {
+              "name": "requests",
+              "version": "2.34.2"
+            },
+            {
+              "name": "rfc8785",
+              "version": "0.1.4"
+            },
+            {
+              "name": "rich",
+              "version": "15.0.0"
+            },
+            {
+              "name": "rpds-py",
+              "version": "2026.6.3"
+            },
+            {
+              "name": "ruff",
+              "version": "0.15.20"
+            },
+            {
+              "name": "simpleeval",
+              "version": "1.0.7"
+            },
+            {
+              "name": "sniffio",
+              "version": "1.3.1"
+            },
+            {
+              "name": "sqlalchemy",
+              "version": "2.0.51"
+            },
+            {
+              "name": "sqlglot",
+              "version": "30.13.0"
+            },
+            {
+              "name": "sqlite-vec",
+              "version": "0.1.9"
+            },
+            {
+              "name": "tiktoken",
+              "version": "0.13.0"
+            },
+            {
+              "name": "truststore",
+              "version": "0.10.4"
+            },
+            {
+              "name": "ty",
+              "version": "0.0.56"
+            },
+            {
+              "name": "typing-extensions",
+              "version": "4.16.0"
+            },
+            {
+              "name": "typing-inspection",
+              "version": "0.4.2"
+            },
+            {
+              "name": "tzdata",
+              "version": "2026.3"
+            },
+            {
+              "name": "tzlocal",
+              "version": "5.4.4"
+            },
+            {
+              "name": "urllib3",
+              "version": "2.8.0"
+            },
+            {
+              "name": "wcmatch",
+              "version": "11.0.1"
+            },
+            {
+              "name": "zstandard",
+              "version": "0.25.0"
+            }
+          ]
+        },
+        {
+          "requested_python": "3.13",
+          "packages": [
+            {
+              "name": "aiomysql",
+              "version": "0.3.2"
+            },
+            {
+              "name": "aiosqlite",
+              "version": "0.22.1"
+            },
+            {
+              "name": "alembic",
+              "version": "1.20.0"
+            },
+            {
+              "name": "annotated-types",
+              "version": "0.7.0"
+            },
+            {
+              "name": "anthropic",
+              "version": "2.3.0"
+            },
+            {
+              "name": "anyio",
+              "version": "4.14.2"
+            },
+            {
+              "name": "apscheduler",
+              "version": "3.11.3"
+            },
+            {
+              "name": "attrs",
+              "version": "26.1.0"
+            },
+            {
+              "name": "bracex",
+              "version": "3.0.1"
+            },
+            {
+              "name": "certifi",
+              "version": "2026.10.19"
+            },
+            {
+              "name": "cffi",
+              "version": "2.1.0"
+            },
+            {
+              "name": "charset-normalizer",
+              "version": "3.4.9"
+            },
+            {
+              "name": "click",
+              "version": "8.4.2"
+            },
+            {
+              "name": "colorama",
+              "version": "0.4.6"
+            },
+            {
+              "name": "cryptography",
+              "version": "50.0.0"
+            },
+            {
+              "name": "docstring-parser",
+              "version": "0.18.0"
+            },
+            {
+              "name": "filelock",
+              "version": "3.29.5"
+            },
+            {
+              "name": "genai-prices",
+              "version": "0.2.1"
+            },
+            {
+              "name": "greenlet",
+              "version": "3.5.4"
+            },
+            {
+              "name": "griffelib",
+              "version": "2.1.0"
+            },
+            {
+              "name": "h11",
+              "version": "0.16.0"
+            },
+            {
+              "name": "httpcore",
+              "version": "1.0.9"
+            },
+            {
+              "name": "httpcore2",
+              "version": "2.12.0"
+            },
+            {
+              "name": "httpx",
+              "version": "0.28.1"
+            },
+            {
+              "name": "httpx2",
+              "version": "2.12.0"
+            },
+            {
+              "name": "idna",
+              "version": "3.18"
+            },
+            {
+              "name": "iniconfig",
+              "version": "2.3.0"
+            },
+            {
+              "name": "jieba",
+              "version": "0.42.1"
+            },
+            {
+              "name": "jiter",
+              "version": "0.16.0"
+            },
+            {
+              "name": "jsonschema",
+              "version": "4.26.0"
+            },
+            {
+              "name": "jsonschema-specifications",
+              "version": "2025.9.1"
+            },
+            {
+              "name": "logfire-api",
+              "version": "4.38.0"
+            },
+            {
+              "name": "mako",
+              "version": "1.4.3"
+            },
+            {
+              "name": "markdown-it-py",
+              "version": "4.2.0"
+            },
+            {
+              "name": "markupsafe",
+              "version": "3.0.3"
+            },
+            {
+              "name": "mdurl",
+              "version": "0.1.2"
+            },
+            {
+              "name": "numpy",
+              "version": "2.5.1"
+            },
+            {
+              "name": "openai",
+              "version": "3.42.1"
+            },
+            {
+              "name": "opentelemetry-api",
+              "version": "1.45.2"
+            },
+            {
+              "name": "opentelemetry-sdk",
+              "version": "1.45.2"
+            },
+            {
+              "name": "opentelemetry-semantic-conventions",
+              "version": "0.66b2"
+            },
+            {
+              "name": "orjson",
+              "version": "3.12.0"
+            },
+            {
+              "name": "packaging",
+              "version": "26.3"
+            },
+            {
+              "name": "platformdirs",
+              "version": "4.10.0"
+            },
+            {
+              "name": "pluggy",
+              "version": "1.6.0"
+            },
+            {
+              "name": "powercontext",
+              "version": "1.5.3.dev255+gc686fc6db"
+            },
+            {
+              "name": "pycasbin",
+              "version": "2.8.0"
+            },
+            {
+              "name": "pycparser",
+              "version": "3.0"
+            },
+            {
+              "name": "pydantic",
+              "version": "2.13.4"
+            },
+            {
+              "name": "pydantic-ai-slim",
+              "version": "2.64.0"
+            },
+            {
+              "name": "pydantic-core",
+              "version": "2.46.4"
+            },
+            {
+              "name": "pydantic-graph",
+              "version": "2.64.0"
+            },
+            {
+              "name": "pydantic-settings",
+              "version": "2.14.2"
+            },
+            {
+              "name": "pygments",
+              "version": "2.20.0"
+            },
+            {
+              "name": "pymysql",
+              "version": "1.2.0"
+            },
+            {
+              "name": "pyobvector",
+              "version": "0.2.28"
+            },
+            {
+              "name": "pytest",
+              "version": "9.1.1"
+            },
+            {
+              "name": "python-dotenv",
+              "version": "1.2.2"
+            },
+            {
+              "name": "pyyaml",
+              "version": "6.0.3"
+            },
+            {
+              "name": "referencing",
+              "version": "0.37.0"
+            },
+            {
+              "name": "regex",
+              "version": "2026.7.19"
+            },
+            {
+              "name": "requests",
+              "version": "2.34.2"
+            },
+            {
+              "name": "rfc8785",
+              "version": "0.1.4"
+            },
+            {
+              "name": "rich",
+              "version": "15.0.0"
+            },
+            {
+              "name": "rpds-py",
+              "version": "2026.6.3"
+            },
+            {
+              "name": "ruff",
+              "version": "0.15.20"
+            },
+            {
+              "name": "simpleeval",
+              "version": "1.0.7"
+            },
+            {
+              "name": "sniffio",
+              "version": "1.3.1"
+            },
+            {
+              "name": "sqlalchemy",
+              "version": "2.0.51"
+            },
+            {
+              "name": "sqlglot",
+              "version": "30.13.0"
+            },
+            {
+              "name": "sqlite-vec",
+              "version": "0.1.9"
+            },
+            {
+              "name": "tiktoken",
+              "version": "0.13.0"
+            },
+            {
+              "name": "truststore",
+              "version": "0.10.4"
+            },
+            {
+              "name": "ty",
+              "version": "0.0.56"
+            },
+            {
+              "name": "typing-extensions",
+              "version": "4.16.0"
+            },
+            {
+              "name": "typing-inspection",
+              "version": "0.4.2"
+            },
+            {
+              "name": "tzdata",
+              "version": "2026.3"
+            },
+            {
+              "name": "tzlocal",
+              "version": "5.4.4"
+            },
+            {
+              "name": "urllib3",
+              "version": "2.8.0"
+            },
+            {
+              "name": "wcmatch",
+              "version": "11.0.1"
+            },
+            {
+              "name": "zstandard",
+              "version": "0.25.0"
+            }
+          ]
+        },
+        {
+          "requested_python": "3.14",
+          "packages": [
+            {
+              "name": "aiomysql",
+              "version": "0.3.2"
+            },
+            {
+              "name": "aiosqlite",
+              "version": "0.22.1"
+            },
+            {
+              "name": "alembic",
+              "version": "1.20.0"
+            },
+            {
+              "name": "annotated-types",
+              "version": "0.7.0"
+            },
+            {
+              "name": "anthropic",
+              "version": "2.3.0"
+            },
+            {
+              "name": "anyio",
+              "version": "4.14.2"
+            },
+            {
+              "name": "apscheduler",
+              "version": "3.11.3"
+            },
+            {
+              "name": "attrs",
+              "version": "26.1.0"
+            },
+            {
+              "name": "bracex",
+              "version": "3.0.1"
+            },
+            {
+              "name": "certifi",
+              "version": "2026.10.19"
+            },
+            {
+              "name": "cffi",
+              "version": "2.1.0"
+            },
+            {
+              "name": "charset-normalizer",
+              "version": "3.4.9"
+            },
+            {
+              "name": "click",
+              "version": "8.4.2"
+            },
+            {
+              "name": "colorama",
+              "version": "0.4.6"
+            },
+            {
+              "name": "cryptography",
+              "version": "50.0.0"
+            },
+            {
+              "name": "docstring-parser",
+              "version": "0.18.0"
+            },
+            {
+              "name": "filelock",
+              "version": "3.29.5"
+            },
+            {
+              "name": "genai-prices",
+              "version": "0.2.1"
+            },
+            {
+              "name": "greenlet",
+              "version": "3.5.4"
+            },
+            {
+              "name": "griffelib",
+              "version": "2.1.0"
+            },
+            {
+              "name": "h11",
+              "version": "0.16.0"
+            },
+            {
+              "name": "httpcore",
+              "version": "1.0.9"
+            },
+            {
+              "name": "httpcore2",
+              "version": "2.12.0"
+            },
+            {
+              "name": "httpx",
+              "version": "0.28.1"
+            },
+            {
+              "name": "httpx2",
+              "version": "2.12.0"
+            },
+            {
+              "name": "idna",
+              "version": "3.18"
+            },
+            {
+              "name": "iniconfig",
+              "version": "2.3.0"
+            },
+            {
+              "name": "jieba",
+              "version": "0.42.1"
+            },
+            {
+              "name": "jiter",
+              "version": "0.16.0"
+            },
+            {
+              "name": "jsonschema",
+              "version": "4.26.0"
+            },
+            {
+              "name": "jsonschema-specifications",
+              "version": "2025.9.1"
+            },
+            {
+              "name": "logfire-api",
+              "version": "4.38.0"
+            },
+            {
+              "name": "mako",
+              "version": "1.4.3"
+            },
+            {
+              "name": "markdown-it-py",
+              "version": "4.2.0"
+            },
+            {
+              "name": "markupsafe",
+              "version": "3.0.3"
+            },
+            {
+              "name": "mdurl",
+              "version": "0.1.2"
+            },
+            {
+              "name": "numpy",
+              "version": "2.5.1"
+            },
+            {
+              "name": "openai",
+              "version": "3.42.1"
+            },
+            {
+              "name": "opentelemetry-api",
+              "version": "1.45.2"
+            },
+            {
+              "name": "opentelemetry-sdk",
+              "version": "1.45.2"
+            },
+            {
+              "name": "opentelemetry-semantic-conventions",
+              "version": "0.66b2"
+            },
+            {
+              "name": "orjson",
+              "version": "3.12.0"
+            },
+            {
+              "name": "packaging",
+              "version": "26.3"
+            },
+            {
+              "name": "platformdirs",
+              "version": "4.10.0"
+            },
+            {
+              "name": "pluggy",
+              "version": "1.6.0"
+            },
+            {
+              "name": "powercontext",
+              "version": "1.5.3.dev255+gc686fc6db"
+            },
+            {
+              "name": "pycasbin",
+              "version": "2.8.0"
+            },
+            {
+              "name": "pycparser",
+              "version": "3.0"
+            },
+            {
+              "name": "pydantic",
+              "version": "2.13.4"
+            },
+            {
+              "name": "pydantic-ai-slim",
+              "version": "2.64.0"
+            },
+            {
+              "name": "pydantic-core",
+              "version": "2.46.4"
+            },
+            {
+              "name": "pydantic-graph",
+              "version": "2.64.0"
+            },
+            {
+              "name": "pydantic-settings",
+              "version": "2.14.2"
+            },
+            {
+              "name": "pygments",
+              "version": "2.20.0"
+            },
+            {
+              "name": "pymysql",
+              "version": "1.2.0"
+            },
+            {
+              "name": "pyobvector",
+              "version": "0.2.28"
+            },
+            {
+              "name": "pytest",
+              "version": "9.1.1"
+            },
+            {
+              "name": "python-dotenv",
+              "version": "1.2.2"
+            },
+            {
+              "name": "pyyaml",
+              "version": "6.0.3"
+            },
+            {
+              "name": "referencing",
+              "version": "0.37.0"
+            },
+            {
+              "name": "regex",
+              "version": "2026.7.19"
+            },
+            {
+              "name": "requests",
+              "version": "2.34.2"
+            },
+            {
+              "name": "rfc8785",
+              "version": "0.1.4"
+            },
+            {
+              "name": "rich",
+              "version": "15.0.0"
+            },
+            {
+              "name": "rpds-py",
+              "version": "2026.6.3"
+            },
+            {
+              "name": "ruff",
+              "version": "0.15.20"
+            },
+            {
+              "name": "simpleeval",
+              "version": "1.0.7"
+            },
+            {
+              "name": "sniffio",
+              "version": "1.3.1"
+            },
+            {
+              "name": "sqlalchemy",
+              "version": "2.0.51"
+            },
+            {
+              "name": "sqlglot",
+              "version": "30.13.0"
+            },
+            {
+              "name": "sqlite-vec",
+              "version": "0.1.9"
+            },
+            {
+              "name": "tiktoken",
+              "version": "0.13.0"
+            },
+            {
+              "name": "truststore",
+              "version": "0.10.4"
+            },
+            {
+              "name": "ty",
+              "version": "0.0.56"
+            },
+            {
+              "name": "typing-extensions",
+              "version": "4.16.0"
+            },
+            {
+              "name": "typing-inspection",
+              "version": "0.4.2"
+            },
+            {
+              "name": "tzdata",
+              "version": "2026.3"
+            },
+            {
+              "name": "tzlocal",
+              "version": "5.4.4"
+            },
+            {
+              "name": "urllib3",
+              "version": "2.8.0"
+            },
+            {
+              "name": "wcmatch",
+              "version": "11.0.1"
+            },
+            {
+              "name": "zstandard",
+              "version": "0.25.0"
+            }
+          ]
+        }
+      ]
+    },
+    "compilers": {
+      "native_build_or_execution": "NOT_RUN",
+      "git": {
+        "available": true,
+        "path": "C:\\Program Files\\Git\\mingw64\\bin\\git.exe",
+        "exit_code": 0,
+        "version": "git version 2.49.0.windows.1"
+      },
+      "uv": {
+        "available": true,
+        "path": "C:\\Users\\AORUS\\AppData\\Local\\hermes\\bin\\uv.exe",
+        "exit_code": 0,
+        "version": "uv 0.13.7 (316c827e0 2026-11-03 x86_64-pc-windows-msvc)"
+      },
+      "cargo": {
+        "available": true,
+        "path": "C:\\Users\\AORUS\\.cargo\\bin\\cargo.exe",
+        "exit_code": 0,
+        "version": "cargo 1.99.1 (5f94df478 2026-08-27)"
+      },
+      "rustc": {
+        "available": true,
+        "path": "C:\\Users\\AORUS\\.cargo\\bin\\rustc.exe",
+        "exit_code": 0,
+        "version": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+      },
+      "gcc": {
+        "available": true,
+        "path": "D:\\Program\\Strawberry\\c\\bin\\gcc.exe",
+        "exit_code": 0,
+        "version": "gcc.exe (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r8) 13.2.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+      },
+      "clang": {
+        "available": false,
+        "path": null,
+        "version": null
+      },
+      "cl": {
+        "available": false,
+        "path": null,
+        "version": null
+      }
+    },
+    "input_files": [
+      {
+        "path": ".gitattributes",
+        "bytes": 1743,
+        "sha256": "5e39b55fbaa2932a8d9e8c25d99858fb0997205d065ac6dd3efef0cdf15d8f1b",
+        "lf_bytes": 1718,
+        "lf_sha256": "5db84686b97199834a72ff0a41faccbbe1e38ab962a575d49af0b2b2c156f937"
+      },
+      {
+        "path": ".gitignore",
+        "bytes": 7118,
+        "sha256": "1a810b7f36bd5d2123212ac278ea0d274a48c2ee1044ebcded3c4a20c41aa3ae",
+        "lf_bytes": 6833,
+        "lf_sha256": "2d9b78d845e8063285a32d2d92b088ed8a88ab3983de587a321f69182e2e06b3"
+      },
+      {
+        "path": ".licenserc.yaml",
+        "bytes": 3492,
+        "sha256": "04f0c7fda506c84d2f5ad8fbcdb6358205e97459617f360ce3b3e2467713788b",
+        "lf_bytes": 3401,
+        "lf_sha256": "1e5f37a6249bb33ff579db7dfdfcc4f3b6e4ae34c182c92d0270149281165af4"
+      },
+      {
+        "path": ".pre-commit-config.yaml",
+        "bytes": 1267,
+        "sha256": "20f5cdbbc64093710028598925ac485f2519d3239b7a59a33c5c29e18a0577ae",
+        "lf_bytes": 1234,
+        "lf_sha256": "d611d8b093ec2357bab5a27e526123f5e43d154f1601111e4c0628efaa4e7689"
+      },
+      {
+        "path": "pyproject.toml",
+        "bytes": 11978,
+        "sha256": "72d316b3fb630b41887f8b7fe7f3ab84f86a650d7cf7410668d3ab6bc30d6f96",
+        "lf_bytes": 11599,
+        "lf_sha256": "ac49718e3e5b6d71166175dd4e7a59a5e3b762a089f45119d8df320a4f17a579"
+      },
+      {
+        "path": "rust/tasks/unicode-contract/DECISIONS.md",
+        "bytes": 1285,
+        "sha256": "92e0f22d9845b42b8cbfe374a845cbbf59a7cc9b93ec55ace65958e54ac8eaaf",
+        "lf_bytes": 1269,
+        "lf_sha256": "fb0ddde4d8c5af1488d146bbb406a8023acff57b792e3cb4b826c9aabed0dc79"
+      },
+      {
+        "path": "rust/tasks/unicode-contract/PORT-PLAN.md",
+        "bytes": 4729,
+        "sha256": "ed6065f1fd7947ee3cdc0006b4f6b656ada596f289e7a9174fce6aaf77b52bb2",
+        "lf_bytes": 4690,
+        "lf_sha256": "6a66e3f6e52af03bff23b9fd413aad2c62c9afc9db3997431d2bf1d55cff24db"
+      },
+      {
+        "path": "rust/tasks/unicode-contract/PORT-STATUS.md",
+        "bytes": 2781,
+        "sha256": "22579c86fe9fc7844218dbb64dff0800f682dc331e9f77e31d97d2bfb2eaadc3",
+        "lf_bytes": 2732,
+        "lf_sha256": "a4ba33a91fab99e69c5a4ed7c23979b6c04948211a0118a8c36c40dd7a5fc78d"
+      },
+      {
+        "path": "rust/unicode-contract/fixtures/cases.json",
+        "bytes": 5070,
+        "sha256": "1614e0f1b809ed6e305e0d212af6dc25c196af7321418d0a1f053ae033e60d53",
+        "lf_bytes": 5070,
+        "lf_sha256": "1614e0f1b809ed6e305e0d212af6dc25c196af7321418d0a1f053ae033e60d53"
+      },
+      {
+        "path": "rust/unicode-contract/probes/__init__.py",
+        "bytes": 587,
+        "sha256": "7eac4b3dd1818625119e98d93ace50857d2f6f9f4113725335ccd9488d4d82e3",
+        "lf_bytes": 574,
+        "lf_sha256": "e61ea32c48bb886ffd89c411951bd8694d09060131fdb649981dc755480884ca"
+      },
+      {
+        "path": "rust/unicode-contract/probes/candidate_inventory.py",
+        "bytes": 5331,
+        "sha256": "b0e5aa49982bce5cbfb01a2502373c8e50b2b68eea2fe803b7c1a3d843f95e18",
+        "lf_bytes": 5180,
+        "lf_sha256": "98eec4f3f8b44346507127e160d3110171401e5419cdfb7ca081d23a65f35c42"
+      },
+      {
+        "path": "rust/unicode-contract/probes/contract_probe.py",
+        "bytes": 16037,
+        "sha256": "d7373bee383b993a516f0e6806afe3617afb7ff031aa62f8f3014510faabf32d",
+        "lf_bytes": 15663,
+        "lf_sha256": "98966c433c270df321b23fbccc5c340e0d5c1f437032632296fb4ab489219f0d"
+      },
+      {
+        "path": "rust/unicode-contract/probes/fixture_codec.py",
+        "bytes": 5040,
+        "sha256": "e27b1a883c29e5c763a308fda91b4027d36f352aba4d15f9d841245455695d07",
+        "lf_bytes": 4909,
+        "lf_sha256": "fdcca59fefc19a60f5039814b663ed16f48103252d0810b223c36b8e972bd8a0"
+      },
+      {
+        "path": "rust/unicode-contract/probes/generator_probe.py",
+        "bytes": 5043,
+        "sha256": "915ed35ba825521b69673881bd84a11949d7d327719694d5d80c22091d00d0ef",
+        "lf_bytes": 4923,
+        "lf_sha256": "06ce170dcd4f8ffe94096aaccca0f7cdc14d7b3f9792cb62840eeaa4bceb9d3b"
+      },
+      {
+        "path": "rust/unicode-contract/probes/negative_controls.py",
+        "bytes": 11364,
+        "sha256": "e7f2dbd924d4bce1de51f1647e12a1e2a68fe628787c29f7cfd6359e284b9c40",
+        "lf_bytes": 11113,
+        "lf_sha256": "c4ab6e37e020f2b60caa4c029eb04af1424ccb38762c61b0c0762d6f71144118"
+      },
+      {
+        "path": "rust/unicode-contract/probes/pyver.py",
+        "bytes": 1467,
+        "sha256": "e016ab5b069138f77633a7ba4f5d68d1c23922384cd10883d7cddcdc6703aca2",
+        "lf_bytes": 1429,
+        "lf_sha256": "4e4f8ec61c71f891dff5cae673b1d10698b49e93e37db5f37b1b29de28f4085b"
+      },
+      {
+        "path": "rust/unicode-contract/probes/run_matrix.py",
+        "bytes": 10699,
+        "sha256": "d229ffd8a015475e3fe294db8a0e84dc852dcc6c8e2a6c9c0c25953ff5be9293",
+        "lf_bytes": 10410,
+        "lf_sha256": "dca9fce41d47efe03c8aa99b82c06c10d1ecf9807f86c707218accdc11d2f40e"
+      },
+      {
+        "path": "rust/unicode-contract/probes/snapshot.py",
+        "bytes": 28488,
+        "sha256": "13789d88a1a499e1c523c873550cf3e402672061a796121d77ff210603f2c46c",
+        "lf_bytes": 28488,
+        "lf_sha256": "13789d88a1a499e1c523c873550cf3e402672061a796121d77ff210603f2c46c"
+      },
+      {
+        "path": "rust/unicode-contract/tests/test_probe_contracts.py",
+        "bytes": 9313,
+        "sha256": "e9053af4ac4826e386df165648389f34fe4a47f10e70682b4ab809d3188850b4",
+        "lf_bytes": 9313,
+        "lf_sha256": "e9053af4ac4826e386df165648389f34fe4a47f10e70682b4ab809d3188850b4"
+      },
+      {
+        "path": "src/powercontext/__init__.py",
+        "bytes": 3648,
+        "sha256": "955964cc29e268e341acb92d720e8d7be105a32efdb23d318ae8882a577e2888",
+        "lf_bytes": 3520,
+        "lf_sha256": "b75aabd5f9eb551040234d37ccefd7f5dd9c19293cb66407041d18fc9cb9a878"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/__init__.py",
+        "bytes": 624,
+        "sha256": "d6e4553870067078bf988da575a7cc3a0852fc8419131fd04f13e4172cc3a65a",
+        "lf_bytes": 609,
+        "lf_sha256": "5b4eef551774c1d956582e10fc0c0889c84726d50b4872c2e21a7ea755de63a6"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/search.py",
+        "bytes": 18159,
+        "sha256": "b2f6fc10c8c90c09b9ee0b41fade0541c75b2175b7728af386f0de0b4682c230",
+        "lf_bytes": 17715,
+        "lf_sha256": "879272a5355e3ff6bbc47a26409a996ded0614e7122bec2eb3cf05dff1d4f1a0"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/__init__.py",
+        "bytes": 3648,
+        "sha256": "a4158eb2a0d4027321b61c91f2edc38b2772587f557b6c5e87816dd601ba5708",
+        "lf_bytes": 3542,
+        "lf_sha256": "81b8029e0f64863d76a03e5191533fa804ef6bd826c9cefa013ae7b1e133c57f"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/admission.py",
+        "bytes": 8745,
+        "sha256": "3d8dd1d63df24925315ea742fe714d9de39c017fc955636394fdf558403f8c4e",
+        "lf_bytes": 8515,
+        "lf_sha256": "28f08fd6fca9fe36f93637735401e9a93a7e36795cd3b0c62c68f764e63f4c43"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/chunking.py",
+        "bytes": 7382,
+        "sha256": "b74cb2ffdbb97a64f209f2a8f1c144c4e81a5b8e17f346fadd289eb972a949ba",
+        "lf_bytes": 7187,
+        "lf_sha256": "dfcdf19312512c1a87f1c93e9d30a6b247ee73dc2061f10f85555f63e7b593ac"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/errors.py",
+        "bytes": 2687,
+        "sha256": "68d0f9656827a0354cc97c39aecaba3ae7ce33814a2ea7662718dcd85e8b5ada",
+        "lf_bytes": 2625,
+        "lf_sha256": "c6820b24fc5a9ebc1882dba044ba1a77abfeb2a158721fd73a49272883cbd06b"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/fusion.py",
+        "bytes": 12830,
+        "sha256": "5253e2b30d780b0de4f8ada835539d391db9e7e18756643ce081c29f45c0945f",
+        "lf_bytes": 12516,
+        "lf_sha256": "fd8d28c94a4f68f7cca6b4b9d9affeb7b2cecbc0eb92b9667cc017ecc8fb5d5c"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/generation.py",
+        "bytes": 23247,
+        "sha256": "3a28861bbcaeab963e1995fc1e4b5682fbada1a5b6ba747798eacce310218418",
+        "lf_bytes": 22708,
+        "lf_sha256": "e8cc6acdeddc633242afb06113f3cb0ca54cc0cce174d1acb36d254cd2731c8c"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/models.py",
+        "bytes": 13933,
+        "sha256": "a60f9541d957394378fc8f3b745150b02e2b1c6b01bb76bcfa631bba0e40c3cd",
+        "lf_bytes": 13606,
+        "lf_sha256": "73661ef64afb846d015a9908a8f81ecf2ddda0517000b0c13f6ca7282ed4f0f5"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/processing.py",
+        "bytes": 1983,
+        "sha256": "14e2495646919db3723353286b31c8b5a62a5030a3da340393f53c95219aa1c1",
+        "lf_bytes": 1920,
+        "lf_sha256": "39e1c3d918a2291813d9d2b8d0d28bf3a69316ad491340166a5a18141d935594"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/relatedness.py",
+        "bytes": 7257,
+        "sha256": "5f3b0d1a79c2def0b41a8989e299a6b9df54bde7f98a4e92a2ecbd022f2ef40c",
+        "lf_bytes": 7093,
+        "lf_sha256": "eadd77eb46121c9b031b3820a50c7cc35ddbfa3d793a839330802979573885ed"
+      },
+      {
+        "path": "src/powercontext/builtin/artifacts/topic_memory/search.py",
+        "bytes": 7140,
+        "sha256": "952c78d9f6afa1c4977326228293f529f262dc0d1f64d5db85b3834a9f792815",
+        "lf_bytes": 6975,
+        "lf_sha256": "2fd9091706bf7ec13463a01eccc19a0437692511de3b7e6d2356d4a03d157e16"
+      },
+      {
+        "path": "tox.ini",
+        "bytes": 558,
+        "sha256": "841457b7913c7e50321d9f2abf55d027cd8f071b8185c34ff6a78c085f03a28f",
+        "lf_bytes": 537,
+        "lf_sha256": "e233b4bd838ab734ab1bfc037bd4ea7bc6098ad46daf8c61c99a99ea51baf398"
+      },
+      {
+        "path": "uv.lock",
+        "bytes": 1090520,
+        "sha256": "c512c48708ab95724fba5e656f3a0502c2c3ab3a746bde6c46377a4e456c5155",
+        "lf_bytes": 1083852,
+        "lf_sha256": "2cf2069dc06554f3170ab624eb47c3b846826dcc07daaa82a2b894f5ed746742"
+      }
+    ],
+    "delivery_at_id": {
+      "placeholder": "PENDING",
+      "projection": "Generation hashes every report/evidence byte with PENDING in its binding fields. Verification replaces every UTF-8 occurrence of the actual snapshot_id with PENDING before recomputing these identities. All other bytes must remain unchanged.",
+      "files": {
+        "rust/unicode-contract/README.md": {
+          "path": "rust/unicode-contract/README.md",
+          "bytes": 9245,
+          "sha256": "47f5676a82d93b84bfd069f3cad08d69c31552b07bb096913a4fef92c4a31b6d",
+          "lf_bytes": 9104,
+          "lf_sha256": "b3550d6029f60a785a1ea71e02a0e1b8a1c6793925bbfd3a5476e9a55e8886ba"
+        },
+        "rust/unicode-contract/REPORT.md": {
+          "path": "rust/unicode-contract/REPORT.md",
+          "bytes": 16721,
+          "sha256": "74fb21c27204a3ebd914be9d5c1f238606f99046d684ce473af9c759d9266300",
+          "lf_bytes": 16487,
+          "lf_sha256": "c2c955d08b38c81c1f5c5e84e80fefafa7c56d1f81be6bdf4e9dd20c380c352c"
+        },
+        "rust/unicode-contract/evidence/candidate-inventory.json": {
+          "path": "rust/unicode-contract/evidence/candidate-inventory.json",
+          "bytes": 12625,
+          "sha256": "3a3e82bf542f8be6d226c9d6b89b7ef11687b51448924f9f4093bee1391689d9",
+          "lf_bytes": 12625,
+          "lf_sha256": "3a3e82bf542f8be6d226c9d6b89b7ef11687b51448924f9f4093bee1391689d9"
+        },
+        "rust/unicode-contract/evidence/cpython-3.11-replay.json": {
+          "path": "rust/unicode-contract/evidence/cpython-3.11-replay.json",
+          "bytes": 328454,
+          "sha256": "00420ad0e2e5d71a65d0e0acbd7c23abf2d92c7d60d409e6f6089515674b11c6",
+          "lf_bytes": 328454,
+          "lf_sha256": "00420ad0e2e5d71a65d0e0acbd7c23abf2d92c7d60d409e6f6089515674b11c6"
+        },
+        "rust/unicode-contract/evidence/cpython-3.11.json": {
+          "path": "rust/unicode-contract/evidence/cpython-3.11.json",
+          "bytes": 328454,
+          "sha256": "00420ad0e2e5d71a65d0e0acbd7c23abf2d92c7d60d409e6f6089515674b11c6",
+          "lf_bytes": 328454,
+          "lf_sha256": "00420ad0e2e5d71a65d0e0acbd7c23abf2d92c7d60d409e6f6089515674b11c6"
+        },
+        "rust/unicode-contract/evidence/cpython-3.12-replay.json": {
+          "path": "rust/unicode-contract/evidence/cpython-3.12-replay.json",
+          "bytes": 328561,
+          "sha256": "58b374a0d557da348c504c18614a654fda0004fea92ec520c78cfcc19498eb86",
+          "lf_bytes": 328561,
+          "lf_sha256": "58b374a0d557da348c504c18614a654fda0004fea92ec520c78cfcc19498eb86"
+        },
+        "rust/unicode-contract/evidence/cpython-3.12.json": {
+          "path": "rust/unicode-contract/evidence/cpython-3.12.json",
+          "bytes": 328561,
+          "sha256": "58b374a0d557da348c504c18614a654fda0004fea92ec520c78cfcc19498eb86",
+          "lf_bytes": 328561,
+          "lf_sha256": "58b374a0d557da348c504c18614a654fda0004fea92ec520c78cfcc19498eb86"
+        },
+        "rust/unicode-contract/evidence/cpython-3.13-replay.json": {
+          "path": "rust/unicode-contract/evidence/cpython-3.13-replay.json",
+          "bytes": 328575,
+          "sha256": "411774942e1c2d8036d16ba28357592adfa8824e8e417b152dd7f1cadaf248f1",
+          "lf_bytes": 328575,
+          "lf_sha256": "411774942e1c2d8036d16ba28357592adfa8824e8e417b152dd7f1cadaf248f1"
+        },
+        "rust/unicode-contract/evidence/cpython-3.13.json": {
+          "path": "rust/unicode-contract/evidence/cpython-3.13.json",
+          "bytes": 328575,
+          "sha256": "411774942e1c2d8036d16ba28357592adfa8824e8e417b152dd7f1cadaf248f1",
+          "lf_bytes": 328575,
+          "lf_sha256": "411774942e1c2d8036d16ba28357592adfa8824e8e417b152dd7f1cadaf248f1"
+        },
+        "rust/unicode-contract/evidence/cpython-3.14-replay.json": {
+          "path": "rust/unicode-contract/evidence/cpython-3.14-replay.json",
+          "bytes": 325056,
+          "sha256": "ca45088d233bc8e79d4ad78e464579daf6a4cac04745f7833439580fa232b7f4",
+          "lf_bytes": 325056,
+          "lf_sha256": "ca45088d233bc8e79d4ad78e464579daf6a4cac04745f7833439580fa232b7f4"
+        },
+        "rust/unicode-contract/evidence/cpython-3.14.json": {
+          "path": "rust/unicode-contract/evidence/cpython-3.14.json",
+          "bytes": 325056,
+          "sha256": "ca45088d233bc8e79d4ad78e464579daf6a4cac04745f7833439580fa232b7f4",
+          "lf_bytes": 325056,
+          "lf_sha256": "ca45088d233bc8e79d4ad78e464579daf6a4cac04745f7833439580fa232b7f4"
+        },
+        "rust/unicode-contract/evidence/generator-3.11.json": {
+          "path": "rust/unicode-contract/evidence/generator-3.11.json",
+          "bytes": 1849,
+          "sha256": "006ba745f2953817b63aa826276dfa5d8be37406ac7866608438bc887bd2cff5",
+          "lf_bytes": 1849,
+          "lf_sha256": "006ba745f2953817b63aa826276dfa5d8be37406ac7866608438bc887bd2cff5"
+        },
+        "rust/unicode-contract/evidence/generator-3.12.json": {
+          "path": "rust/unicode-contract/evidence/generator-3.12.json",
+          "bytes": 1849,
+          "sha256": "f467e121ef38d709ab8438a8947d6f80b9dbb196e9faa5f24d588483109303cc",
+          "lf_bytes": 1849,
+          "lf_sha256": "f467e121ef38d709ab8438a8947d6f80b9dbb196e9faa5f24d588483109303cc"
+        },
+        "rust/unicode-contract/evidence/generator-3.13.json": {
+          "path": "rust/unicode-contract/evidence/generator-3.13.json",
+          "bytes": 1866,
+          "sha256": "0e9217e2c46a726a1fed99094f5b49e16ed7d5d387f9c949648e34d677b63508",
+          "lf_bytes": 1866,
+          "lf_sha256": "0e9217e2c46a726a1fed99094f5b49e16ed7d5d387f9c949648e34d677b63508"
+        },
+        "rust/unicode-contract/evidence/generator-3.14.json": {
+          "path": "rust/unicode-contract/evidence/generator-3.14.json",
+          "bytes": 1849,
+          "sha256": "1098ce37284a5cad2435b4e96b1bcd4fcb2abb6e77016370a0a6be72e26d4cc5",
+          "lf_bytes": 1849,
+          "lf_sha256": "1098ce37284a5cad2435b4e96b1bcd4fcb2abb6e77016370a0a6be72e26d4cc5"
+        },
+        "rust/unicode-contract/evidence/matrix.json": {
+          "path": "rust/unicode-contract/evidence/matrix.json",
+          "bytes": 57548,
+          "sha256": "00ec6fc0e7a2b56ba031dd743bebd7230774c416b93ebba6060d04a5b75cc7f2",
+          "lf_bytes": 57548,
+          "lf_sha256": "00ec6fc0e7a2b56ba031dd743bebd7230774c416b93ebba6060d04a5b75cc7f2"
+        },
+        "rust/unicode-contract/evidence/negative-3.11.json": {
+          "path": "rust/unicode-contract/evidence/negative-3.11.json",
+          "bytes": 6292,
+          "sha256": "97acdfdd90a789e7421d6c9e69c36ab9a6de7246cefc4c6095bddb9f19964f3e",
+          "lf_bytes": 6292,
+          "lf_sha256": "97acdfdd90a789e7421d6c9e69c36ab9a6de7246cefc4c6095bddb9f19964f3e"
+        },
+        "rust/unicode-contract/evidence/negative-3.12.json": {
+          "path": "rust/unicode-contract/evidence/negative-3.12.json",
+          "bytes": 8542,
+          "sha256": "10269bf08a12f3e8d17acf4aba14bffae7e62dbaf10b1a4a1aa3bbc4775ceaaa",
+          "lf_bytes": 8542,
+          "lf_sha256": "10269bf08a12f3e8d17acf4aba14bffae7e62dbaf10b1a4a1aa3bbc4775ceaaa"
+        },
+        "rust/unicode-contract/evidence/negative-3.13.json": {
+          "path": "rust/unicode-contract/evidence/negative-3.13.json",
+          "bytes": 8732,
+          "sha256": "5d203e2a138a30de931d96ba42c88b56d915012181e044719feb282af95bdadf",
+          "lf_bytes": 8732,
+          "lf_sha256": "5d203e2a138a30de931d96ba42c88b56d915012181e044719feb282af95bdadf"
+        },
+        "rust/unicode-contract/evidence/negative-3.14.json": {
+          "path": "rust/unicode-contract/evidence/negative-3.14.json",
+          "bytes": 6468,
+          "sha256": "48994ab7fd8455a8bb0abbd871e468e5d02a1052189a4ede7d72f78af66b96ec",
+          "lf_bytes": 6468,
+          "lf_sha256": "48994ab7fd8455a8bb0abbd871e468e5d02a1052189a4ede7d72f78af66b96ec"
+        },
+        "rust/unicode-contract/evidence/public-metadata.json": {
+          "path": "rust/unicode-contract/evidence/public-metadata.json",
+          "bytes": 1958,
+          "sha256": "6801a5b4f9da528afbcb7ba1e9c096b3667ef91504d51b7732c090c32c35242d",
+          "lf_bytes": 1958,
+          "lf_sha256": "6801a5b4f9da528afbcb7ba1e9c096b3667ef91504d51b7732c090c32c35242d"
+        }
+      }
+    }
+  },
+  "delivery": {
+    "status": "SEALED",
+    "snapshot_id": "1751255699029bfc227cdcbc4b4587d33071a9144935d8ab1ddc5f91b01b5083",
+    "algorithm": "SHA-256 over each final raw file and canonical JSON of this delivery object",
+    "files": {
+      "rust/unicode-contract/README.md": {
+        "path": "rust/unicode-contract/README.md",
+        "bytes": 9302,
+        "sha256": "2ec37cb4ca4151c5a0594f2e4fddb69ce4519e54b7cf7a3316fc074c7d856801",
+        "lf_bytes": 9161,
+        "lf_sha256": "f3af867b03abba5385ea77c7b6c8e9d7e18179df69f07886b715cc503b99cfe2"
+      },
+      "rust/unicode-contract/REPORT.md": {
+        "path": "rust/unicode-contract/REPORT.md",
+        "bytes": 16778,
+        "sha256": "32adf4ce3d3ad5b888eff19be733d12a2b5be5074ae773be200f2952fdcbef50",
+        "lf_bytes": 16544,
+        "lf_sha256": "4290b44ff03513ae17c7ee139837edc83be5d0c9b5fd8b9890199a6687b83a78"
+      },
+      "rust/unicode-contract/evidence/candidate-inventory.json": {
+        "path": "rust/unicode-contract/evidence/candidate-inventory.json",
+        "bytes": 12682,
+        "sha256": "78555db9ad4c70427c2deed0960f06df431bda7de0638660c75fe06cef3f9e0b",
+        "lf_bytes": 12682,
+        "lf_sha256": "78555db9ad4c70427c2deed0960f06df431bda7de0638660c75fe06cef3f9e0b"
+      },
+      "rust/unicode-contract/evidence/cpython-3.11-replay.json": {
+        "path": "rust/unicode-contract/evidence/cpython-3.11-replay.json",
+        "bytes": 328511,
+        "sha256": "7af978ee71b978da25582c01b81eabbd1a8dbcc923b5f92dedd749e87f542365",
+        "lf_bytes": 328511,
+        "lf_sha256": "7af978ee71b978da25582c01b81eabbd1a8dbcc923b5f92dedd749e87f542365"
+      },
+      "rust/unicode-contract/evidence/cpython-3.11.json": {
+        "path": "rust/unicode-contract/evidence/cpython-3.11.json",
+        "bytes": 328511,
+        "sha256": "7af978ee71b978da25582c01b81eabbd1a8dbcc923b5f92dedd749e87f542365",
+        "lf_bytes": 328511,
+        "lf_sha256": "7af978ee71b978da25582c01b81eabbd1a8dbcc923b5f92dedd749e87f542365"
+      },
+      "rust/unicode-contract/evidence/cpython-3.12-replay.json": {
+        "path": "rust/unicode-contract/evidence/cpython-3.12-replay.json",
+        "bytes": 328618,
+        "sha256": "d0c856c37202f7951a9de4eb9fa3d23de710670c0437f653a58208fc04353969",
+        "lf_bytes": 328618,
+        "lf_sha256": "d0c856c37202f7951a9de4eb9fa3d23de710670c0437f653a58208fc04353969"
+      },
+      "rust/unicode-contract/evidence/cpython-3.12.json": {
+        "path": "rust/unicode-contract/evidence/cpython-3.12.json",
+        "bytes": 328618,
+        "sha256": "d0c856c37202f7951a9de4eb9fa3d23de710670c0437f653a58208fc04353969",
+        "lf_bytes": 328618,
+        "lf_sha256": "d0c856c37202f7951a9de4eb9fa3d23de710670c0437f653a58208fc04353969"
+      },
+      "rust/unicode-contract/evidence/cpython-3.13-replay.json": {
+        "path": "rust/unicode-contract/evidence/cpython-3.13-replay.json",
+        "bytes": 328632,
+        "sha256": "8c5abd819ae9d64c691243d1cfad5ee2e0a4416e14d29500f79f3641d73724a6",
+        "lf_bytes": 328632,
+        "lf_sha256": "8c5abd819ae9d64c691243d1cfad5ee2e0a4416e14d29500f79f3641d73724a6"
+      },
+      "rust/unicode-contract/evidence/cpython-3.13.json": {
+        "path": "rust/unicode-contract/evidence/cpython-3.13.json",
+        "bytes": 328632,
+        "sha256": "8c5abd819ae9d64c691243d1cfad5ee2e0a4416e14d29500f79f3641d73724a6",
+        "lf_bytes": 328632,
+        "lf_sha256": "8c5abd819ae9d64c691243d1cfad5ee2e0a4416e14d29500f79f3641d73724a6"
+      },
+      "rust/unicode-contract/evidence/cpython-3.14-replay.json": {
+        "path": "rust/unicode-contract/evidence/cpython-3.14-replay.json",
+        "bytes": 325113,
+        "sha256": "8c9e5b3d583ee278a2321bef5e394b963c68915bfba5a1aa4567f97bb2748d64",
+        "lf_bytes": 325113,
+        "lf_sha256": "8c9e5b3d583ee278a2321bef5e394b963c68915bfba5a1aa4567f97bb2748d64"
+      },
+      "rust/unicode-contract/evidence/cpython-3.14.json": {
+        "path": "rust/unicode-contract/evidence/cpython-3.14.json",
+        "bytes": 325113,
+        "sha256": "8c9e5b3d583ee278a2321bef5e394b963c68915bfba5a1aa4567f97bb2748d64",
+        "lf_bytes": 325113,
+        "lf_sha256": "8c9e5b3d583ee278a2321bef5e394b963c68915bfba5a1aa4567f97bb2748d64"
+      },
+      "rust/unicode-contract/evidence/generator-3.11.json": {
+        "path": "rust/unicode-contract/evidence/generator-3.11.json",
+        "bytes": 1906,
+        "sha256": "2595542267a27f1cc8bd09f73d485074818602daebbf2951d0eae4da388aad49",
+        "lf_bytes": 1906,
+        "lf_sha256": "2595542267a27f1cc8bd09f73d485074818602daebbf2951d0eae4da388aad49"
+      },
+      "rust/unicode-contract/evidence/generator-3.12.json": {
+        "path": "rust/unicode-contract/evidence/generator-3.12.json",
+        "bytes": 1906,
+        "sha256": "1c33dc9ef1087f8f1f79623bc5fc1bfedbacb78f5666c23ecb19f03418c07e8f",
+        "lf_bytes": 1906,
+        "lf_sha256": "1c33dc9ef1087f8f1f79623bc5fc1bfedbacb78f5666c23ecb19f03418c07e8f"
+      },
+      "rust/unicode-contract/evidence/generator-3.13.json": {
+        "path": "rust/unicode-contract/evidence/generator-3.13.json",
+        "bytes": 1923,
+        "sha256": "770a2779d0cd2f4973e9a1a2a6f421317c9de5b9c2d40f6b8aadb3fcf38aa45d",
+        "lf_bytes": 1923,
+        "lf_sha256": "770a2779d0cd2f4973e9a1a2a6f421317c9de5b9c2d40f6b8aadb3fcf38aa45d"
+      },
+      "rust/unicode-contract/evidence/generator-3.14.json": {
+        "path": "rust/unicode-contract/evidence/generator-3.14.json",
+        "bytes": 1906,
+        "sha256": "71f5ca2da2fbad62dd4d06f601c9c0b597375f8688d4035fcfff39d35350bc5b",
+        "lf_bytes": 1906,
+        "lf_sha256": "71f5ca2da2fbad62dd4d06f601c9c0b597375f8688d4035fcfff39d35350bc5b"
+      },
+      "rust/unicode-contract/evidence/matrix.json": {
+        "path": "rust/unicode-contract/evidence/matrix.json",
+        "bytes": 57605,
+        "sha256": "8a43e78fdca961c72e00a51cff79d4d0df1538cbe45031e5b8a226d0a16b6be4",
+        "lf_bytes": 57605,
+        "lf_sha256": "8a43e78fdca961c72e00a51cff79d4d0df1538cbe45031e5b8a226d0a16b6be4"
+      },
+      "rust/unicode-contract/evidence/negative-3.11.json": {
+        "path": "rust/unicode-contract/evidence/negative-3.11.json",
+        "bytes": 6349,
+        "sha256": "1377a465a61208d763807fad55ff1ad84be9222c7a6bba16f26cd09462ff1181",
+        "lf_bytes": 6349,
+        "lf_sha256": "1377a465a61208d763807fad55ff1ad84be9222c7a6bba16f26cd09462ff1181"
+      },
+      "rust/unicode-contract/evidence/negative-3.12.json": {
+        "path": "rust/unicode-contract/evidence/negative-3.12.json",
+        "bytes": 8599,
+        "sha256": "f5d614c67ef02f94b05cd3ed34703a97a80dd88a2e8730ed004469c05f57f2af",
+        "lf_bytes": 8599,
+        "lf_sha256": "f5d614c67ef02f94b05cd3ed34703a97a80dd88a2e8730ed004469c05f57f2af"
+      },
+      "rust/unicode-contract/evidence/negative-3.13.json": {
+        "path": "rust/unicode-contract/evidence/negative-3.13.json",
+        "bytes": 8789,
+        "sha256": "ebb67804790137ab74a3adafb2fd1601c86c038cfec988525a161c01f9cd46f0",
+        "lf_bytes": 8789,
+        "lf_sha256": "ebb67804790137ab74a3adafb2fd1601c86c038cfec988525a161c01f9cd46f0"
+      },
+      "rust/unicode-contract/evidence/negative-3.14.json": {
+        "path": "rust/unicode-contract/evidence/negative-3.14.json",
+        "bytes": 6525,
+        "sha256": "5989776ceeb8d9e9e85e51eb26028b60fe5c78e434ad4d7a7e215bdbbaefcd9a",
+        "lf_bytes": 6525,
+        "lf_sha256": "5989776ceeb8d9e9e85e51eb26028b60fe5c78e434ad4d7a7e215bdbbaefcd9a"
+      },
+      "rust/unicode-contract/evidence/public-metadata.json": {
+        "path": "rust/unicode-contract/evidence/public-metadata.json",
+        "bytes": 2015,
+        "sha256": "1745d9b85864d7dbcea3c0bbb7915fe6036fe61ee2418a13cd63c9f174c990bb",
+        "lf_bytes": 2015,
+        "lf_sha256": "1745d9b85864d7dbcea3c0bbb7915fe6036fe61ee2418a13cd63c9f174c990bb"
+      }
+    },
+    "repository": {
+      "status_command": [
+        "git",
+        "status",
+        "--porcelain=v2",
+        "--untracked-files=all"
+      ],
+      "status_porcelain_v2": "1 .M N... 100644 100644 100644 d801a34d81c4e1aff1572400ef50d537f0f168b5 d801a34d81c4e1aff1572400ef50d537f0f168b5 rust/unicode-contract/README.md\n1 .M N... 100644 100644 100644 2b1c7884f97b52bd6f10f8ad865adfc40ab89541 2b1c7884f97b52bd6f10f8ad865adfc40ab89541 rust/unicode-contract/REPORT.md\n1 .M N... 100644 100644 100644 56b0729c37706fa6adeb906d05c183bae90d897b 56b0729c37706fa6adeb906d05c183bae90d897b rust/unicode-contract/evidence/candidate-inventory.json\n1 .M N... 100644 100644 100644 778b137ce5148f95c468489e79dbaf877af99d03 778b137ce5148f95c468489e79dbaf877af99d03 rust/unicode-contract/evidence/cpython-3.11-replay.json\n1 .M N... 100644 100644 100644 778b137ce5148f95c468489e79dbaf877af99d03 778b137ce5148f95c468489e79dbaf877af99d03 rust/unicode-contract/evidence/cpython-3.11.json\n1 .M N... 100644 100644 100644 0771bc2ce752091fbeb6df26fb8a9c6ab1fc7d45 0771bc2ce752091fbeb6df26fb8a9c6ab1fc7d45 rust/unicode-contract/evidence/cpython-3.12-replay.json\n1 .M N... 100644 100644 100644 0771bc2ce752091fbeb6df26fb8a9c6ab1fc7d45 0771bc2ce752091fbeb6df26fb8a9c6ab1fc7d45 rust/unicode-contract/evidence/cpython-3.12.json\n1 .M N... 100644 100644 100644 3b8dba6cd8133f1889d198126a55883862e9ae07 3b8dba6cd8133f1889d198126a55883862e9ae07 rust/unicode-contract/evidence/cpython-3.13-replay.json\n1 .M N... 100644 100644 100644 3b8dba6cd8133f1889d198126a55883862e9ae07 3b8dba6cd8133f1889d198126a55883862e9ae07 rust/unicode-contract/evidence/cpython-3.13.json\n1 .M N... 100644 100644 100644 cb42f4dd9bdae10a4c778bec8a0d8a8da19cff59 cb42f4dd9bdae10a4c778bec8a0d8a8da19cff59 rust/unicode-contract/evidence/cpython-3.14-replay.json\n1 .M N... 100644 100644 100644 cb42f4dd9bdae10a4c778bec8a0d8a8da19cff59 cb42f4dd9bdae10a4c778bec8a0d8a8da19cff59 rust/unicode-contract/evidence/cpython-3.14.json\n1 .M N... 100644 100644 100644 ce32d18f4a64896951cfec3e0f12932199e31623 ce32d18f4a64896951cfec3e0f12932199e31623 rust/unicode-contract/evidence/generator-3.11.json\n1 .M N... 100644 100644 100644 1a85982ae42afee09b9cb9b07f0f37beccb1b898 1a85982ae42afee09b9cb9b07f0f37beccb1b898 rust/unicode-contract/evidence/generator-3.12.json\n1 .M N... 100644 100644 100644 541158e59532e25736671e951b5f2007489874df 541158e59532e25736671e951b5f2007489874df rust/unicode-contract/evidence/generator-3.13.json\n1 .M N... 100644 100644 100644 828158e70664d69a5f32ea5427a3e89dd3dec0f7 828158e70664d69a5f32ea5427a3e89dd3dec0f7 rust/unicode-contract/evidence/generator-3.14.json\n1 .M N... 100644 100644 100644 c7f202178df4cccbd7382331df82125ee30cb9b4 c7f202178df4cccbd7382331df82125ee30cb9b4 rust/unicode-contract/evidence/matrix.json\n1 .M N... 100644 100644 100644 9f9330091599d32515e7a82d138a28eaf2c857ed 9f9330091599d32515e7a82d138a28eaf2c857ed rust/unicode-contract/evidence/negative-3.11.json\n1 .M N... 100644 100644 100644 f1ba75f6b6eb653c16d231e32171c1837cf23d4f f1ba75f6b6eb653c16d231e32171c1837cf23d4f rust/unicode-contract/evidence/negative-3.12.json\n1 .M N... 100644 100644 100644 68087c19e7e37cdf232e5f19af0d951baa16b910 68087c19e7e37cdf232e5f19af0d951baa16b910 rust/unicode-contract/evidence/negative-3.13.json\n1 .M N... 100644 100644 100644 dc662bf04bb4995df222c2fa7c2d6b47905ff63b dc662bf04bb4995df222c2fa7c2d6b47905ff63b rust/unicode-contract/evidence/negative-3.14.json\n1 .M N... 100644 100644 100644 784bf42245b575544c56edeb5ee715d8d1b0aeeb 784bf42245b575544c56edeb5ee715d8d1b0aeeb rust/unicode-contract/evidence/public-metadata.json\n1 .M N... 100644 100644 100644 fd4a470eed1695e1db18df98a53300745e004e41 fd4a470eed1695e1db18df98a53300745e004e41 rust/unicode-contract/fixtures/cases.json\n1 .M N... 100644 100644 100644 175e3c544e7d8c133549569fe307bc1483ff0174 175e3c544e7d8c133549569fe307bc1483ff0174 rust/unicode-contract/probes/candidate_inventory.py\n1 .M N... 100644 100644 100644 78e1196452aae49600219f971ea8d424e09990f7 78e1196452aae49600219f971ea8d424e09990f7 rust/unicode-contract/probes/contract_probe.py\n1 .M N... 100644 100644 100644 2c8e062913e9f208064c0247e44802080b19e2ea 2c8e062913e9f208064c0247e44802080b19e2ea rust/unicode-contract/probes/generator_probe.py\n1 .M N... 100644 100644 100644 62d65eac14e16908105f783a22c681c7b6b87b46 62d65eac14e16908105f783a22c681c7b6b87b46 rust/unicode-contract/probes/negative_controls.py\n1 .M N... 100644 100644 100644 31970e154473431ff4d5744024fe4dd4bc7b9152 31970e154473431ff4d5744024fe4dd4bc7b9152 rust/unicode-contract/probes/pyver.py\n1 .M N... 100644 100644 100644 77ecc31f11d8dacce41d0706f7e7879d5edb7693 77ecc31f11d8dacce41d0706f7e7879d5edb7693 rust/unicode-contract/probes/run_matrix.py\n? rust/unicode-contract/evidence/snapshot.json\n? rust/unicode-contract/probes/snapshot.py\n? rust/unicode-contract/tests/test_probe_contracts.py\n",
+      "status_sha256": "7fba0b3dc278c2c77a5e84fbbde2900ea49427f30288db80b120589515f45b26",
+      "diff_cached": {
+        "command": [
+          "git",
+          "diff",
+          "--cached",
+          "--binary",
+          "--no-ext-diff",
+          "HEAD"
+        ],
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "diff_worktree": {
+        "command": [
+          "git",
+          "diff",
+          "--binary",
+          "--no-ext-diff"
+        ],
+        "bytes": 252807,
+        "sha256": "9283902e81194154e64d099d2a75337eaaa87c55b6b87c77b040357601001018"
+      }
+    },
+    "submodules": {
+      "status_raw": "",
+      "status_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "gitlinks": []
+    }
+  },
+  "delivery_sha256": "e385fe33162bdcc707e33b2bfb8eac12da5766aa2e2877aeafa09660869009fd"
+}
