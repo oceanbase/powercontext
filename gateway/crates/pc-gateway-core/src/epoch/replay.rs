@@ -55,17 +55,22 @@ struct Receipt {
     created: bool,
 }
 
+pub(crate) struct Anchor {
+    position: usize,
+    insertion: usize,
+    digest: String,
+}
+
 pub(crate) struct Replay {
     pub history: Vec<(usize, String, String)>,
-    pub pending: Option<(usize, String)>,
+    pub pending: Option<Anchor>,
     remaining: usize,
 }
 
 impl Replay {
     pub fn append(
         &mut self,
-        position: usize,
-        anchor: String,
+        anchor: Anchor,
         content: String,
         binding: String,
         expires: u64,
@@ -78,15 +83,15 @@ impl Replay {
         }
         let block = PendingBlock {
             format_version: 1,
-            message_anchor: anchor,
+            message_anchor: anchor.digest,
             ordinal: self.history.len(),
-            message_position: position,
-            insertion_position: 0,
+            message_position: anchor.position,
+            insertion_position: anchor.insertion,
             content: STANDARD.encode(&content),
             core_binding: STANDARD.encode(&binding),
             metadata: STANDARD.encode(expires.to_string()),
         };
-        self.history.push((position, content, binding));
+        self.history.push((anchor.position, content, binding));
         Ok(block)
     }
 }
@@ -131,7 +136,11 @@ impl EpochGuard {
         serde_json::from_slice(&response).map_err(|_| EpochError::Malformed)
     }
 
-    pub(crate) async fn restore(&self, request: &CanonicalRequest) -> Result<Replay, EpochError> {
+    pub(crate) async fn restore(
+        &self,
+        request: &CanonicalRequest,
+        list_key: &str,
+    ) -> Result<Replay, EpochError> {
         let key = self.replay_key.as_ref().ok_or(EpochError::Malformed)?;
         let last = last_user_index(request).ok_or(EpochError::Conflict)?;
         let mut history = Vec::new();
@@ -141,7 +150,22 @@ impl EpochGuard {
         // Hash each pristine message once. Never feed injected bytes into the next anchor.
         let mut messages = request.messages.iter().enumerate();
         let mut chain = hmac::Context::with_key(key);
-        chain.update(b"pc-gateway-chat-v1\0");
+        let responses = list_key == "input";
+        if responses {
+            chain.update(b"pc-gateway-responses-v1\0");
+            let context = serde_json::to_vec(&(&request.instructions, &request.tools))
+                .map_err(|_| EpochError::Malformed)?;
+            chain.update(&context);
+        } else {
+            chain.update(b"pc-gateway-chat-v1\0");
+        }
+        let insertion = |index: usize| {
+            if responses {
+                request.messages[index].content.len()
+            } else {
+                0
+            }
+        };
         chain.update(self.handle().as_bytes());
         chain.update(&[0]);
         let mut anchor_at = |position: usize| {
@@ -180,9 +204,9 @@ impl EpochGuard {
             if block.format_version != 1
                 || block.ordinal != history.len()
                 || block.ordinal >= page.snapshot_revision
-                || block.insertion_position != 0
-                || page.next_after != Some([pos, 0, block.ordinal])
                 || pos > last
+                || block.insertion_position != insertion(pos)
+                || page.next_after != Some([pos, block.insertion_position, block.ordinal])
                 || request.messages[pos].role != Role::User
                 || anchor_at(pos)? != block.message_anchor
             {
@@ -208,7 +232,11 @@ impl EpochGuard {
             if history.len() >= MAX_BLOCKS {
                 return Err(EpochError::Conflict);
             }
-            Some((last, anchor_at(last)?))
+            Some(Anchor {
+                position: last,
+                insertion: insertion(last),
+                digest: anchor_at(last)?,
+            })
         };
         Ok(Replay {
             history,

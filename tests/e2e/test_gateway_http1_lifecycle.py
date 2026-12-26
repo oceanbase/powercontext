@@ -779,8 +779,7 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
         assert not thread.is_alive()
 
 
-def test_durable_recall_survives_gateway_restart(tmp_path, short_tmp_path, gateway_binary, monkeypatch):
-    import sqlite3
+def _mount_replay_server(monkeypatch):
     import sys
 
     from tests.e2e import test_server_uds
@@ -807,10 +806,23 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
     uvicorn.Server(uvicorn.Config(app, log_level='error', proxy_headers=False)).run(sockets=[listener])
 """
     monkeypatch.setattr(test_server_uds, "_CLI", [sys.executable, "-c", script, str(_ROOT)])
-    protocol = "openai-chat"
+
+
+@pytest.mark.parametrize(
+    ("protocol", "items", "success"), [("openai-chat", "messages", 201), ("openai-responses", "input", 200)]
+)
+def test_durable_recall_survives_gateway_restart(
+    tmp_path, short_tmp_path, gateway_binary, monkeypatch, protocol, items, success
+):
+    import sqlite3
+
+    _mount_replay_server(monkeypatch)
     uds = short_tmp_path / "core.sock"
     path, body = _model_request(protocol)
-    body["messages"][0]["content"] = "Alpha port"
+    body[items][0]["content"] = "Alpha port"
+    if items == "input":
+        body["instructions"] = "Use this catalog."
+        body[items][0]["content"] = [{"type": "input_text", "text": "Alpha "}, {"type": "input_text", "text": "port"}]
     headers = {"Authorization": f"Bearer {_KEY}", "X-PowerContext-Conversation-ID": "session"}
     settings = {
         "PC_GATEWAY_STATE_TOKEN": "disposable-epoch-key",
@@ -839,25 +851,49 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
                         if turn == 0:
                             _open_session_epoch(core, scope, protocol, epoch_key)
                         response = client.post(path, headers=headers, json=body)
-                        assert response.status_code == 201, response.text
-                        injected = requests[turn]["messages"][0]["content"]
+                        assert response.status_code == success, response.text
+                        content = requests[turn][items][0]["content"]
+                        if items == "input":
+                            assert content[:-1] == body[items][0]["content"]
+                            assert content[-1]["type"] == "input_text"
+                            injected = content[-1]["text"]
+                        else:
+                            injected = content
                         assert "8123" in injected
                         with closing(sqlite3.connect(tmp_path / "runtime.db")) as database:
                             rows = database.execute(
-                                "SELECT message_position, content, core_binding FROM pc_gateway_replay_blocks"
+                                "SELECT message_position, content, core_binding, insertion_position "
+                                "FROM pc_gateway_replay_blocks"
                             ).fetchall()
                         assert len(rows) == 1
                         assert rows[0][0] == 0 and rows[0][2]
-                        assert injected.encode() == rows[0][1] + b"\n\nAlpha port"
+                        assert rows[0][3] == (2 if items == "input" else 0)
+                        assert injected.encode() == rows[0][1] + (b"" if items == "input" else b"\n\nAlpha port")
                         if turn == 1:
-                            body["messages"].extend([
-                                {"role": "assistant", "content": "Done."},
-                                {"role": "user", "content": "Alpha port again"},
-                            ])
+                            if items == "input":
+                                body[items].extend([
+                                    {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+                                    {"type": "function_call_output", "call_id": "call_1", "output": "Done."},
+                                ])
+                            else:
+                                body[items].append({"role": "assistant", "content": "Done."})
+                            body[items].append({"role": "user", "content": "Alpha port again"})
                             followup = client.post(path, headers=headers, json=body)
-                            assert followup.status_code == 201, followup.text
-                            assert requests[2]["messages"][0] == requests[0]["messages"][0]
-                            assert "8123" in requests[2]["messages"][2]["content"]
+                            assert followup.status_code == success, followup.text
+                            assert requests[2][items][0] == requests[0][items][0]
+                            assert requests[2][items][1:-1] == body[items][1:-1]
+                            latest = requests[2][items][-1]["content"]
+                            assert "8123" in (latest[-1]["text"] if items == "input" else latest)
+                            if items == "input":
+                                for change in (
+                                    {"instructions": "Edited"},
+                                    {"input": [*body[items], {"type": "item_reference", "id": "msg_external"}]},
+                                    {"conversation": "conv_external"},
+                                    {"previous_response_id": "resp_external"},
+                                    {"store": True},
+                                ):
+                                    assert client.post(path, headers=headers, json=body | change).status_code == 409
+                                assert provider.sends == 3
                 assert requests[0] == requests[1]
             finally:
                 provider.shutdown()

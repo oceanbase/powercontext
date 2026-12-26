@@ -756,13 +756,14 @@ where
             let mut pending = None;
             if let Some(epoch) = durable {
                 if independent
-                    || list_key != "messages"
+                    || !matches!(list_key, "messages" | "input")
+                    || (list_key == "input" && pristine_request.store != Some(false))
                     || references_provider_history(&pristine_request, list_key)
                 {
                     return epoch_outcome(crate::EpochError::Conflict);
                 }
                 pending = match self
-                    .enrich_durable(&mut call, epoch, kind, recording, execution)
+                    .enrich_durable(&mut call, epoch, kind, list_key, recording, execution)
                     .await
                 {
                     Ok(block) => block,
@@ -1585,13 +1586,14 @@ where
         call: &mut ManagedCall,
         epoch: &crate::EpochGuard,
         kind: TurnKind,
+        list_key: &str,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
     ) -> Result<Option<crate::epoch::PendingBlock>, crate::EpochError> {
         use crate::EpochError;
-        let mut replay = epoch.restore(&call.request).await?;
+        let mut replay = epoch.restore(&call.request, list_key).await?;
         // Prepare from the original request. Persist only after the rendered size check.
-        let pending = if let Some((position, anchor)) = replay.pending.take() {
+        let pending = if let Some(anchor) = replay.pending.take() {
             if kind != TurnKind::UserTurn {
                 return Err(EpochError::Conflict);
             }
@@ -1607,7 +1609,7 @@ where
                 None if content.is_empty() => now_ms() + MAX_REPLAY_MS,
                 None => return Err(EpochError::Malformed),
             };
-            Some(replay.append(position, anchor, content, binding, expires)?)
+            Some(replay.append(anchor, content, binding, expires)?)
         } else {
             recording.sink().record_prepare(PrepareResult::Replay);
             None
@@ -1617,7 +1619,27 @@ where
                 continue;
             }
             let count = call.prepared_contexts.len();
-            self.inject_at(call, position, &content, &binding, "messages");
+            if list_key == "input" {
+                // Keep every original item and part in its native position. Core
+                // validates the exact bytes of the new input_text part.
+                let parts = &mut call.request.messages[position].content;
+                if let [serde_json::Value::String(text)] = parts.as_slice() {
+                    *parts = vec![serde_json::json!({"type":"input_text", "text":text})];
+                }
+                let part = parts.len();
+                parts.push(serde_json::json!({"type":"input_text","text":content}));
+                call.prepared_contexts.push(PreparedContextLocation {
+                    binding,
+                    location: ModelJsonTextLocation {
+                        schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.into(),
+                        pointer: format!("/input/{position}/content/{part}/text"),
+                        start_byte: 0,
+                        end_byte: content.len() as u64,
+                    },
+                });
+            } else {
+                self.inject_at(call, position, &content, &binding, list_key);
+            }
             if call.prepared_contexts.len() == count {
                 return Err(EpochError::Conflict);
             }
