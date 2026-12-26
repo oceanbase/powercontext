@@ -654,7 +654,7 @@ def test_task_outcome_pre_authorization_validation_returns_safe_field_details() 
                     "status": "private-test-status",
                     "summary": "Review completed",
                     "observations": [],
-                    "checks": [{"name": "Build", "status": "passed", "evidence": []}],
+                    "checks": [{"name": "Build"}],
                     "produced_artifacts": [{"family": "memory", "revision": 1}],
                     "remaining_work": [" "],
                 },
@@ -667,14 +667,18 @@ def test_task_outcome_pre_authorization_validation_returns_safe_field_details() 
                 assert [{"loc": item["loc"], "type": item["type"]} for item in error["details"]["errors"]] == [
                     {"loc": ["body", "outcome", "status"], "type": "enum"},
                     {"loc": ["body", "outcome", "observations"], "type": "too_short"},
-                    {"loc": ["body", "outcome", "checks", 0, "basis"], "type": "missing"},
+                    {"loc": ["body", "outcome", "checks", 0, "status"], "type": "missing"},
                     {"loc": ["body", "outcome", "produced_artifacts", 0, "artifact_id"], "type": "missing"},
                     {"loc": ["body", "outcome", "remaining_work", 0], "type": "string_pattern_mismatch"},
                 ]
                 assert "private-test-" not in invalid.text
 
-                payload["outcome"]["observations"] = [{"text": "Build completed", "basis": "declared", "evidence": []}]
-                payload["outcome"].update(status="succeeded", checks=[], produced_artifacts=[], remaining_work=[])
+                payload["outcome"] = {
+                    "objective": "Review a task",
+                    "status": "succeeded",
+                    "summary": "Review completed",
+                    "observations": [{"text": "Build completed"}],
+                }
                 denied = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
                 assert denied.status_code == 403
                 assert denied.json()["error"]["details"] is None

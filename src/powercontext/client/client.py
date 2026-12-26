@@ -1465,8 +1465,15 @@ def _prepare_request(
         if operation.request_type is None:
             message = f"{operation.operation_id} does not accept a request"
             raise TypeError(message)
+        # Appending to a default list does not mark it as set. Work writes must include
+        # those lists, including evidence on claims shared by contracts and handoffs.
+        send_defaults = operation in (PREPARE_CONTEXT, CREATE_WORK_CONTRACT, HANDOFF_CURRENT_WORK, RECORD_TASK_OUTCOME)
         payload = TypeAdapter(operation.request_type).dump_python(
-            request, mode="json", by_alias=True, exclude_unset=operation is not PREPARE_CONTEXT
+            request,
+            mode="json",
+            by_alias=True,
+            exclude_unset=not send_defaults,
+            exclude_none=operation is RECORD_TASK_OUTCOME,
         )
         if not isinstance(payload, dict):
             message = "Request must serialize to an object."

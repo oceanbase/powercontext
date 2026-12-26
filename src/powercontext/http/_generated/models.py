@@ -6693,14 +6693,11 @@ class WorkClaim(BaseModel):
         extra="forbid",
     )
     text: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
-    basis: WorkClaimBasis
+    basis: WorkClaimBasis = WorkClaimBasis.DECLARED
     evidence: Annotated[
         list[HandoffCitation],
-        Field(
-            description="Use [] with declared. verified requires exact previously returned citations; never invent evidence from the new Source ID.",
-            max_length=31,
-        ),
-    ]
+        Field(description="Empty for declared. Never cite the new Source ID.", max_length=31, validate_default=True),
+    ] = []
 
 
 class WorkContract(BaseModel):
@@ -6756,8 +6753,8 @@ class TaskCheck(BaseModel):
     name: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
     status: TaskCheckStatus
     details: Annotated[StrictStr | None, Field(max_length=8192, min_length=1, pattern=".*\\S.*")] = None
-    basis: WorkClaimBasis
-    evidence: Annotated[list[HandoffCitation], Field(max_length=32)]
+    basis: WorkClaimBasis = WorkClaimBasis.DECLARED
+    evidence: Annotated[list[HandoffCitation], Field(max_length=32, validate_default=True)] = []
 
 
 class TaskStopReason(BaseModel):
@@ -6774,22 +6771,18 @@ class TaskStopReason(BaseModel):
             pattern=".*\\S.*",
         ),
     ]
-    basis: WorkClaimBasis
+    basis: WorkClaimBasis = WorkClaimBasis.DECLARED
     evidence: Annotated[
-        list[HandoffCitation],
-        Field(
-            description="Use [] with declared. verified requires exact previously returned same-scope citations.",
-            max_length=31,
-        ),
-    ]
+        list[HandoffCitation], Field(description="Empty for declared.", max_length=31, validate_default=True)
+    ] = []
 
 
 class TaskOutcome(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    schema_: Annotated[Schema3, Field(alias="schema")]
-    trust: Trust2
+    schema_: Annotated[Schema3, Field(alias="schema")] = Schema3.POWERCONTEXT_TASK_OUTCOME_V1
+    trust: Trust2 = Trust2.UNTRUSTED_OBSERVATION
     objective: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
     status: TaskOutcomeStatus
     summary: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
@@ -6799,9 +6792,9 @@ class TaskOutcome(BaseModel):
         Field(description="Optional deliberate-stop reason, accepted only with blocked or cancelled status."),
     ] = None
     observations: Annotated[list[WorkClaim], Field(max_length=64, min_length=1)]
-    checks: Annotated[list[TaskCheck], Field(max_length=64)]
-    produced_artifacts: Annotated[list[ArtifactReference], Field(max_length=32)]
-    remaining_work: Annotated[list[RemainingWorkItem], Field(max_length=64)]
+    checks: Annotated[list[TaskCheck], Field(max_length=64, validate_default=True)] = []
+    produced_artifacts: Annotated[list[ArtifactReference], Field(max_length=32, validate_default=True)] = []
+    remaining_work: Annotated[list[RemainingWorkItem], Field(max_length=64, validate_default=True)] = []
 
 
 class RecordTaskOutcomeRequest(BaseModel):

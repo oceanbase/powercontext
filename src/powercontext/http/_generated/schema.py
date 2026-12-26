@@ -1778,20 +1778,21 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "post": {
                 "tags": ["work"],
                 "summary": "Record a completion-aware Task Outcome",
-                "description": "Preserve one attempt's status and "
-                "checks, optionally linked to the "
-                "exact accepted Handoff Receipt "
-                "that the result covers. Record "
-                "observed results at a real "
-                "completion or interruption "
-                "boundary. Preserve failed, "
-                "skipped, timed-out, unavailable, "
-                "and unknown checks accurately. An "
-                "ordinary turn ending does not "
-                "mean the task is complete. "
-                "Recording an Outcome does not "
-                "approve an Experience or grant "
-                "execution authority.",
+                "description": "Record actual status and checks "
+                "at completion or interruption "
+                "only. A turn ending is "
+                "insufficient. Reuse both IDs on "
+                "retry. Example outcome: "
+                '{"objective":"Check '
+                'CSV","status":"succeeded", '
+                '"summary":"Parsed three '
+                'rows.","observations":[{"text":"Three '
+                'rows."}]}. checks: [{name, '
+                "status}]. stop_reason: {kind, "
+                "condition} for blocked/cancelled "
+                "only. Link only an exact accepted "
+                "Handoff Receipt. Grants no "
+                "authority or Experience approval.",
                 "operationId": "record_task_outcome",
                 "requestBody": {
                     "content": {
@@ -10905,39 +10906,25 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "WorkClaimBasis": {
                 "type": "string",
                 "enum": ["declared", "verified"],
-                "description": "Use declared for inspected "
-                "conversation or repository facts, "
-                "even when the user calls progress "
-                "verified. verified requires "
-                "nonempty exact PowerContext "
-                "citations returned by an earlier "
-                "operation.",
+                "description": "Chat and repository facts are "
+                "declared. verified requires exact "
+                "prior same-scope citations.",
             },
             "WorkClaim": {
                 "properties": {
                     "text": {"type": "string", "maxLength": 8192, "minLength": 1, "pattern": ".*\\S.*"},
-                    "basis": {"$ref": "#/components/schemas/WorkClaimBasis"},
+                    "basis": {"allOf": [{"$ref": "#/components/schemas/WorkClaimBasis"}], "default": "declared"},
                     "evidence": {
                         "items": {"$ref": "#/components/schemas/HandoffCitation"},
                         "type": "array",
                         "maxItems": 31,
-                        "description": "Use [] with "
-                        "declared. "
-                        "verified "
-                        "requires "
-                        "exact "
-                        "previously "
-                        "returned "
-                        "citations; "
-                        "never invent "
-                        "evidence "
-                        "from the new "
-                        "Source ID.",
+                        "description": "Empty for declared. Never cite the new Source ID.",
+                        "default": [],
                     },
                 },
                 "additionalProperties": False,
                 "type": "object",
-                "required": ["text", "basis", "evidence"],
+                "required": ["text"],
             },
             "WorkContract": {
                 "properties": {
@@ -11129,16 +11116,17 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "pattern": ".*\\S.*",
                         "nullable": True,
                     },
-                    "basis": {"$ref": "#/components/schemas/WorkClaimBasis"},
+                    "basis": {"allOf": [{"$ref": "#/components/schemas/WorkClaimBasis"}], "default": "declared"},
                     "evidence": {
                         "items": {"$ref": "#/components/schemas/HandoffCitation"},
                         "type": "array",
                         "maxItems": 32,
+                        "default": [],
                     },
                 },
                 "additionalProperties": False,
                 "type": "object",
-                "required": ["name", "status", "basis", "evidence"],
+                "required": ["name", "status"],
             },
             "TaskStopReasonKind": {
                 "type": "string",
@@ -11165,26 +11153,18 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "be "
                         "trimmed.",
                     },
-                    "basis": {"$ref": "#/components/schemas/WorkClaimBasis"},
+                    "basis": {"allOf": [{"$ref": "#/components/schemas/WorkClaimBasis"}], "default": "declared"},
                     "evidence": {
                         "items": {"$ref": "#/components/schemas/HandoffCitation"},
                         "type": "array",
                         "maxItems": 31,
-                        "description": "Use [] "
-                        "with "
-                        "declared. "
-                        "verified "
-                        "requires "
-                        "exact "
-                        "previously "
-                        "returned "
-                        "same-scope "
-                        "citations.",
+                        "description": "Empty for declared.",
+                        "default": [],
                     },
                 },
                 "additionalProperties": False,
                 "type": "object",
-                "required": ["kind", "condition", "basis", "evidence"],
+                "required": ["kind", "condition"],
                 "description": "A caller-recorded judgement about "
                 "why continuing would have been "
                 "wrong. It grants no permission, "
@@ -11193,8 +11173,12 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "TaskOutcome": {
                 "properties": {
-                    "schema": {"type": "string", "enum": ["powercontext.task-outcome.v1"]},
-                    "trust": {"type": "string", "enum": ["untrusted_observation"]},
+                    "schema": {
+                        "type": "string",
+                        "enum": ["powercontext.task-outcome.v1"],
+                        "default": "powercontext.task-outcome.v1",
+                    },
+                    "trust": {"type": "string", "enum": ["untrusted_observation"], "default": "untrusted_observation"},
                     "objective": {"type": "string", "maxLength": 8192, "minLength": 1, "pattern": ".*\\S.*"},
                     "status": {"$ref": "#/components/schemas/TaskOutcomeStatus"},
                     "summary": {"type": "string", "maxLength": 8192, "minLength": 1, "pattern": ".*\\S.*"},
@@ -11219,31 +11203,28 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "maxItems": 64,
                         "minItems": 1,
                     },
-                    "checks": {"items": {"$ref": "#/components/schemas/TaskCheck"}, "type": "array", "maxItems": 64},
+                    "checks": {
+                        "items": {"$ref": "#/components/schemas/TaskCheck"},
+                        "type": "array",
+                        "maxItems": 64,
+                        "default": [],
+                    },
                     "produced_artifacts": {
                         "items": {"$ref": "#/components/schemas/ArtifactReference"},
                         "type": "array",
                         "maxItems": 32,
+                        "default": [],
                     },
                     "remaining_work": {
                         "items": {"type": "string", "maxLength": 8192, "minLength": 1, "pattern": ".*\\S.*"},
                         "type": "array",
                         "maxItems": 64,
+                        "default": [],
                     },
                 },
                 "additionalProperties": False,
                 "type": "object",
-                "required": [
-                    "schema",
-                    "trust",
-                    "objective",
-                    "status",
-                    "summary",
-                    "observations",
-                    "checks",
-                    "produced_artifacts",
-                    "remaining_work",
-                ],
+                "required": ["objective", "status", "summary", "observations"],
             },
             "RecordTaskOutcomeRequest": {
                 "properties": {

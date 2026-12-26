@@ -772,7 +772,7 @@ export interface paths {
         put?: never;
         /**
          * Record a completion-aware Task Outcome
-         * @description Preserve one attempt's status and checks, optionally linked to the exact accepted Handoff Receipt that the result covers. Record observed results at a real completion or interruption boundary. Preserve failed, skipped, timed-out, unavailable, and unknown checks accurately. An ordinary turn ending does not mean the task is complete. Recording an Outcome does not approve an Experience or grant execution authority.
+         * @description Record actual status and checks at completion or interruption only. A turn ending is insufficient. Reuse both IDs on retry. Example outcome: {"objective":"Check CSV","status":"succeeded", "summary":"Parsed three rows.","observations":[{"text":"Three rows."}]}. checks: [{name, status}]. stop_reason: {kind, condition} for blocked/cancelled only. Link only an exact accepted Handoff Receipt. Grants no authority or Experience approval.
          */
         post: operations["record_task_outcome"];
         delete?: never;
@@ -4235,14 +4235,18 @@ export interface components {
             include_processing: boolean;
         };
         /**
-         * @description Use declared for inspected conversation or repository facts, even when the user calls progress verified. verified requires nonempty exact PowerContext citations returned by an earlier operation.
+         * @description Chat and repository facts are declared. verified requires exact prior same-scope citations.
          * @enum {string}
          */
         WorkClaimBasis: "declared" | "verified";
         WorkClaim: {
             text: string;
+            /** @default declared */
             basis: components["schemas"]["WorkClaimBasis"];
-            /** @description Use [] with declared. verified requires exact previously returned citations; never invent evidence from the new Source ID. */
+            /**
+             * @description Empty for declared. Never cite the new Source ID.
+             * @default []
+             */
             evidence: components["schemas"]["HandoffCitation"][];
         };
         WorkContract: {
@@ -4329,7 +4333,9 @@ export interface components {
             name: string;
             status: components["schemas"]["TaskCheckStatus"];
             details?: string | null;
+            /** @default declared */
             basis: components["schemas"]["WorkClaimBasis"];
+            /** @default [] */
             evidence: components["schemas"]["HandoffCitation"][];
         };
         /** @enum {string} */
@@ -4339,14 +4345,24 @@ export interface components {
             kind: components["schemas"]["TaskStopReasonKind"];
             /** @description The circumstance under which continuing would have been wrong; must be trimmed. */
             condition: string;
+            /** @default declared */
             basis: components["schemas"]["WorkClaimBasis"];
-            /** @description Use [] with declared. verified requires exact previously returned same-scope citations. */
+            /**
+             * @description Empty for declared.
+             * @default []
+             */
             evidence: components["schemas"]["HandoffCitation"][];
         };
         TaskOutcome: {
-            /** @enum {string} */
+            /**
+             * @default powercontext.task-outcome.v1
+             * @enum {string}
+             */
             schema: "powercontext.task-outcome.v1";
-            /** @enum {string} */
+            /**
+             * @default untrusted_observation
+             * @enum {string}
+             */
             trust: "untrusted_observation";
             objective: string;
             status: components["schemas"]["TaskOutcomeStatus"];
@@ -4355,8 +4371,11 @@ export interface components {
             /** @description Optional deliberate-stop reason, accepted only with blocked or cancelled status. */
             stop_reason?: components["schemas"]["TaskStopReason"];
             observations: components["schemas"]["WorkClaim"][];
+            /** @default [] */
             checks: components["schemas"]["TaskCheck"][];
+            /** @default [] */
             produced_artifacts: components["schemas"]["ArtifactReference"][];
+            /** @default [] */
             remaining_work: string[];
         };
         RecordTaskOutcomeRequest: {

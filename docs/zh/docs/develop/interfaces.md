@@ -65,6 +65,29 @@ flowchart LR
 | 兼容与读取 | 省略时保留原有存储与摘要哈希，不补写历史记录；通过 `get_source` 读取 outcome Source 的 `content` 获取结构化原因 |
 | 统计边界 | 工作连续性汇总视图按原状态统计（不展示 `stop_reason`）；该字段仅作状态留档，不影响权限策略或重试预算 |
 
+### 填写任务结果
+
+HTTP、MCP 和 Python SDK 使用同一种请求格式。传入已解析的 `scope_id`、本次任务尝试唯一的 `source_id` 和 `outcome` 对象。
+重试同一次任务时沿用这两个 ID。下例展示了 `outcome` 的写法。
+
+```json
+{
+  "objective": "Check durations in the CSV",
+  "status": "succeeded",
+  "summary": "All three rows contain a numeric duration.",
+  "observations": [{"text": "Three rows were parsed."}],
+  "checks": [{"name": "Validate durations", "status": "passed"}]
+}
+```
+
+必须填写 `objective`、`status`、非空的 `summary` 和至少一条包含 `text` 的观察记录。检查项可省略，每项检查都要填写名称和检查状态。
+任务状态为 `blocked` 或 `cancelled` 时，可以补充 `"stop_reason": {"kind": "authorization", "condition": "Permission required."}`。
+
+`schema` 和 `trust` 分别默认为 `powercontext.task-outcome.v1` 和 `untrusted_observation`。
+省略的 `checks`、`produced_artifacts` 和 `remaining_work` 默认为空数组。
+观察记录、检查项和中断原因默认为 `basis: "declared"`，`evidence` 为空数组。
+使用 `verified` 时必须显式填写 `basis` 并提供精确证据。原有完整请求仍然有效。
+
 ### Handoff Report
 
 Handoff Report 是按 Scope 选择集生成的只读汇总视图，详细 API 见[使用 Handoff Report](../workflows/use-handoff-report.md)：
