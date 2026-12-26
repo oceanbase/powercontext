@@ -14,7 +14,11 @@
 
 """Exercise HTML against real runtime operations and isolated databases."""
 
+import asyncio
 import re
+import sqlite3
+import tempfile
+from contextlib import closing
 from datetime import UTC, datetime
 from html import unescape
 from pathlib import Path
@@ -45,21 +49,124 @@ from powercontext.server.settings import (
 )
 
 
+class _DashboardHarness:
+    """Worker-local TestClient reset between tests from a post-bootstrap SQLite snapshot."""
+
+    def __init__(self) -> None:
+        self._directory = tempfile.TemporaryDirectory(prefix="pc-dashboard-test-")
+        root = Path(self._directory.name)
+        self._live_db = root / "data.db"
+        self._seed_db = root / "seed.db"
+        self.token = token_urlsafe(24)
+        self._app = create_server_app(
+            settings=ServerSettings(
+                database=SQLiteConfig(url=f"sqlite+aiosqlite:///{self._live_db}"),
+                mcp=McpConfig(enabled=False),
+                dashboard=DashboardConfig(enabled=True),
+                access=AccessControlConfig(mode="enforced"),
+                auth=BearerAuthConfig(token=SecretStr(self.token)),
+            ),
+        )
+        self.client = TestClient(self._app)
+        self.client.__enter__()
+        self.client.headers["Authorization"] = f"Bearer {self.token}"
+        self._runtime = self._app.state.application
+        self._access = self._app.state.access_control
+        self._initial_profile_generator = self._runtime.profiles.generator
+        self._initial_reranker = self._runtime.atomic_memory._application.reranker
+        prompt_writer = self._runtime._records()._family_writers.get("prompt")
+        self._initial_prompt_writer_registry = None if prompt_writer is None else prompt_writer._registry
+        self._initial_prompt_service_registry = (
+            None if self._runtime._prompt_service is None else self._runtime._prompt_service.registry
+        )
+        self._initial_principal = getattr(self._app.state.authentication_provider, "_principal", None)
+        self._snapshot_seed()
+        self.dirty = False
+
+    def _dispose_engines(self, *, clear_scope_cache: bool = False) -> None:
+        engines = []
+        for candidate in (
+            self._runtime.primary_database.engine,
+            None if self._runtime.owner_write_database is None else self._runtime.owner_write_database.engine,
+            None if self._access is None else self._access.relationships._database.engine,
+        ):
+            if candidate is not None and candidate not in engines:
+                engines.append(candidate)
+
+        async def dispose_all() -> None:
+            if clear_scope_cache:
+                for _ in range(400):
+                    if self._runtime._scope_cache.counts.active == 0:
+                        break
+                    await asyncio.sleep(0.005)
+                self._runtime._scope_cache.clear()
+            for engine in engines:
+                await engine.dispose()
+
+        assert self.client.portal is not None
+        self.client.portal.call(dispose_all)
+
+    def _snapshot_seed(self) -> None:
+        self._dispose_engines()
+        with closing(sqlite3.connect(self._live_db)) as source, closing(sqlite3.connect(self._seed_db)) as target:
+            source.backup(target)
+
+    def reset(self) -> None:
+        if not self.dirty:
+            return
+        self.client.cookies.clear()
+        self.client.headers.clear()
+        self.client.headers["Authorization"] = f"Bearer {self.token}"
+        self._runtime.profiles.generator = self._initial_profile_generator
+        self._runtime.atomic_memory._application.reranker = self._initial_reranker
+        prompt_writer = self._runtime._records()._family_writers.get("prompt")
+        if prompt_writer is not None and self._initial_prompt_writer_registry is not None:
+            prompt_writer._registry = self._initial_prompt_writer_registry
+        if self._runtime._prompt_service is not None and self._initial_prompt_service_registry is not None:
+            self._runtime._prompt_service.registry = self._initial_prompt_service_registry
+        if self._initial_principal is not None and hasattr(self._app.state.authentication_provider, "_principal"):
+            self._app.state.authentication_provider._principal = self._initial_principal
+        self._dispose_engines(clear_scope_cache=True)
+        with (
+            closing(sqlite3.connect(self._seed_db)) as source,
+            closing(sqlite3.connect(self._live_db, timeout=30.0)) as target,
+        ):
+            source.backup(target)
+        self.dirty = False
+
+    def close(self) -> None:
+        try:
+            self.client.__exit__(None, None, None)
+        finally:
+            self._directory.cleanup()
+
+
+_SHARED_DASHBOARD: _DashboardHarness | None = None
+
+
+def _close_shared_dashboard() -> None:
+    global _SHARED_DASHBOARD
+    if _SHARED_DASHBOARD is not None:
+        harness = _SHARED_DASHBOARD
+        _SHARED_DASHBOARD = None
+        harness.close()
+
+
 @pytest.fixture
-def dashboard(tmp_path: Path):
-    token = token_urlsafe(24)
-    app = create_server_app(
-        settings=ServerSettings(
-            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/data.db"),
-            mcp=McpConfig(enabled=False),
-            dashboard=DashboardConfig(enabled=True),
-            access=AccessControlConfig(mode="enforced"),
-            auth=BearerAuthConfig(token=SecretStr(token)),
-        ),
-    )
-    with TestClient(app) as client:
-        client.headers["Authorization"] = f"Bearer {token}"
-        yield client
+def dashboard(request: pytest.FixtureRequest):
+    global _SHARED_DASHBOARD
+    if _SHARED_DASHBOARD is not None and _SHARED_DASHBOARD._app.state.application is _SHARED_DASHBOARD._runtime:
+        try:
+            _SHARED_DASHBOARD.reset()
+        except RuntimeError:
+            _close_shared_dashboard()
+    else:
+        _close_shared_dashboard()
+    if _SHARED_DASHBOARD is None:
+        _SHARED_DASHBOARD = _DashboardHarness()
+        request.config.add_cleanup(_close_shared_dashboard)
+    _SHARED_DASHBOARD.dirty = True
+    return _SHARED_DASHBOARD.client
 
 
 def test_dashboard_assets_revalidate_after_an_update(dashboard: TestClient) -> None:

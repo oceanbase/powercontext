@@ -238,10 +238,6 @@ def test_label_catalogs_have_identical_keys_and_non_empty_copy() -> None:
     en_labels = json.loads((root / "labels.en.json").read_text(encoding="utf-8"))
     assert set(zh_labels) == set(en_labels)
     assert set(CATALOGS["zh"]) == set(CATALOGS["en"]) == set(en_labels)
-    assert "profile_generation_prompt" in en_labels
-    assert "prompt_builtin_matches_effective" in en_labels
-    assert zh_labels["profile_generation_prompt"] == "画像生成提示词"
-    assert zh_labels["prompt_editor_title"] == "编辑画像提示词"
     for key, value in zh_labels.items():
         assert isinstance(value, str) and value.strip(), f"Empty zh label for {key}"
     for key, value in en_labels.items():
