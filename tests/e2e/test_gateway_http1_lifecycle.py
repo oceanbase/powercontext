@@ -992,7 +992,7 @@ def test_core_window_refusal_signals_host_without_provider_send(tmp_path, short_
 def test_harness_compacts_after_core_window_refusal(tmp_path, short_tmp_path, gateway_binary, monkeypatch, protocol):
     import secrets
 
-    from powercontext.client.gateway_compaction import CompactionHarness
+    from powercontext.client.gateway_compaction import CompactionHarness, HarnessCheckpoint
 
     _mount_replay_server(monkeypatch)
     uds = short_tmp_path / "core.sock"
@@ -1028,8 +1028,16 @@ def test_harness_compacts_after_core_window_refusal(tmp_path, short_tmp_path, ga
                 ).raise_for_status()
                 gateway.post(path, headers=headers, json=body).raise_for_status()
                 history = [*body[items], {"role": "assistant", "content": "Keep constraints. " + "x" * 65536}]
+                checkpoint_key = secrets.token_bytes(32)
+                checkpoint = HarnessCheckpoint(tmp_path / "host.enc", checkpoint_key)
                 harness = CompactionHarness(
-                    core, state_token=token, scope=scope, conversation="session", handle=first, history=history
+                    core,
+                    state_token=token,
+                    scope=scope,
+                    conversation="session",
+                    handle=first,
+                    history=history,
+                    checkpoint=checkpoint,
                 )
                 body[items] = [{"role": "user", "content": "Alpha port again"}]
 
@@ -1070,7 +1078,17 @@ def test_harness_compacts_after_core_window_refusal(tmp_path, short_tmp_path, ga
                 assert len(sent) == 3
                 assert len(harness.history) == 5
                 assert "x" * 300 not in json.dumps(sent[-1])
-                _check_lost_compaction_ack(core, harness, monkeypatch)
+                if protocol == "openai-responses":
+                    _crash_after_adoption(uds, scope, token, checkpoint.path, checkpoint_key)
+                    restored = CompactionHarness.recover(
+                        core, state_token=token, scope=scope, conversation="session", checkpoint=checkpoint
+                    )
+                    assert restored.handle != harness.handle
+                    assert len(restored.history) == 1
+                    assert "8123" in restored.history[0]["content"]
+                    assert b"8123" not in checkpoint.path.read_bytes()
+                else:
+                    _check_lost_compaction_ack(core, harness, monkeypatch)
                 assert len(sent) == 3
         finally:
             provider.shutdown()
@@ -1102,3 +1120,34 @@ def _check_lost_compaction_ack(core, harness, monkeypatch):
     harness.confirm()
     assert before != harness.handle == successor
     assert len(harness.history) == 1
+
+
+def _crash_after_adoption(uds, scope, token, path, key):
+    import sys
+
+    script = """
+import json, os, sys
+from pathlib import Path
+import httpx
+from powercontext.client.gateway_compaction import CompactionHarness, HarnessCheckpoint
+
+uds, headers, scope, token, path, key = json.load(sys.stdin)
+
+def crash(response):
+    if response.request.url.path.endswith("/adopt") and response.is_success:
+        os._exit(73)
+
+with httpx.Client(transport=httpx.HTTPTransport(uds=uds), base_url="http://localhost",
+                  headers=headers, event_hooks={"response": [crash]}) as core:
+    host = CompactionHarness.recover(core, state_token=token, scope=scope, conversation="session",
+                                     checkpoint=HarnessCheckpoint(Path(path), bytes.fromhex(key)))
+    host.compact()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        input=json.dumps([str(uds), _HEADERS, scope, token, str(path), key.hex()]),
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 73

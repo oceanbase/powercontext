@@ -18,12 +18,16 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Callable
 from copy import deepcopy
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 import httpx
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 _ROOT = "/private/gateway-sessions/v1/compaction/"
 History = list[dict[str, Any]]
@@ -73,6 +77,52 @@ def extract_summary(history: History, blocks: History) -> str:
     )
 
 
+class HarnessCheckpoint:
+    """One writer, one private directory, one independently provisioned key per host session."""
+
+    def __init__(self, path: Path, key: bytes):
+        if len(key) != 32:
+            raise ValueError("expected a 32-byte checkpoint key")  # noqa: TRY003
+        self.path = path
+        self._cipher = AESGCM(key)
+
+    def save(self, session: dict[str, str], state: dict[str, Any]) -> None:
+        aad = b"pc-harness-v1:" + _digest(session).encode()
+        nonce = os.urandom(12)
+        data = self._cipher.encrypt(nonce, json.dumps(state, allow_nan=False).encode(), aad)
+        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                stream.write(nonce + data)
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.close()
+                temporary.replace(self.path)
+                directory = os.open(self.path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def load(self, session: dict[str, str]) -> dict[str, Any]:
+        data = self.path.read_bytes()
+        aad = b"pc-harness-v1:" + _digest(session).encode()
+        return json.loads(self._cipher.decrypt(data[:12], data[12:], aad))
+
+
+def stage_codex_summary(rpc: Callable[[str, dict[str, Any]], dict[str, Any]], summary: str) -> str:
+    """Stage a fresh, idle Codex app-server thread. The caller configures the managed provider."""
+    result = rpc("thread/start", {"ephemeral": False, "approvalPolicy": "never", "sandbox": "read-only"})
+    thread = result["thread"]["id"]
+    if not isinstance(thread, str) or not thread:
+        raise ValueError("invalid Codex thread")  # noqa: TRY003
+    item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": summary}]}
+    rpc("thread/inject_items", {"threadId": thread, "items": [item]})
+    return thread
+
+
 class CompactionHarness:
     """Own the conversation until acknowledgement. The Core client must use authenticated UDS."""
 
@@ -85,6 +135,8 @@ class CompactionHarness:
         conversation: str,
         handle: str,
         history: History,
+        checkpoint: HarnessCheckpoint | None = None,
+        stage_thread: Callable[[str], str] | None = None,
         summarize: Callable[[History, History], str] = extract_summary,
     ):
         self._core = core
@@ -94,6 +146,104 @@ class CompactionHarness:
         self._current = deepcopy(history)
         self._summarize = summarize
         self._pending: dict[str, Any] | None = None
+
+        self._checkpoint = checkpoint
+        self._stage_thread = stage_thread
+        self._thread: str | None = None
+        self._sending = False
+        self._deferred: History = []
+        if checkpoint is not None:
+            if checkpoint.path.exists():
+                raise FileExistsError(checkpoint.path)
+            self._save()
+
+    def _save(self) -> None:
+        if self._checkpoint is not None:
+            self._checkpoint.save(
+                self._session,
+                {
+                    "history": self._current,
+                    "handle": self._handle,
+                    "pending": self._pending,
+                    "thread": self._thread,
+                    "sending": self._sending,
+                    "deferred": self._deferred,
+                },
+            )
+
+    @classmethod
+    def recover(
+        cls,
+        core: httpx.Client,
+        *,
+        state_token: str,
+        scope: str,
+        conversation: str,
+        checkpoint: HarnessCheckpoint,
+        stage_thread: Callable[[str], str] | None = None,
+        summarize: Callable[[History, History], str] = extract_summary,
+    ) -> CompactionHarness:
+        """Recover local state without sending a model request or regenerating a summary."""
+        session = {"scope_id": scope, "conversation_id": "powercontext:" + conversation}
+        state = checkpoint.load(session)
+        if state["sending"]:
+            raise RuntimeError("unresolved model send")  # noqa: TRY003
+        host = cls(
+            core,
+            state_token=state_token,
+            scope=scope,
+            conversation=conversation,
+            handle=state["handle"],
+            history=state["history"],
+            stage_thread=stage_thread,
+            summarize=summarize,
+        )
+        host._checkpoint = checkpoint
+        host._pending = state["pending"]
+        host._thread = state["thread"]
+        host._deferred = state["deferred"]
+        host.confirm()
+        epoch = host._post("resolve", {"handle": host.handle})
+        if epoch["execution_state"] not in ("idle", "completed", "failed"):
+            raise RuntimeError("unresolved Epoch execution")  # noqa: TRY003
+        return host
+
+    @property
+    def thread_id(self) -> str | None:
+        if self._pending is not None:
+            raise RuntimeError("compaction confirmation pending")  # noqa: TRY003
+        return self._thread
+
+    @property
+    def deferred_user(self) -> History:
+        """The withheld user input, never submitted by recovery."""
+        return deepcopy(self._deferred)
+
+    def resume_codex(self, rpc: Callable[[str, dict[str, Any]], dict[str, Any]]) -> str:
+        """Reopen only the acknowledged Codex thread without starting a turn."""
+        thread = self.thread_id
+        if not thread or rpc("thread/resume", {"threadId": thread})["thread"]["id"] != thread:
+            raise RuntimeError("Codex thread mismatch")  # noqa: TRY003
+        return thread
+
+    def start_deferred_turn(self, rpc: Callable[[str, dict[str, Any]], dict[str, Any]]) -> str:
+        """Transfer a withheld text turn once. Codex owns subsequent events and history."""
+        thread = self.thread_id
+        if not thread or self._sending or not self._deferred:
+            raise RuntimeError("no confirmed Codex handoff")  # noqa: TRY003
+        text = self._deferred[0]["content"]
+        if not isinstance(text, str):
+            raise TypeError("Codex handoff requires plain text")  # noqa: TRY003
+        self._sending = True
+        self._save()
+        result = rpc("turn/start", {"threadId": thread, "input": [{"type": "text", "text": text}]})
+        turn = result["turn"]["id"]
+        if not isinstance(turn, str) or not turn:
+            raise RuntimeError("unresolved Codex turn")  # noqa: TRY003
+        self._deferred = []
+        self._sending = False
+        self._save()
+        return turn
 
     @property
     def history(self) -> History:
@@ -108,7 +258,8 @@ class CompactionHarness:
     def _post(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         generation = self._core.get("/_powercontext/private/gateway-epochs/process", headers=self._headers)
         body = {**self._session, **payload, "generation": generation.raise_for_status().json()["generation"]}
-        response = self._core.post(_ROOT + operation, headers=self._headers, json=body)
+        route = "/_powercontext/private/gateway-epochs/resolve" if operation == "resolve" else _ROOT + operation
+        response = self._core.post(route, headers=self._headers, json=body)
         return response.raise_for_status().json()
 
     def confirm(self) -> None:
@@ -117,12 +268,24 @@ class CompactionHarness:
             return
         epoch = self._post("adopt", self._pending)
         self._handle = epoch["handle"]
+        self._thread = self._pending.get("host_thread")
         self._pending = None
+        self._save()
+
+    def _stage(self, summary: str) -> str | None:
+        if self._stage_thread is None:
+            return None
+        thread = self._stage_thread(summary)
+        if not isinstance(thread, str) or not thread:
+            raise ValueError("invalid staged thread")  # noqa: TRY003
+        return thread
 
     def compact(self, *, pending_user: History | None = None) -> None:
         if self._pending is not None:
             self.confirm()
             return
+        if self._sending or self._thread is not None:
+            raise RuntimeError("history unavailable for compaction")  # noqa: TRY003
         old = self.history
         if not old or any(item.get("role") in ("system", "developer") for item in old):
             raise ValueError("keep instructions separate from conversation history")  # noqa: TRY003
@@ -143,6 +306,8 @@ class CompactionHarness:
         adopted = [{"role": "assistant", "content": summary}]
         if len(json.dumps(adopted, ensure_ascii=False).encode()) >= len(json.dumps(old, ensure_ascii=False).encode()):
             raise ValueError("summary did not reduce history")  # noqa: TRY003
+        thread = self._stage(summary)
+        self._deferred = deepcopy(pending_user or [])
         self._current = adopted
         self._pending = {
             **source,
@@ -150,18 +315,19 @@ class CompactionHarness:
             "adopted_history": adopted,
             "summary_digest": sha256(summary.encode()).hexdigest(),
         }
+        if thread is not None:
+            self._pending["host_thread"] = thread
+        self._save()
         try:
             self.confirm()
         except httpx.HTTPStatusError as error:
             if error.response.status_code in (403, 409, 412, 422):
                 self._current = old
                 self._pending = None
+                self._save()
             raise
 
-    def send(
-        self, gateway: httpx.Client, path: str, body: dict[str, Any], *, headers: dict[str, str]
-    ) -> httpx.Response:
-        """Send one pending user item. Retry once only after an explicit pre-send window refusal."""
+    def _pending_turn(self, body: dict[str, Any]) -> tuple[str, History]:
         if (
             body.get("stream")
             or body.get("tools")
@@ -176,11 +342,34 @@ class CompactionHarness:
         pending = body[key]
         if len(pending) != 1 or pending[0].get("role") != "user":
             raise ValueError("one pending user message required")  # noqa: TRY003
+        if self._stage_thread and not isinstance(pending[0].get("content"), str):
+            raise TypeError("Codex handoff requires plain text")  # noqa: TRY003
+        if self.thread_id is not None:
+            raise RuntimeError("continue in the adopted Codex thread")  # noqa: TRY003
+        if self._deferred and pending != self._deferred:
+            raise ValueError("unresolved withheld user input")  # noqa: TRY003
+        return key, pending
+
+    def send(
+        self, gateway: httpx.Client, path: str, body: dict[str, Any], *, headers: dict[str, str]
+    ) -> httpx.Response:
+        """Send one pending user item. Retry once only after an explicit pre-send window refusal."""
+        key, pending = self._pending_turn(body)
         bound = httpx.Headers(headers)
         bound["X-PowerContext-Conversation-ID"] = self._session["conversation_id"].removeprefix("powercontext:")
 
         def submit() -> httpx.Response:
-            return gateway.post(path, headers=bound, json={**body, key: self.history + pending})
+            if self._sending:
+                raise RuntimeError("unresolved model send")  # noqa: TRY003
+            request = {**body, key: self.history + pending}
+            self._sending = True
+            self._save()
+            reply = gateway.post(path, headers=bound, json=request)
+            if reply.status_code == 400 and reply.headers.get("x-pc-window-refusal") == "no-send":
+                self._sending = False
+                self._deferred = deepcopy(pending)
+                self._save()
+            return reply
 
         response = submit()
         if response.status_code == 400 and response.headers.get("x-pc-window-refusal") == "no-send":
@@ -191,11 +380,15 @@ class CompactionHarness:
                 and result.get("error", {}).get("code") == "context_length_exceeded"
             ):
                 self.compact(pending_user=pending)
-                response = submit()
+                if self.thread_id is None:
+                    response = submit()
         if response.is_success:
             payload = response.json()
             replies = payload["output"] if key == "input" else [payload["choices"][0]["message"]]
             if not replies or any(reply.get("role") != "assistant" or reply.get("tool_calls") for reply in replies):
                 raise ValueError("unsupported reply, reconcile the host history before continuing")  # noqa: TRY003
             self._current.extend(deepcopy(pending + replies))
+            self._deferred = []
+            self._sending = False
+            self._save()
         return response

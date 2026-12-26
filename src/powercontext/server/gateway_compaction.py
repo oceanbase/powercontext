@@ -45,6 +45,7 @@ class _Snapshot(_Request):
 
 class _Adopt(_Snapshot):
     ticket: str = Field(min_length=1, max_length=65536)
+    host_thread: str | None = Field(default=None, min_length=1, max_length=128)
     summary_digest: str = Field(pattern="^[0-9a-f]{64}$")
     adopted_history: list[dict[str, object]] = Field(min_length=1, max_length=1)
 
@@ -131,12 +132,10 @@ async def _operate(request, session, command, storage_key):
     ):
         raise EpochConflict
     transition = "compact-" + sha256(command.ticket.encode()).hexdigest()
-    reference = (
-        "summary-"
-        + sha256(
-            json.dumps([transition, identity, command.adopted_history], sort_keys=True, allow_nan=False).encode()
-        ).hexdigest()
-    )
+    evidence = [transition, identity, command.adopted_history]
+    if command.host_thread is not None:
+        evidence.append(command.host_thread)
+    reference = "summary-" + sha256(json.dumps(evidence, sort_keys=True, allow_nan=False).encode()).hexdigest()
     try:
         existing = await store.transition_result(session, transition)
     except EpochConflict:
