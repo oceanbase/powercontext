@@ -79,6 +79,19 @@ def test_native_pdf_restores_reading_order_paragraphs_and_source_pages():
     assert all(0 <= v <= 1 for b in document.blocks for p in page_geometry(b).canonical_polygon for v in p)
 
 
+@pytest.mark.parametrize("right_x", [92, 105])
+def test_aligned_native_lines_preserve_a_narrow_column_gutter(right_x):
+    commands = (
+        text("Left item 1", 30, 370)
+        + text("Right item 1", right_x, 370)
+        + text("Left item 2", 30, 350)
+        + text("Right item 2", right_x, 350)
+    )
+    document = parse_pdf(pdf_bytes([commands]))
+    assert [block.text for block in document.blocks] == ["Left item 1\nLeft item 2", "Right item 1\nRight item 2"]
+    assert document.coverage.covered == 1
+
+
 @pytest.mark.parametrize("leading", [13, 14])
 def test_readable_native_lines_can_share_font_leading(leading):
     # Helvetica metrics vary by platform. At 13 pt even the narrower font
@@ -93,12 +106,13 @@ def test_readable_native_lines_can_share_font_leading(leading):
     assert read_parsed_document(serialize_parsed_document(document)) == document
 
 
-def test_tightly_set_native_columns_survive_visual_verification_when_ocr_misses_them(monkeypatch):
+@pytest.mark.parametrize("right_x", [185, 220])
+def test_tightly_set_native_columns_survive_visual_verification_when_ocr_misses_them(monkeypatch, right_x):
     from pc_knowledge_base.pdf_ocr import PdfOcr
 
     monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: ())
     source = pdf_bytes([
-        "BT /F1 12 Tf 13 TL 220 210 Td (Manual review.) Tj T* (Extra runs.) Tj ET "
+        f"BT /F1 12 Tf 13 TL {right_x} 210 Td (Manual review.) Tj T* (Extra runs.) Tj ET "
         "BT /F1 12 Tf 13 TL 30 210 Td (Daily backups run at noon.) Tj T* (Restore the latest copy.) Tj ET "
         "100 20 20 80 re f"
     ])
@@ -1069,6 +1083,14 @@ def test_table_grid_is_a_structure_gap_but_simple_border_is_decoration():
     structured = parse_pdf(pdf_bytes([body + border + grid]))
     assert structured.coverage.covered == 0
     assert "pdf_table_structure" in {w.feature for w in structured.pages[0].warnings}
+
+
+@pytest.mark.parametrize("cropbox", [(0, 0, 100, 100), (0, 0, 275, 275)])
+def test_grid_intersections_outside_cropbox_do_not_create_a_table_gap(cropbox):
+    grid = "200 200 100 100 re S 200 250 m 300 250 l S 250 200 m 250 300 l S"
+    document = parse_pdf(pdf_bytes([text("Visible", 10, 50) + grid], cropbox=cropbox))
+    assert [block.text for block in document.blocks] == ["Visible"]
+    assert document.coverage.covered == 1 and not document.pages[0].warnings
 
 
 def test_one_ocr_line_can_bridge_two_native_fragments():

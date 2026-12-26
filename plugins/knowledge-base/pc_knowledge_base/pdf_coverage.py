@@ -121,12 +121,20 @@ def visual_warnings(page, geometry, image, facts, native, index, *, text_pixels=
     return warnings
 
 
+def _add_grid_segment(segments, start, end, position, *, along, across):
+    low, high = sorted((start, end))
+    low, high = max(low, along[0]), min(high, along[1])
+    if low < high and across[0] <= position <= across[1]:
+        segments.append((low, high, position))
+
+
 def structural_warnings(page, geometry, index, native):
     import pypdfium2.raw as raw
 
     warnings = []
     # A grid has interior separators, unlike an isolated border or underline.
     horizontal, vertical = [], []
+    x_bounds, y_bounds = geometry.bounds[::2], geometry.bounds[1::2]
     for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH]):
         matrix = obj.get_matrix()
         previous = None
@@ -138,9 +146,9 @@ def structural_warnings(page, geometry, index, native):
             point = matrix.on_point(x.value, y.value)
             if previous is not None and raw.FPDFPathSegment_GetType(segment) == raw.FPDF_SEGMENT_LINETO:
                 if abs(point[1] - previous[1]) < 1e-4:
-                    horizontal.append((min(point[0], previous[0]), max(point[0], previous[0]), point[1]))
+                    _add_grid_segment(horizontal, previous[0], point[0], point[1], along=x_bounds, across=y_bounds)
                 elif abs(point[0] - previous[0]) < 1e-4:
-                    vertical.append((min(point[1], previous[1]), max(point[1], previous[1]), point[0]))
+                    _add_grid_segment(vertical, previous[1], point[1], point[0], along=y_bounds, across=x_bounds)
             previous = point
     intersections = sum(a <= x <= b and c <= y <= d for a, b, y in horizontal for c, d, x in vertical)
     if len(horizontal) >= 3 and len(vertical) >= 3 and intersections >= 9:

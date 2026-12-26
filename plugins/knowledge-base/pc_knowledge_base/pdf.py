@@ -720,15 +720,33 @@ def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None): 
         return _group_native_lines(textpage, geometry.bounds, visible)
 
 
+def _native_column_starts(lines):
+    """Find glyphs after whitespace shared across baselines, allowing for ordinary word spacing.
+
+    Gaps on one line are disjoint, so any interval overlapping more than itself has support on another line.
+    """
+    gaps = []
+    for line in lines:
+        for previous, char in pairwise(line):
+            word_space = (char.box[3] - char.box[1]) / 3
+            start = previous.box[2] + word_space
+            if start < char.box[0]:
+                gaps.append((start, char.box[0], char.box))
+    starts = sorted(start for start, _, _ in gaps)
+    ends = sorted(end for _, end, _ in gaps)
+    return {box for start, end, box in gaps if bisect_left(starts, end) - bisect_right(ends, start) > 1}
+
+
 def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
     lines = _native_lines(page, geometry, allow_unreliable=allow_unreliable, text_pixels=text_pixels)
+    column_starts = _native_column_starts(lines)
     regions = []
     for line in lines:
         groups = [[]]
         for char in line:
             group = groups[-1]
             height = char.box[3] - char.box[1]
-            if group and char.box[0] - group[-1].box[2] > height * 2:
+            if group and (char.box in column_starts or char.box[0] - group[-1].box[2] > height * 2):
                 groups.append([])
             groups[-1].append(char)
         for group in groups:
@@ -799,8 +817,11 @@ def merge_mixed_lines(regions):
         groups = [[]]
         for region in ordered:
             group = groups[-1]
-            if group and region.box[0] - group[-1].box[2] > (region.box[3] - region.box[1]) * 2:
-                groups.append([])
+            if group:
+                previous = group[-1]
+                gap = region.box[0] - previous.box[2]
+                if (previous.glyph_centers and region.glyph_centers) or gap > (region.box[3] - region.box[1]) * 2:
+                    groups.append([])
             groups[-1].append(region)
         for group in groups:
             merged.append(TextRegion(" ".join(r.text for r in group), _enclose(group), _polygon(group)))
