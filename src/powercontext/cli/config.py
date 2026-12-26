@@ -675,24 +675,13 @@ def _validate_operational_configuration(
 
 
 def _validate_builtin_runtime(values: Mapping[str, str]) -> None:
+    from powercontext.server.factory import check_configured_start
+
     server_environment = {name for name in os.environ if name.startswith("POWERCONTEXT_SERVER_")}
     with _temporary_environment(values, clear=server_environment):
         try:
-            settings = _server_settings_from_environment()
-            from powercontext.builtin.runtime.composition import preflight_builtin_runtime
-            from powercontext.builtin.runtime.config import BuiltinConfig
-
-            asyncio.run(
-                preflight_builtin_runtime(
-                    BuiltinConfig(
-                        runtime=settings.runtime,
-                        database=settings.database,
-                        handoff_report=settings.handoff_report,
-                        inference=settings.inference,
-                        external_skills=settings.external_skills,
-                    )
-                )
-            )
+            # The checks a Server start runs before it records a capability widening; none of them needs storage.
+            asyncio.run(check_configured_start(_server_settings_from_environment()))
         except ConfigError:
             raise
         except Exception as error:
