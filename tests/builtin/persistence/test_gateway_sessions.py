@@ -315,6 +315,22 @@ def test_epoch_transition_fences_late_replay_and_allows_anchor_reuse(tmp_path):
                     await repo.blocks_page(conn, session, first.handle)
                 assert await repo.blocks(conn, session, current.handle) == ()
                 assert await repo.put_block(conn, session, current, replace(block, content=b"second"))
+            columns = GATEWAY_CONVERSATIONS_TABLE.c
+            snapshot = select(columns.version, columns.snapshot_revision).where(columns.handle == current.handle)
+            async with profile.database.transaction() as conn:
+                history = await repo.blocks(conn, session, current.handle)
+                assert history == (replace(block, content=b"second"),)
+                before = (await conn.execute(snapshot)).one()
+                assert before == (current.version, 1)
+
+            # A delayed E1 write must leave the committed E2 history and both counters intact.
+            async with profile.database.transaction() as conn:
+                with pytest.raises(EpochConflict):
+                    await repo.put_block(conn, session, first, replace(block, message_anchor="late", ordinal=1))
+            async with profile.database.transaction() as conn:
+                assert await repo.blocks(conn, session, current.handle) == history
+                assert (await conn.execute(snapshot)).one() == before
+
             await store.advance(session, current, "sending")
             async with profile.database.transaction() as conn:
                 with pytest.raises(EpochConflict):
