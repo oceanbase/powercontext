@@ -113,5 +113,7 @@ test('published seals come from first commits, fall back to first records and ne
   const firstCommit = getContributor('yixius')!.history.findLast((r) => r.kind === 'commit')!.id;
   assert.equal(getContributor('yixius')!.summary.seal, `commit:${firstCommit}`);
   assert.equal(getContributor('伊修')!.summary.seal, `commit:${firstCommit}:伊修`);
-  assert.match(getContributor('jingtu666')!.summary.seal, /^issue:\d+$/);
+  const reporter = contributors.find((person) => getContributor(person.login)!.history.every((item) => item.kind === 'issue'));
+  assert.ok(reporter);
+  assert.match(reporter.seal, /^issue:\d+$/);
 });

@@ -1,10 +1,14 @@
 name: Deploy website
 
 on:
+  schedule:
+    - cron: '17 1 * * 1' # Monday 09:17 Asia/Shanghai
   workflow_dispatch:
 
 permissions:
   contents: read
+  issues: read
+  pull-requests: read
   pages: write
   id-token: write
 
@@ -57,6 +61,7 @@ jobs:
       - name: Build website
         run: make docs-build
         env:
+          PC_REFRESH_CONTRIBUTORS: '1'
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Configure GitHub Pages

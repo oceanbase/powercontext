@@ -329,9 +329,14 @@ jobs:
       release_package: powercontext
 
   deploy-website:
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     needs: [resolve-release, pypi-publish]
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
       pages: write
       id-token: write
     environment:
@@ -362,6 +367,7 @@ jobs:
       - name: Build website
         run: make docs-build
         env:
+          PC_REFRESH_CONTRIBUTORS: '1'
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Configure GitHub Pages
