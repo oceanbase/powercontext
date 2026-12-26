@@ -124,6 +124,18 @@ def hermes_transport_updates(settings) -> dict[Path, bytes]:
     return {path: (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode()}
 
 
+def plugin_reads_server_url_aliases() -> bool:
+    """Return whether the installed plugin reads the aliases of POWERCONTEXT_HERMES_BASE_URL.
+
+    The CLI and the plugin are upgraded separately, and the plugin of v1.6.4 and earlier reads only that name.
+    """
+    provider = hermes_home() / "plugins" / HERMES_PLUGIN_NAME / "provider.py"
+    try:
+        return "POWERCONTEXT_HERMES_SERVER_URL" in provider.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+
+
 def _hermes_config() -> dict[str, Any]:
     path = hermes_home() / "config.yaml"
     try:
