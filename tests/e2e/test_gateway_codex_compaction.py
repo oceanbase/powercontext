@@ -22,6 +22,8 @@ import os
 import secrets
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread, Timer
 
@@ -263,3 +265,76 @@ def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_b
         finally:
             provider.shutdown()
             worker.join()
+
+
+def test_native_adoption_during_queued_delivery(tmp_path, short_tmp_path, monkeypatch):
+    """Exercise the UDS contract with the Gateway completion write deliberately held back."""
+    _mount_replay_server(monkeypatch)
+    protocol = "openai-responses"
+    token = secrets.token_hex(32)
+    epochs = "/_powercontext/private/gateway-epochs/"
+    compaction = "/private/gateway-sessions/v1/compaction/"
+    with _lifecycle_core(
+        tmp_path,
+        short_tmp_path / "core.sock",
+        "http://127.0.0.1:8080/provider",
+        protocol,
+        epoch_key=token,
+        native_codex=True,
+    ) as (core, scope):
+        handle = _open_session_epoch(core, scope, protocol, token)
+        core.headers["X-PowerContext-Gateway-State"] = token
+        generation = core.get(epochs + "process").raise_for_status().json()["generation"]
+        session = {"scope_id": scope, "conversation_id": "powercontext:session", "generation": generation}
+
+        def command(path, **fields):
+            return core.post(path, json={**session, **fields}).raise_for_status()
+
+        def start_delivery():
+            current = command(epochs + "resolve", handle=handle).json()
+            execution = command(epochs + "acquire", handle=handle, version=current["version"], owner="gateway").json()
+            for step in ("sending", "before_release", "release_authorized"):
+                command(epochs + "advance", execution=execution, step=step)
+            return execution
+
+        def evidence(item):
+            source = {"handle": handle, "native_item": item, "history_digest": "a" * 64}
+            ticket = command(compaction + "snapshot", **source).json()["ticket"]
+            return {
+                **session,
+                **source,
+                "ticket": ticket,
+                "host_thread": "thread",
+                "adopted_history": [{"role": "user", "content": [{"type": "input_text", "text": "summary"}]}],
+                "summary_digest": sha256(b"summary").hexdigest(),
+            }
+
+        def adopt(body):
+            return core.post(compaction + "adopt", json=body)
+
+        stale = evidence("previous")
+        previous = start_delivery()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            snapshot = pool.submit(evidence, "current")
+            with pytest.raises(TimeoutError):
+                snapshot.result(timeout=0.2)
+            command(epochs + "advance", execution=previous, step="completed")
+            body = snapshot.result(timeout=5)
+        execution = start_delivery()
+        assert adopt(stale).status_code == 409
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(adopt, body)
+            with pytest.raises(TimeoutError):
+                pending.result(timeout=0.2)
+            command(epochs + "advance", execution=execution, step="completed")
+            successor = pending.result(timeout=5).raise_for_status().json()
+        assert successor["handle"] != handle
+        assert adopt(body).raise_for_status().json() == successor
+
+        handle = successor["handle"]
+        interrupted = evidence("interrupted")
+        execution = start_delivery()
+        # Without a completion, the bounded wait must fail closed and leave the owner intact.
+        assert adopt(interrupted).status_code == 409
+        command(epochs + "advance", execution=execution, step="unknown")
+        assert adopt(interrupted).status_code == 409

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -32,7 +33,7 @@ from powercontext.builtin.persistence.gateway_sessions import GatewaySessionRepo
 from powercontext.builtin.runtime.context_bindings import ContextBindingError
 from powercontext.builtin.runtime.context_reuse import ContextReuseError
 from powercontext.server.gateway_epoch_api import authorized_session, gateway_channel
-from powercontext.server.gateway_epochs import EpochConflict, EpochSpec
+from powercontext.server.gateway_epochs import EpochConflict, EpochSpec, EpochStore, Session
 from powercontext.server.gateway_sessions import PREFIX, _private_body, _Request
 
 _PURPOSE = "gateway-compaction-v1"
@@ -51,14 +52,42 @@ class _Adopt(_Snapshot):
     adopted_history: list[dict[str, object]] = Field(min_length=1, max_length=128)
 
 
-async def _snapshot(request, session, handle, storage_key):
+async def _native_delivery(
+    store: EpochStore, session: Session, handle: str, expected_version: int | None = None
+) -> int:
+    """Wait only for the final write queued by the Gateway after client delivery."""
+    try:
+        async with asyncio.timeout(2):
+            delay = 0.01
+            while True:
+                # Each read ends its transaction before the completion writer runs.
+                epoch = await store.resolve(session, handle=handle)
+                if expected_version is not None and epoch.version != expected_version:
+                    raise EpochConflict
+                if epoch.execution_state == "completed":
+                    return epoch.version
+                if expected_version is None and epoch.execution_state in ("idle", "failed"):
+                    return epoch.version
+                if epoch.execution_state != "release_authorized":
+                    raise EpochConflict
+                expected_version = epoch.version
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 0.1)
+    except TimeoutError:
+        raise EpochConflict from None
+
+
+async def _snapshot(request, session, command: _Snapshot, storage_key, *, expected_version: int | None = None):
     from powercontext.server.app import _atomic_execution_context, _context_binding_identity
 
     store = request.app.state.gateway_epoch_store
     runtime = request.app.state.application
+    handle = command.handle
+    if command.native_item is not None:
+        expected_version = await _native_delivery(store, session, handle, expected_version)
     source = await store.compaction_source(session, handle)
     version, revision, compatibility, expires = source
-    if revision > 16:
+    if revision > 16 or (expected_version is not None and version != expected_version):
         raise EpochConflict
     repository = GatewaySessionRepository(store, storage_key=storage_key)
     async with runtime.primary_database.transaction() as connection:
@@ -146,7 +175,7 @@ async def _operate(request, session, command, storage_key):
     if command.native_item is not None:
         identity["native_item"] = command.native_item
     if not isinstance(command, _Adopt):
-        source, items, deadline = await _snapshot(request, session, command.handle, storage_key)
+        source, items, deadline = await _snapshot(request, session, command, storage_key)
         ticket = codec.seal(dict(**identity, source=source), purpose=_PURPOSE, expires_at=deadline)
         return {"ticket": ticket, "revision": source["revision"], "blocks": items}
     _validate_adoption(command)
@@ -162,16 +191,15 @@ async def _operate(request, session, command, storage_key):
         claims = codec.open(command.ticket, purpose=_PURPOSE, now=datetime.now(UTC))
         if claims.get("native_item") != command.native_item or any(claims.get(k) != v for k, v in identity.items()):
             raise EpochConflict from None
-        source, _, _ = await _snapshot(request, session, command.handle, storage_key)
         expected = claims["source"]
         if command.native_item is not None:
             # Only the single internal summary may run between snapshot and adoption.
             expected = {**expected, "version": expected["version"] + 1}
-            current = await store.resolve(session, handle=command.handle)
-            if current.execution_state != "completed":
-                raise EpochConflict from None
+        source, _, _ = await _snapshot(request, session, command, storage_key, expected_version=expected["version"])
         if source != expected:
             raise EpochConflict from None
+        # The signed ticket may have expired while awaiting delivery or revalidating Recall.
+        codec.open(command.ticket, purpose=_PURPOSE, now=datetime.now(UTC))
         spec = EpochSpec(
             establishment_reference=reference, expires_at=source["expires"], compatibility=source["compatibility"]
         )
