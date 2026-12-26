@@ -41,7 +41,14 @@ from .settings import (
 )
 
 # Bub installs its plugin against the local powercontext package, so its container gets that package's sources.
-POWERCONTEXT_PACKAGE_PATHS = ("pyproject.toml", "README.md", "LICENSE", "src")
+POWERCONTEXT_PACKAGE_PATHS = (
+    "pyproject.toml",
+    "README.md",
+    "LICENSE",
+    "src",
+    "integrations/codex/source_plugin",
+    "integrations/codex/memory_source_plugin",
+)
 
 
 class HostAdapter(Protocol):

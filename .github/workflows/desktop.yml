@@ -210,11 +210,44 @@ jobs:
             desktop/src-tauri/target/release/bundle/share/create-dmg/support/
           if-no-files-found: warn
           retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Upload unsigned macOS installer
+        id: macos_installer_upload
+        uses: ./.github/actions/upload-ci-diagnostics
         with:
           name: desktop-macos-${{ matrix.runner }}-internal-unsigned
           path: desktop/src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
+      - name: Verify uploaded macOS installer archive
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          INSTALLER_ARTIFACT_ID: ${{ steps.macos_installer_upload.outputs.artifact-id }}
+          INSTALLER_ARTIFACT_NAME: desktop-macos-${{ matrix.runner }}-internal-unsigned
+        with:
+          script: |
+            const artifactId = Number(process.env.INSTALLER_ARTIFACT_ID);
+            if (!Number.isSafeInteger(artifactId) || artifactId <= 0) {
+              throw new Error('The retry wrapper did not return a valid installer artifact ID');
+            }
+            const maxAttempts = 7;
+            let artifact;
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              try {
+                ({data: artifact} = await github.rest.actions.getArtifact({
+                  ...context.repo, artifact_id: artifactId,
+                  request: {timeout: 5000},
+                }));
+                break;
+              } catch (error) {
+                if (error.status !== 404 || attempt === maxAttempts) throw error;
+                core.info(`Installer archive ${artifactId} is not visible yet (${attempt}/${maxAttempts})`);
+                await new Promise(resolve => setTimeout(resolve, 5000));
+              }
+            }
+            if (artifact.name !== process.env.INSTALLER_ARTIFACT_NAME ||
+                artifact.expired || !(artifact.size_in_bytes > 0)) {
+              throw new Error('The uploaded installer archive is missing, expired, empty or mismatched');
+            }
+            core.info(`Verified installer archive ${artifact.id}: ${artifact.size_in_bytes} bytes`);
 
   linux:
     needs: changes

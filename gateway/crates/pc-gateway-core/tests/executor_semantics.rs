@@ -5842,7 +5842,7 @@ async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_c
             }
         })
         .await
-        .unwrap();
+        .expect("Core must see the first connection or a refused connection retry");
 
         let batches = Arc::new(Mutex::new(Vec::new()));
         let seen = batches.clone();

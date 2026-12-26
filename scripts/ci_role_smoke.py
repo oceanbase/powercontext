@@ -19,11 +19,52 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib.util
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+
+def _check_codex_source_plugins(root: Path, *, load: bool) -> None:
+    plugins = root / "plugins"
+    for module_name, name in (
+        ("powercontext_codex_history", "codex-history"),
+        ("powercontext_codex_memory", "codex-memory-history"),
+    ):
+        package = importlib.import_module(module_name)
+        if package.__file__ is None:
+            raise RuntimeError(f"Missing installed plugin files: {module_name}")  # noqa: TRY003
+        shutil.copytree(
+            Path(package.__file__).parent,
+            plugins / name,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        if not load:
+            continue
+        spec = importlib.util.spec_from_file_location(name, plugins / name / "plugin.py")
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Missing installed plugin entrypoint: {name}")  # noqa: TRY003
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if module.plugin.collect is None or module.plugin.target is None:
+            raise RuntimeError(f"Installed plugin cannot collect targets: {name}")  # noqa: TRY003
+    home = root / "codex"
+    (home / "memories").mkdir(parents=True)
+    (home / "memories/MEMORY.md").write_text("Installed Memory preview.\n", encoding="utf-8")
+    result = subprocess.run(  # noqa: S603 - installed module and explicit disposable Codex home
+        [sys.executable, "-I", "-m", "powercontext_codex_memory", "preview", "--codex-home", str(home)],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    preview = json.loads(result.stdout)
+    if [item["path"] for item in preview["files"]] != ["MEMORY.md"] or preview["failures"]:
+        raise RuntimeError("Installed Memory preview did not select the file")  # noqa: TRY003
 
 
 async def _check_builtin(root: Path) -> None:
@@ -113,6 +154,7 @@ def main() -> None:
         extras.add("builtin")
     with tempfile.TemporaryDirectory(prefix="powercontext-role-") as temporary:
         root = Path(temporary)
+        _check_codex_source_plugins(root, load=bool(extras & {"builtin", "server"}))
         if extras & {"builtin", "server"}:
             asyncio.run(_check_builtin(root))
         if "cli" in extras:

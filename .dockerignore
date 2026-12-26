@@ -1,3 +1,13 @@
+integrations/*
+!integrations/codex
+integrations/codex/*
+!integrations/codex/source_plugin
+!integrations/codex/source_plugin/**
+!integrations/codex/memory_source_plugin
+!integrations/codex/memory_source_plugin/**
+!integrations/bub
+!integrations/bub/**
+
 .git
 .github
 .agents
@@ -21,9 +31,6 @@ build
 dist
 site
 docs
-integrations/*
-!integrations/bub
-!integrations/bub/**
 openapi
 tests
 

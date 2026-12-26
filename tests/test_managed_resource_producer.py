@@ -370,7 +370,7 @@ def test_internal_candidate_acquires_verified_cache_bytes_without_changing_prove
     assert item == original
 
 
-@pytest.mark.parametrize("mirror_failure", ["transport", "timeout", "digest"])
+@pytest.mark.parametrize("mirror_failure", ["transport", "timeout", "digest", "missing-output"])
 @pytest.mark.parametrize(
     ("url", "cache_route", "mirror_url"),
     [
@@ -412,6 +412,8 @@ def test_internal_candidate_falls_back_with_original_hash_and_clean_partial(
         upstream_requests.append(source)
         partial = Path(command[command.index("--output") + 1])
         assert not partial.exists()
+        if source == mirror_url and mirror_failure == "missing-output":
+            return subprocess.CompletedProcess(command, 0)
         partial.write_bytes(b"x" * len(content) if source == mirror_url else content)
         if source == mirror_url and mirror_failure == "transport":
             raise subprocess.CalledProcessError(22, command)

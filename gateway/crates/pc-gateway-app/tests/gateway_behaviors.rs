@@ -15,7 +15,7 @@
 //! Public gateway behavior through the actual binary and loopback HTTP peers.
 
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::State,
     http::{HeaderMap, Uri},
     response::IntoResponse,
@@ -83,6 +83,8 @@ struct Peers {
     prepares: Mutex<Vec<Value>>,
     recall_fixture: Mutex<Option<Value>>,
     check_overrides: Mutex<BTreeMap<usize, (&'static str, &'static str)>>,
+    stale_reuse_binding: Mutex<Option<&'static str>>,
+    core_disconnected: AtomicBool,
     stall_next: AtomicBool,
     fixed_preparation: Mutex<bool>,
     captures: Mutex<Vec<Value>>,
@@ -130,6 +132,15 @@ async fn check(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
+    if peers.core_disconnected.load(Ordering::SeqCst) {
+        // Drop the HTTP connection during the check without releasing the
+        // listener's port for a different test Core to claim.
+        let disconnect = futures_util::stream::iter([Err::<Bytes, _>(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset,
+        ))]);
+        return axum::response::Response::new(Body::from_stream(disconnect));
+    }
+
     let phase = request["phase"].as_str().unwrap().to_owned();
     let is_responses = request["target_profile"] == "responses";
     let host = headers
@@ -153,13 +164,29 @@ async fn check(
     let resolve_target = headers
         .get("x-powercontext-resolve-target")
         .is_some_and(|v| v == "true");
+    let stale_context = phase == "before_send"
+        && peers
+            .stale_reuse_binding
+            .lock()
+            .unwrap()
+            .is_some_and(|binding| {
+                request["prepared_contexts"]
+                    .as_array()
+                    .is_some_and(|contexts| {
+                        contexts.iter().any(|context| context["binding"] == binding)
+                    })
+            });
     peers.check_headers.lock().unwrap().push(headers);
     let index = {
         let mut checks = peers.checks.lock().unwrap();
         checks.push(request);
         checks.len() - 1
     };
-    let override_verdict = peers.check_overrides.lock().unwrap().get(&index).copied();
+    let override_verdict = if stale_context {
+        Some(("withhold", "context-refresh-required"))
+    } else {
+        peers.check_overrides.lock().unwrap().get(&index).copied()
+    };
     if let Some((status, body)) = peers.reject_check.lock().unwrap().clone() {
         return (
             axum::http::StatusCode::from_u16(status).unwrap(),
@@ -3006,12 +3033,8 @@ async fn disambiguation_only_runs_once_across_refresh_and_replay() {
         true,
     )
     .await;
-    gateway
-        .peers
-        .check_overrides
-        .lock()
-        .unwrap()
-        .insert(2, ("withhold", "context-refresh-required"));
+    // Expire the first prepared block on admission, regardless of the auxiliary call's checks.
+    *gateway.peers.stale_reuse_binding.lock().unwrap() = Some("reuse-1");
     assert_eq!(gateway.post_turn(&request).await.status(), 200);
     assert_eq!(gateway.post_turn(&request).await.status(), 200);
     let internal = gateway
@@ -3038,7 +3061,7 @@ async fn disambiguation_only_runs_once_across_refresh_and_replay() {
         );
         assert!(
             metrics.lines().any(|line| line == sample),
-            "missing {sample}"
+            "missing {sample}\n{metrics}"
         );
     }
     let sent = gateway.peers.sent.lock().unwrap();
@@ -4170,20 +4193,20 @@ async fn compatible_passthrough_keeps_model_access_when_non_enforcing_core_disco
                 false,
             )
             .await;
-            gateway.server.abort();
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while !gateway.server.is_finished() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
+            gateway
+                .peers
+                .core_disconnected
+                .store(true, Ordering::SeqCst);
             let mut body = request(format, "simple", streaming);
             let response = gateway.post(route, &body).await;
             assert_eq!(response.status(), reqwest::StatusCode::OK);
             assert_eq!(
-                response.headers()["x-pc-degraded"],
-                "passthrough_without_memory"
+                response
+                    .headers()
+                    .get("x-pc-degraded")
+                    .and_then(|value| value.to_str().ok()),
+                Some("passthrough_without_memory"),
+                "{format}, streaming={streaming}"
             );
             assert_eq!(
                 response.headers()["content-type"],
@@ -4245,14 +4268,10 @@ async fn compatible_passthrough_does_not_send_when_enforcing_core_disconnects() 
             false,
         )
         .await;
-        gateway.server.abort();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !gateway.server.is_finished() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        gateway
+            .peers
+            .core_disconnected
+            .store(true, Ordering::SeqCst);
         let route = if format == "chat" {
             "chat/completions"
         } else {
