@@ -349,6 +349,13 @@ release or Git ref before resuming capability reads. This endpoint does not nego
 disabling protection does not restore compatibility. This client requirement is additional to the database upgrade
 gates above.
 
+When upgrading the Server to a build that returns channel scores from
+`POST /v1/atomic-memory/search`, upgrade the Python SDK to a matching release or Git ref
+before resuming calls to `search_atomic_memory()`. The 1.6.4 SDK rejects the new response
+fields with `InvalidResponseError`. The updated SDK can read responses from a 1.6.4
+Server when the request omits `min_similarity`. Older Servers reject that request
+field with HTTP 422.
+
 To install 1.6.4 in a separate environment for a fresh deployment:
 
 ```bash

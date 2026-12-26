@@ -243,6 +243,19 @@ def test_unindexed_items_match_the_related_threshold_the_index_applies(migration
                     driver = (await connection.get_raw_connection()).driver_connection
                     assert driver is not None
                     await driver.create_function("power", 2, None)
+                search = AtomicMemorySearchRequest(
+                    query="billing",
+                    filters=AtomicMemoryIndexFilter(),
+                    mode="vector",
+                    limit=3,
+                    query_vector=DIRECTIONS["billing"],
+                    embedding_profile=model.profile,
+                    admission=AdmissionFloor(min_semantic_similarity=0.9),
+                )
+                qualified = (await index.search(connection, "scope", search)).vector
+                assert {hit.artifact_ref.artifact_id for hit in qualified} == {"memory-0", "memory-1"}
+                limited = (await index.search(connection, "scope", replace(search, limit=1))).vector
+                assert len(limited) == 1 and limited[0] in qualified
                 for query, direction in (("billing invoices in PostgreSQL", "billing"), ("deploy on Friday", "deploy")):
                     for mode in ("fts", "vector", "hybrid"):
                         request = AtomicMemoryRelatedRequest(
