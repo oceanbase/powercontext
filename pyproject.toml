@@ -123,6 +123,7 @@ cli = [
     "powercontext[builtin]",
     "powercontext[client]",
     "pyyaml>=6,<7",
+    "tomlkit>=0.13,<1",
     "typer>=0.16,<1",
 ]
 source-images = [
@@ -144,6 +145,7 @@ knowledge-base-formats = [
 
 [project.scripts]
 powercontext = "powercontext.cli.app:main"
+powercontext-codex-headers = "powercontext.cli.codex_headers:main"
 powercontext-ops = "powercontext.ops.__main__:main"
 
 [project.entry-points."powercontext.cli"]

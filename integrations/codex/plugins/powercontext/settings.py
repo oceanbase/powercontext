@@ -20,6 +20,7 @@ import ipaddress
 import json
 import os
 import stat
+import tomllib
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -99,17 +100,32 @@ class BootstrapHandoff(BaseModel):
 
 
 class _McpEndpointSettingsSource(PydanticBaseSettingsSource):
-    """Load the hook endpoint from the same file consumed by Codex MCP."""
+    """Follow Codex's user MCP override, even when multiple Codex homes share clients.json."""
 
     @override
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         if field_name == "server_url":
-            return _server_url_from_mcp_configuration(), field_name, False
+            return self()["server_url"], field_name, False
         return None, field_name, False
 
     @override
     def __call__(self) -> dict[str, Any]:
-        return {"server_url": _server_url_from_mcp_configuration()}
+        try:
+            with (_codex_home() / "config.toml").open("rb") as stream:
+                servers = tomllib.load(stream).get("mcp_servers", {})
+        except FileNotFoundError:
+            servers = {}
+        if isinstance(servers, dict):
+            if "powercontext" not in servers:
+                return {"server_url": _server_url_from_mcp_configuration(), "managed_mcp": False}
+            entry = servers["powercontext"]
+            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+                grants = entry.get("http_headers_helper_env_vars", [])
+                return {
+                    "server_url": _http_base_url(entry["url"], allow_insecure_http=True),
+                    "managed_mcp": isinstance(grants, list) and "POWERCONTEXT_MCP_BINDING" in grants,
+                }
+        raise ValueError("Invalid Codex PowerContext MCP configuration")  # noqa: TRY003
 
 
 class _StoredAuthorizationSettingsSource(PydanticBaseSettingsSource):
@@ -118,12 +134,12 @@ class _StoredAuthorizationSettingsSource(PydanticBaseSettingsSource):
     @override
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         if field_name == "authorization":
-            return _stored_authorization(_server_url_from_mcp_configuration()), field_name, False
+            return self().get("authorization"), field_name, False
         return None, field_name, False
 
     @override
     def __call__(self) -> dict[str, Any]:
-        authorization = _stored_authorization(_server_url_from_mcp_configuration())
+        authorization = _stored_authorization(self.current_state["server_url"])
         return {"authorization": authorization} if authorization else {}
 
 
@@ -138,6 +154,7 @@ class CodexPluginSettings(BaseSettings):
     )
 
     server_url: str = Field(default="", repr=False)
+    managed_mcp: bool = Field(default=False, exclude=True, repr=False)
     allow_insecure_http: bool | None = None
     authorization: SecretStr | None = Field(default=None, repr=False)
     scope_id: str | None = None
@@ -165,6 +182,7 @@ class CodexPluginSettings(BaseSettings):
             host="codex",
             host_environment="POWERCONTEXT_CODEX_ALLOW_INSECURE_HTTP",
             explicit=self.allow_insecure_http,
+            saved=_home_transport(self.server_url) if self.managed_mcp else None,
         )
         _http_base_url(f"{self.server_url}/mcp", allow_insecure_http=self.allow_insecure_http)
         return self
@@ -256,15 +274,39 @@ def host_bounded_http_budget(configured_seconds: float) -> float:
     return min(configured_seconds, _HOOK_HOST_TIMEOUT_SECONDS - _HOOK_STARTUP_AND_OUTPUT_MARGIN_SECONDS)
 
 
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+
+
+def _home_transport(server_url: str) -> dict[str, Any]:
+    """A shared clients.json may have been written from a different Codex home."""
+    parsed = urlsplit(server_url)
+    if parsed.scheme != "http" or _is_loopback_host(parsed.hostname or ""):
+        return {}
+    path = _codex_home() / "powercontext" / "transport.json"
+    try:
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            return {}
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if (
+        not isinstance(saved, dict)
+        or saved.get("managed_by") != "powercontext setup codex"
+        or type(saved.get("version")) is not int
+        or saved["version"] != 1
+    ):
+        return {}
+    return saved if saved.get("server_url") == server_url else {}
+
+
 def _server_url_from_mcp_configuration() -> str:
     configuration = _McpConfiguration.model_validate_json(_MCP_CONFIGURATION_PATH.read_text())
     return _http_base_url(configuration.mcp_servers["powercontext"].url, allow_insecure_http=True)
 
 
 def _stored_authorization(server_url: str, *, credential_file: Path | None = None) -> str | None:
-    path = credential_file or (
-        Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser() / "powercontext" / "credentials.json"
-    )
+    path = credential_file or _codex_home() / "powercontext" / "credentials.json"
     try:
         if path.is_symlink() or not path.is_file() or (os.name != "nt" and stat.S_IMODE(path.stat().st_mode) & 0o077):
             return None

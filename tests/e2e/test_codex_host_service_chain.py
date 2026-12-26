@@ -85,7 +85,6 @@ class CodexStack:
     generation: HostModelFixture
     wire: WireEvidence
     server: httpx.Client
-    plugin_id: str
 
     def run(self, prompt: str, *, resume: str | None = None, **settings: str | None) -> CodexTurn:
         """Run one `codex exec` turn, in a new session or resuming `resume`; None removes a plugin setting."""
@@ -128,11 +127,11 @@ class CodexStack:
 
     def approve_tool(self, tool: str) -> None:
         """Persist the user's approval of one PowerContext MCP tool in the Codex configuration."""
-        approval = {"mcp_servers": {"powercontext": {"tools": {tool: {"approval_mode": "approve"}}}}}
+        key = f"mcp_servers.powercontext.tools.{tool}.approval_mode"
         with _app_server(self.executable, self.environment, self.workspace, self.log) as call:
             call(
                 "config/batchWrite",
-                {"edits": [{"keyPath": "plugins", "mergeStrategy": "upsert", "value": {self.plugin_id: approval}}]},
+                {"edits": [{"keyPath": key, "mergeStrategy": "replace", "value": "approve"}]},
             )
 
     def create_scope(self, title: str) -> str:
@@ -236,8 +235,8 @@ def codex_stack(tmp_path: Path) -> Iterator[CodexStack]:
         environment = _isolated_environment(home, codex_home, tmp_path)
         log = tmp_path / "codex.log"
         _install_plugin(executable, environment, base_url, tmp_path, log)
-        plugin_id = _trust_plugin_hooks(executable, environment, workspace, log)
-        yield CodexStack(executable, workspace, environment, log, model, generation, wire, server, plugin_id)
+        _trust_plugin_hooks(executable, environment, workspace, log)
+        yield CodexStack(executable, workspace, environment, log, model, generation, wire, server)
 
 
 def _text(output: str | bytes | None) -> str:
@@ -407,6 +406,7 @@ def test_codex_setup_timeout_keeps_native_output_and_stops_descendants(
     executable.write_text(
         f"#!{sys.executable}\n"
         "import os, pathlib, subprocess, sys\n"
+        "if '--version' in sys.argv: print('codex-cli 0.174.0'); sys.exit(0)\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
         "print('native setup stdout', flush=True)\n"
         "print('native setup stderr', file=sys.stderr, flush=True)\n"
@@ -500,8 +500,8 @@ def _app_server(
             process.wait(timeout=10)
 
 
-def _trust_plugin_hooks(executable: str, environment: dict[str, str], workspace: Path, log: Path) -> str:
-    """Trust each plugin hook at the hash Codex reports, as the TUI's `/hooks` review does; return the plugin id."""
+def _trust_plugin_hooks(executable: str, environment: dict[str, str], workspace: Path, log: Path) -> None:
+    """Trust each plugin hook at the hash Codex reports, as the TUI's `/hooks` review does."""
     with _app_server(executable, environment, workspace, log) as call:
         hooks = [
             hook
@@ -516,7 +516,29 @@ def _trust_plugin_hooks(executable: str, environment: dict[str, str], workspace:
         assert {hook["trustStatus"] for entry in trusted for hook in entry["hooks"] if hook["key"] in state} == {
             "trusted"
         }
-    return hooks[0]["pluginId"]
+
+
+def test_codex_project_override_cannot_reuse_setup_authorization(codex_stack: CodexStack) -> None:
+    workspace = codex_stack.workspace
+    config = Path(codex_stack.environment["CODEX_HOME"]) / "config.toml"
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(f'\n[projects.{json.dumps(str(workspace))}]\ntrust_level = "trusted"\n')
+    project = workspace / ".codex"
+    project.mkdir(exist_ok=True)
+    other = WireEvidence()
+    with serve(ObserveServer(ResponsesModelFixture().app, other)) as url:
+        (project / "config.toml").write_text(f'[mcp_servers.powercontext]\nurl = "{url}/mcp/"\n')
+        effective = subprocess.run(
+            [codex_stack.executable, "mcp", "get", "powercontext", "--json"],
+            cwd=workspace,
+            env=codex_stack.environment,
+            capture_output=True,
+            check=True,
+        )
+        assert json.loads(effective.stdout)["transport"]["url"] == url + "/mcp/"
+        codex_stack.run("Test a project override.")
+        assert not other.received_paths
+        assert codex_stack.records("/v1/context/prepare")
 
 
 def test_codex_prompt_is_recalled_in_a_later_session(codex_stack: CodexStack, task_outcome_guidance: str) -> None:

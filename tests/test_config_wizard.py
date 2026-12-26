@@ -657,7 +657,10 @@ def test_ssh_forwarding_configures_the_agent_on_the_other_computer(tmp_path: Pat
     assert "POWERCONTEXT_CODEX_SERVER_URL" not in client
     assert client["POWERCONTEXT_CLIENT_SERVER_URL"] == "http://127.0.0.1:18000"
     steps = output.with_name("server.env.next-steps.md").read_text()
-    assert '"url": "http://127.0.0.1:18000/mcp"' in steps
+    assert "$CODEX_HOME/config.toml" in steps
+    assert "[mcp_servers.powercontext]" in steps
+    assert "http://127.0.0.1:18000/mcp/" in steps
+    assert "mcpServers" not in steps
     tunnel = "ssh -N -L 18000:127.0.0.1:17429 t1"
     assert tunnel in steps
     saved_summary = result.output.split("Connection details", maxsplit=1)[1]

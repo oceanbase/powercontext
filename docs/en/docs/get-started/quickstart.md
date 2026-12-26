@@ -157,7 +157,7 @@ Before sending the first message in the new session:
 2. Confirm that PowerContext MCP tools are available. Tool discovery and Hook execution are separate checks.
 3. If you skipped or denied trust, use the [Hook recovery steps](../integrations/codex.md#first-session-hook-trust) before testing capture. Without an enabled `UserPromptSubmit` hook, automatic capture and recall do not run.
 
-For a non-default address, follow the Codex connection instructions in `.env.next-steps.md`: the installed plugin's `.mcp.json` must use the same Server as the Hook, with credentials configured when authentication is enabled. Installing the plugin does not start the Server. `doctor codex` checks installation, connection, and tool coverage; it does not establish Hook trust, execution, or successful memory processing.
+For a non-default address, follow `.env.next-steps.md` and check `[mcp_servers.powercontext]` in `$CODEX_HOME/config.toml`. Codex hooks and native MCP use this URL. Configure credentials if the Server requires them. Installing the plugin does not start the Server. `doctor codex` checks installation, connection, and tool coverage; it does not establish Hook trust, execution, or successful memory processing.
 
 These commands use Codex CLI. A desktop app may not inherit terminal environment variables. Before testing in the desktop app, verify that both its Hook and MCP receive the same URL and Scope, and credentials when authentication is enabled. See [Codex](../integrations/codex.md) and [Claude Code](../integrations/claude-code.md) for host-specific behavior.
 

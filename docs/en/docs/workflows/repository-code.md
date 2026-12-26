@@ -205,6 +205,6 @@ The example allows room for the default five-second code-query limit and leaves 
 The total budget also covers Scope resolution and other HTTP operations. Verify it against deployment latency; an earlier network or host timeout can prevent delivery of the entire context.
 
 Server addresses, Scope bindings, and authentication still follow the host's installation configuration.
-Codex reads the address from the installed plugin's `.mcp.json`.
+After setup, Codex hooks and native MCP use the URL in `[mcp_servers.powercontext]` in `$CODEX_HOME/config.toml`.
 Enable the relevant host setting and verify actual injection. Evaluate on-demand code queries separately from automatic
 context; a successful index build alone does not demonstrate better Agent repairs.

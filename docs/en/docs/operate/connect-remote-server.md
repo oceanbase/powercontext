@@ -66,8 +66,8 @@ healthy. This warning alone does not mean installation or connectivity failed.
 ## MCP, hooks, and upgrade boundaries
 
 Setup configures both the native MCP URL and hook endpoint for Codex, Claude Code, and WorkBuddy.
-Codex hooks intentionally use the installed plugin's `.mcp.json`; rerun setup after a plugin update that replaces
-that file. Do not change only a hook URL environment variable and assume the native MCP URL changed too.
+Codex hooks and native MCP use the URL in `[mcp_servers.powercontext]` in `$CODEX_HOME/config.toml`.
+To change it, run `powercontext setup codex --server-url <server-url>` and restart Codex.
 
 DSH setup preserves existing UI, model, and other unrelated `cordis.patch.yml` customizations. It uses the
 installed DSH's native parser and patch composition to check PowerContext's `baseUrl` and `allowInsecureHttp`,

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -37,6 +36,7 @@ from powercontext.cli.app import create_cli
 from powercontext.cli.installation import PluginSource
 from powercontext.cli.installation import setup as install_plugin
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, SetupError, doctor_app, setup_app
+from powercontext.env_file import parse_environment
 from powercontext.server.settings import ServerSettings
 from powercontext.service.model import (
     DefinitionState,
@@ -60,6 +60,7 @@ def isolated_codex_plugin_cache(tmp_path, monkeypatch):
     # Setup reads .env from cwd; tests must not consume a developer's credentials.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr(system_cli, "_require_codex_grants", lambda: None)
     monkeypatch.delenv("POWERCONTEXT_CODEX_AUTHORIZATION", raising=False)
     monkeypatch.delenv("POWERCONTEXT_CODEX_SCOPE_ID", raising=False)
     monkeypatch.delenv("POWERCONTEXT_CLIENT_API_TOKEN", raising=False)
@@ -73,11 +74,12 @@ def isolated_codex_plugin_cache(tmp_path, monkeypatch):
         lambda _plugin: Diagnostic(status=DiagnosticStatus.OK, detail="plugin environment is ready"),
     )
     for marketplace in ("powercontext", "powercontext-local"):
-        cache = tmp_path / "codex" / "plugins" / "cache" / marketplace / "powercontext" / "0.1.0"
-        cache.mkdir(parents=True)
-        (cache / ".mcp.json").write_text(
-            json.dumps({"mcpServers": {"powercontext": {"type": "http", "url": "http://127.0.0.1:8000/mcp"}}})
-        )
+        for version in ("0.1.0", "1.2.0"):
+            cache = tmp_path / "codex" / "plugins" / "cache" / marketplace / "powercontext" / version
+            cache.mkdir(parents=True)
+            (cache / ".mcp.json").write_text(
+                json.dumps({"mcpServers": {"powercontext": {"type": "http", "url": "http://127.0.0.1:8000/mcp"}}})
+            )
     monkeypatch.setattr(
         system_cli,
         "_run_codex_mcp_list",
@@ -115,6 +117,48 @@ def test_server_defaults_to_persistent_user_storage(
     assert settings.database.url == f"sqlite+aiosqlite:///{database_path}"
 
 
+def test_codex_setup_checks_the_marketplace_before_replacing_a_custom_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
+    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
+    snapshot = tmp_path / "snapshot"
+    manifest = snapshot / ".codex-plugin/plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"name": "powercontext", "version": "1.1.0"}))
+    endpoint = tmp_path / "codex/plugins/cache/powercontext/powercontext/1.1.0/.mcp.json"
+    endpoint.parent.mkdir(parents=True)
+    custom = '{"mcpServers":{"powercontext":{"url":"http://127.0.0.1:17429/mcp/"}}}'
+    endpoint.write_text(custom)
+    record = {
+        "name": "powercontext",
+        "marketplaceName": "powercontext",
+        "installed": True,
+        "enabled": True,
+        "version": "1.1.0",
+        "source": {"source": "local", "path": str(snapshot)},
+    }
+
+    def native(*arguments):
+        if arguments[:2] == ("plugin", "marketplace"):
+            return {"marketplaceName": "powercontext", "alreadyAdded": True}
+        if arguments[:2] == ("plugin", "add"):
+            endpoint.write_bytes((CODEX_PLUGIN / ".mcp.json").read_bytes())
+            return {**record, "version": json.loads(manifest.read_text())["version"]}
+        return {"installed": [record], "available": []}
+
+    monkeypatch.setattr(system_cli, "_run_codex_json", native)
+    installer = system_cli.CodexInstaller()
+    source = PluginSource("oceanbase/powercontext")
+    with pytest.raises(SetupError) as exc:
+        installer.install(source)
+    assert endpoint.read_text() == custom
+    assert "codex plugin marketplace upgrade powercontext" in str(exc.value)
+    assert "powercontext setup codex --server-url" in str(exc.value)
+
+    # The marketplace can offer a newer version while the installed record still reports 1.1.0.
+    manifest.write_text(json.dumps({"name": "powercontext", "version": "1.2.0"}))
+    assert installer.install(source)["plugin_version"] == "1.2.0"
+
+
 @pytest.mark.parametrize("already_disabled", [False, True])
 def test_setup_codex_installs_or_preserves_native_disablement(
     tmp_path: Path, monkeypatch, installed_agent_checks, already_disabled
@@ -128,7 +172,8 @@ def test_setup_codex_installs_or_preserves_native_disablement(
         "installed": True,
         "enabled": not already_disabled,
         "marketplaceName": "powercontext",
-        "version": "0.1.0",
+        "source": {"source": "local", "path": str(CODEX_PLUGIN)},
+        "version": "1.2.0",
     }
     installed = [record] if already_disabled else []
     commands = []
@@ -141,7 +186,7 @@ def test_setup_codex_installs_or_preserves_native_disablement(
             record["enabled"] = True
             installed[:] = [record]
             return record
-        return {"installed": installed}
+        return {"installed": installed, "available": [] if installed else [{**record, "installed": False}]}
 
     monkeypatch.setattr(system_cli, "_run_codex_json", native)
     result = CliRunner().invoke(
@@ -160,12 +205,14 @@ def test_setup_codex_installs_or_preserves_native_disablement(
     assert json.loads(result.output)["hosts"]["codex"]["result"] == {
         "marketplace": "powercontext",
         "plugin": "powercontext",
-        "plugin_version": "0.1.0",
+        "plugin_version": "1.2.0",
         "data_dir": str(data_dir),
         "authorization_state": "not_configured",
     }
     assert record["installed"] is True
     assert record["enabled"] is not already_disabled
+    mcp = tomllib.loads((tmp_path / "codex/config.toml").read_text())["mcp_servers"]["powercontext"]
+    assert mcp.get("enabled", True) is not already_disabled
     assert ("plugin", "marketplace", "add", "oceanbase/powercontext", "--ref", "tested-ref") in commands
 
 
@@ -334,7 +381,45 @@ def test_codex_diagnostics_fail_when_required_native_tools_are_missing(monkeypat
     assert "POWERCONTEXT_CODEX_AUTHORIZATION" in diagnostics["mcp_tools"].detail
 
 
-def test_codex_diagnostics_reject_native_mcp_without_authorization_environment(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("policy", "absent", "unexplained"),
+    [
+        ({"disabled_tools": ["remember_memory"]}, {"remember_memory"}, None),
+        ({"enabled_tools": ["search_memory"]}, _declared_codex_mcp_tools() - {"search_memory"}, None),
+        ({"enabled_tools": []}, _declared_codex_mcp_tools(), None),
+        ({"disabled_tools": ["remember_memory"]}, {"remember_memory", "search_memory"}, "search_memory"),
+    ],
+)
+def test_codex_doctor_distinguishes_policy_from_missing_tools(monkeypatch, policy, absent, unexplained) -> None:
+    record = {"name": "powercontext", "installed": True, "enabled": True, "marketplaceName": "powercontext"}
+    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
+    monkeypatch.setattr(
+        system_cli,
+        "_run_codex_json",
+        lambda *args: policy if args == ("mcp", "get", "powercontext") else {"installed": [record]},
+    )
+    tools = {name: {} for name in _declared_codex_mcp_tools() - absent}
+    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", lambda **_kwargs: {"tools": tools})
+
+    checks = system_cli.CodexInstaller().verify()
+
+    assert checks["mcp_tools"].status is DiagnosticStatus.FAILED
+    assert checks["mcp_full_profile"].status is DiagnosticStatus.DEGRADED
+    for key in ("mcp_tools", "mcp_full_profile"):
+        detail = checks[key].detail
+        assert "Codex tool policy" in detail
+        assert "remember_memory" in detail
+        if unexplained:
+            assert unexplained in detail
+            assert "Server" in detail
+        else:
+            assert "Server" not in detail
+            assert "AUTHORIZATION" not in detail
+            assert "credential" not in detail
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_codex_diagnostics_reject_disabled_or_unconfigured_mcp(monkeypatch, enabled) -> None:
     monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
     monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
     monkeypatch.setattr(
@@ -359,7 +444,7 @@ def test_codex_diagnostics_reject_native_mcp_without_authorization_environment(m
         lambda: [
             {
                 "name": "powercontext",
-                "enabled": True,
+                "enabled": enabled,
                 "transport": {"type": "streamable_http", "url": "http://127.0.0.1:8000/mcp"},
             }
         ],
@@ -370,7 +455,9 @@ def test_codex_diagnostics_reject_native_mcp_without_authorization_environment(m
     diagnostics = system_cli.CodexInstaller().verify()
 
     assert diagnostics["mcp_configuration"].status is DiagnosticStatus.FAILED
-    assert "reinstall the current plugin" in diagnostics["mcp_configuration"].detail
+    assert "powercontext setup codex" in diagnostics["mcp_configuration"].detail
+    if not enabled:
+        assert "Enable [mcp_servers.powercontext]" in diagnostics["mcp_configuration"].detail
     assert diagnostics["authorization"].status is DiagnosticStatus.SKIPPED
     probe.assert_not_called()
 
@@ -532,18 +619,20 @@ def test_setup_codex_persists_setup_only_token_in_codex_owned_storage(
             side_effect=lambda *args: (
                 {"marketplaceName": "powercontext"}
                 if args[:2] == ("plugin", "marketplace")
-                else {"name": "powercontext", "version": "0.1.0"}
+                else {"name": "powercontext", "version": "1.2.0"}
                 if args[:2] == ("plugin", "add")
                 else {
+                    "available": [],
                     "installed": [
                         {
                             "name": "powercontext",
                             "installed": True,
                             "enabled": True,
                             "marketplaceName": "powercontext",
-                            "version": "0.1.0",
+                            "source": {"source": "local", "path": str(CODEX_PLUGIN)},
+                            "version": "1.2.0",
                         }
-                    ]
+                    ],
                 }
             )
         ),
@@ -557,10 +646,11 @@ def test_setup_codex_persists_setup_only_token_in_codex_owned_storage(
         == "Bearer setup-token"
     )
     configure_desktop.assert_called_once_with("Bearer setup-token")
-    mcp = json.loads((tmp_path / "codex/plugins/cache/powercontext/powercontext/0.1.0/.mcp.json").read_text())
-    helper = mcp["mcpServers"]["powercontext"]["http_headers_helper"]
-    assert "mcp_headers.py" in helper
-    assert str(tmp_path / "codex/powercontext/credentials.json") in helper
+    mcp = tomllib.loads((tmp_path / "codex/config.toml").read_text())
+    helper = mcp["mcp_servers"]["powercontext"]["http_headers_helper"]
+    assert Path(helper).is_absolute() and Path(helper).is_file()
+    assert "env_http_headers" not in mcp["mcp_servers"]["powercontext"]
+    assert "setup-token" not in (tmp_path / "codex/.env").read_text()
     assert "setup-token" not in json.dumps(mcp)
 
 
@@ -582,6 +672,7 @@ def real_codex_plugin(tmp_path: Path, monkeypatch) -> dict[str, Any]:
         "enabled": True,
         "marketplaceName": "powercontext",
         "version": plugin_version,
+        "source": {"source": "local", "path": str(CODEX_PLUGIN)},
         "root": tmp_path / "codex/plugins/cache/powercontext/powercontext" / plugin_version,
     }
     installed: list[dict[str, Any]] = []
@@ -590,34 +681,62 @@ def real_codex_plugin(tmp_path: Path, monkeypatch) -> dict[str, Any]:
         if arguments[:2] == ("plugin", "marketplace"):
             return {"marketplaceName": "powercontext"}
         if arguments[:2] == ("plugin", "add"):
-            shutil.copytree(CODEX_PLUGIN, record["root"], ignore=shutil.ignore_patterns(".venv", "__pycache__"))
+            shutil.copytree(
+                CODEX_PLUGIN, record["root"], dirs_exist_ok=True, ignore=shutil.ignore_patterns(".venv", "__pycache__")
+            )
             installed[:] = [record]
             return record
-        return {"installed": installed}
+        return {"installed": installed, "available": [] if installed else [{**record, "installed": False}]}
 
     monkeypatch.setattr(system_cli, "_run_codex_json", native)
     return record
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the helper command is parsed with POSIX shell rules")
+def _codex_grant_environment(home: Path) -> dict[str, str]:
+    # Model the grant Codex supplies only when the user's URL has not been overridden.
+    marker = parse_environment((home / ".env").read_text())["POWERCONTEXT_MCP_BINDING"]
+    return {"CODEX_HOME": str(home), "PATH": os.environ["PATH"], "POWERCONTEXT_MCP_BINDING": marker, "UV_OFFLINE": "1"}
+
+
 def test_setup_codex_prepares_the_plugin_runtime_before_codex_starts_it(
     tmp_path: Path, real_codex_plugin, installed_agent_checks
 ) -> None:
-    """The first session must not build the plugin's environment while Codex starts the helper and the hooks."""
+    """Setup prepares the hooks and a separate, executable credential helper."""
 
     install_plugin("codex", source="oceanbase/powercontext", ref="master")
 
-    mcp = real_codex_plugin["root"] / ".mcp.json"
-    helper = json.loads(mcp.read_text())["mcpServers"]["powercontext"]["http_headers_helper"]
-    # Codex passes the helper only a few variables. UV_NO_SYNC stands for the first session: uv must find the
-    # environment ready rather than build it.
-    environment = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"], "UV_NO_SYNC": "1"}
-    completed = subprocess.run(
-        shlex.split(helper), env=environment, capture_output=True, text=True, check=False, timeout=60
-    )
+    mcp = tmp_path / "codex/config.toml"
+    helper = tomllib.loads(mcp.read_text())["mcp_servers"]["powercontext"]["http_headers_helper"]
+    # The helper must work with Codex's restricted environment.
+    environment = _codex_grant_environment(tmp_path / "codex")
+    completed = subprocess.run([helper], env=environment, capture_output=True, text=True, check=False, timeout=60)
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout) == {"Authorization": "Bearer setup-token"}
     assert system_cli.CodexInstaller().verify()["plugin_runtime"].status is DiagnosticStatus.OK
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_codex_cache_rebuild_preserves_endpoint_and_bound_credential(
+    tmp_path, real_codex_plugin, installed_agent_checks, upgrade
+):
+    url = "http://127.0.0.1:17429"
+    install_plugin("codex", source="oceanbase/powercontext", ref="master", server_url=url)
+    root = real_codex_plugin["root"]
+    shutil.rmtree(root)
+    if upgrade:
+        real_codex_plugin.update(version="1.3.0", root=root.parent / "1.3.0")
+    system_cli._run_codex_json("plugin", "add", "powercontext@powercontext")
+    user = tmp_path / "codex/config.toml"
+    entry = tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]
+    assert entry["url"] == url + "/mcp/"
+    helper = [entry["http_headers_helper"]]
+    env = _codex_grant_environment(user.parent)
+    result = subprocess.run(helper, env=env, capture_output=True, check=True, timeout=60)
+    assert json.loads(result.stdout) == {"Authorization": "Bearer setup-token"}
+    user.write_text(user.read_text().replace(url + "/mcp/", "http://127.0.0.1:18080/mcp/"))
+    result = subprocess.run(helper, env=env, capture_output=True, check=False, timeout=60)
+    assert result.returncode != 0
+    assert b"setup-token" not in result.stdout + result.stderr
 
 
 def test_doctor_codex_reports_a_plugin_environment_that_setup_did_not_build(real_codex_plugin) -> None:
@@ -1144,7 +1263,9 @@ def recording_codex_cmd(codex_cmd_shim: Path, monkeypatch) -> tuple[Path, Path]:
         f"with Path({str(received)!r}).open('a', encoding='utf-8') as stream:\n"
         "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "print(json.dumps({'marketplaceName': os.environ.get('CODEX_TEST_MARKETPLACE', 'powercontext'), "
-        "'installed': [], 'name': 'powercontext', 'version': '0.1.0'}))\n",
+        "'installed': [], 'available': [{'name': 'powercontext', 'marketplaceName': 'powercontext', "
+        f"'installed': False, 'source': {{'source': 'local', 'path': {str(CODEX_PLUGIN)!r}}}}}], "
+        "'name': 'powercontext', 'version': '1.2.0'}))\n",
         encoding="utf-8",
     )
     codex_cmd_shim.write_text('@echo off\n"%PC_TEST_PYTHON%" "%PC_TEST_BIN%\\record.py" %*\n', encoding="ascii")
@@ -1438,18 +1559,20 @@ def test_setup_codex_uses_an_absolute_local_marketplace_without_a_ref(
         side_effect=lambda *args: (
             {"marketplaceName": "powercontext-local"}
             if args[:2] == ("plugin", "marketplace")
-            else {"name": "powercontext", "version": "0.1.0"}
+            else {"name": "powercontext", "version": "1.2.0"}
             if args[:2] == ("plugin", "add")
             else {
+                "available": [],
                 "installed": [
                     {
                         "name": "powercontext",
                         "installed": True,
                         "enabled": True,
                         "marketplaceName": "powercontext-local",
-                        "version": "0.1.0",
+                        "source": {"source": "local", "path": str(CODEX_PLUGIN)},
+                        "version": "1.2.0",
                     }
-                ]
+                ],
             }
         )
     )
@@ -2537,7 +2660,7 @@ def test_codex_configuration_and_doctor_follow_the_native_installation_not_old_c
                     "enabled": True,
                     "pluginId": "powercontext@powercontext",
                     "marketplaceName": "powercontext",
-                    "version": "0.1.0",
+                    "version": "1.2.0",
                 }
             ]
         },

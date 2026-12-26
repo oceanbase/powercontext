@@ -175,4 +175,4 @@ POWERCONTEXT_CLAUDE_HTTP_BUDGET_SECONDS=8
 > [!TIP]
 > Hook 默认请求超时为 3 秒、HTTP 总预算为 6 秒，较大仓库的代码查询可能触发超时。上述配置为默认上限 5 秒的代码查询留出余量，同时匹配 10 秒的插件 Hook 截止时间。总预算包含 Scope 解析等其他 HTTP 调用，请结合实际部署时延验证。
 
-宿主的 Server 地址、Scope 绑定与认证仍沿用各自安装配置（Codex 地址取自已安装插件的 `.mcp.json`）。建议仅在需要的宿主开启对应变量，并结合实际修复任务检查注入效果。
+宿主的 Server 地址、Scope 绑定与认证仍沿用各自安装配置。运行 setup 后，Codex Hook 与原生 MCP 共用 `$CODEX_HOME/config.toml` 中 `[mcp_servers.powercontext]` 下的 URL。建议仅在需要的宿主开启对应变量，并结合实际修复任务检查注入效果。

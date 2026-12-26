@@ -43,6 +43,95 @@ def test_codex_settings_precedence_and_validation(
     assert explicit.server_url == "http://127.0.0.1:8000"
 
 
+def test_codex_hook_follows_the_current_home_even_when_client_settings_change(
+    recall_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clients = tmp_path / "clients.json"
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(clients))
+    for port in (17429, 18080):
+        home = tmp_path / str(port)
+        url = f"http://127.0.0.1:{port}"
+        (home / "powercontext").mkdir(parents=True)
+        (home / "config.toml").write_text(f'[mcp_servers.powercontext]\nurl = "{url}/mcp/"\n')
+        credential = home / "powercontext/credentials.json"
+        credential.write_text(json.dumps({"version": 1, "server_url": url, "authorization": f"Bearer test-{port}"}))
+        credential.chmod(0o600)
+        clients.write_text(json.dumps({"version": 1, "hosts": {"codex": {"server_url": url}}}))
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "17429"))
+    binding = recall_module.CodexPluginSettings().prompt_settings().scope_binding
+    assert binding.server_url == "http://127.0.0.1:17429"
+    assert binding.authorization == "Bearer test-17429"
+    clients.unlink()
+    assert recall_module.CodexPluginSettings().server_url == binding.server_url
+
+
+def test_codex_managed_hook_uses_only_the_current_home_for_saved_http_consent(
+    recall_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("POWERCONTEXT_CLIENT_CONFIG_FILE", raising=False)
+    monkeypatch.delenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP", raising=False)
+    monkeypatch.delenv("POWERCONTEXT_CODEX_ALLOW_INSECURE_HTTP", raising=False)
+    server = "http://memory.example:17429"
+    consent = {
+        "managed_by": "powercontext setup codex",
+        "version": 1,
+        "server_url": server,
+        "allow_insecure_http": True,
+    }
+    home = tmp_path / "codex"
+    transport = home / "powercontext" / "transport.json"
+    transport.parent.mkdir(parents=True)
+    (home / "config.toml").write_text(
+        f'[mcp_servers.powercontext]\nurl = "{server}/mcp/"\n'
+        'http_headers_helper_env_vars = ["CODEX_HOME", "POWERCONTEXT_MCP_BINDING"]\n'
+    )
+    transport.write_text(json.dumps(consent))
+    assert recall_module.CodexPluginSettings().server_url == server
+    with pytest.raises(ValueError, match="unencrypted"):
+        recall_module.CodexPluginSettings(allow_insecure_http=False)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP", "false")
+    with pytest.raises(ValueError, match="unencrypted"):
+        recall_module.CodexPluginSettings()
+    monkeypatch.delenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP")
+
+    # A matching grant from another installation must never replace this home's consent.
+    shared = tmp_path / "clients.json"
+    shared.write_text(json.dumps({"version": 1, "hosts": {"codex": consent}}))
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(shared))
+    transport.unlink()
+    with pytest.raises(ValueError):
+        recall_module.CodexPluginSettings()
+    for change in ({"server_url": server + "/other"}, {"version": 2}, {"allow_insecure_http": "true"}):
+        transport.write_text(json.dumps(consent | change))
+        with pytest.raises(ValueError):
+            recall_module.CodexPluginSettings()
+
+
+def test_codex_hook_uses_the_plugin_after_refresh_without_a_user_mcp_entry(
+    recall_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clients = tmp_path / "clients.json"
+    clients.write_text(json.dumps({"version": 1, "hosts": {"codex": {"server_url": "http://127.0.0.1:17429"}}}))
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(clients))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text('[plugins."powercontext@powercontext"]\nenabled = true\n')
+
+    assert recall_module.CodexPluginSettings().server_url == "http://127.0.0.1:8000"
+
+
+@pytest.mark.parametrize("entry", ['command = "other"', 'url = "https://example.org/api"', 'url = "http://other/mcp"'])
+def test_codex_hook_rejects_invalid_or_unapproved_user_mcp_instead_of_falling_back(
+    recall_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry: str
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(f"[mcp_servers.powercontext]\n{entry}\n")
+    with pytest.raises(ValueError):
+        recall_module.CodexPluginSettings()
+
+
 def test_codex_settings_load_the_optional_mcp_authorization_environment(
     recall_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
