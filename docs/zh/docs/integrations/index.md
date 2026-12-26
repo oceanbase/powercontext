@@ -72,6 +72,8 @@ powercontext setup
 
 ## 实验性 MCP 接入
 
+[Alma](alma.md) 通过通用 Agent Plugin 加载 MCP 和 Skill，通过原生钩子在固定、按线程或按项目绑定的 Scope 中自动召回，并可按需将用户消息和助手回复采集为 Source。
+
 [Cindy](cindy.md) 插件提供统一 Scope 的 Ghost 召回工具、可选自动召回与原始 Prompt 采集，并通过独立原生 MCP 连接访问完整 Server 工具目录。该集成无需安装 DSH，当前处于实验评估阶段。
 
 ## 自动 prompt 隐私策略

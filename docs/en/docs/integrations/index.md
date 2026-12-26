@@ -78,6 +78,9 @@ For an external community integration, see the [Magpie plugin walkthrough](https
 
 ## Experimental MCP connections
 
+[Alma](alma.md) combines the portable Agent Plugin for MCP and Skills with native hooks for automatic recall
+and optional user and assistant Source capture in a fixed, thread-bound or project-bound Scope.
+
 [Cindy](cindy.md) offers scoped Ghost recall tools and optional automatic recall and original-prompt capture,
 with a separate native MCP connection for the full Server tool catalog. Users do not need DSH. It remains under
 evaluation and is not counted in the qualified Agent Host list.
