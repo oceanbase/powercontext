@@ -627,8 +627,8 @@ Bootstrap receipt 用于特定交付去重，usage 是允许缺失的统计，�
 
 | 表 | 主键与必要内容 | 更新约束 |
 | --- | --- | --- |
-| `pc_gateway_replay_conversations` | `conversation_key` 及完整的 Principal、Scope 与 Harness 会话身份。 | 重放前校验身份，不保存完整历史或回答正文。 |
-| `pc_gateway_replay_blocks` | 完整会话分区 + message anchor；准确注入、原生位置、复用绑定、内容摘要和期限。 | put-if-absent，同值可读回，不同值冲突；仅保存本网关注入。 |
+| `pc_gateway_conversations` | Epoch `handle`、会话键与活跃键、执行状态、版本和快照修订号。 | 将会话绑定到部署、Principal、Scope 与 Harness 会话。 |
+| `pc_gateway_replay_blocks` | Epoch 句柄与消息锚点、准确注入内容、原生位置和复用绑定。 | 每个锚点只写入一次，同值重试幂等，不同值冲突。 |
 
 同库指复用 Server 已选择的准确数据库身份：SQLite 是同一文件，
 SeekDB 是同一嵌入式实例/数据库，OceanBase 是同一已配置租户/数据库。
@@ -671,7 +671,7 @@ put 或 transition 的 IPC 回复丢失时，使用相同分区/anchor 或 trans
 ### 10.3 统一迁移与兼容
 
 复用 [RFC 1771](1771-unified-database-migrations.md) 及现有迁移入口，
-使用 `--bundle gateway-state` 创建并验证两张重放表。[#3454](https://github.com/oceanbase/powercontext/pull/3454) 的 Epoch 生命周期状态使用独立的 `pc_gateway_conversations` 表，以 `handle` 为主键。重放键不能替代 Epoch 句柄，也不能授权状态迁移。
+使用 `--bundle gateway-state` 创建并验证两张表。重放复用 [#3454](https://github.com/oceanbase/powercontext/pull/3454) 的 Epoch 句柄。在同一事务内校验活跃会话、进程代次、执行者、版本、有效期和 `preparing` 状态，再写入块并递增 `snapshot_revision`，保持执行版本不变。新 Epoch 从空历史开始。清理过期 Epoch 时级联删除所属块。
 Epoch 状态迁移仍需按版本执行 CAS，并绑定部署与会话分区、配置、渲染器和目标 profile、历史摘要、最近回答锚点、尝试状态、迁移身份和摘要及期限。不保留完整尝试账本。
 SQLite、SeekDB、OceanBase 各有受验证的资源/适配，不让 Rust 启动另一个迁移器。
 已存在数据库的升级执行明确的 plan/apply/verify；既有控制表复用，未知版本或缺少必需结构使增强 readiness 失败。

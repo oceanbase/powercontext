@@ -739,6 +739,10 @@ class MySQLMigrationRunner:
                 inventory, active=evidence is not None and evidence.state == "active"
             ).pending_statements
         )
+        if replay and current == self.bundle.head and not self.configuration.get("gateway_explicit_provision"):
+            raise MigrationError(
+                "incompatible_schema", "missing table pc_gateway_conversations: apply --bundle gateway-state"
+            )
         state = "migration_required" if self.bundle.pending(current) or adopt or replay else "ready"
         if not initialized and current is None:
             state = "uninitialized"

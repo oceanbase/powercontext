@@ -164,6 +164,7 @@ def check_server_layout(connection):
         raise MigrationError("migration_required", "The full Server revision chain is incomplete.")
     if connection.dialect.name == "sqlite":
         inventory = sqlite_inventory(connection)
+        bundle.sqlite_replay_statements(inventory)
         for name in bundle.retained_objects:
             objects = [row for row in inventory if row[1] == name or row[2] == name]
             if objects and digest(objects) not in bundle.retained_fingerprints[name]:
@@ -190,6 +191,7 @@ def check_server_layout(connection):
         )
         schema = MySQLSchema(bundle, embedded_code=embedded_code)
         schema.verify(inventory, bundle.head)
+        schema.replay_recovery(inventory, active=False)
     return bundle
 
 

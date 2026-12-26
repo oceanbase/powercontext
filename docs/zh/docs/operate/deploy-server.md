@@ -223,6 +223,9 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 
 - **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 使用 Anthropic Messages API，需前端代理先转换为 Chat/Responses 并转发上述头才生效。缺少请求头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
 - **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；准备为空或失败时直接放行）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
+- 启用 **Session Epoch 协调**（`PC_GATEWAY_STATE_TOKEN`）后，压缩、摘要等内部请求须携带与普通回合相同的会话 ID。可信 Session 适配器开启的 Epoch 同一时间只允许一个请求执行。缺少会话 ID、没有匹配的 Epoch 或 Epoch 已被其他请求占用时，网关在向上游发送请求前返回 `409 epoch_conflict`。若提供了会话请求头但无法解析出有效 ID，网关返回 `400 invalid_epoch_context`。
+- 网关按 Epoch 句柄分别缓存准备好的上下文和复用绑定。切换 Epoch 后，即使历史消息完全相同，也会使用独立的缓存。若 Core 在网关运行期间重启，模型请求会返回 HTTP 503 和 `detail: gateway_restart_required`。请停止旧网关并确认进程已退出，待 Core 就绪后重新启动网关。Session 适配器需通过 Epoch 私有接口的 `GET /process` 读取新的进程代次并解析会话，再继续执行。标记为 `unknown` 的中断发送需要显式恢复。
+- 网关收到上游完整响应后，若 Core 明确拒绝放行，网关会记录 `failed`。此时会话可以接受新请求或切换到另一个 Epoch。网关不会自动重发被拒绝的请求。若 Core 暂时不可用，运行中的网关会沿用原执行身份重试释放所有权。Core 定期分批清理无人占用的 Epoch，每批最多 100 条，仅清理过期时间和最后更新时间均已过去至少 24 小时的记录。
 - **代码证据注入**：设置 `PC_GATEWAY_INJECTION_CODE=on`（默认关闭）后，在 Scope 已配置代码仓库的前提下附带代码证据；若重放时因引用文件变更导致校验失败，网关自动丢弃旧重放并重新准备一次，不直接向客户端返回 `withhold`。
 
 ### 网关追问消歧

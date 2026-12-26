@@ -30,18 +30,21 @@ mod capture;
 pub use capture::CaptureStats;
 mod capture_coverage;
 mod disambiguation;
+mod epoch;
 mod executor;
 mod gate_client;
 mod http_gate_client;
 mod lifecycle;
 mod prefix_store;
 mod replay_cache;
-pub mod replay_epoch;
 mod transcript;
 mod turn;
 use pc_gateway_protocol::turn_message;
 mod uds_gate_client;
 
+pub use epoch::{
+    Epoch, EpochClient, EpochError, EpochExecution, EpochGuard, EpochSession, EpochTransition,
+};
 pub use executor::*;
 pub use gate_client::*;
 pub use http_gate_client::*;

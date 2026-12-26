@@ -291,7 +291,6 @@ def test_mysql_topic_bundle_refuses_managed_server_storage(backend: _BackendTarg
 
 def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
     from powercontext.builtin.persistence.gateway_sessions import (
-        GatewayConversationIdentity,
         GatewayReplayBlock,
         GatewaySessionRepository,
     )
@@ -316,13 +315,20 @@ def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
             else SeekDBProfile.open(backend.config, tables=())
         )
         async with opened as profile:
-            repository = GatewaySessionRepository()
-            identity = GatewayConversationIdentity("api_key", "owner", "historical", "session")
+            from powercontext.server.gateway_epochs import EpochSpec, EpochStore, Session
+
+            store = EpochStore(profile.database, clock=lambda: 1000)
+            repository = GatewaySessionRepository(store)
+            identity = Session("deployment", "api_key:owner", "scope", "history")
+            epoch = await store.open(
+                identity, EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat")
+            )
+            execution = await store.acquire(identity, epoch.handle, epoch.version, "writer")
             block = GatewayReplayBlock("message", 1, 0, 0, b"\x00\xffexact", b"binding", b"metadata")
             async with profile.database.engine.begin() as connection:
-                assert await repository.put_block(connection, identity, block)
+                assert await repository.put_block(connection, identity, execution, block)
             async with profile.database.engine.connect() as connection:
-                assert await repository.blocks_page(connection, identity) == (block,)
+                assert await repository.blocks_page(connection, identity, epoch.handle) == (block,)
 
     asyncio.run(scenario())
     assert not _apply(runner, policy="manual").changed

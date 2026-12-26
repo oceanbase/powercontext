@@ -1537,28 +1537,35 @@ RECURRENCE_OBSERVATION_TABLE = Table(
 
 RECURRENCE_TABLES = (RECURRENCE_MATCH_TABLE, RECURRENCE_OBSERVATION_TABLE)
 
-# Gateway replay state is keyed by a digest only to keep the physical primary
-# key within MySQL's index-size limit. The complete partition is stored in the
-# conversation row and verified by the repository on every lookup.
 GATEWAY_CONVERSATIONS_TABLE = Table(
-    "pc_gateway_replay_conversations",
+    "pc_gateway_conversations",
     SHARED_METADATA,
-    Column("conversation_key", LargeBinary(32).with_variant(BINARY(32), "mysql"), primary_key=True),
-    Column("principal_type", identity_string(16), nullable=False),
-    Column("principal_id", identity_string(255), nullable=False),
-    Column("scope_id", identity_string(MAX_SCOPE_ID_LENGTH), nullable=False),
-    Column("conversation_id", identity_string(255), nullable=False),
-    Column("state_version", Integer, nullable=False, default=1),
-    Column("created_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
-    Column("updated_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
-    ForeignKeyConstraint(("scope_id",), ("pc_scopes.scope_id",), ondelete="CASCADE"),
-    CheckConstraint("state_version > 0", name="ck_pc_gateway_replay_conversations_state_version"),
+    Column("handle", identity_string(64), primary_key=True),
+    Column("session_key", identity_string(64), nullable=False),
+    Column("active_key", identity_string(64)),
+    Column("establishment_reference", identity_string(128), nullable=False),
+    Column("compatibility", identity_string(1024), nullable=False),
+    Column("lifecycle", identity_string(16), nullable=False),
+    Column("expires_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("execution_state", identity_string(24), nullable=False),
+    Column("owner", identity_string(128)),
+    Column("process_generation", identity_string(64), nullable=False),
+    Column("version", BigInteger, nullable=False),
+    Column("snapshot_revision", BigInteger, nullable=False, server_default="0"),
+    Column("last_transition_id", identity_string(128)),
+    Column("request_hash", identity_string(64)),
+    Column("result_version", BigInteger),
+    UniqueConstraint("active_key", name="uq_pc_gateway_active"),
+    UniqueConstraint("session_key", "establishment_reference", name="uq_pc_gateway_establishment"),
+    UniqueConstraint("session_key", "last_transition_id", name="uq_pc_gateway_transition"),
+    Index("ix_pc_gateway_expiry", "owner", "expires_at"),
 )
 
 GATEWAY_REPLAY_BLOCKS_TABLE = Table(
     "pc_gateway_replay_blocks",
     SHARED_METADATA,
-    Column("conversation_key", LargeBinary(32).with_variant(BINARY(32), "mysql"), primary_key=True),
+    Column("epoch_handle", identity_string(64), primary_key=True),
     Column("message_anchor", identity_string(255), primary_key=True),
     Column("ordinal", BigInteger, nullable=False),
     Column("message_position", BigInteger, nullable=False),
@@ -1568,14 +1575,14 @@ GATEWAY_REPLAY_BLOCKS_TABLE = Table(
     Column("metadata", LargeBinary().with_variant(MEDIUMBLOB(), "mysql")),
     Column("format_version", Integer, nullable=False, default=1),
     ForeignKeyConstraint(
-        ("conversation_key",),
-        ("pc_gateway_replay_conversations.conversation_key",),
+        ("epoch_handle",),
+        ("pc_gateway_conversations.handle",),
         ondelete="CASCADE",
     ),
-    UniqueConstraint("conversation_key", "ordinal", name="uq_pc_gateway_replay_blocks_ordinal"),
+    UniqueConstraint("epoch_handle", "ordinal", name="uq_pc_gateway_replay_blocks_ordinal"),
     Index(
         "ix_pc_gateway_replay_blocks_order",
-        "conversation_key",
+        "epoch_handle",
         "message_position",
         "insertion_position",
         "ordinal",

@@ -6,28 +6,81 @@
       "changes": [],
       "gateway_replay": {
         "statements": [
-          "\nCREATE TABLE pc_gateway_replay_conversations (\n\tconversation_key BINARY(32) NOT NULL, \n\tprincipal_type VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tprincipal_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tconversation_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tstate_version INTEGER NOT NULL, \n\tcreated_at DATETIME(6) NOT NULL, \n\tupdated_at DATETIME(6) NOT NULL, \n\tPRIMARY KEY (conversation_key), \n\tFOREIGN KEY(scope_id) REFERENCES pc_scopes (scope_id) ON DELETE CASCADE, \n\tCONSTRAINT ck_pc_gateway_replay_conversations_state_version CHECK (state_version > 0)\n)\n\n",
-          "\nCREATE TABLE pc_gateway_replay_blocks (\n\tconversation_key BINARY(32) NOT NULL, \n\tmessage_anchor VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tordinal BIGINT NOT NULL, \n\tmessage_position BIGINT NOT NULL, \n\tinsertion_position INTEGER NOT NULL, \n\tcontent MEDIUMBLOB NOT NULL, \n\tcore_binding MEDIUMBLOB, \n\tmetadata MEDIUMBLOB, \n\tformat_version INTEGER NOT NULL, \n\tPRIMARY KEY (conversation_key, message_anchor), \n\tFOREIGN KEY(conversation_key) REFERENCES pc_gateway_replay_conversations (conversation_key) ON DELETE CASCADE, \n\tCONSTRAINT uq_pc_gateway_replay_blocks_ordinal UNIQUE (conversation_key, ordinal), \n\tCONSTRAINT ck_pc_gateway_replay_blocks_ordinal CHECK (ordinal >= 0), \n\tCONSTRAINT ck_pc_gateway_replay_blocks_message_position CHECK (message_position >= 0), \n\tCONSTRAINT ck_pc_gateway_replay_blocks_insertion_position CHECK (insertion_position >= 0), \n\tCONSTRAINT ck_pc_gateway_replay_blocks_format_version CHECK (format_version > 0)\n)\n\n",
-          "CREATE INDEX ix_pc_gateway_replay_blocks_order ON pc_gateway_replay_blocks (conversation_key, message_position, insertion_position, ordinal)"
+          "\nCREATE TABLE pc_gateway_conversations (\n\thandle VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsession_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tactive_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\testablishment_reference VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcompatibility VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tlifecycle VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\texpires_at BIGINT NOT NULL, \n\tupdated_at BIGINT NOT NULL, \n\texecution_state VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\towner VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tprocess_generation VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tversion BIGINT NOT NULL, \n\tsnapshot_revision BIGINT NOT NULL DEFAULT '0', \n\tlast_transition_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\trequest_hash VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tresult_version BIGINT, \n\tPRIMARY KEY (handle), \n\tCONSTRAINT uq_pc_gateway_active UNIQUE (active_key), \n\tCONSTRAINT uq_pc_gateway_establishment UNIQUE (session_key, establishment_reference), \n\tCONSTRAINT uq_pc_gateway_transition UNIQUE (session_key, last_transition_id)\n)\n\n",
+          "CREATE INDEX ix_pc_gateway_expiry ON pc_gateway_conversations (owner, expires_at)",
+          "\nCREATE TABLE pc_gateway_replay_blocks (\n\tepoch_handle VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tmessage_anchor VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tordinal BIGINT NOT NULL, \n\tmessage_position BIGINT NOT NULL, \n\tinsertion_position INTEGER NOT NULL, \n\tcontent MEDIUMBLOB NOT NULL, \n\tcore_binding MEDIUMBLOB, \n\tmetadata MEDIUMBLOB, \n\tformat_version INTEGER NOT NULL, \n\tPRIMARY KEY (epoch_handle, message_anchor), \n\tFOREIGN KEY(epoch_handle) REFERENCES pc_gateway_conversations (handle) ON DELETE CASCADE, \n\tCONSTRAINT uq_pc_gateway_replay_blocks_ordinal UNIQUE (epoch_handle, ordinal), \n\tCONSTRAINT ck_pc_gateway_replay_blocks_ordinal CHECK (ordinal >= 0), \n\tCONSTRAINT ck_pc_gateway_replay_blocks_message_position CHECK (message_position >= 0), \n\tCONSTRAINT ck_pc_gateway_replay_blocks_insertion_position CHECK (insertion_position >= 0), \n\tCONSTRAINT ck_pc_gateway_replay_blocks_format_version CHECK (format_version > 0)\n)\n\n",
+          "CREATE INDEX ix_pc_gateway_replay_blocks_order ON pc_gateway_replay_blocks (epoch_handle, message_position, insertion_position, ordinal)"
         ],
         "changes": [
           {
-            "pc_gateway_replay_conversations": {
+            "pc_gateway_conversations": {
               "columns": {
-                "conversation_key": {
+                "handle": {
                   "type": [
-                    "binary",
+                    "varchar",
                     [
-                      "32"
+                      "64"
                     ]
                   ],
                   "nullable": false,
                   "default": null,
-                  "charset": null,
-                  "collation": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
                   "extra": []
                 },
-                "principal_type": {
+                "session_key": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "active_key": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "establishment_reference": {
+                  "type": [
+                    "varchar",
+                    [
+                      "128"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "compatibility": {
+                  "type": [
+                    "varchar",
+                    [
+                      "1024"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "lifecycle": {
                   "type": [
                     "varchar",
                     [
@@ -40,62 +93,10 @@
                   "collation": "utf8mb4_bin",
                   "extra": []
                 },
-                "principal_id": {
+                "expires_at": {
                   "type": [
-                    "varchar",
-                    [
-                      "255"
-                    ]
-                  ],
-                  "nullable": false,
-                  "default": null,
-                  "charset": "utf8mb4",
-                  "collation": "utf8mb4_bin",
-                  "extra": []
-                },
-                "scope_id": {
-                  "type": [
-                    "varchar",
-                    [
-                      "256"
-                    ]
-                  ],
-                  "nullable": false,
-                  "default": null,
-                  "charset": "utf8mb4",
-                  "collation": "utf8mb4_bin",
-                  "extra": []
-                },
-                "conversation_id": {
-                  "type": [
-                    "varchar",
-                    [
-                      "255"
-                    ]
-                  ],
-                  "nullable": false,
-                  "default": null,
-                  "charset": "utf8mb4",
-                  "collation": "utf8mb4_bin",
-                  "extra": []
-                },
-                "state_version": {
-                  "type": [
-                    "int",
+                    "bigint",
                     []
-                  ],
-                  "nullable": false,
-                  "default": null,
-                  "charset": null,
-                  "collation": null,
-                  "extra": []
-                },
-                "created_at": {
-                  "type": [
-                    "datetime",
-                    [
-                      "6"
-                    ]
                   ],
                   "nullable": false,
                   "default": null,
@@ -105,12 +106,111 @@
                 },
                 "updated_at": {
                   "type": [
-                    "datetime",
+                    "bigint",
+                    []
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": null,
+                  "collation": null,
+                  "extra": []
+                },
+                "execution_state": {
+                  "type": [
+                    "varchar",
                     [
-                      "6"
+                      "24"
                     ]
                   ],
                   "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "owner": {
+                  "type": [
+                    "varchar",
+                    [
+                      "128"
+                    ]
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "process_generation": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "version": {
+                  "type": [
+                    "bigint",
+                    []
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": null,
+                  "collation": null,
+                  "extra": []
+                },
+                "snapshot_revision": {
+                  "type": [
+                    "bigint",
+                    []
+                  ],
+                  "nullable": false,
+                  "default": [
+                    "number",
+                    0
+                  ],
+                  "charset": null,
+                  "collation": null,
+                  "extra": []
+                },
+                "last_transition_id": {
+                  "type": [
+                    "varchar",
+                    [
+                      "128"
+                    ]
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "request_hash": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "result_version": {
+                  "type": [
+                    "bigint",
+                    []
+                  ],
+                  "nullable": true,
                   "default": null,
                   "charset": null,
                   "collation": null,
@@ -119,59 +219,344 @@
               },
               "primary_key": [
                 [
-                  "conversation_key",
+                  "handle",
                   null,
                   "asc"
                 ]
               ],
-              "foreign_keys": [
-                {
+              "foreign_keys": [],
+              "checks": {},
+              "indexes": {
+                "uq_pc_gateway_active": {
                   "columns": [
-                    "scope_id"
-                  ],
-                  "referred_schema": null,
-                  "referred_table": "pc_scopes",
-                  "referred_columns": [
-                    "scope_id"
-                  ],
-                  "ondelete": "cascade",
-                  "onupdate": "restrict"
-                }
-              ],
-              "checks": {
-                "ck_pc_gateway_replay_conversations_state_version": {
-                  "expression": [
-                    "binary",
-                    ">",
                     [
-                      "column",
-                      "state_version"
-                    ],
-                    [
-                      "number",
-                      0
+                      "active_key",
+                      null,
+                      "asc"
                     ]
                   ],
-                  "enforced": true
+                  "unique": true
+                },
+                "uq_pc_gateway_establishment": {
+                  "columns": [
+                    [
+                      "session_key",
+                      null,
+                      "asc"
+                    ],
+                    [
+                      "establishment_reference",
+                      null,
+                      "asc"
+                    ]
+                  ],
+                  "unique": true
+                },
+                "uq_pc_gateway_transition": {
+                  "columns": [
+                    [
+                      "session_key",
+                      null,
+                      "asc"
+                    ],
+                    [
+                      "last_transition_id",
+                      null,
+                      "asc"
+                    ]
+                  ],
+                  "unique": true
                 }
-              },
-              "indexes": {}
+              }
             }
           },
           {
-            "pc_gateway_replay_blocks": {
+            "pc_gateway_conversations": {
               "columns": {
-                "conversation_key": {
+                "handle": {
                   "type": [
-                    "binary",
+                    "varchar",
                     [
-                      "32"
+                      "64"
                     ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "session_key": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "active_key": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "establishment_reference": {
+                  "type": [
+                    "varchar",
+                    [
+                      "128"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "compatibility": {
+                  "type": [
+                    "varchar",
+                    [
+                      "1024"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "lifecycle": {
+                  "type": [
+                    "varchar",
+                    [
+                      "16"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "expires_at": {
+                  "type": [
+                    "bigint",
+                    []
                   ],
                   "nullable": false,
                   "default": null,
                   "charset": null,
                   "collation": null,
+                  "extra": []
+                },
+                "updated_at": {
+                  "type": [
+                    "bigint",
+                    []
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": null,
+                  "collation": null,
+                  "extra": []
+                },
+                "execution_state": {
+                  "type": [
+                    "varchar",
+                    [
+                      "24"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "owner": {
+                  "type": [
+                    "varchar",
+                    [
+                      "128"
+                    ]
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "process_generation": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "version": {
+                  "type": [
+                    "bigint",
+                    []
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": null,
+                  "collation": null,
+                  "extra": []
+                },
+                "snapshot_revision": {
+                  "type": [
+                    "bigint",
+                    []
+                  ],
+                  "nullable": false,
+                  "default": [
+                    "number",
+                    0
+                  ],
+                  "charset": null,
+                  "collation": null,
+                  "extra": []
+                },
+                "last_transition_id": {
+                  "type": [
+                    "varchar",
+                    [
+                      "128"
+                    ]
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "request_hash": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
+                  "extra": []
+                },
+                "result_version": {
+                  "type": [
+                    "bigint",
+                    []
+                  ],
+                  "nullable": true,
+                  "default": null,
+                  "charset": null,
+                  "collation": null,
+                  "extra": []
+                }
+              },
+              "primary_key": [
+                [
+                  "handle",
+                  null,
+                  "asc"
+                ]
+              ],
+              "foreign_keys": [],
+              "checks": {},
+              "indexes": {
+                "uq_pc_gateway_active": {
+                  "columns": [
+                    [
+                      "active_key",
+                      null,
+                      "asc"
+                    ]
+                  ],
+                  "unique": true
+                },
+                "uq_pc_gateway_establishment": {
+                  "columns": [
+                    [
+                      "session_key",
+                      null,
+                      "asc"
+                    ],
+                    [
+                      "establishment_reference",
+                      null,
+                      "asc"
+                    ]
+                  ],
+                  "unique": true
+                },
+                "uq_pc_gateway_transition": {
+                  "columns": [
+                    [
+                      "session_key",
+                      null,
+                      "asc"
+                    ],
+                    [
+                      "last_transition_id",
+                      null,
+                      "asc"
+                    ]
+                  ],
+                  "unique": true
+                },
+                "ix_pc_gateway_expiry": {
+                  "columns": [
+                    [
+                      "owner",
+                      null,
+                      "asc"
+                    ],
+                    [
+                      "expires_at",
+                      null,
+                      "asc"
+                    ]
+                  ],
+                  "unique": false
+                }
+              }
+            }
+          },
+          {
+            "pc_gateway_replay_blocks": {
+              "columns": {
+                "epoch_handle": {
+                  "type": [
+                    "varchar",
+                    [
+                      "64"
+                    ]
+                  ],
+                  "nullable": false,
+                  "default": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
                   "extra": []
                 },
                 "message_anchor": {
@@ -267,7 +652,7 @@
               },
               "primary_key": [
                 [
-                  "conversation_key",
+                  "epoch_handle",
                   null,
                   "asc"
                 ],
@@ -280,12 +665,12 @@
               "foreign_keys": [
                 {
                   "columns": [
-                    "conversation_key"
+                    "epoch_handle"
                   ],
                   "referred_schema": null,
-                  "referred_table": "pc_gateway_replay_conversations",
+                  "referred_table": "pc_gateway_conversations",
                   "referred_columns": [
-                    "conversation_key"
+                    "handle"
                   ],
                   "ondelete": "cascade",
                   "onupdate": "restrict"
@@ -357,7 +742,7 @@
                 "uq_pc_gateway_replay_blocks_ordinal": {
                   "columns": [
                     [
-                      "conversation_key",
+                      "epoch_handle",
                       null,
                       "asc"
                     ],
@@ -375,17 +760,17 @@
           {
             "pc_gateway_replay_blocks": {
               "columns": {
-                "conversation_key": {
+                "epoch_handle": {
                   "type": [
-                    "binary",
+                    "varchar",
                     [
-                      "32"
+                      "64"
                     ]
                   ],
                   "nullable": false,
                   "default": null,
-                  "charset": null,
-                  "collation": null,
+                  "charset": "utf8mb4",
+                  "collation": "utf8mb4_bin",
                   "extra": []
                 },
                 "message_anchor": {
@@ -481,7 +866,7 @@
               },
               "primary_key": [
                 [
-                  "conversation_key",
+                  "epoch_handle",
                   null,
                   "asc"
                 ],
@@ -494,12 +879,12 @@
               "foreign_keys": [
                 {
                   "columns": [
-                    "conversation_key"
+                    "epoch_handle"
                   ],
                   "referred_schema": null,
-                  "referred_table": "pc_gateway_replay_conversations",
+                  "referred_table": "pc_gateway_conversations",
                   "referred_columns": [
-                    "conversation_key"
+                    "handle"
                   ],
                   "ondelete": "cascade",
                   "onupdate": "restrict"
@@ -571,7 +956,7 @@
                 "uq_pc_gateway_replay_blocks_ordinal": {
                   "columns": [
                     [
-                      "conversation_key",
+                      "epoch_handle",
                       null,
                       "asc"
                     ],
@@ -586,7 +971,7 @@
                 "ix_pc_gateway_replay_blocks_order": {
                   "columns": [
                     [
-                      "conversation_key",
+                      "epoch_handle",
                       null,
                       "asc"
                     ],

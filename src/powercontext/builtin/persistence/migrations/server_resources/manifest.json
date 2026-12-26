@@ -490,9 +490,10 @@
   "gateway_replay": {
     "revision": "000",
     "objects": [
+      "ix_pc_gateway_expiry",
       "ix_pc_gateway_replay_blocks_order",
-      "pc_gateway_replay_blocks",
-      "pc_gateway_replay_conversations"
+      "pc_gateway_conversations",
+      "pc_gateway_replay_blocks"
     ],
     "sqlite": "schemas/sqlite-000.json",
     "mysql": "schemas/mysql-000.json"

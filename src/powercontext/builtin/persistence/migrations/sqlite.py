@@ -410,16 +410,7 @@ class SQLiteMigrationRunner:
     def _replay_statements(self, inventory: list[list[Any]]) -> tuple[str, ...]:
         if not self.configuration.get("gateway_replay"):
             return ()
-        registration = self.bundle.gateway_replay
-        resource = self.bundle.snapshot_directory / registration["sqlite"]
-        schema = json.loads(resource.read_text(encoding="utf-8"))
-        names = registration["objects"]
-        rows = [row for row in inventory if row[1] in names or row[2] in names]
-        if not rows:
-            return tuple(schema["gateway_replay"])
-        if digest(rows) != schema["gateway_replay_fingerprint"]:
-            raise MigrationError("incompatible_schema", "Gateway replay storage does not match its registered layout.")
-        return ()
+        return self.bundle.sqlite_replay_statements(inventory)
 
     def _inspect(self, connection: Connection, **options: Any) -> MigrationPlan:  # noqa: C901 -- Ordered source and recovery checks.
         self._compatibility_steps = ()
@@ -496,6 +487,10 @@ class SQLiteMigrationRunner:
         domain_steps = self.bundle.domains.pending(revision, "sqlite")
         adopt = not initialized and revision is not None
         replay = self._replay_statements(inventory or [])
+        if replay and revision == self.bundle.head and not self.configuration.get("gateway_explicit_provision"):
+            raise MigrationError(
+                "incompatible_schema", "missing table pc_gateway_conversations: apply --bundle gateway-state"
+            )
         state = "migration_required" if pending or adopt or replay else "ready"
         if not initialized and revision is None:
             state = "uninitialized"

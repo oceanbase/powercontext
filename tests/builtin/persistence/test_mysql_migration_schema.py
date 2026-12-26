@@ -103,11 +103,13 @@ def server_schema() -> MySQLSchema:
 def test_replay_recovery_requires_active_intent_and_exact_ddl_prefix(server_schema: MySQLSchema) -> None:
     database = _ReflectedDatabase({})
     statements = server_schema.replay_recovery(_inventory(database), active=False).pending_statements
-    conversation, blocks, index = statements
+    conversation, _expiry, blocks, index = statements
     database.tables["pc_gateway_replay_blocks"] = blocks
     with pytest.raises(MigrationError, match="incompatible_schema"):
         server_schema.replay_recovery(_inventory(database), active=True)
-    database.tables["pc_gateway_replay_conversations"] = conversation
+    database.tables["pc_gateway_conversations"] = (
+        conversation.rstrip()[:-1].rstrip() + ", KEY ix_pc_gateway_expiry (owner, expires_at))"
+    )
     with pytest.raises(MigrationError, match="recovery_required"):
         server_schema.replay_recovery(_inventory(database), active=False)
     assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == (index,)

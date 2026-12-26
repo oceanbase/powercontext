@@ -39,7 +39,6 @@ from powercontext.builtin.persistence.errors import (
 )
 from powercontext.builtin.persistence.external_skills import ExternalSkillRepository
 from powercontext.builtin.persistence.gateway_sessions import (
-    GatewayConversationIdentity,
     GatewayReplayBlock,
     GatewaySessionRepository,
 )
@@ -86,7 +85,6 @@ __all__ = (
     "DatabaseClosedError",
     "DecisionObservationRepository",
     "ExternalSkillRepository",
-    "GatewayConversationIdentity",
     "GatewayReplayBlock",
     "GatewaySessionRepository",
     "GenerationConflictError",

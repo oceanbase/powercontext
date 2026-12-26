@@ -162,11 +162,24 @@ class MigrationBundle:
 
     @property
     def gateway_replay(self) -> dict[str, Any]:
-        """Resolve optional storage only for an explicit gateway-state operation."""
+        """Resolve optional storage for provisioning and startup checks."""
         registration = self._gateway_replay
         if not registration or registration["revision"] not in self.revisions:
             raise MigrationError("invalid_bundle", "This Server chain does not register Gateway replay storage.")
         return registration
+
+    def sqlite_replay_statements(self, inventory: list[list[Any]]) -> tuple[str, ...]:
+        """Return DDL for absent storage and reject partial or drifted layouts."""
+        registration = self.gateway_replay
+        resource = self.snapshot_directory / registration["sqlite"]
+        schema = json.loads(resource.read_text(encoding="utf-8"))
+        names = registration["objects"]
+        rows = [row for row in inventory if row[1] in names or row[2] in names]
+        if not rows:
+            return tuple(schema["gateway_replay"])
+        if digest(rows) != schema["gateway_replay_fingerprint"]:
+            raise MigrationError("incompatible_schema", "Gateway replay storage does not match its registered layout.")
+        return ()
 
     def _mysql_wrappers(self, manifest: dict[str, Any], resources: dict[str, bytes]) -> dict[str, str]:
         wrappers = manifest.get("mysql_wrappers", {})

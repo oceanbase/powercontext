@@ -248,6 +248,7 @@ class ServerSettings(BaseSettings):
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
     cursor_signing_secret: SecretStr | None = Field(default=None, repr=False)
+    gateway_state_token: SecretStr | None = Field(default=None, min_length=1, repr=False)
     handoff_generation_verification_secrets: tuple[SecretStr, ...] = Field(default=(), max_length=8, repr=False)
     code: CodeConfig = Field(default_factory=CodeConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
@@ -398,6 +399,8 @@ class ServerSettings(BaseSettings):
             raise ValueError("ACCESS_BACKGROUND_PRINCIPAL_DESCRIPTION requires BACKGROUND_PRINCIPAL_ID")  # noqa: TRY003
         if self.auth.enabled:
             self.access.mode = "enforced"
+        if self.gateway_state_token is not None and (self.http.uds is None or self.access.mode != "enforced"):
+            raise ValueError("GATEWAY_STATE_TOKEN requires an authenticated UDS listener")  # noqa: TRY003
         if self.auth.identities_file is not None:
             if self.auth.token is not None:
                 raise ValueError("Configure either the identity map or the legacy token")  # noqa: TRY003

@@ -46,6 +46,28 @@ Set `PC_GATEWAY_SEDIMENT=on` to capture completed user turns as Sources for late
 
 For streaming Chat Completions, each requested choice must finish before delivery counts as complete, including when the provider returns JSON. On independent routes, a client can continue a tool call from any requested choice with the same prepared context. If any choice requests a tool, the gateway delivers all choices and leaves the turn open. It captures the completed continuation once, including its tool history. A text alternative from the earlier response is never written as a separate turn.
 
+## Session Epochs
+
+Session Epoch coordination is opt-in and requires an authenticated Core UDS listener and the Gateway API key. Configure `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` on Core and the same value as `PC_GATEWAY_STATE_TOKEN` on Gateway. Core includes the `000` schema resource only while its state token is configured; removing the option does not remove the table from an existing database.
+
+The trusted Session adapter must explicitly open an Epoch before a conversation reaches the model route. It uses the private Core UDS operations under `/_powercontext/private/gateway-epochs`, with both `X-PowerContext-Gateway-State` and the normal Core bearer token. `GET /process` reads the current process generation. The Session adapter calls `open` with its authorized Scope, stable host conversation ID, establishment reference, expiry and compatibility fingerprint; `resolve` is used for later attaches. The model caller's conversation header only locates this association and never creates one. A missing or incompatible association returns HTTP 409 before a provider request. The private routes are not in the public OpenAPI paths, and the Gateway proxy blocks them.
+
+The Gateway binds each call to the resolved Epoch, claims its sole execution owner before prepare, writes `sending` before provider handoff and checks ownership again before release. A definitely-unsent provider failure or an explicit Core refusal to release a complete provider response releases the owner as `failed`. A refusal permits a new Session request or an Epoch transition. The Gateway never resends the model request after a refusal. An uncertain handoff, truncated reply or interrupted delivery becomes `unknown` and requires explicit recovery.
+
+If Core is temporarily unavailable, the running Gateway retries ownership cleanup with backoff using the same Session, Epoch handle, version, owner and process generation. Core checks for expired records every minute and removes at most 100 per transaction. After a full batch it checks again in one second. Each record must be unowned, with both expiry and last update at least 24 hours in the past.
+
+Requests marked `X-PowerContext-Turn: internal`, including compaction and summaries, must carry the Session's conversation identity and acquire the same Epoch as ordinary turns. A missing identity or a busy Epoch returns `409 epoch_conflict` before provider dispatch. If the supplied session headers yield no valid identity, the Gateway returns `400 invalid_epoch_context`.
+
+The in-memory turn cache includes the resolved Epoch handle. Tool continuations and retries can reuse a prepared block and binding across execution versions within that Epoch. Opening a replacement or transitioning to a successor starts a separate cache partition, even for identical history.
+
+Core rotates the process generation on startup. If Core restarts while the Gateway is running, Core rejects stale state commands with HTTP 412. The Gateway returns HTTP 503 with `decision: gate_paused` and `detail: gateway_restart_required`. Stop the old Gateway, confirm it has exited, then start a new Gateway against the ready Core. The Session adapter can then read the new generation with `GET /process`.
+
+Use `resolve` with the current process generation to retrieve the handle and version of an `unknown` Epoch, even after expiry. The adapter must use that version to explicitly close or invalidate the Epoch before opening a replacement. Resolving an expired Epoch does not allow another model call.
+
+Epoch calls disable early streaming and optional context-disambiguation calls. With Epoch coordination enabled, the Gateway retains no extraction prefixes and returns `404 prefix_extraction_disabled` on `/gateway/v1/extract` even if `PC_GATEWAY_PREFIX_EXTRACTION=on`. Core uses normal extraction instead of making a second model call outside the Session's execution guard.
+
+Core's normal `gateway.invoke` authorization applies to the Session Scope. Scope or deployment changes need a matching Epoch association; changing target protocol, profile or model without a transition returns 409. Without `PC_GATEWAY_STATE_TOKEN`, existing Gateway behavior is unchanged.
+
 When no choice requests a tool, capture uses choice index 0 regardless of wire order and includes visible refusal text and audio transcripts. A final audio expiry timestamp can follow the finish reason. If audio lacks a usable transcript, the Gateway delivers the reply and skips capture for that turn. Replies with audio or refusal text use ordinary extraction from the Source because a text-only assistant message cannot reproduce those fields.
 
 The Gateway recognizes LF, CRLF and CR delimiters when tracking delivery of the final `[DONE]` event. Independent routes preserve the original SSE bytes for both live and buffered Chat clients. A complete provider error event is delivered to the client and never saved as a successful answer. Truncated live streams still signal interruption. Provider counters retain the last complete usage event within the buffer budget on cancellation, buffer exhaustion or connection loss, even when a single network chunk crosses the limit. They also read usage from JSON error events, including named SSE errors. These counts do not imply successful delivery or capture.
@@ -57,20 +79,6 @@ Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` to enable one auxiliary model call be
 ## Steering
 
 Chat and Responses requests include the [built-in cost guidance](crates/pc-gateway-app/src/default_steering.txt) by default, except requests marked `X-PowerContext-Turn: internal`. When a tool result forces the Gateway to omit guidance to fit the request size limit, guidance stays omitted until all branches of that turn finish, even with memory injection off. Set `PC_GATEWAY_STEERING_FILE` to replace the guidance, or `PC_GATEWAY_STEERING=off` to disable steering even when a file is configured. On Chat, the gateway appends guidance to the first system message or inserts a system message before the first user message. Both `PC_GATEWAY_STEERING` and `PC_GATEWAY_PREFIX_EXTRACTION` accept only `on` or `off` when set. See [instruction settings](../docs/en/docs/operate/deploy-server.md#gateway-instruction).
-
-### Replay epoch correlation module
-
-`pc_gateway_core::replay_epoch` provides a bounded, memory-only replay epoch correlation store supporting establishment,
-continuation, recovery, and closure. It is not wired into production model ingress or the Executor; recovery restores
-correlation only, not an answer or permission to regenerate a model response.
-Closed or expired records remain charged against entry and byte limits until explicit cleanup. The store owner must
-drive `cleanup`; the module starts no background task, and `establish` does not reclaim records implicitly.
-
-Run the no-model host simulation:
-
-```bash
-cargo run --locked --manifest-path gateway/Cargo.toml -p pc-gateway-core --example replay_epoch_host
-```
 
 ## Run
 

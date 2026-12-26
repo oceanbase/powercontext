@@ -27,8 +27,8 @@ import binascii
 from dataclasses import asdict
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from fastapi import Depends, FastAPI, HTTPException, Request
+from pydantic import Field, ValidationError, field_validator
 
 from powercontext.builtin.authz import AccessAction, ResourceRef
 from powercontext.builtin.persistence.errors import (
@@ -37,12 +37,13 @@ from powercontext.builtin.persistence.errors import (
     StoredPayloadConflictError,
 )
 from powercontext.builtin.persistence.gateway_sessions import (
-    GatewayConversationIdentity,
     GatewayReplayBlock,
     GatewaySessionRepository,
 )
 from powercontext.builtin.sources import validate_scope_id
 from powercontext.server.context import current_authentication, is_internal_bridge
+from powercontext.server.gateway_epoch_api import SessionRequest, authorized_session, gateway_channel
+from powercontext.server.gateway_epochs import EpochConflict, Execution
 
 PREFIX = "/private/gateway-sessions/v1"
 MAX_BYTES = 1024 * 1024
@@ -52,11 +53,7 @@ InsertionPosition = Annotated[int, Field(strict=True, ge=0, le=2**31 - 1)]
 Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=255)]
 
 
-class _Request(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    scope_id: Annotated[str, Field(strict=True, min_length=1, max_length=256)]
-    conversation_id: Identifier
-
+class _Request(SessionRequest):
     @field_validator("scope_id")
     @classmethod
     def scope_valid(cls, value: str) -> str:
@@ -71,6 +68,7 @@ class _Request(BaseModel):
 
 
 class _Put(_Request):
+    execution: Execution
     message_anchor: Identifier
     ordinal: Position
     message_position: Position
@@ -94,6 +92,7 @@ class _Put(_Request):
 
 
 class _Read(_Request):
+    handle: Annotated[str, Field(min_length=1, max_length=64)]
     after: tuple[Position, InsertionPosition, Position] | None = None
     limit: Annotated[int, Field(strict=True, ge=1, le=1)] = 1
 
@@ -141,23 +140,27 @@ async def _dispatch(request: Request, *, write: bool):  # noqa: C901
         ((AccessAction.SCOPE_CONTRIBUTE if write else AccessAction.SCOPE_READ, ResourceRef.scope(payload.scope_id)),),
         operation="gateway_session_put_v1" if write else "gateway_session_read_v1",
     )
-    principal = authentication.subject
-    identity = GatewayConversationIdentity(principal.type, principal.id, payload.scope_id, payload.conversation_id)
-    repository = GatewaySessionRepository()
+    store = request.app.state.gateway_epoch_store
+    session = await authorized_session(request, payload, store)
+    repository = GatewaySessionRepository(store)
+    execution = None
     block = None
     if isinstance(payload, _Put):
-        values = payload.model_dump(exclude={"scope_id", "conversation_id"})
+        execution = payload.execution
+        values = payload.model_dump(exclude={"scope_id", "conversation_id", "generation", "execution"})
         for name in ("content", "core_binding", "metadata"):
             values[name] = _decode(values[name])
         block = GatewayReplayBlock(**values)
     try:
         async with request.app.state.application.primary_database.transaction() as connection:
-            if block is not None:
-                created = await repository.put_block(connection, identity, block)
+            if block is not None and execution is not None:
+                created = await repository.put_block(connection, session, execution, block)
                 return {"version": 1, "created": created}
             if not isinstance(payload, _Read):
                 raise HTTPException(422, "invalid_request")
-            blocks = await repository.blocks_page(connection, identity, after=payload.after, limit=payload.limit)
+            blocks = await repository.blocks_page(
+                connection, session, payload.handle, after=payload.after, limit=payload.limit
+            )
             result = []
             for item in blocks:
                 values = asdict(item)
@@ -173,6 +176,8 @@ async def _dispatch(request: Request, *, write: bool):  # noqa: C901
                 "blocks": result,
                 "next_after": None if last is None else [last.message_position, last.insertion_position, last.ordinal],
             }
+    except EpochConflict as error:
+        raise HTTPException(409, "epoch_conflict") from error
     except StoredPayloadConflictError as error:
         raise HTTPException(409, "block_conflict") from error
     except InvalidRepositoryArgumentError as error:
@@ -181,10 +186,10 @@ async def _dispatch(request: Request, *, write: bool):  # noqa: C901
         raise HTTPException(500, "invalid_stored_block") from error
 
 
-def install_gateway_session_dev_routes(app: FastAPI) -> None:
+def install_gateway_session_dev_routes(app: FastAPI, *, token: str) -> None:
     """Explicitly mount dev/test routes; never called by the production factory.
 
-    Both POST endpoints accept scope_id and conversation_id, never a Principal.
+    Both operations use the authenticated Epoch session and process generation.
     /blocks/put adds one immutable block; /blocks/read returns at most one block.
     Every nonempty page has next_after; only an empty page signals exhaustion.
     The hosting application must retain Server authentication and access control.
@@ -196,5 +201,8 @@ def install_gateway_session_dev_routes(app: FastAPI) -> None:
     async def read(request: Request):
         return await _dispatch(request, write=False)
 
-    app.add_api_route(PREFIX + "/blocks/put", put, methods=["POST"], include_in_schema=False)
-    app.add_api_route(PREFIX + "/blocks/read", read, methods=["POST"], include_in_schema=False)
+    dependencies = [Depends(gateway_channel(token))]
+    app.add_api_route(PREFIX + "/blocks/put", put, methods=["POST"], dependencies=dependencies, include_in_schema=False)
+    app.add_api_route(
+        PREFIX + "/blocks/read", read, methods=["POST"], dependencies=dependencies, include_in_schema=False
+    )

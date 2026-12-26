@@ -131,8 +131,9 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     database = settings.database
     configuration = _migration_configuration(settings)
     profile = embedding_profile or configured_embedding_profile(settings)
-    if bundle == "gateway-state":
+    if bundle == "gateway-state" or (bundle == "server" and settings.gateway_state_token is not None):
         configuration["gateway_replay"] = True
+        configuration["gateway_explicit_provision"] = bundle == "gateway-state"
     server_chain = bundle in {"server", "gateway-state", "processing", "atomic-projection"}
     if server_chain:
         if profile is not None and bundle not in {"server", "gateway-state"}:

@@ -18,7 +18,7 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 - **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`
 - **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`
 
-两条路径都在 `v1_6_4` 之后接入共享修订 `000`。默认 Server 迁移推进版本号，不创建 Gateway 表。需要重放存储时，在每一步（包括验证）都指定 `--bundle gateway-state`。该操作执行完整 Server 迁移，也能为已到达 Server 最新修订的数据库补装组件。请先停止写入，并遵循 Server 维护的备份与协调要求。
+两条路径都在 `v1_6_4` 之后接入共享修订 `000`。配置 `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` 后，Server 升级至 `000` 时会创建两张 Gateway 表。未配置时默认迁移跳过这两张表。若数据库已到达 `000` 且缺少这两张表，请在启用令牌前显式补装。需要重放存储时，在每一步（包括验证）都指定 `--bundle gateway-state`。该操作执行完整 Server 迁移，也能为已到达 Server 最新修订的数据库补装组件。请先停止写入，并遵循 Server 维护的备份与协调要求。
 
 ```bash
 powercontext server db-migrate plan --bundle gateway-state --env-file .env
@@ -26,7 +26,7 @@ powercontext server db-migrate apply --bundle gateway-state --env-file .env
 powercontext server db-migrate verify --bundle gateway-state --env-file .env
 ```
 
-该组件校验 `pc_gateway_replay_conversations`、`pc_gateway_replay_blocks` 和重放排序索引。后续运行默认迁移会保留这两张表及其数据。配置存储不会启用模型路由或开发用 IPC 接口。
+该组件校验 `pc_gateway_conversations`、`pc_gateway_replay_blocks` 以及 Epoch 过期索引和重放排序索引。后续运行默认迁移会保留这两张表及其数据。配置存储不会启用模型路由或开发用 IPC 接口。
 
 应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，最终到达相同的受管目标结构。
 
