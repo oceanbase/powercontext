@@ -746,7 +746,7 @@ class RelationalAccessRepository:
     async def create_binding(self, binding: AccessBinding, /) -> AccessBinding:
         payload_hash = _creation_hash(binding)
         async with self._database.connection(self._bound_connection) as connection:
-            replay = await _idempotent_result(
+            replay = await self._replayed_bindings(
                 connection,
                 actor=binding.granted_by,
                 key=binding.idempotency_key,
@@ -754,10 +754,7 @@ class RelationalAccessRepository:
                 payload_hash=payload_hash,
             )
             if replay is not None:
-                row = await _binding_by_id(connection, replay[0])
-                if row is None:
-                    raise AccessConflictError("idempotency-key")
-                return _decode_binding(row)
+                return replay[0]
             revision = await self._increment_policy_revision(connection)
             created = replace(binding, policy_revision=str(revision))
             await _insert_binding(connection, created)
@@ -786,7 +783,7 @@ class RelationalAccessRepository:
     ) -> AccessBinding:
         payload_hash = _digest(f"{binding_id}\0{expected_version}")
         async with self._database.connection(self._bound_connection) as connection:
-            replay = await _idempotent_result(
+            replay = await self._replayed_bindings(
                 connection,
                 actor=revoked_by,
                 key=idempotency_key,
@@ -794,10 +791,7 @@ class RelationalAccessRepository:
                 payload_hash=payload_hash,
             )
             if replay is not None:
-                row = await _binding_by_id(connection, replay[0])
-                if row is None:
-                    raise AccessConflictError("idempotency-key")
-                return _decode_binding(row)
+                return replay[0]
             revision = await self._increment_policy_revision(connection)
             current_row = await _binding_by_id(connection, binding_id, for_update=True)
             if current_row is None:
@@ -853,7 +847,7 @@ class RelationalAccessRepository:
             ))
         )
         async with self._database.connection(self._bound_connection) as connection:
-            replay = await _idempotent_result(
+            replay = await self._replayed_bindings(
                 connection,
                 actor=actor,
                 key=request.idempotency_key,
@@ -861,11 +855,7 @@ class RelationalAccessRepository:
                 payload_hash=payload_hash,
             )
             if replay is not None:
-                old_row = await _binding_by_id(connection, replay[0])
-                new_row = None if replay[1] is None else await _binding_by_id(connection, replay[1])
-                if old_row is None or new_row is None:
-                    raise AccessConflictError("idempotency-key")
-                return BindingReplacement(_decode_binding(old_row), _decode_binding(new_row))
+                return BindingReplacement(replay[0], replay[1])
             revision = await self._increment_policy_revision(connection)
             old_row = await _binding_by_id(connection, request.binding_id, for_update=True)
             if old_row is None:
@@ -1005,15 +995,47 @@ class RelationalAccessRepository:
             rows = (await connection.execute(statement)).mappings().all()
         return tuple(_decode_audit(row) for row in rows)
 
+    async def _replayed_bindings(
+        self, connection: Any, *, actor: PrincipalRef, key: str, operation: str, payload_hash: str
+    ) -> tuple[AccessBinding, ...] | None:
+        """Return the Bindings that an earlier request with the same key stored.
+
+        Without such a request, the policy head stays locked until the transaction ends.
+        """
+        for locked in (False, True):
+            if locked:
+                # A parallel request with the same key may hold the policy head. Wait, then read what it committed.
+                await self._lock_policy_revision(connection)
+            result = await _idempotent_result(
+                connection, actor=actor, key=key, operation=operation, payload_hash=payload_hash, for_update=locked
+            )
+            if result is not None:
+                binding_ids = result if operation == "binding.replace" else result[:1]
+                rows = [
+                    None if binding_id is None else await _binding_by_id(connection, binding_id, for_update=locked)
+                    for binding_id in binding_ids
+                ]
+                if any(row is None for row in rows):
+                    raise AccessConflictError("idempotency-key")
+                return tuple(_decode_binding(row) for row in rows if row is not None)
+        return None
+
     @staticmethod
-    async def _increment_policy_revision(connection: Any, *, amount: int = 1) -> int:
+    async def _lock_policy_revision(connection: Any) -> int | None:
         # All Binding mutations acquire this row before locking Binding rows.
         # Keeping one lock order also covers expiration and replacement races.
-        current = await connection.scalar(
-            select(ACCESS_POLICY_HEADS_TABLE.c.revision)
-            .where(ACCESS_POLICY_HEADS_TABLE.c.name == _POLICY_HEAD)
-            .with_for_update()
-        )
+        head = ACCESS_POLICY_HEADS_TABLE.c
+        if connection.dialect.name == "sqlite":
+            # SQLite has no FOR UPDATE. Without this write, parallel requests would
+            # read the same revision and all but one of them would fail.
+            await connection.execute(
+                update(ACCESS_POLICY_HEADS_TABLE).where(head.name == _POLICY_HEAD).values(revision=head.revision)
+            )
+        return await connection.scalar(select(head.revision).where(head.name == _POLICY_HEAD).with_for_update())
+
+    @classmethod
+    async def _increment_policy_revision(cls, connection: Any, *, amount: int = 1) -> int:
+        current = await cls._lock_policy_revision(connection)
         if current is None:
             try:
                 await connection.execute(insert(ACCESS_POLICY_HEADS_TABLE).values(name=_POLICY_HEAD, revision=amount))
@@ -1051,19 +1073,15 @@ async def _idempotent_result(
     key: str,
     operation: str,
     payload_hash: str,
+    for_update: bool = False,
 ) -> tuple[str, str | None] | None:
-    row = (
-        (
-            await connection.execute(
-                select(ACCESS_IDEMPOTENCY_TABLE).where(
-                    ACCESS_IDEMPOTENCY_TABLE.c.actor_id == actor.id,
-                    ACCESS_IDEMPOTENCY_TABLE.c.idempotency_key_hash == _digest(key),
-                )
-            )
-        )
-        .mappings()
-        .one_or_none()
+    statement = select(ACCESS_IDEMPOTENCY_TABLE).where(
+        ACCESS_IDEMPOTENCY_TABLE.c.actor_id == actor.id,
+        ACCESS_IDEMPOTENCY_TABLE.c.idempotency_key_hash == _digest(key),
     )
+    if for_update:
+        statement = statement.with_for_update()
+    row = (await connection.execute(statement)).mappings().one_or_none()
     if row is None:
         return None
     if row["operation"] != operation or row["payload_hash"] != payload_hash:
