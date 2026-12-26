@@ -101,6 +101,15 @@ selects usable vectors and validates selected results rather than auditing the w
 threshold enumeration used by generation and exact recovery probes still reject incomplete eligible vectors.
 Enumeration remains exact on every backend.
 
+`score` is an RRF rank value (at most 1/61 for one channel and 2/61 for hybrid), not a similarity. Each hit also has
+`scores` for the channels in its `matched_by`. `scores.vector.similarity` is the cosine similarity and
+`scores.vector.distance` is the Euclidean distance between the unit vectors. `scores.text.relevance` is the lexical
+score normalized to 0 to 1. The response has `fusion: "rrf"` and `reranked`, which is `true` when a reranker decided
+the order of `hits`; `score` is then still the value before the rerank. Set `mode` to `vector` or `hybrid` to
+apply `min_similarity` to vector matches. The threshold accepts values from 0 to 1 and defaults to 0.3 when
+omitted or set to `null`. The default `text` mode ignores it, and the text channel in `hybrid` is unaffected.
+OceanBase and seekdb apply the threshold to the candidates returned by ANN.
+
 For complete Artifact results and advanced retrieval controls, use
 `POST /v1/scopes/S/artifacts/atomic-memory/search`. This unified route requires `scope.read`, defaults to text,
 and accepts `filters`, admission, RRF rank constant/weights, `min_score`, and optional score metadata.

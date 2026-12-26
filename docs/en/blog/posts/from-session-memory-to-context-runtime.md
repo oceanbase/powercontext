@@ -8,7 +8,7 @@ authors:
 categories:
   - Engineering
 cover: assets/blog/from-session-memory-to-context-runtime/cover.jpg
-cover_alt: Original Chinese presentation slide from the AAIF Beijing Meetup illustrating the Agent Context Gap iceberg, with code files and repository artifacts above the waterline and business knowledge, architecture facts, constraints, and engineering standards below.
+cover_alt: AAIF Beijing Meetup iceberg illustration for the Agent Context Gap slide showing documents, README, notes, system config, and prompts above the waterline, with business knowledge, business capabilities, architecture, architecture constraints, system lifecycle, and engineering complexity below.
 draft: false
 pin: false
 ---

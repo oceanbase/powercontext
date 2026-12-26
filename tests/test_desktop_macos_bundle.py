@@ -137,6 +137,33 @@ def test_macos_packaging_recovery(tmp_path: Path, case: str) -> None:
         assert (desktop / "outside/rw.123.Preview.dmg").exists()
 
 
+@pytest.fixture(scope="module")
+def _macos_test_executables(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str], Path]:
+    if sys.platform != "darwin":
+        return {}
+    work = tmp_path_factory.mktemp("macos-macho")
+    source = work / "main.c"
+    source.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    specs = (
+        ("arm64", "13.3"),
+        ("x86_64", "13.3"),
+        ("x86_64", "13.2"),
+        ("arm64", "12.6"),
+        ("arm64", "14.0"),
+        ("x86_64", "10.13"),
+    )
+    compiled: dict[tuple[str, str], Path] = {}
+    for arch, minimum in specs:
+        output = work / f"{arch}-{minimum}"
+        subprocess.run(
+            ["/usr/bin/xcrun", "clang", "-arch", arch, f"-mmacosx-version-min={minimum}", source, "-o", output],
+            check=True,
+            timeout=30,
+        )
+        compiled[(arch, minimum)] = output
+    return compiled
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="requires native clang, lipo, and vtool")
 @pytest.mark.parametrize(
     ("bad_metadata", "expected_error"),
@@ -150,7 +177,10 @@ def test_macos_packaging_recovery(tmp_path: Path, case: str) -> None:
     ],
 )
 def test_macos_release_bundle_deployment_target(
-    tmp_path: Path, bad_metadata: str | None, expected_error: str | None
+    tmp_path: Path,
+    _macos_test_executables: dict[tuple[str, str], Path],
+    bad_metadata: str | None,
+    expected_error: str | None,
 ) -> None:
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -170,20 +200,9 @@ def test_macos_release_bundle_deployment_target(
             "LSMinimumSystemVersion": "14.0" if bad_metadata == "plist" else "13.3",
         })
     )
-    source = tmp_path / "main.c"
-    source.write_text("int main(void) { return 0; }\n")
 
-    def compile_executable(arch: str, minimum: str, output: Path) -> None:
-        subprocess.run(
-            ["/usr/bin/xcrun", "clang", "-arch", arch, f"-mmacosx-version-min={minimum}", source, "-o", output],
-            check=True,
-            timeout=30,
-        )
-
-    arm = tmp_path / "arm"
-    intel = tmp_path / "intel"
-    compile_executable("arm64", "13.3", arm)
-    compile_executable("x86_64", "13.2" if bad_metadata == "intel" else "13.3", intel)
+    arm = _macos_test_executables[("arm64", "13.3")]
+    intel = _macos_test_executables[("x86_64", "13.2" if bad_metadata == "intel" else "13.3")]
     if bad_metadata in {"missing-intel", "non-macos"}:
         stripped = tmp_path / "intel-without-build-version"
         subprocess.run(
@@ -203,8 +222,11 @@ def test_macos_release_bundle_deployment_target(
     subprocess.run(["/usr/bin/xcrun", "lipo", "-create", arm, intel, "-output", macos / "Desktop Test"], check=True)
     helpers = contents / "Resources" / "runtime"
     helpers.mkdir(parents=True)
-    compile_executable("arm64", "14.0" if bad_metadata == "helper" else "12.6", helpers / "Bundle Helper")
-    compile_executable("x86_64", "10.13", helpers / "Legacy Helper")
+    shutil.copy2(
+        _macos_test_executables[("arm64", "14.0" if bad_metadata == "helper" else "12.6")],
+        helpers / "Bundle Helper",
+    )
+    shutil.copy2(_macos_test_executables[("x86_64", "10.13")], helpers / "Legacy Helper")
     script = helpers / "shell-script"
     script.write_text("#!/bin/sh\nexit 0\n")
     script.chmod(0o755)
