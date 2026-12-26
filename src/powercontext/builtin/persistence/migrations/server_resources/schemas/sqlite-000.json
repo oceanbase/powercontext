@@ -1,0 +1,5 @@
+{
+  "statements": [
+    "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs (scope_id, operation, accepted_at, run_id)"
+  ]
+}
