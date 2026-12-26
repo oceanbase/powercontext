@@ -234,7 +234,6 @@ def test_queue_capacity_drops_without_sql_or_sensitive_logs(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(processing_diagnostics, "monotonic", lambda: 1.0)
-    monkeypatch.setattr(processing_diagnostics, "_failure_log_times", {})
 
     async def scenario() -> None:
         async with _database() as database:
