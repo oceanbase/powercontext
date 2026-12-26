@@ -27,7 +27,12 @@ from threading import Thread, Timer
 
 import pytest
 
-from powercontext.client.gateway_compaction import CodexAutoCompaction, CompactionHarness, codex_compaction_settings
+from powercontext.client.gateway_compaction import (
+    CodexAutoCompaction,
+    CompactionHarness,
+    ToolJournal,
+    codex_compaction_settings,
+)
 from tests.e2e.test_gateway_http1_lifecycle import (
     _KEY,
     _gateway,
@@ -102,8 +107,9 @@ def _run_codex(executable, directory, gateway, host, statuses):
                 timer.start()
                 try:
                     controller = _start_thread(proc, host)
+                    journal = ToolJournal(home, secrets.token_bytes(32))
                     for number in range(2):
-                        _turn(proc, controller, number)
+                        _turn(proc, controller, number, journal)
                     assert host.thread_id == controller.thread
                 finally:
                     timer.cancel()
@@ -138,19 +144,24 @@ def _start_thread(proc, host):
     return CodexAutoCompaction(host, thread["thread"]["id"], max_output_tokens=64)
 
 
-def _turn(proc, controller, number):
+def _turn(proc, controller, number, journal):
     params = {"threadId": controller.thread, "input": [{"type": "text", "text": f"Alpha port {number}"}]}
     proc.stdin.write(json.dumps({"id": number + 2, "method": "turn/start", "params": params}) + "\n")
     proc.stdin.flush()
     for line in proc.stdout:
         event = json.loads(line)
-        controller.observe(event)
         if event.get("method") == "item/tool/call":
             assert event["params"]["threadId"] == controller.thread
             assert event["params"]["tool"] == "lookup_port"
-            result = {"success": True, "contentItems": [{"type": "inputText", "text": "fixture result 8345"}]}
+            result = controller.run_tool(
+                event,
+                journal,
+                lambda: {"success": True, "contentItems": [{"type": "inputText", "text": "fixture result 8345"}]},
+            )
             proc.stdin.write(json.dumps({"id": event["id"], "result": result}) + "\n")
             proc.stdin.flush()
+        else:
+            controller.observe(event)
         if event.get("method") == "turn/completed":
             assert event["params"]["turn"]["status"] == "completed"
             return

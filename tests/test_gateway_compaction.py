@@ -14,6 +14,9 @@
 
 from __future__ import annotations
 
+import json
+import multiprocessing
+import os
 import secrets
 from typing import TypedDict
 
@@ -262,3 +265,76 @@ def test_native_tool_continuation_requires_complete_matching_inline_results():
         assert headers == {}
         with pytest.raises(RuntimeError, match="unexpected tool continuation"):
             controller.before_request(request, timeout=0)
+
+
+def _dispatch(directory, key, execute, *, call="call", port=8123, handle="epoch", tool="lookup"):
+    from powercontext.client.gateway_compaction import CodexAutoCompaction, ToolJournal
+
+    with httpx.Client() as core:
+        host = CompactionHarness(
+            core, state_token=secrets.token_hex(), scope="scope", conversation="session", handle=handle, history=[]
+        )
+        controller = CodexAutoCompaction(host, "thread")
+        identity = {"threadId": "thread", "turnId": "turn"}
+        item = {"type": "function_call", "call_id": call, "name": "lookup", "arguments": json.dumps({"port": port})}
+        controller.observe({"method": "rawResponseItem/completed", "params": {**identity, "item": item}})
+        params = {**identity, "callId": call, "tool": tool, "arguments": {"port": port}}
+        return controller.run_tool({"method": "item/tool/call", "params": params}, ToolJournal(directory, key), execute)
+
+
+def _tool_worker(directory, key, started, resume):
+    def execute():
+        started.set()
+        if not resume.wait(30):
+            raise TimeoutError
+        return {"success": True, "contentItems": [{"type": "inputText", "text": "private result"}]}
+
+    _dispatch(directory, key, execute)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="local POSIX journal")
+@pytest.mark.parametrize("crash", [False, True])
+def test_tool_receipt_survives_process_exit_and_prevents_reexecution(tmp_path, crash):
+    from cryptography.exceptions import InvalidTag
+
+    context = multiprocessing.get_context("spawn")
+    started, resume = context.Event(), context.Event()
+    key = secrets.token_bytes(32)
+    worker = context.Process(target=_tool_worker, args=(tmp_path, key, started, resume))
+
+    def unexpected():
+        pytest.fail("tool executed again")
+
+    worker.start()
+    try:
+        assert started.wait(15)
+        with pytest.raises(RuntimeError, match="unresolved"):
+            _dispatch(tmp_path, key, unexpected)
+        if crash:
+            worker.terminate()
+        else:
+            resume.set()
+        worker.join(15)
+        assert not worker.is_alive()
+        if crash:
+            with pytest.raises(RuntimeError, match="unresolved"):
+                _dispatch(tmp_path, key, unexpected)
+        else:
+            assert worker.exitcode == 0
+            assert _dispatch(tmp_path, key, unexpected, handle="successor") == {
+                "success": True,
+                "contentItems": [{"type": "inputText", "text": "private result"}],
+            }
+        with pytest.raises(ValueError, match="dynamic tool request mismatch"):
+            _dispatch(tmp_path, key, unexpected, tool="different")
+        with pytest.raises(ValueError, match="conflicting"):
+            _dispatch(tmp_path, key, unexpected, port=1234)
+        with pytest.raises(RuntimeError, match="reconcile"):
+            _dispatch(tmp_path, key, unexpected, call="replacement")
+        with pytest.raises(InvalidTag):
+            _dispatch(tmp_path, secrets.token_bytes(32), unexpected)
+        assert all(b"private result" not in file.read_bytes() for file in tmp_path.iterdir())
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join()

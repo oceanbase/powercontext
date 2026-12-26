@@ -447,6 +447,7 @@ class _ToolBatch:
     def __init__(self) -> None:
         self.turn: str | None = None
         self.calls: dict[str, str] = {}
+        self.requests: dict[str, tuple[str | None, str, str]] = {}
         self.outputs: dict[str, str] = {}
         self.ready = Event()
 
@@ -465,6 +466,7 @@ class _ToolBatch:
                 raise ValueError("duplicate tool call")  # noqa: TRY003
             self.ready.clear()
             self.calls[call] = self._signature(item)
+            self.requests[call] = (item.get("namespace"), item["name"], item["arguments"])
         else:
             if call not in self.calls or call in self.outputs:
                 raise ValueError("unmatched tool output")  # noqa: TRY003
@@ -492,6 +494,56 @@ class _ToolBatch:
             raise ValueError("tool history mismatch")  # noqa: TRY003
         if pending or outputs:
             raise ValueError("missing tool history")  # noqa: TRY003
+
+
+class ToolJournal:
+    """One encrypted receipt file per turn in a private local POSIX directory."""
+
+    def __init__(self, directory: Path, key: bytes):
+        if len(key) != 32 or not directory.is_dir():
+            raise ValueError("invalid tool journal configuration")  # noqa: TRY003
+        self.directory = directory
+        self._key = key
+
+    def _run(
+        self,
+        identity: dict[str, str],
+        call: str,
+        signature: str,
+        execute: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        import fcntl
+
+        path = self.directory / _digest(identity)
+        checkpoint = HarnessCheckpoint(path, self._key)
+        # Atomic replacement changes the data inode. Lock a separate stable file.
+        with path.with_suffix(".lock").open("ab") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            records = checkpoint.load(identity) if path.exists() else {}
+            if call in records:
+                record = records[call]
+                if record["signature"] != signature:
+                    raise ValueError("conflicting tool identity")  # noqa: TRY003
+                if "result" not in record:
+                    raise RuntimeError("unresolved tool execution")  # noqa: TRY003
+                return record["result"]
+            if any(record["signature"] == signature for record in records.values()):
+                raise RuntimeError("reconcile repeated dynamic tool call")  # noqa: TRY003
+            records[call] = {"signature": signature}
+            checkpoint.save(identity, records)
+
+        # No lease takeover: an interrupted side effect may have succeeded.
+        result = execute()
+        if not isinstance(result, dict) or type(result.get("success")) is not bool:
+            raise ValueError("invalid dynamic tool result")  # noqa: TRY003
+        with path.with_suffix(".lock").open("ab") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            records = checkpoint.load(identity)
+            if records.get(call) != {"signature": signature}:
+                raise RuntimeError("tool claim changed")  # noqa: TRY003
+            records[call]["result"] = result
+            checkpoint.save(identity, records)
+        return result
 
 
 class CodexAutoCompaction:
@@ -542,17 +594,38 @@ class CodexAutoCompaction:
         elif method == "turn/completed" and self._item and params["turn"]["status"] != "completed":
             raise RuntimeError("native compaction interrupted")  # noqa: TRY003
 
+    def run_tool(
+        self,
+        event: dict[str, Any],
+        journal: ToolJournal,
+        execute: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Consume one authorized tool RPC instead of observe and recover its exact result."""
+        params = event.get("params", {})
+        if event.get("method") != "item/tool/call" or params.get("threadId") != self.thread:
+            raise ValueError("unbound dynamic tool call")  # noqa: TRY003
+        call = params.get("callId")
+        turn = params.get("turnId")
+        if not isinstance(call, str) or not isinstance(turn, str):
+            raise TypeError("invalid tool identity")  # noqa: TRY003
+        self._check_invocation(params)
+        identity = {**self.host._session, "thread": self.thread, "turn": turn, "format": "codex-tool-v1"}
+        return journal._run(identity, call, self._invocations[call], execute)
+
     def _check_invocation(self, params: dict[str, Any]) -> None:
         # A replacement call ID after compaction does not prove a new user intent.
         turn = params.get("turnId")
         call = params.get("callId")
         if not turn or not call or self._tools.turn != turn or call not in self._tools.calls:
             raise ValueError("unbound dynamic tool call")  # noqa: TRY003
+        namespace, name, arguments = self._tools.requests[call]
+        signature = _digest([params.get("namespace"), params["tool"], params["arguments"]])
+        if call in self._tools.outputs or signature != _digest([namespace, name, json.loads(arguments)]):
+            raise ValueError("dynamic tool request mismatch")  # noqa: TRY003
         if self._tool_turn != turn:
             self._tool_turn = turn
             self._invocations.clear()
             self._prior_invocations.clear()
-        signature = _digest([params.get("namespace"), params["tool"], params["arguments"]])
         if call in self._invocations or signature in self._prior_invocations:
             raise RuntimeError("reconcile repeated dynamic tool call")  # noqa: TRY003
         self._invocations[call] = signature
