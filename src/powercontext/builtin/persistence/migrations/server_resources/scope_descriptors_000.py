@@ -21,7 +21,8 @@ from sqlalchemy import Connection, column, distinct, inspect, select, table, tex
 from powercontext.builtin.persistence.migrations.models import MigrationError
 
 # Authoritative historical domain tables that reference a Scope (excludes audit/probe tables
-# such as pc_access_audit so denied authorization checks cannot manufacture Scopes).
+# such as pc_access_audit and retained diagnostic tables such as pc_context_prepare_diagnostics
+# so denied checks or deleted Scopes are never recreated).
 AUTHORITATIVE_SCOPE_TABLES: tuple[str, ...] = (
     "pc_scope_context_references",
     "pc_scope_external_references",
@@ -67,7 +68,6 @@ AUTHORITATIVE_SCOPE_TABLES: tuple[str, ...] = (
     "pc_dream_runs",
     "pc_receipt_migration_review",
     "pc_context_bootstrap_receipts",
-    "pc_context_prepare_diagnostics",
     "pc_recurrence_match",
     "pc_recurrence_observation",
 )

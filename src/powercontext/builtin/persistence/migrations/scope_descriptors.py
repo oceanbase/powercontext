@@ -30,6 +30,7 @@ from .maintenance import ManagedMaintenanceRunner
 from .models import MigrationError, digest
 from .mysql_schema import mysql_inventory
 from .server_readiness import check_server_schema
+from .vector_profile import read_embedding_profile
 
 
 def _registered_module_path(resources_dir: Path | None = None) -> Path:
@@ -71,8 +72,14 @@ class ScopeDescriptorsMigrationRunner(ManagedMaintenanceRunner):
         )
 
     @override
+    def _check_vector_profile(self, connection: Connection) -> None:
+        expected_profile = self.bundle.vector_profile.profile if self.bundle.vector_profile is not None else None
+        if read_embedding_profile(connection) != expected_profile:
+            raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
+
+    @override
     def _state(self, connection: Connection, identity: BackendIdentity) -> tuple[str, bool, bool]:
-        check_server_schema(connection)
+        check_server_schema(connection, allow_missing_scopes=True)
         self.bundle.domains.validate(
             connection, self.bundle.head, backend=identity.product, configuration=self.configuration
         )

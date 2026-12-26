@@ -16,11 +16,28 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import subprocess
 from collections.abc import Sequence
+from functools import cache
 from pathlib import Path
 
 from powercontext.service.native_command import run_native_command
+
+
+@cache
+def current_windows_user() -> tuple[str, str]:
+    """Read the account and SID of the process that launches native commands."""
+    result = run_windows_command(["whoami.exe", "/user", "/fo", "csv", "/nh"], timeout=10)
+    if result.returncode != 0:
+        detail = " ".join(result.stderr.strip().splitlines())[:300]
+        raise subprocess.SubprocessError(f"cannot determine the current Windows user: {detail}")  # noqa: TRY003
+    for row in csv.reader(io.StringIO(result.stdout)):
+        sid = next((value.strip() for value in reversed(row) if value.strip().upper().startswith("S-1-")), None)
+        if sid and row[0].strip():
+            return row[0].strip(), sid
+    raise subprocess.SubprocessError("cannot determine the current Windows user SID")  # noqa: TRY003
 
 
 def run_windows_command(command: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess[str]:

@@ -53,6 +53,7 @@ from powercontext.builtin.runtime import (
     TopicMemoryProcessingUnavailableError,
 )
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
+from powercontext.builtin.scope import ScopeDescriptor
 from powercontext.server.logging import JsonFormatter
 
 P = ParamSpec("P")
@@ -72,8 +73,8 @@ class _UnusedProvider:
 
 
 class _RegisteredScopes:
-    async def get(self, scope_id: str, /) -> Any:
-        return object()
+    async def get(self, scope_id: str, /) -> ScopeDescriptor:
+        return ScopeDescriptor(scope_id=scope_id, title="Test", summary="Test scope", version=1)
 
 
 class _Embedding:

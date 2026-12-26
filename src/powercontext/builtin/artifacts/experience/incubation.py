@@ -18,9 +18,10 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from powercontext.builtin.artifacts.experience.models import ExperienceContent
+from powercontext.builtin.artifacts.generation import require_candidate_citations
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, StructuredGenerator
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
@@ -55,18 +56,36 @@ class ExperienceIncubationInput(BaseModel):
         max_length=MAX_EXPERIENCE_INCUBATION_SOURCES,
     )
 
+    def check_citations(self, output: ExperienceIncubationOutput) -> None:
+        """Keep ambiguous omissions within the existing structured-output correction budget."""
+        if output.has_unexpected_fields():
+            # Reject misplaced citations locally after generation, without asking for a correction.
+            return
+        if len(self.evidence) != 1 and any(not candidate.evidence_ids for candidate in output.candidates):
+            raise InvalidInferenceOutputError(
+                "experience-incubate", "each candidate must cite evidence_ids when multiple Task Outcomes are supplied"
+            )
+
 
 class ExperienceIncubationCandidate(BaseModel):
     """One schema-valid Experience proposal citing operation-local evidence."""
 
+    # Preserve unexpected fields until the pipeline can distinguish a misplaced citation from an omission.
+    model_config = ConfigDict(extra="allow", json_schema_extra=require_candidate_citations)
+
     proposal: ExperienceContent
-    evidence_ids: tuple[str, ...] = Field(min_length=1, max_length=MAX_EXPERIENCE_CANDIDATE_EVIDENCE)
+    evidence_ids: tuple[str, ...] = Field(default_factory=tuple, max_length=MAX_EXPERIENCE_CANDIDATE_EVIDENCE)
 
 
 class ExperienceIncubationOutput(BaseModel):
     """Schema-bound generator output; an empty tuple is a valid no-op."""
 
+    model_config = ConfigDict(extra="allow", json_schema_extra={"additionalProperties": False})
+
     candidates: tuple[ExperienceIncubationCandidate, ...] = ()
+
+    def has_unexpected_fields(self) -> bool:
+        return bool(self.model_extra) or any(candidate.model_extra for candidate in self.candidates)
 
 
 class ExperienceCandidateInput(BaseModel):
@@ -96,17 +115,23 @@ class LLMExperienceCandidatePipeline:
         self._generator = generator
 
     async def incubate(self, sources: tuple[Source, ...], /) -> tuple[ExperienceCandidateInput, ...]:
-        incubation_input, evidence = _incubation_input(sources)
+        incubation_input, evidence, narrative_ids = _incubation_input(sources)
         if incubation_input is None:
             return ()
         result = await self._generator.generate(incubation_input)
         output = _validated_output(result)
+        incubation_input.check_citations(output)
         candidates: list[ExperienceCandidateInput] = []
         seen: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
         for candidate in output.candidates:
-            selected = _selected_sources(candidate.evidence_ids, evidence)
+            citations = candidate.evidence_ids or tuple(evidence)
+            selected = _selected_sources(citations, evidence)
+            proposal = candidate.proposal
+            # A narrative can support a lesson, but has no verified check or observation for recurrence.
+            if proposal.failure is not None and narrative_ids.issuperset(citations):
+                proposal = proposal.model_copy(update={"failure": None})
             key = (
-                candidate.proposal.model_dump_json(),
+                proposal.model_dump_json(),
                 tuple((source.source_type, source.source_id) for source in selected),
             )
             if key in seen:
@@ -114,7 +139,7 @@ class LLMExperienceCandidatePipeline:
             seen.add(key)
             candidates.append(
                 ExperienceCandidateInput(
-                    proposal=candidate.proposal,
+                    proposal=proposal,
                     sources=selected,
                 )
             )
@@ -123,9 +148,10 @@ class LLMExperienceCandidatePipeline:
 
 def _incubation_input(
     sources: tuple[Source, ...],
-) -> tuple[ExperienceIncubationInput | None, dict[str, SourceRef]]:
+) -> tuple[ExperienceIncubationInput | None, dict[str, SourceRef], set[str]]:
     projected: list[ExperienceIncubationEvidence] = []
     evidence: dict[str, SourceRef] = {}
+    narrative_ids: set[str] = set()
     for source in sources:
         if not isinstance(source, ContentSource) or source.metadata.get("kind") != TASK_OUTCOME_SOURCE_KIND:
             continue
@@ -148,10 +174,13 @@ def _incubation_input(
             )
         projected.append(ExperienceIncubationEvidence(evidence_id=evidence_id, content=source.content))
         evidence[evidence_id] = SourceRef(source_type=CONTENT_SOURCE_NAME, source_id=source.name)
+        # Keep schema-tagged, JSON-shaped and BOM-prefixed records under strict Review even if malformed.
+        if "schema" not in source.metadata and not source.content.lstrip().startswith(("{", "[", "\ufeff")):
+            narrative_ids.add(evidence_id)
     if not projected:
-        return None, {}
+        return None, {}, set()
     try:
-        return ExperienceIncubationInput(evidence=tuple(projected)), evidence
+        return ExperienceIncubationInput(evidence=tuple(projected)), evidence, narrative_ids
     except ValidationError as error:
         raise attach_diagnostics(
             InvalidInferenceOutputError(
@@ -171,12 +200,17 @@ def _validated_output(result: GenerationResult[ExperienceIncubationOutput]) -> E
     if not isinstance(result, GenerationResult):
         raise InvalidInferenceOutputError("experience-incubate", "generator returned the wrong output type")
     try:
-        return ExperienceIncubationOutput.model_validate(result.output)
+        output = ExperienceIncubationOutput.model_validate(result.output)
     except ValidationError as error:
         raise InvalidInferenceOutputError(
             "experience-incubate",
             "generator returned an invalid output tree",
         ) from error
+    if output.has_unexpected_fields():
+        raise InvalidInferenceOutputError(
+            "experience-incubate", "unexpected output fields; cite evidence_ids only on individual candidates"
+        )
+    return output
 
 
 def _selected_sources(values: tuple[str, ...], evidence: dict[str, SourceRef]) -> tuple[SourceRef, ...]:

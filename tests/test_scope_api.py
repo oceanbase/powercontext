@@ -853,26 +853,26 @@ def test_scope_descriptors_resource_versions_and_loads_after_freeze(tmp_path) ->
     )
 
     upgrade_support = json.loads((repo_root / "release/upgrade-support.json").read_text(encoding="utf-8"))
-    upgrade_support["target_version"] = "1.6.4"
+    upgrade_support["target_version"] = "1.6.5"
     (copy_root / "release").mkdir(parents=True, exist_ok=True)
     (copy_root / "release/upgrade-support.json").write_text(
         json.dumps(upgrade_support, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     (copy_root / "openapi").mkdir(parents=True, exist_ok=True)
-    (copy_root / "openapi/powercontext.yaml").write_text("info:\n  version: 1.6.4\n", encoding="utf-8")
+    (copy_root / "openapi/powercontext.yaml").write_text("info:\n  version: 1.6.5\n", encoding="utf-8")
 
-    assert schema.freeze(copy_root, "1.6.4") == "v1_6_4"
+    assert schema.freeze(copy_root, "1.6.5") == "v1_6_5"
 
     resources = copy_root / schema.SERVER
-    frozen_module = resources / "scope_descriptors_v1_6_4.py"
+    frozen_module = resources / "scope_descriptors_v1_6_5.py"
     assert frozen_module.is_file()
     assert not (resources / "scope_descriptors_000.py").exists()
 
     manifest = json.loads((resources / "manifest.json").read_text(encoding="utf-8"))
     step = next(item for item in manifest["domain_steps"] if item["id"] == "scope_descriptors")
-    assert step["revision"] == "v1_6_4"
-    assert step["module"] == "scope_descriptors_v1_6_4.py"
+    assert step["revision"] == "v1_6_5"
+    assert step["module"] == "scope_descriptors_v1_6_5.py"
 
     frozen_bundle = MigrationBundle(resources)
     runner = ScopeDescriptorsMigrationRunner(
@@ -888,3 +888,81 @@ def test_scope_descriptors_resource_versions_and_loads_after_freeze(tmp_path) ->
     assert runner._checksum_inputs["implementation"] == expected_impl
     assert callable(runner._module["count_invalid_scope_descriptors"])
     assert callable(runner._module["repair_scope_descriptors"])
+
+
+def test_scope_descriptors_excludes_retained_prepare_diagnostics(tmp_path) -> None:
+    from sqlalchemy import create_engine
+
+    from powercontext.builtin.persistence.migrations.scope_descriptors import (
+        count_invalid_scope_descriptors,
+        repair_scope_descriptors,
+    )
+
+    db_path = tmp_path / "retained_diag.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_context_prepare_diagnostics "
+            "(record_id,scope_id,started_at,finished_at,duration_ms,status,query_digest,requested_max_bytes,"
+            "diagnostics_payload,query_text) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                "diag_1",
+                "scp_deleted_diag",
+                "2026-11-01",
+                "2026-11-01",
+                1.0,
+                "empty",
+                "sha256:" + "0" * 64,
+                8000,
+                b"{}",
+                "query",
+            ),
+        )
+        conn.commit()
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as sa_conn:
+            assert count_invalid_scope_descriptors(sa_conn) == 0
+            repair_scope_descriptors(sa_conn)
+    finally:
+        engine.dispose()
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT 1 FROM pc_scopes WHERE scope_id = 'scp_deleted_diag'").fetchone() is None
+
+
+def test_scope_descriptors_allows_repairable_missing_scope_foreign_keys(tmp_path) -> None:
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+
+    db_path = tmp_path / "missing_scope_fk.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO pc_scope_bindings (integration, kind, external_id, external_id_search, scope_id) "
+            "VALUES ('codex', 'workspace', 'ws-missing', 'ws-missing', 'scp_missing_fk')"
+        )
+        conn.commit()
+
+    runner = deployment_runner(settings, bundle="scope-descriptors")
+    plan = runner.plan(backup_policy="skip")
+    assert plan.state != "ready"
+    result = runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True, backup_policy="skip", accept_no_backup=True)
+    assert result.changed is True
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT title, summary FROM pc_scopes WHERE scope_id = 'scp_missing_fk'"
+        ).fetchone()
+        assert row == ("scp_missing_fk", "scp_missing_fk")

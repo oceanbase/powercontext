@@ -32,7 +32,7 @@ from powercontext.builtin.runtime.processing_registry import canonical_processin
 
 from .atomic_projection import AtomicProjectionMigrationRunner
 from .bundle import MigrationBundle
-from .connections import MaintenanceConnections
+from .connections import MaintenanceConnections, migration_database_config
 from .models import MigrationError
 from .mysql import MySQLMigrationRunner
 from .processing_configuration import ProcessingConfigurationMigrationRunner
@@ -81,7 +81,7 @@ def _migration_configuration(settings: ServerSettings) -> dict[str, Any]:
         external_skills=settings.external_skills,
     )
     return {
-        "database": settings.database.model_dump(mode="json", exclude={"url", "echo"}),
+        "database": migration_database_config(settings.database),
         "processing_manifest": canonical_processing_manifest(config),
     }
 
@@ -134,7 +134,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     configuration = _migration_configuration(settings)
     profile = embedding_profile or configured_embedding_profile(settings)
     if bundle in {"server", "processing", "atomic-projection", "scope-descriptors"}:
-        if profile is not None and bundle not in {"server", "scope-descriptors"}:
+        if profile is not None and bundle == "atomic-projection":
             raise MigrationError(
                 "unsupported_upgrade_configuration",
                 "This partial maintenance bundle has no registered vector configuration path.",

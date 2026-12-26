@@ -78,6 +78,8 @@ header:
     - 'gateway/crates/pc-gateway-app/src/default_steering.txt'
     # Frozen benchmark instructions must retain their exact bytes for reproducibility.
     - 'docs/benchmarks/token-savings/steering.txt'
+    # CSV has no comment syntax. The benchmark verifier reads column names from the first row.
+    - 'docs/benchmarks/token-savings/mcs-gateway-counts.csv'
     - 'src/powercontext/server/dashboard/static/vendor/**'
     - '.gitattributes'
     - '**/*.service.in'
@@ -93,5 +95,11 @@ header:
     - 'tests/release_upgrades/compatibility-constraints.txt'
     - 'integrations/dify/plugin/requirements.txt'
     - 'integrations/dify/plugin/.difyignore'
+
+  language:
+    NSIS:
+      extensions:
+        - '.nsh'
+      comment_style_id: Semicolon
 
   comment: on-failure
