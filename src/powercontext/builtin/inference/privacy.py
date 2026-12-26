@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from powercontext.builtin.inference.model_payload import (
+    ModelJsonDocument,
     PrivacyProtocol,
     complete_response,
     complete_tool_arguments,
@@ -351,7 +352,7 @@ class PrivacyPolicy:
 
     def inspect_json(  # noqa: C901 - every branch returns a distinct admission failure
         self,
-        body: bytes,
+        body: bytes | ModelJsonDocument,
         *,
         phase: PrivacyPhase,
         target_profile: str,
@@ -369,7 +370,10 @@ class PrivacyPolicy:
         if endpoint is not None and endpoint != profile.endpoint:
             return self.decision(phase, "withhold", "target_mismatch")
         limit = self.config.max_payload_bytes if phase == "before_send" else self.config.max_response_bytes
-        if len(body) > limit:
+        document = body if isinstance(body, ModelJsonDocument) else ModelJsonDocument(body, self.config.max_json_depth)
+        if document.max_depth != self.config.max_json_depth:
+            document = ModelJsonDocument(document.body, self.config.max_json_depth)
+        if len(document.body) > limit:
             return self.decision(phase, "withhold", "payload_too_large")
         if headers:
             normalized_headers = {key.lower(): value for key, value in headers.items()}
@@ -383,13 +387,13 @@ class PrivacyPolicy:
             if self.forbidden(tuple(normalized_headers.values())):
                 return self.decision(phase, "block", "forbidden_content", complete=True)
         try:
-            text = body.decode("utf-8", errors="strict")
+            text = document.text
         except UnicodeError:
             return self.decision(phase, "withhold", "encoding_unsupported")
         if self.forbidden((text,)):
             return self.decision(phase, "block", "forbidden_content", complete=True)
         try:
-            value, strings, duplicate = parse_json_evidence(text, self.config.max_json_depth)
+            value, strings, duplicate = document.evidence
             if phase == "before_release" and profile.protocol == "openai-responses":
                 strings += (responses_output_text(value),)
             if profile.protocol in {"google-codeassist", "google-codeassist-chat"}:
@@ -452,7 +456,7 @@ class PrivacyPolicy:
                 budget_value = {**value, "max_output_tokens": output_limit(value)}
             else:
                 budget_value = value
-            budget = self._budget(budget_value, body, strings, profile)
+            budget = self._budget(budget_value, document.body, strings, profile)
             if budget is not None:
                 return self.decision(phase, "withhold", budget)
         else:
