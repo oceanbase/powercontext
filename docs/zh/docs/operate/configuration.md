@@ -352,7 +352,7 @@ export POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_CANDIDATE_LIMIT=30
 ```
 
 - **自定义 `JevMemoryReranker`**：Python 部署可通过 `open_builtin_runtime(memory_reranker=...)` 传入 `JevRerankConfig`（如 `jev-1.13.0`）与自定义 HTTPX client，默认关闭召回扩展（除非显式开启 `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ALLOW_WITH_RERANK`）。
-- **Experience 孵化与 Skill 生成**：同一 generation 模型也驱动显式 Experience/Skill 生成与语义演进（External Skill 精确导入与完整包上传不调用模型）。Experience 定时孵化仅向模型发送 `metadata` 含 `"kind": "task-outcome"` 的 Content Source，默认在 Review Inbox 创建待审核 Candidate，可按 Scope 开启[自动审批](#按-scope-自动审批)。Memory 和 Experience 各自使用独立的调度周期、Worker 额度和 Cursor；关闭调度间隔会停止新任务准入，已接受的任务继续处理。详见[创建并审核 Experience](../workflows/create-and-review-experience.md)。
+- **Experience 孵化与 Skill 生成**：同一 generation 模型也驱动显式 Experience/Skill 生成与语义演进（External Skill 精确导入与完整包上传不调用模型）。Experience 定时孵化仅向模型发送 `metadata` 含 `"kind": "task-outcome"` 的 Content Source，每次最多检查 `100` 条 Source；待处理的 Task Outcome 一次请求放不下时，先处理放得下的前几条，其余留到下一次。孵化默认在 Review Inbox 创建待审核 Candidate，可按 Scope 开启[自动审批](#按-scope-自动审批)。Memory 和 Experience 各自使用独立的调度周期、Worker 额度和 Cursor；关闭调度间隔会停止新任务准入，已接受的任务继续处理。详见[创建并审核 Experience](../workflows/create-and-review-experience.md)。
 
 ### 按 Scope 自动审批
 
