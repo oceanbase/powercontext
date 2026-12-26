@@ -16,9 +16,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -39,10 +41,11 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.schema import create_tables
 
 EPOCHS = Table(
@@ -296,6 +299,27 @@ class EpochStore:
             raise EpochConflict
         return Epoch(row.handle, row.result_version, "idle", row.compatibility)
 
+    @asynccontextmanager
+    async def periodic_cleanup(self, *, idle_seconds: float = 60, backlog_seconds: float = 1) -> AsyncIterator[None]:
+        async def sweep() -> None:
+            delay = idle_seconds
+            while True:
+                await asyncio.sleep(delay)
+                try:
+                    removed = await self.cleanup()
+                except (SQLAlchemyError, PersistenceError, OSError):
+                    delay = idle_seconds
+                    continue
+                delay = backlog_seconds if removed == CLEANUP_LIMIT else idle_seconds
+
+        task = asyncio.create_task(sweep(), name="powercontext-epoch-cleanup")
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
     async def cleanup(self, limit: int = CLEANUP_LIMIT) -> int:
         columns = EPOCHS.c
         cutoff = int(self.clock()) - RECOVERY_SECONDS
@@ -307,7 +331,10 @@ class EpochStore:
                 .order_by(columns.expires_at)
                 .limit(min(max(limit, 0), CLEANUP_LIMIT))
             )
-            batch = columns.handle.in_(handles.all())
+            expired = handles.all()
+            if not expired:
+                return 0
+            batch = columns.handle.in_(expired)
             await connection.execute(
                 update(EPOCHS)
                 .where(batch, *eligible, columns.lifecycle == "active")

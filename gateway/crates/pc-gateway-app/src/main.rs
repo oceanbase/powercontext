@@ -850,9 +850,6 @@ async fn main() {
         request_timeout,
     )
     .await;
-    if let Some(epochs) = &state.epochs {
-        epochs.drain().await;
-    }
     if let Some(worker) = recovery {
         worker.abort();
         let _ = worker.await;
@@ -867,6 +864,10 @@ async fn main() {
         };
         available.clamp(Duration::from_millis(100), cap)
     };
+    if let Some(epochs) = &state.epochs {
+        let budget = remaining_shutdown_budget(Duration::from_secs(4));
+        let _ = tokio::time::timeout(budget, epochs.drain()).await;
+    }
     if let Some(routes) = state.models.get() {
         let capture_drain_budget = remaining_shutdown_budget(Duration::from_secs(4));
         let _ = tokio::time::timeout(capture_drain_budget, async {

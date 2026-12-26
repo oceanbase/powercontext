@@ -1209,11 +1209,30 @@ where
                 self.gate.check(release_check).await
             };
             recording.release_decision();
+            let verdict = verdict.map_err(|error| {
+                check_outcome(error, recording, "before_release", &call.target_profile)
+            });
+            if let Some(epoch) = &mut execution.epoch {
+                let refused = match &verdict {
+                    Ok(result) => {
+                        result.phase == CheckPhase::BeforeRelease
+                            && result.schema == pc_gateway_types::CONTEXT_CHECK_SCHEMA
+                            && matches!(
+                                result.decision,
+                                CheckDecision::Block | CheckDecision::Withhold
+                            )
+                    }
+                    Err(outcome) => matches!(outcome, ManagedOutcome::GateRejected { .. }),
+                };
+                if refused {
+                    epoch.release_refused();
+                }
+            }
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
             return match verdict {
-                Err(e) => check_outcome(e, recording, "before_release", &call.target_profile),
+                Err(outcome) => outcome,
                 Ok(result) => match result.decision {
                     CheckDecision::Allow => {
                         // Release requires its own valid admission under the configured mode.

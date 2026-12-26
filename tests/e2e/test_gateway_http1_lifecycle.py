@@ -305,11 +305,12 @@ def _model_request(protocol):
 
 
 @contextmanager
-def _lifecycle_core(tmp_path, uds, endpoint, protocol, *, epoch_key=None):
+def _lifecycle_core(tmp_path, uds, endpoint, protocol, *, epoch_key=None, forbidden_values=()):
     environment = _environment(tmp_path)
     environment["POWERCONTEXT_SERVER_INFERENCE"] = json.dumps({
         "protection": {
             "mode": "enforcing",
+            "forbidden_values": forbidden_values,
             "targets": {
                 "model": {
                     "endpoint": endpoint,
@@ -411,6 +412,42 @@ def test_internal_requests_share_the_session_epoch(tmp_path, short_tmp_path, gat
                     assert provider.sends == 1
             finally:
                 provider.release.set()
+                provider.shutdown()
+                worker.join()
+
+
+def test_epoch_release_refusal_allows_a_new_request_without_resending(tmp_path, short_tmp_path, gateway_binary):
+    epoch_key = "disposable-epoch-key"
+    protocol = "openai-chat"
+    uds = short_tmp_path / "core.sock"
+    path, body = _model_request(protocol)
+    headers = {"Authorization": f"Bearer {_KEY}", "X-PowerContext-Conversation-ID": "session"}
+    settings = {"PC_GATEWAY_STATE_TOKEN": epoch_key}
+    forbidden = "private-provider-output"
+    with _Provider(protocol, reply=lambda request: forbidden) as provider:
+        endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+        with (
+            _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=epoch_key, forbidden_values=[forbidden]) as (
+                core,
+                scope,
+            ),
+            _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, client, _),
+        ):
+            _open_session_epoch(core, scope, protocol, epoch_key)
+            worker = Thread(target=provider.serve_forever)
+            worker.start()
+            try:
+                refused = client.post(path, headers=headers, json=body)
+                assert refused.status_code == 403, refused.text
+                assert "forbidden_content" in refused.text
+                assert forbidden not in refused.text
+                assert provider.sends == 1
+
+                provider.reply = None
+                following = client.post(path, headers=headers, json=body)
+                assert following.status_code == 201, following.text
+                assert provider.sends == 2
+            finally:
                 provider.shutdown()
                 worker.join()
 

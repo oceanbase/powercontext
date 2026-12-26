@@ -366,7 +366,7 @@ async fn real_core_epoch_state_is_persisted_and_coordinates_owner_transitions() 
     )
     .await;
     let client = EpochClient::start(
-        UdsGateClient::with_token(socket, Some(TOKEN.into())),
+        UdsGateClient::with_token(&socket, Some(TOKEN.into())),
         "disposable-epoch-state-token".into(),
     )
     .await
@@ -416,6 +416,31 @@ async fn real_core_epoch_state_is_persisted_and_coordinates_owner_transitions() 
         .unwrap();
     client.drain().await;
     let current = client.resolve(&session).await.unwrap();
+    let cancelled = client
+        .acquire(session.clone(), &current, "cancelled-before-dispatch")
+        .await
+        .unwrap();
+    let offline = socket.with_file_name("offline.sock");
+    std::fs::rename(&socket, &offline).unwrap();
+    let unavailable = tokio::net::UnixListener::bind(&socket).unwrap();
+    drop(cancelled);
+    let (mut connection, _) = tokio::time::timeout(Duration::from_secs(3), unavailable.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    connection.read_u8().await.unwrap();
+    drop(unavailable);
+    std::fs::rename(offline, &socket).unwrap();
+    connection
+        .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), client.drain())
+        .await
+        .expect("ownership must be reconciled after Core recovers");
+    let current = client.resolve(&session).await.unwrap();
+    assert_eq!(current.execution_state, "failed");
+    assert_eq!(current.version, successor.version + 2);
     let mut guard = client
         .acquire(session.clone(), &current, "epoch-request")
         .await

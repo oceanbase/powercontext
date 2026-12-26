@@ -16,9 +16,12 @@ use crate::{GateError, UdsGateClient};
 use pc_gateway_types::ModelSendState;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc::{self, OwnedPermit, Sender};
+use tokio::task::JoinSet;
 
 const PATH: &str = "/_powercontext/private/gateway-epochs";
+const CLEANUP_CAPACITY: usize = 64;
 
 #[derive(Clone)]
 pub struct EpochClient {
@@ -79,7 +82,8 @@ impl EpochError {
         match status {
             409 => Self::Conflict,
             412 => Self::StaleGeneration,
-            _ => Self::Unavailable,
+            408 | 429 | 500..=599 => Self::Unavailable,
+            _ => Self::Malformed,
         }
     }
 }
@@ -94,33 +98,13 @@ impl EpochClient {
         }
         let transport = Arc::new(EpochTransport { uds, token });
         let generation: ProcessGeneration = transport.post("/process", None).await?;
-        let (cleanup, mut tasks) = mpsc::channel(64);
+        let (cleanup, tasks) = mpsc::channel(CLEANUP_CAPACITY);
+        tokio::spawn(transport.clone().run_cleanup(tasks, cleanup.downgrade()));
         let client = Self {
-            transport: transport.clone(),
+            transport,
             generation: generation.generation,
             cleanup,
         };
-        tokio::spawn(async move {
-            while let Some(task) = tasks.recv().await {
-                match task {
-                    Cleanup::Advance(session, execution, step) => {
-                        let _ = transport.advance(&session, &execution, step).await;
-                    }
-                    Cleanup::Complete(session, execution) => {
-                        if transport
-                            .advance(&session, &execution, "completed")
-                            .await
-                            .is_err()
-                        {
-                            let _ = transport.advance(&session, &execution, "unknown").await;
-                        }
-                    }
-                    Cleanup::Flush(reply) => {
-                        let _ = reply.send(());
-                    }
-                }
-            }
-        });
         let _ = client.cleanup().await;
         Ok(client)
     }
@@ -305,6 +289,49 @@ impl EpochClient {
 }
 
 impl EpochTransport {
+    async fn run_cleanup(
+        self: Arc<Self>,
+        mut tasks: mpsc::Receiver<Cleanup>,
+        clients: mpsc::WeakSender<Cleanup>,
+    ) {
+        let mut retries = JoinSet::new();
+        while let Some(task) = tasks.recv().await {
+            let (session, execution, step) = match task {
+                Cleanup::Advance(session, execution, step) => (session, execution, step),
+                Cleanup::Complete(session, execution) => {
+                    match self.advance(&session, &execution, "completed").await {
+                        Err(EpochError::Unavailable) => (session, execution, "unknown"),
+                        _ => continue,
+                    }
+                }
+                Cleanup::Flush(reply) => {
+                    while retries.join_next().await.is_some() {}
+                    let _ = reply.send(());
+                    continue;
+                }
+            };
+            if let Err(EpochError::Unavailable) = self.advance(&session, &execution, step).await {
+                let transport = self.clone();
+                let clients = clients.clone();
+                retries.spawn(async move {
+                    let mut delay = Duration::from_millis(250);
+                    while clients.strong_count() > 0 {
+                        tokio::time::sleep(delay).await;
+                        match transport.advance(&session, &execution, step).await {
+                            Err(EpochError::Unavailable) => {
+                                delay = (delay * 2).min(Duration::from_secs(10));
+                            }
+                            _ => break,
+                        }
+                    }
+                });
+                if retries.len() == CLEANUP_CAPACITY {
+                    retries.join_next().await;
+                }
+            }
+        }
+    }
+
     async fn advance(
         &self,
         session: &EpochSession,
@@ -366,6 +393,7 @@ pub struct EpochGuard {
 enum EpochStage {
     Preparing,
     Sending,
+    Failed,
     ReleaseAuthorized,
 }
 
@@ -405,6 +433,17 @@ impl EpochGuard {
             .await
     }
 
+    pub(crate) fn release_refused(&mut self) {
+        self.stage = EpochStage::Failed;
+    }
+
+    fn abort_step(&self) -> &'static str {
+        match self.stage {
+            EpochStage::Preparing | EpochStage::Failed => "failed",
+            EpochStage::Sending | EpochStage::ReleaseAuthorized => "unknown",
+        }
+    }
+
     pub async fn release_authorized(&mut self) -> Result<(), EpochError> {
         self.transport
             .advance(&self.session, &self.execution, "release_authorized")
@@ -424,16 +463,22 @@ impl EpochGuard {
             }
             "completed"
         } else {
-            match send_state {
-                ModelSendState::NoSend | ModelSendState::DefinitelyNotSent => "failed",
-                ModelSendState::PossiblySent | ModelSendState::ResponseReceived => "unknown",
+            if matches!(
+                send_state,
+                ModelSendState::NoSend | ModelSendState::DefinitelyNotSent
+            ) {
+                self.stage = EpochStage::Failed;
             }
+            self.abort_step()
         };
-        self.transport
+        let result = self
+            .transport
             .advance(&self.session, &self.execution, step)
-            .await?;
-        self.cleanup.take();
-        Ok(())
+            .await;
+        if !matches!(result, Err(EpochError::Unavailable)) {
+            self.cleanup.take();
+        }
+        result
     }
 
     pub(crate) fn complete_after_delivery(mut self) {
@@ -448,16 +493,11 @@ impl EpochGuard {
 
 impl Drop for EpochGuard {
     fn drop(&mut self) {
-        let step = if self.stage == EpochStage::Preparing {
-            "failed"
-        } else {
-            "unknown"
-        };
         if let Some(cleanup) = self.cleanup.take() {
             cleanup.send(Cleanup::Advance(
                 self.session.clone(),
                 self.execution.clone(),
-                step,
+                self.abort_step(),
             ));
         }
     }

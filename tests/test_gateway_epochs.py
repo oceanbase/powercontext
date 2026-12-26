@@ -22,11 +22,20 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from sqlalchemy import select
 
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.server.gateway_epochs import EpochConflict, EpochSpec, EpochStore, Session
+from powercontext.server.gateway_epochs import (
+    CLEANUP_LIMIT,
+    EPOCHS,
+    RECOVERY_SECONDS,
+    EpochConflict,
+    EpochSpec,
+    EpochStore,
+    Session,
+)
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, HttpConfig, McpConfig, ServerSettings
 
 SESSION = Session("deployment", "service:host", "scope", "powercontext:chat")
@@ -495,6 +504,41 @@ def test_transition_id_remains_idempotent_after_successor_changes(tmp_path) -> N
                     "stable-transition",
                     SPEC.model_copy(update={"establishment_reference": "different"}),
                 )
+
+    asyncio.run(scenario())
+
+
+def test_periodic_cleanup_drains_backlog_and_retains_owned_and_recoverable_epochs(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'periodic-cleanup.db'}")
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            now = 1000
+            store = EpochStore(profile.database, clock=lambda: now)
+            await store.initialize()
+            for index in range(CLEANUP_LIMIT + 1):
+                session = replace(SESSION, conversation=f"closed-{index}")
+                epoch = await store.open(session, SPEC)
+                await store.close(session, epoch.handle, epoch.version, "closed")
+            owned = await store.open(SESSION, SPEC)
+            lease = await store.acquire(SESSION, owned.handle, owned.version, "in-flight")
+            interrupted = replace(SESSION, conversation="interrupted")
+            recoverable = await store.open(interrupted, SPEC)
+            sending = await store.acquire(interrupted, recoverable.handle, recoverable.version, "interrupted")
+            await store.advance(interrupted, sending, "sending")
+            async with store.periodic_cleanup(idle_seconds=0.01, backlog_seconds=0.01):
+                now = SPEC.expires_at + RECOVERY_SECONDS + 1
+                await store.advance(interrupted, sending, "unknown")
+                async with asyncio.timeout(5):
+                    while True:
+                        async with profile.database.transaction() as connection:
+                            remaining = set(await connection.scalars(select(EPOCHS.c.handle)))
+                        if len(remaining) <= 2:
+                            break
+                        await asyncio.sleep(0.01)
+                assert remaining == {owned.handle, recoverable.handle}
+                assert (await store.resolve(interrupted)).execution_state == "unknown"
+                await store.advance(SESSION, lease, "failed")
 
     asyncio.run(scenario())
 
