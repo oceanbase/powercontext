@@ -118,6 +118,11 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | 连接池满时，每个引擎可额外创建的最大连接数（非负整数） |
 | `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | OceanBase 或 seekDB 的所有连接都被占用时，等待空闲连接的秒数（有限正数，可用小数） |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数（与用量记账预算独立） |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED` | `true` | 是否采集 Server prepare 诊断；关闭后不再新增记录，已有记录保留，升级不会重新开启 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_RETENTION_DAYS` | unset | 删除早于指定天数的诊断记录；未设置则保留 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS` | unset | 最多保留这么多条最新诊断记录；`0` 表示全部删除 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_BYTES` | unset | 存储的诊断 payload 字节数不超过该上限，按最旧优先删除 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS` | 有界时推导为 `3600` | 定时清理间隔；`0` 关闭定时清理，显式入口仍是 `powercontext server diagnostics cleanup` |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | 非活动 scope composition 缓存上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 单次处理的 Source 位置上限（Memory 超时自动缩窗） |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | 单 Artifact 标签上限（`1`–`256`） |
