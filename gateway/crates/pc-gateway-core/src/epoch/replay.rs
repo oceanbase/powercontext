@@ -48,6 +48,18 @@ pub(crate) struct PendingBlock {
     metadata: String,
 }
 
+impl PendingBlock {
+    // A committed empty result must replay as empty even when capacity grows.
+    pub fn omit_new_recall(&mut self) -> Option<usize> {
+        if self.content.is_empty() {
+            return None;
+        }
+        self.content.clear();
+        self.core_binding.clear();
+        Some(self.message_position)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {

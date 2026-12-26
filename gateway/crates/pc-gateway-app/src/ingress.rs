@@ -2474,11 +2474,18 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             } else {
                 StatusCode::BAD_REQUEST
             };
-            (
-                status,
-                Json(serde_json::json!({ "decision": "withhold", "reason_codes": reason_codes })),
-            )
-                .into_response()
+            // Only Core can identify a model-window refusal. A transport
+            // byte limit or a policy refusal must not trigger compaction.
+            let window_exceeded = !retryable && reason_codes == ["context_window_exceeded"];
+            let mut body = json!({ "decision": "withhold", "reason_codes": reason_codes });
+            if window_exceeded {
+                body["error"] = json!({
+                    "type": "invalid_request_error",
+                    "code": "context_length_exceeded",
+                    "message": "The request exceeds the model context window."
+                });
+            }
+            (status, Json(body)).into_response()
         }
         ManagedOutcome::SendIndeterminate => (
             StatusCode::BAD_GATEWAY,
@@ -2633,8 +2640,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_core_window_refusal_signals_compaction_without_usage() {
+        for protocol in [OutputProtocol::OpenAiResponses, OutputProtocol::OpenAiChat] {
+            let response = respond(
+                ManagedOutcome::Withheld {
+                    reason_codes: vec!["context_window_exceeded".into()],
+                    retryable: false,
+                },
+                protocol,
+            );
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["code"], "context_length_exceeded");
+            assert_eq!(body["decision"], "withhold");
+            assert_eq!(body["reason_codes"], json!(["context_window_exceeded"]));
+            assert!(body.get("usage").is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn deterministic_withholds_are_bad_requests_and_preserve_reasons() {
         for reasons in [
+            vec!["context_window_exceeded", "target_unsupported"],
+            vec!["request_payload_too_large"],
             vec!["target_unsupported"],
             vec!["context-refresh-required"],
             vec!["invalid_response_encoding"],

@@ -97,7 +97,7 @@ from powercontext.server.middleware import AuthenticationMiddleware
 for middleware in app.user_middleware:
     if middleware.cls is AuthenticationMiddleware:
         middleware.kwargs['provider'] = DevAuthentication()
-install_gateway_session_dev_routes(app, token=os.environ["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"])
+install_gateway_session_dev_routes(app, token=os.environ["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"], storage_key=b"k" * 32)
 with unix_socket_listener(Path(sys.argv[-1])) as listener:
     uvicorn.Server(uvicorn.Config(app, log_level='error', proxy_headers=False)).run(sockets=[listener])
 """

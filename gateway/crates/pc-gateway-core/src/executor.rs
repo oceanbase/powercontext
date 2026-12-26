@@ -818,10 +818,24 @@ where
                     payload = original;
                 }
             }
-            if payload.bytes.len() > self.max_input_bytes
-                || (!independent
-                    && payload.bytes.len() > pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT)
-            {
+            let limit = if independent {
+                self.max_input_bytes
+            } else {
+                self.max_input_bytes
+                    .min(pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT)
+            };
+            if payload.bytes.len() > limit {
+                if let Some(index) = pending.as_mut().and_then(|block| block.omit_new_recall()) {
+                    // The pending user anchor is always injected last. Keep every
+                    // committed byte and its location, including earlier tool turns.
+                    call.request.messages[index] = pristine_request.messages[index].clone();
+                    call.prepared_contexts.pop();
+                    if let Ok(reduced) = renderer.render(&call.request, None) {
+                        payload = reduced;
+                    }
+                }
+            }
+            if payload.bytes.len() > limit {
                 return ManagedOutcome::Blocked {
                     reason_codes: vec!["request_payload_too_large".into()],
                 };

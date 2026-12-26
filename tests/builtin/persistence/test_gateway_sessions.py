@@ -56,7 +56,7 @@ async def _acquire(profile, identity):
         identity, EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat")
     )
     execution = await store.acquire(identity, epoch.handle, epoch.version, "writer")
-    return GatewaySessionRepository(store), execution
+    return GatewaySessionRepository(store, storage_key=b"k" * 32), execution
 
 
 def test_gateway_replay_blocks_round_trip_idempotently_and_in_order(tmp_path: Path) -> None:
@@ -151,9 +151,9 @@ def test_gateway_replay_blocks_survive_sqlite_close_and_reopen(tmp_path: Path) -
         ):
             restarted = EpochStore(reopened.database, clock=lambda: 1000)
             await restarted.initialize()
-            assert await GatewaySessionRepository(restarted).blocks(connection, identity, execution.handle) == (
-                expected,
-            )
+            assert await GatewaySessionRepository(restarted, storage_key=b"k" * 32).blocks(
+                connection, identity, execution.handle
+            ) == (expected,)
 
     asyncio.run(scenario())
 
@@ -346,7 +346,7 @@ def test_reacquired_epoch_rejects_old_execution_and_cleans_up_blocks(tmp_path):
             now = 1000
             store = EpochStore(profile.database, clock=lambda: now)
             session = Session("deployment", "api_key:client", "scope", "conversation")
-            repo = GatewaySessionRepository(store)
+            repo = GatewaySessionRepository(store, storage_key=b"k" * 32)
             epoch = await store.open(
                 session, EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat")
             )
@@ -364,5 +364,37 @@ def test_reacquired_epoch_rejects_old_execution_and_cleans_up_blocks(tmp_path):
             assert await store.cleanup() == 1
             async with profile.database.transaction() as conn:
                 assert await conn.scalar(select(GATEWAY_REPLAY_BLOCKS_TABLE.c.epoch_handle)) is None
+
+    asyncio.run(scenario())
+
+
+def test_encrypted_replay_authenticates_payload_and_position(tmp_path):
+    async def scenario():
+        identity = Session("deployment", "api_key:client-a", "scope-a", "protected")
+        block = GatewayReplayBlock("anchor", 0, 2, 1, b"private recalled text", b"private binding", b"expiry metadata")
+        async with _open(tmp_path / "protected.db") as profile:
+            repo, execution = await _acquire(profile, identity)
+            table = GATEWAY_REPLAY_BLOCKS_TABLE
+            async with profile.database.engine.begin() as connection:
+                await repo.put_block(connection, identity, execution, block)
+                row = (await connection.execute(select(table))).mappings().one()
+                for secret in (block.content, block.core_binding, block.metadata):
+                    assert secret not in row["content"]
+                assert row["core_binding"] is None and row["metadata"] is None
+                wrong = GatewaySessionRepository(repo.epochs, storage_key=b"w" * 32)
+                with pytest.raises(InvalidStoredColumnError):
+                    await wrong.blocks(connection, identity, execution.handle)
+                with pytest.raises(InvalidStoredColumnError):
+                    await wrong.put_block(connection, identity, execution, block)
+                assert await repo.blocks_page(connection, identity, execution.handle) == (block,)
+                sealed = row["content"]
+                for payload, position in (
+                    (sealed, 3),
+                    (sealed[:-1] + bytes([sealed[-1] ^ 1]), 2),
+                    (block.content, 2),
+                ):
+                    await connection.execute(update(table).values(content=payload, message_position=position))
+                    with pytest.raises(InvalidStoredColumnError):
+                        await repo.blocks_page(connection, identity, execution.handle)
 
     asyncio.run(scenario())

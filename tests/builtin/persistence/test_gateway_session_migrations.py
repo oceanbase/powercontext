@@ -50,7 +50,7 @@ def test_opt_in_replay_upgrade(tmp_path, release, vectors):
             from powercontext.server.gateway_epochs import EpochSpec, EpochStore, Session
 
             store = EpochStore(AsyncDatabase(engine, owns_engine=False), clock=lambda: 1000)
-            repository = GatewaySessionRepository(store)
+            repository = GatewaySessionRepository(store, storage_key=b"k" * 32)
             identity = Session("deployment", "api_key:owner", "scope", "history")
             epoch = await store.open(
                 identity, EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat")

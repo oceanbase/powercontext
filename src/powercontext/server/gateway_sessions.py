@@ -15,8 +15,9 @@
 """Internal development-only v1 replay persistence routes.
 
 Not installed by normal Server startup. Mount only on a private UDS application
-for development acceptance; encryption and cumulative quotas are not provided.
-Bytes use canonical RFC 4648 base64. Put retries compare every stored field;
+for development acceptance. The Server owns the replay encryption key.
+Cumulative quotas are not provided.
+Bytes use canonical RFC 4648 base64. Put retries compare the authenticated logical block;
 read continuation is the exclusive (message_position, insertion_position, ordinal).
 """
 
@@ -114,7 +115,7 @@ def _decode(value: str | None) -> bytes | None:
     return decoded
 
 
-async def _dispatch(request: Request, *, write: bool):  # noqa: C901
+async def _dispatch(request: Request, storage_key: bytes, *, write: bool):  # noqa: C901
     # A Uvicorn UDS connection has no IP peer. Also disallow the in-process MCP bridge.
     if request.scope.get("client") is not None or is_internal_bridge():
         raise HTTPException(404, "not_found")
@@ -143,7 +144,7 @@ async def _dispatch(request: Request, *, write: bool):  # noqa: C901
     )
     store = request.app.state.gateway_epoch_store
     session = await authorized_session(request, payload, store)
-    repository = GatewaySessionRepository(store)
+    repository = GatewaySessionRepository(store, storage_key=storage_key)
     execution = None
     block = None
     if isinstance(payload, _Put):
@@ -190,7 +191,7 @@ async def _dispatch(request: Request, *, write: bool):  # noqa: C901
         raise HTTPException(500, "invalid_stored_block") from error
 
 
-def install_gateway_session_dev_routes(app: FastAPI, *, token: str) -> None:
+def install_gateway_session_dev_routes(app: FastAPI, *, token: str, storage_key: bytes) -> None:
     """Explicitly mount dev/test routes; never called by the production factory.
 
     Both operations use the authenticated Epoch session and process generation.
@@ -199,11 +200,14 @@ def install_gateway_session_dev_routes(app: FastAPI, *, token: str) -> None:
     The hosting application must retain Server authentication and access control.
     """
 
+    if not isinstance(storage_key, bytes) or len(storage_key) != 32:
+        raise InvalidRepositoryArgumentError("storage_key", "requires 32 bytes")
+
     async def put(request: Request):
-        return await _dispatch(request, write=True)
+        return await _dispatch(request, storage_key, write=True)
 
     async def read(request: Request):
-        return await _dispatch(request, write=False)
+        return await _dispatch(request, storage_key, write=False)
 
     dependencies = [Depends(gateway_channel(token))]
     app.add_api_route(PREFIX + "/blocks/put", put, methods=["POST"], dependencies=dependencies, include_in_schema=False)

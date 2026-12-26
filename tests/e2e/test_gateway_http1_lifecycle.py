@@ -19,6 +19,7 @@ Core startup/build failures fail acceptance; this suite never substitutes a mock
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import os
@@ -801,7 +802,7 @@ os.environ["POWERCONTEXT_SERVER_HTTP_UDS"] = sys.argv[-1]
 settings = ServerSettings()
 prepare_server_database(settings)
 app = create_server_app(settings=settings)
-install_gateway_session_dev_routes(app, token=os.environ["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"])
+install_gateway_session_dev_routes(app, token=os.environ["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"], storage_key=b"k" * 32)
 with unix_socket_listener(Path(sys.argv[-1])) as listener:
     uvicorn.Server(uvicorn.Config(app, log_level='error', proxy_headers=False)).run(sockets=[listener])
 """
@@ -862,13 +863,17 @@ def test_durable_recall_survives_gateway_restart(
                         assert "8123" in injected
                         with closing(sqlite3.connect(tmp_path / "runtime.db")) as database:
                             rows = database.execute(
-                                "SELECT message_position, content, core_binding, insertion_position "
+                                "SELECT message_position, content, core_binding, insertion_position, epoch_handle "
                                 "FROM pc_gateway_replay_blocks"
                             ).fetchall()
                         assert len(rows) == 1
-                        assert rows[0][0] == 0 and rows[0][2]
+                        assert rows[0][0] == 0 and rows[0][2] is None
                         assert rows[0][3] == (2 if items == "input" else 0)
-                        assert injected.encode() == rows[0][1] + (b"" if items == "input" else b"\n\nAlpha port")
+                        saved = _read_first_block(core, scope, epoch_key, rows[0][4])
+                        assert saved["core_binding"]
+                        recall = base64.b64decode(saved["content"])
+                        assert recall not in rows[0][1]
+                        assert injected.encode() == recall + (b"" if items == "input" else b"\n\nAlpha port")
                         if turn == 1:
                             if items == "input":
                                 body[items].extend([
@@ -935,3 +940,47 @@ def _assert_incompatible_history_rejected(client, path, headers, body, provider)
     ):
         assert client.post(path, headers=headers, json=body | change).status_code == 409
     assert provider.sends == sent
+
+
+def _read_first_block(core, scope, epoch_key, handle):
+    headers = {"X-PowerContext-Gateway-State": epoch_key}
+    generation = core.get("/_powercontext/private/gateway-epochs/process", headers=headers).raise_for_status().json()
+    response = core.post(
+        "/private/gateway-sessions/v1/blocks/read",
+        headers=headers,
+        json={
+            "scope_id": scope,
+            "conversation_id": "powercontext:session",
+            "generation": generation["generation"],
+            "handle": handle,
+        },
+    )
+    return response.raise_for_status().json()["blocks"][0]
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
+def test_core_window_refusal_signals_host_without_provider_send(tmp_path, short_tmp_path, gateway_binary, protocol):
+    uds = short_tmp_path / "core.sock"
+    path, body = _model_request(protocol)
+    items = "input" if protocol == "openai-responses" else "messages"
+    body[items][0]["content"] = "x" * 65536
+    with _Provider(protocol) as provider:
+        endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+        worker = Thread(target=provider.serve_forever)
+        worker.start()
+        try:
+            with (
+                _lifecycle_core(tmp_path, uds, endpoint, protocol) as (_, scope),
+                _gateway(gateway_binary, tmp_path, uds, endpoint, scope) as (_, client, _),
+            ):
+                response = client.post(path, headers={"Authorization": f"Bearer {_KEY}"}, json=body)
+                assert response.status_code == 400, response.text
+                result = response.json()
+                assert result["decision"] == "withhold"
+                assert result["reason_codes"] == ["context_window_exceeded"]
+                assert result["error"]["code"] == "context_length_exceeded"
+                assert "usage" not in result
+                assert provider.sends == 0
+        finally:
+            provider.shutdown()
+            worker.join()

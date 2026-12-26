@@ -2514,12 +2514,17 @@ async fn codex_omits_unsupported_options_before_send_check() {
 }
 
 async fn replay_gateway(replies: usize) -> Gateway {
+    replay_gateway_with_limit(replies, "16777216").await
+}
+
+async fn replay_gateway_with_limit(replies: usize, limit: &str) -> Gateway {
     Gateway::start_with_target_support(
         (0..replies)
             .map(|_| Reply::fixture("fantasy_chat_simple", 0))
             .collect(),
         None,
         &[
+            ("PC_GATEWAY_MAX_BODY_BYTES", limit),
             ("PC_GATEWAY_STATE_TOKEN", "test-state"),
             (
                 "PC_GATEWAY_DEV_REPLAY_KEY",
@@ -2581,6 +2586,41 @@ async fn epoch_durable_replay_restores_native_positions_across_gateway_restart()
     body["messages"][1]["content"] = json!("edited");
     assert_eq!(restarted.post_turn(&body).await.status(), 409);
     assert_eq!(restarted.peers.sent.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn epoch_durable_replay_omits_only_uncommitted_recall_under_pressure() {
+    let mut body = request("chat", "simple", false);
+    let first = replay_gateway(1).await;
+    assert_eq!(first.post_turn(&body).await.status(), 200);
+    let mut expected: Value =
+        serde_json::from_slice(&first.peers.sent.lock().unwrap()[0].1).unwrap();
+    for request in [&mut body, &mut expected] {
+        request["messages"].as_array_mut().unwrap().extend([
+            json!({"role":"assistant","content":"Olá"}),
+            json!({"role":"user","content":"Keep this verbatim"}),
+        ]);
+    }
+    let limit = serde_json::to_vec(&expected).unwrap().len();
+    let constrained = replay_gateway_with_limit(1, &limit.to_string()).await;
+    *constrained.peers.replay_blocks.lock().unwrap() =
+        first.peers.replay_blocks.lock().unwrap().clone();
+    assert_eq!(constrained.post_turn(&body).await.status(), 200);
+    let sent = constrained.peers.sent.lock().unwrap()[0].1.clone();
+    assert_eq!(serde_json::from_slice::<Value>(&sent).unwrap(), expected);
+    assert_eq!(
+        constrained.peers.checks.lock().unwrap()[0]["prepared_contexts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let restored = replay_gateway(1).await;
+    *restored.peers.replay_blocks.lock().unwrap() =
+        constrained.peers.replay_blocks.lock().unwrap().clone();
+    assert_eq!(restored.post_turn(&body).await.status(), 200);
+    assert_eq!(restored.peers.sent.lock().unwrap()[0].1, sent);
+    assert!(restored.peers.prepares.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -16,9 +16,14 @@
 
 from __future__ import annotations
 
+import json
+import secrets
+import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import and_, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -35,6 +40,10 @@ if TYPE_CHECKING:
 
 _KIND = "gateway-replay-block"
 _MAX_BLOCK_FIELD_BYTES = 1024 * 1024
+_ENVELOPE = b"PCGR\x01"
+_LENGTHS = struct.Struct(">Iii")  # -1 distinguishes SQL NULL from an empty optional field.
+_NONCE_SIZE = 12
+_MAX_STORED_BYTES = len(_ENVELOPE) + _NONCE_SIZE + 16 + _LENGTHS.size + 3 * _MAX_BLOCK_FIELD_BYTES
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,8 +63,52 @@ class GatewayReplayBlock:
 class GatewaySessionRepository:
     """Store prepared blocks in the active Epoch on the caller's connection."""
 
-    def __init__(self, epochs: EpochStore) -> None:
+    def __init__(self, epochs: EpochStore, *, storage_key: bytes) -> None:
+        if not isinstance(storage_key, bytes) or len(storage_key) != 32:
+            raise InvalidRepositoryArgumentError("storage_key", "requires 32 bytes")
         self.epochs = epochs
+        self._cipher = AESGCM(storage_key)
+
+    def _seal(self, session: Session, values: dict[str, object], block: GatewayReplayBlock) -> bytes:
+        binding, metadata = block.core_binding, block.metadata
+        sizes = _LENGTHS.pack(
+            len(block.content), -1 if binding is None else len(binding), -1 if metadata is None else len(metadata)
+        )
+        payload = sizes + block.content + (binding or b"") + (metadata or b"")
+        nonce = secrets.token_bytes(_NONCE_SIZE)
+        return _ENVELOPE + nonce + self._cipher.encrypt(nonce, payload, _associated_data(session, values))
+
+    def _open(self, session: Session, row) -> GatewayReplayBlock:
+        stored = row["content"]
+        if (
+            not isinstance(stored, bytes)
+            or not stored.startswith(_ENVELOPE)
+            or len(stored) > _MAX_STORED_BYTES
+            or row["core_binding"] is not None
+            or row["metadata"] is not None
+        ):
+            raise InvalidStoredColumnError("payload", "encrypted replay block")
+        start = len(_ENVELOPE)
+        end = start + _NONCE_SIZE
+        try:
+            raw = self._cipher.decrypt(stored[start:end], stored[end:], _associated_data(session, row))
+            n, b, m = _LENGTHS.unpack_from(raw)
+        except (InvalidTag, ValueError, TypeError, struct.error):
+            raise InvalidStoredColumnError("payload", "authenticated replay block") from None
+        data = raw[_LENGTHS.size :]
+        split = n + max(0, b)
+        if min(b, m) < -1 or max(n, b, m) > _MAX_BLOCK_FIELD_BYTES or len(data) != split + max(0, m):
+            raise InvalidStoredColumnError("payload", "bounded replay fields")
+        return GatewayReplayBlock(
+            message_anchor=row["message_anchor"],
+            ordinal=row["ordinal"],
+            message_position=row["message_position"],
+            insertion_position=row["insertion_position"],
+            content=data[:n],
+            core_binding=None if b < 0 else data[n:split],
+            metadata=None if m < 0 else data[split:],
+            format_version=row["format_version"],
+        )
 
     async def put_block(
         self,
@@ -76,17 +129,17 @@ class GatewaySessionRepository:
         await self.epochs.assert_execution(connection, session, execution)
         key = execution.handle
         table = GATEWAY_REPLAY_BLOCKS_TABLE
-        values = {
+        values: dict[str, object] = {
             "epoch_handle": key,
             "message_anchor": block.message_anchor,
             "ordinal": block.ordinal,
             "message_position": block.message_position,
             "insertion_position": block.insertion_position,
-            "content": block.content,
-            "core_binding": block.core_binding,
-            "metadata": block.metadata,
+            "core_binding": None,
+            "metadata": None,
             "format_version": block.format_version,
         }
+        values["content"] = self._seal(session, values, block)
         try:
             async with connection.begin_nested():
                 await connection.execute(insert(table).values(**values))
@@ -111,7 +164,7 @@ class GatewaySessionRepository:
             )
             if row is None:
                 raise StoredPayloadConflictError(_KIND, (key, "ordinal", block.ordinal)) from None
-            if not _same_block(row, block):
+            if self._open(session, row) != block:
                 raise StoredPayloadConflictError(_KIND, (key, block.message_anchor)) from None
             return False
         return True
@@ -135,7 +188,7 @@ class GatewaySessionRepository:
                 .order_by(table.c.message_position, table.c.insertion_position, table.c.ordinal)
             )
         ).mappings()
-        return tuple(_decode_block(row) for row in rows)
+        return tuple(self._open(session, row) for row in rows)
 
     async def blocks_page(
         self,
@@ -185,7 +238,7 @@ class GatewaySessionRepository:
         selected = []
         total_bytes = 0
         for stored in sizes:
-            if any(size is not None and size > _MAX_BLOCK_FIELD_BYTES for size in stored[1:]):
+            if stored[1] > _MAX_STORED_BYTES or stored[2] is not None or stored[3] is not None:
                 raise InvalidStoredColumnError("payload", "bounded bytes")
             row_bytes = sum(size or 0 for size in stored[1:])
             if total_bytes + row_bytes > 4 * 1024 * 1024:
@@ -204,7 +257,7 @@ class GatewaySessionRepository:
                 .order_by(*positions)
             )
         ).mappings()
-        return tuple(_decode_block(row) for row in rows)
+        return tuple(self._open(session, row) for row in rows)
 
 
 def _validate_block(block: GatewayReplayBlock) -> None:
@@ -238,38 +291,20 @@ def _identifier(value: object, field: str, maximum: int) -> str:
     return value
 
 
-def _same_block(row, block: GatewayReplayBlock) -> bool:
-    return all(
-        row[field] == expected
-        for field, expected in (
-            ("ordinal", block.ordinal),
-            ("message_position", block.message_position),
-            ("insertion_position", block.insertion_position),
-            ("content", block.content),
-            ("core_binding", block.core_binding),
-            ("metadata", block.metadata),
-            ("format_version", block.format_version),
-        )
-    )
-
-
-def _decode_block(row) -> GatewayReplayBlock:
-    content = row["content"]
-    if not isinstance(content, bytes):
-        raise InvalidStoredColumnError("content", "bytes")
-    core_binding = row["core_binding"]
-    metadata = row["metadata"]
-    if core_binding is not None and not isinstance(core_binding, bytes):
-        raise InvalidStoredColumnError("core_binding", "bytes or NULL")
-    if metadata is not None and not isinstance(metadata, bytes):
-        raise InvalidStoredColumnError("metadata", "bytes or NULL")
-    return GatewayReplayBlock(
-        message_anchor=row["message_anchor"],
-        ordinal=row["ordinal"],
-        message_position=row["message_position"],
-        insertion_position=row["insertion_position"],
-        content=content,
-        core_binding=core_binding,
-        metadata=metadata,
-        format_version=row["format_version"],
+def _associated_data(session: Session, row) -> bytes:
+    # A Gateway process generation changes on restart. The Session identity does not.
+    return (
+        _ENVELOPE
+        + json.dumps(
+            [
+                session.key,
+                row["epoch_handle"],
+                row["message_anchor"],
+                row["ordinal"],
+                row["message_position"],
+                row["insertion_position"],
+                row["format_version"],
+            ],
+            separators=(",", ":"),
+        ).encode()
     )
