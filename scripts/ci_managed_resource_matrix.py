@@ -24,7 +24,7 @@ import os
 from typing import Any
 
 
-def select_targets(requested: str) -> dict[str, Any]:
+def select_targets(requested: str, *, include_macos: bool = True) -> dict[str, Any]:
     rows = [
         {"target": "windows-x86_64", "runner": "windows-2025", "optional": False},
         {"target": "macos-arm64", "runner": "macos-15", "optional": False},
@@ -38,6 +38,8 @@ def select_targets(requested: str) -> dict[str, Any]:
     unknown = selected - known
     if unknown:
         raise ValueError(f"unsupported managed-resource target(s): {sorted(unknown)}")
+    if not include_macos:
+        selected -= {"macos-arm64", "macos-x86_64"}
     hosted = [row for row in rows if row["target"] in selected]
     return {
         "hosted-matrix": {"include": hosted},
@@ -46,13 +48,23 @@ def select_targets(requested: str) -> dict[str, Any]:
     }
 
 
+def _include_macos(macos_scopes: str) -> bool:
+    if not macos_scopes.strip():
+        return True
+    parsed = json.loads(macos_scopes)
+    if not isinstance(parsed, dict):
+        raise TypeError("MACOS_SCOPES must be a JSON object when set")
+    return bool(parsed.get("managed_resources", True))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit one JSON object for the runner policy check")
     args = parser.parse_args()
     try:
-        result = select_targets(os.environ.get("TARGETS", ""))
-    except ValueError as error:
+        include_macos = True if args.json else _include_macos(os.environ.get("MACOS_SCOPES", ""))
+        result = select_targets(os.environ.get("TARGETS", ""), include_macos=include_macos)
+    except (TypeError, ValueError) as error:
         parser.error(str(error))
     if args.json:
         print(json.dumps(result, separators=(",", ":")))

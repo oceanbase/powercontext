@@ -133,12 +133,12 @@ An exception does not extend to other jobs or targets in the same file. When the
 
 | Entry point or input | Python validation | Other acceptance |
 | --- | --- | --- |
-| Ordinary ready PR | 3.11/3.14 unit tests and 3.12 E2E: 3 combinations, 4 jobs | Selected SQLite, installation-role, platform and host acceptance; seekDB/OceanBase are deferred to nightly |
-| PR changes dependencies, shared fixtures, CI policy or unclassified files | 3.11–3.14 × unit/E2E: 8 combinations, 12 jobs | Conservative affected or full selection within the SQLite-only database policy |
-| PR update/reopen already carrying `ci:full` | 8 combinations, 12 jobs | Complete PR scope with SQLite-only database execution |
-| `master` push | 8 combinations, 12 jobs | Compare with a successful trunk baseline; database execution remains SQLite-only |
-| Daily at 18:00 UTC (02:00 the following day in Asia/Shanghai) | 8 combinations, 12 jobs | Full SQLite, seekDB and OceanBase acceptance, including schema capture and short lock probes |
-| Manual Main | 8 combinations, 12 jobs | Full scope including native databases; upgrade selection defaults to `full`, with an explicit diagnostic subset available |
+| Ordinary ready PR | 3.11/3.14 unit tests and 3.12 E2E: 3 combinations, 4 jobs | Selected SQLite, installation-role, platform and host acceptance; seekDB/OceanBase are deferred to nightly, and hosted macOS jobs run only for direct native macOS inputs |
+| PR changes dependencies, shared fixtures, CI policy or unclassified files | 3.11–3.14 × unit/E2E: 8 combinations, 12 jobs | Conservative affected or full selection within the SQLite-only database policy; unclassified paths or unavailable baselines also enable hosted macOS jobs |
+| PR update/reopen already carrying `ci:full` | 8 combinations, 12 jobs | Complete PR scope including hosted macOS jobs, with SQLite-only database execution |
+| `master` push | 8 combinations, 12 jobs | Compare with a successful trunk baseline; database execution remains SQLite-only, and hosted macOS jobs run only for direct native macOS inputs or unclassified paths |
+| Daily at 18:00 UTC (02:00 the following day in Asia/Shanghai) | 8 combinations, 12 jobs | Full SQLite, seekDB, OceanBase and hosted macOS acceptance, including schema capture and short lock probes |
+| Manual Main | 8 combinations, 12 jobs | Full scope including native databases and hosted macOS jobs; upgrade selection defaults to `full`, with an explicit diagnostic subset available |
 | Published release | Independent installed-package and publication checks | Complete upgrade evidence and validated publication bytes; PR scope cannot bypass acceptance |
 
 Ordinary PR Python combinations drop from eight to three, a 62.5% reduction in combination count. This is not a measured reduction in runner minutes or queue latency. Dependency and CI-policy changes keep the full matrix, so a PR editing CI itself may still run eight combinations.
@@ -184,7 +184,7 @@ Reporting uses a separate `workflow_run: completed` listener with read-only perm
 
 ## Ownership and comparison baseline
 
-`.github/ci-paths.toml` declares independent scopes in `[suites]`, shared inputs in `[shared.*]`, and successful Main root jobs required for each selected scope in `[checks]`. `nightly_suites` identifies native-only scopes; `[nightly_checks]` adds their prerequisites to scheduled/manual result gates. A new scope must declare its required terminal jobs.
+`.github/ci-paths.toml` declares independent scopes in `[suites]`, shared inputs in `[shared.*]`, hosted macOS triggers in `[macos]`, and successful Main root jobs required for each selected scope in `[checks]`. `nightly_suites` identifies native-only scopes; `[nightly_checks]` adds their prerequisites to scheduled/manual result gates. A new scope must declare its required terminal jobs.
 
 - PRs compare their merge base to the complete head, covering all commits and excluding unrelated base changes.
 - Trunk pushes compare with a successful ancestor from the same Main workflow and branch, examining up to 100 successful pushes. Failed or cancelled commits never become baselines; their unverified changes remain in the next comparison.
@@ -194,9 +194,11 @@ Reporting uses a separate `workflow_run: completed` listener with read-only perm
 
 For example, documentation selects website and documentation-contract checks; Cindy changes select Python regression and Cindy-package checks; migrations and shared runtime changes retain SQLite regression and upgrade acceptance on PRs. Native database acceptance runs nightly or manually against real engines.
 
-Helm charts select deployment-contract checks. Managed resource producers select Windows x86-64, macOS arm64 and macOS x86-64 candidate builds through Main, after quality and any selected Python tests succeed. Main calls the Linux target separately under the same scope selection; its result is optional for Main's required gate, not a manually enabled target. These builds have no independent PR trigger. Shared runtime and dependency changes retain these candidate builds; unrelated website or Desktop UI changes do not start them. Candidate artifacts remain unqualified until the separate resource qualification process accepts them.
+Helm charts select deployment-contract checks. Managed resource producers select Windows x86-64, macOS arm64 and macOS x86-64 candidate builds through Main, after quality and any selected Python tests succeed. Main calls the Linux target separately under the same scope selection; its result is optional for Main's required gate, not a manually enabled target. These builds have no independent PR trigger. Shared runtime and dependency changes retain the Windows and Linux candidate builds while deferring hosted macOS targets unless `[macos].managed_resources` inputs or unclassified paths change; unrelated website or Desktop UI changes do not start them. Candidate artifacts remain unqualified until the separate resource qualification process accepts them.
 
 Shared helpers select their actual consumers: the clean-migration runner also selects upgrade acceptance, with native managed-startup required on nightly/manual runs; the pnpm cache action also selects the Python test setup and Cindy package. A path filter must follow dependencies, not only directory names.
+
+On PRs and `master` pushes, `[macos]` gates the hosted macOS sub-jobs inside `desktop`, `managed_resources`, `native` and `packaging` (`desktop.yml` / `macos`, `managed-resource-candidates.yml` / `macos-arm64` and `macos-x86_64`, `native-service.yml` / `macos-launchagent`, and `installation.yml` / `installation-macos`). Shared runtime, API, root dependency and non-macOS packaging or CI-policy changes still execute the Linux and Windows checks in those selected workflows, keeping Main's required root jobs active without allocating hosted macOS runners. Direct native macOS inputs, unclassified paths, unavailable change baselines, `ci:full`, nightly runs and manual dispatches run every selected hosted macOS job.
 
 ## Harness replay and OceanBase acceptance
 
@@ -215,7 +217,7 @@ The OceanBase acceptance job allows 125 minutes: 15 for shared startup, 60 for n
 
 Main's preflight covers repository-wide lint and formatting. Its harness validation runs `make harness-test`, retaining harness type checks, scenario tests and CLI validation, plus Compose validation. Standalone runs retain formatting through `make harness-lint`; local `make harness-check` runs both targets.
 
-The exact test paths in `[exclusions].database` use SQLite or in-memory behavior and retain ordinary Python coverage, plus any other matching scope. Their test-only edits do not start the broad database suite. Remove an exclusion if that file gains native database cases. Exclusions cannot suppress another changed file, shared fixtures, shared runtime selection or the full fallback. Selected upgrade acceptance runs all 4 SQLite configurations on PRs/pushes and all 12 configurations nightly.
+The exact test paths in `[exclusions].database` use SQLite or in-memory behavior and retain ordinary Python coverage, plus any other matching scope; `[exclusions].native` similarly exempts queue-flow observability tests that match `tests/test_service*.py` without exercising OS service managers. Their test-only edits do not start the excluded native or database suite. Remove an exclusion if that file gains native cases. Exclusions cannot suppress another changed file, shared fixtures, shared runtime selection or the full fallback. Selected upgrade acceptance runs all 4 SQLite configurations on PRs/pushes and all 12 configurations nightly.
 
 These rules reduce unnecessary work for local changes. Shared-runtime and CI-policy changes retain broad coverage; runner minutes and queue latency require measurement after rollout.
 

@@ -137,12 +137,12 @@ Docker 构建使用 `setup-buildx`。helper 复用 runner 提供的配置；内�
 
 | 入口或输入 | Python 验证 | 其他验收 |
 | --- | --- | --- |
-| 普通 ready PR | 3.11/3.14 单元测试，3.12 E2E，共 3 个组合、4 个任务 | 运行选中的 SQLite、安装角色、平台和宿主验收；seekDB/OceanBase 延后至夜间 |
-| PR 修改依赖、共享夹具、CI 策略，或出现未分类文件 | 3.11–3.14 × unit/E2E，共 8 个组合、12 个任务 | 在数据库仅运行 SQLite 的策略内，保守选择相关范围或全部范围 |
-| 已带 `ci:full` 标签的 PR 更新或重新打开 | 8 个组合、12 个任务 | 按完整 PR 变更范围选择，数据库仍仅运行 SQLite |
-| `master` push | 8 个组合、12 个任务 | 从成功主干基线选择，数据库仍仅运行 SQLite |
-| 每日 UTC 18:00（北京时间次日 02:00） | 8 个组合、12 个任务 | 完整 SQLite、seekDB 和 OceanBase 验收，包含 schema 采集和短锁探针 |
-| 手动运行 Main | 8 个组合、12 个任务 | 包含原生数据库的全量范围；升级默认 `full`，可选专门诊断子集 |
+| 普通 ready PR | 3.11/3.14 单元测试，3.12 E2E，共 3 个组合、4 个任务 | 运行选中的 SQLite、安装角色、平台和宿主验收；seekDB/OceanBase 延后至夜间，托管 macOS 任务仅在直接涉及原生 macOS 输入时运行 |
+| PR 修改依赖、共享夹具、CI 策略，或出现未分类文件 | 3.11–3.14 × unit/E2E，共 8 个组合、12 个任务 | 在数据库仅运行 SQLite 的策略内，保守选择相关范围或全部范围；未分类路径或缺失可信基线也会启用托管 macOS 任务 |
+| 已带 `ci:full` 标签的 PR 更新或重新打开 | 8 个组合、12 个任务 | 包含托管 macOS 任务在内的完整 PR 变更范围，数据库仍仅运行 SQLite |
+| `master` push | 8 个组合、12 个任务 | 从成功主干基线选择；数据库仍仅运行 SQLite，托管 macOS 任务仅在直接涉及原生 macOS 输入或出现未分类路径时运行 |
+| 每日 UTC 18:00（北京时间次日 02:00） | 8 个组合、12 个任务 | 完整 SQLite、seekDB、OceanBase 和托管 macOS 验收，包含 schema 采集和短锁探针 |
+| 手动运行 Main | 8 个组合、12 个任务 | 包含原生数据库和托管 macOS 任务的全量范围；升级默认 `full`，可选专门诊断子集 |
 | 正式发布 | 独立的安装包与发布验收 | 完整升级证据、汇总与发布字节绑定；不受 PR 路径跳过影响 |
 
 普通 PR 的 Python 测试组合数由 8 降至 3，减少 62.5%。这是组合数量的变化，不是已经测得的 runner 分钟或等待时间降幅。依赖和 CI 策略变更保持全矩阵，因此修改 CI 的 PR 本身可能仍运行 8 个组合。
@@ -188,7 +188,7 @@ gh workflow run master.yml --repo oceanbase/powercontext --ref master -f upgrade
 
 ## 变更归属与基线
 
-`.github/ci-paths.toml` 是归属表：`[suites]` 声明独立范围，`[shared.*]` 声明共同输入，`[checks]` 声明该范围选中后必须成功的 Main 根任务。`nightly_suites` 标记原生专属范围，`[nightly_checks]` 将其前置任务加入定时或手动运行的门禁。新增范围必须同时声明终态任务。
+`.github/ci-paths.toml` 是归属表：`[suites]` 声明独立范围，`[shared.*]` 声明共同输入，`[macos]` 声明托管 macOS 触发输入，`[checks]` 声明该范围选中后必须成功的 Main 根任务。`nightly_suites` 标记原生专属范围，`[nightly_checks]` 将其前置任务加入定时或手动运行的门禁。新增范围必须同时声明终态任务。
 
 - PR 使用 merge base 到完整 head 的三点差异，覆盖全部提交，不混入无关基线变更。
 - 主干 push 比较同一 Main 工作流、同一分支上最近的成功祖先，最多检查 100 次成功 push。失败或取消的提交不会成为基线，其变更保留到后续比较。
@@ -198,9 +198,11 @@ gh workflow run master.yml --repo oceanbase/powercontext --ref master -f upgrade
 
 例如：纯文档变更只选择网站和文档合约；Cindy 改动选择 Python 回归和 Cindy 包检查；迁移与共享运行时改动在 PR 中保留 SQLite 回归和升级验收，原生数据库验收在夜间或手动运行时使用真实引擎。
 
-Helm chart 改动选择部署合约检查。托管资源生产器通过 Main 选择 Windows x86-64、macOS arm64 和 macOS x86-64 候选构建，在质量检查和被选中的 Python 测试通过后执行。Main 按相同的范围选择条件单独调用 Linux 目标；其结果不阻断 Main 的必需门禁，并非需要手动开启的目标。这些构建不再独立响应 PR。共享运行时和依赖改动仍覆盖这些构建；无关的网站或桌面 UI 改动不启动它们。候选产物仍需通过独立的资源资格验证流程才能用于交付。
+Helm chart 改动选择部署合约检查。托管资源生产器通过 Main 选择 Windows x86-64、macOS arm64 和 macOS x86-64 候选构建，在质量检查和被选中的 Python 测试通过后执行。Main 按相同的范围选择条件单独调用 Linux 目标；其结果不阻断 Main 的必需门禁，并非需要手动开启的目标。这些构建不再独立响应 PR。共享运行时和依赖改动仍覆盖 Windows 与 Linux 候选构建，而托管 macOS 目标会延后，除非修改了 `[macos].managed_resources` 输入或出现未分类路径；无关的网站或桌面 UI 改动不启动它们。候选产物仍需通过独立的资源资格验证流程才能用于交付。
 
 共享辅助文件按实际消费者选择：干净迁移 runner 脚本同时选择升级验收，原生 managed-startup 在夜间或手动运行时成为必需任务；pnpm 缓存 action 同时覆盖 Python 测试环境及 Cindy 包。路径规则需要沿依赖关系判定，不能只看目录名称。
+
+在 PR 和 `master` push 中，`[macos]` 控制 `desktop`、`managed_resources`、`native` 和 `packaging` 范围内的托管 macOS 子任务（`desktop.yml` / `macos`、`managed-resource-candidates.yml` / `macos-arm64` 与 `macos-x86_64`、`native-service.yml` / `macos-launchagent`，以及 `installation.yml` / `installation-macos`）。公共运行时、API、根依赖以及非 macOS 的打包或 CI 策略改动仍会执行这些被选中工作流中的 Linux 和 Windows 检查，在保持 Main 必需根任务正常完成的同时不分配托管 macOS runner。直接涉及原生 macOS 的输入、未分类路径、缺失可信基线、`ci:full`、夜间定时运行和手动触发则会执行所有被选中的托管 macOS 任务。
 
 ## Harness 回放与 OceanBase 验收
 
@@ -219,7 +221,7 @@ OceanBase 验收任务的上限为 125 分钟：共享启动 15 分钟、原生�
 
 Main 的 preflight 已检查全仓库的 lint 和格式；其 harness 验证运行 `make harness-test`，保留 harness 类型检查、场景测试、CLI 验证及 Compose 验证。独立运行仍通过 `make harness-lint` 检查格式；本地 `make harness-check` 同时执行两个目标。
 
-`[exclusions].database` 中的精确测试路径使用 SQLite 或内存行为，仍由普通 Python 测试及其他匹配范围覆盖。仅修改这些测试时，不启动整套数据库验收。文件新增原生数据库用例时，需要移除对应例外。例外不能抵消其他变更文件、共享夹具、公共运行时选择或全量兜底。升级验收被选中时，PR/push 运行全部 4 个 SQLite 配置，夜间运行全部 12 个配置。
+`[exclusions].database` 中的精确测试路径使用 SQLite 或内存行为，仍由普通 Python 测试及其他匹配范围覆盖；`[exclusions].native` 同样排除匹配 `tests/test_service*.py` 但不涉及操作系统服务管理器的队列流可观测性测试。仅修改这些测试时，不启动被排除的原生服务或数据库验收。文件新增原生用例时，需要移除对应例外。例外不能抵消其他变更文件、共享夹具、公共运行时选择或全量兜底。升级验收被选中时，PR/push 运行全部 4 个 SQLite 配置，夜间运行全部 12 个配置。
 
 这些规则减少局部改动带来的无关任务。公共运行时和 CI 策略改动仍保留广泛覆盖；runner 分钟和排队时间需要上线后实测。
 
