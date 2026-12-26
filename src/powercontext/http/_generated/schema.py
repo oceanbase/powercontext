@@ -7557,6 +7557,72 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 64},
                     "tag_match": {"$ref": "#/components/schemas/TagMatch"},
                     "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 20},
+                    "min_similarity": {
+                        "type": "number",
+                        "maximum": 1.0,
+                        "minimum": 0.0,
+                        "description": "Minimum "
+                        "cosine "
+                        "similarity "
+                        "for "
+                        "vector "
+                        "matches. "
+                        "Set "
+                        "mode "
+                        "to "
+                        "vector "
+                        "or "
+                        "hybrid "
+                        "to "
+                        "apply "
+                        "it. "
+                        "The "
+                        "default "
+                        "text "
+                        "mode "
+                        "ignores "
+                        "it. "
+                        "In "
+                        "vector "
+                        "and "
+                        "hybrid "
+                        "modes, "
+                        "omit "
+                        "it "
+                        "or "
+                        "pass "
+                        "null "
+                        "to "
+                        "use "
+                        "the "
+                        "default "
+                        "(0.3). "
+                        "With "
+                        "approximate "
+                        "vector "
+                        "search, "
+                        "coverage "
+                        "depends "
+                        "on "
+                        "the "
+                        "candidates "
+                        "found "
+                        "by "
+                        "the "
+                        "index. "
+                        "Text "
+                        "matching, "
+                        "the "
+                        "final "
+                        "limit, "
+                        "and "
+                        "any "
+                        "configured "
+                        "reranker "
+                        "still "
+                        "apply.",
+                        "nullable": True,
+                    },
                 },
                 "additionalProperties": False,
                 "type": "object",
@@ -7578,22 +7644,146 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "normalized "
                         "relative "
                         "FTS/vector "
-                        "weights.",
+                        "weights. "
+                        "When "
+                        "reranked "
+                        "is "
+                        "true, "
+                        "this "
+                        "is "
+                        "the "
+                        "value "
+                        "before "
+                        "the "
+                        "reranker "
+                        "reordered "
+                        "the "
+                        "hits.",
                     },
                     "matched_by": {"items": {"type": "string", "enum": ["text", "vector"]}, "type": "array"},
+                    "scores": {"$ref": "#/components/schemas/AtomicMemoryChannelScores"},
                 },
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["memory", "score", "matched_by"],
             },
+            "AtomicMemoryChannelScores": {
+                "properties": {
+                    "text": {"$ref": "#/components/schemas/AtomicMemoryTextScore"},
+                    "vector": {"$ref": "#/components/schemas/AtomicMemoryVectorScore"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "description": "The values measured for "
+                "each channel of one hit. "
+                "Only the channels in "
+                "matched_by are present.",
+            },
+            "AtomicMemoryTextScore": {
+                "properties": {
+                    "relevance": {
+                        "type": "number",
+                        "maximum": 1.0,
+                        "minimum": 0.0,
+                        "description": "The lexical score normalized to 0 to 1, where higher is a stronger match.",
+                    },
+                    "raw": {
+                        "type": "number",
+                        "description": "The "
+                        "score "
+                        "as "
+                        "the "
+                        "lexical "
+                        "backend "
+                        "reported "
+                        "it. "
+                        "Its "
+                        "range "
+                        "depends "
+                        "on "
+                        "the "
+                        "backend.",
+                    },
+                    "metric": {"type": "string", "description": "The lexical backend that produced raw."},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["relevance", "raw", "metric"],
+            },
+            "AtomicMemoryVectorScore": {
+                "properties": {
+                    "similarity": {
+                        "type": "number",
+                        "maximum": 1.0,
+                        "minimum": -1.0,
+                        "description": "Cosine "
+                        "similarity "
+                        "between "
+                        "the "
+                        "query "
+                        "and "
+                        "the "
+                        "memory "
+                        "vectors. "
+                        "Higher "
+                        "is "
+                        "a "
+                        "stronger "
+                        "match.",
+                    },
+                    "distance": {
+                        "type": "number",
+                        "description": "The Euclidean distance between the unit vectors, as the index reported it.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["similarity", "distance"],
+            },
             "SearchAtomicMemoryResponse": {
                 "properties": {
                     "mode": {"$ref": "#/components/schemas/AtomicMemorySearchMode"},
+                    "fusion": {"$ref": "#/components/schemas/AtomicMemorySearchFusion"},
+                    "reranked": {
+                        "type": "boolean",
+                        "description": "True "
+                        "when "
+                        "a "
+                        "reranker "
+                        "decided "
+                        "the "
+                        "order "
+                        "of "
+                        "hits. "
+                        "score "
+                        "is "
+                        "the "
+                        "RRF "
+                        "value "
+                        "of "
+                        "each "
+                        "hit "
+                        "before "
+                        "that "
+                        "step, "
+                        "so "
+                        "it "
+                        "does "
+                        "not "
+                        "follow "
+                        "the "
+                        "order.",
+                    },
                     "hits": {"items": {"$ref": "#/components/schemas/AtomicMemorySearchHit"}, "type": "array"},
                 },
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["mode", "hits"],
+            },
+            "AtomicMemorySearchFusion": {
+                "type": "string",
+                "enum": ["rrf"],
+                "description": "How the text and vector channels are combined into score.",
             },
             "MergeAtomicMemoryRequest": {
                 "properties": {

@@ -526,6 +526,29 @@ impl ArtifactRevision {
     }
 }
 
+/// AtomicMemoryChannelScores : The values measured for each channel of one hit. Only the channels in matched_by are present.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryChannelScores {
+    #[ts(optional)]
+    #[serde(rename = "text", skip_serializing_if = "Option::is_none")]
+    pub text: Option<AtomicMemoryTextScore>,
+    #[ts(optional)]
+    #[serde(rename = "vector", skip_serializing_if = "Option::is_none")]
+    pub vector: Option<AtomicMemoryVectorScore>,
+}
+
+impl AtomicMemoryChannelScores {
+    /// The values measured for each channel of one hit. Only the channels in matched_by are present.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new() -> AtomicMemoryChannelScores {
+        AtomicMemoryChannelScores {
+            text: None,
+            vector: None,
+        }
+    }
+}
+
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
 )]
@@ -665,11 +688,14 @@ impl AtomicMemoryRecord {
 pub struct AtomicMemorySearchHit {
     #[serde(rename = "memory")]
     pub memory: AtomicMemoryRecord,
-    /// Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights.
+    /// Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits.
     #[serde(rename = "score")]
     pub score: f64,
     #[serde(rename = "matched_by")]
     pub matched_by: Vec<MatchedBy>,
+    #[ts(optional)]
+    #[serde(rename = "scores", skip_serializing_if = "Option::is_none")]
+    pub scores: Option<AtomicMemoryChannelScores>,
 }
 
 impl AtomicMemorySearchHit {
@@ -683,6 +709,7 @@ impl AtomicMemorySearchHit {
             memory,
             score,
             matched_by,
+            scores: None,
         }
     }
 }
@@ -773,6 +800,52 @@ impl AtomicMemoryStateResponse {
             state,
             state_version,
             merged_into_id,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryTextScore {
+    /// The lexical score normalized to 0 to 1, where higher is a stronger match.
+    #[serde(rename = "relevance")]
+    pub relevance: f64,
+    /// The score as the lexical backend reported it. Its range depends on the backend.
+    #[serde(rename = "raw")]
+    pub raw: f64,
+    /// The lexical backend that produced raw.
+    #[serde(rename = "metric")]
+    pub metric: String,
+}
+
+impl AtomicMemoryTextScore {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(relevance: f64, raw: f64, metric: String) -> AtomicMemoryTextScore {
+        AtomicMemoryTextScore {
+            relevance,
+            raw,
+            metric,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryVectorScore {
+    /// Cosine similarity between the query and the memory vectors. Higher is a stronger match.
+    #[serde(rename = "similarity")]
+    pub similarity: f64,
+    /// The Euclidean distance between the unit vectors, as the index reported it.
+    #[serde(rename = "distance")]
+    pub distance: f64,
+}
+
+impl AtomicMemoryVectorScore {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(similarity: f64, distance: f64) -> AtomicMemoryVectorScore {
+        AtomicMemoryVectorScore {
+            similarity,
+            distance,
         }
     }
 }
@@ -4325,6 +4398,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         format!("type ArtifactReadFamily = {};", <String as ts_rs::TS>::name(config)),
         <ArtifactReference as ts_rs::TS>::decl(config),
         <ArtifactRevision as ts_rs::TS>::decl(config),
+        <AtomicMemoryChannelScores as ts_rs::TS>::decl(config),
         <AtomicMemoryContentSchema as ts_rs::TS>::decl(config),
         <AtomicMemoryInput as ts_rs::TS>::decl(config),
         <AtomicMemoryLifecycleRequest as ts_rs::TS>::decl(config),
@@ -4335,6 +4409,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <AtomicMemorySearchMode as ts_rs::TS>::decl(config),
         <AtomicMemoryState as ts_rs::TS>::decl(config),
         <AtomicMemoryStateResponse as ts_rs::TS>::decl(config),
+        <AtomicMemoryTextScore as ts_rs::TS>::decl(config),
+        <AtomicMemoryVectorScore as ts_rs::TS>::decl(config),
         <AtomicMemoryWriteContent as ts_rs::TS>::decl(config),
         <BootstrapDeliveryReading as ts_rs::TS>::decl(config),
         <BootstrapDeliveryStatistics as ts_rs::TS>::decl(config),
