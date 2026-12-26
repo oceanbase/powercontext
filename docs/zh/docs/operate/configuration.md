@@ -183,8 +183,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | 每 Runtime 排队用量记录上限（不含在写批次） |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | 单批次用量写入总预算秒数 |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | 统计读取与显式 flush 等待本进程用量的上限秒数 |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_QUEUE_CAPACITY` | `256` | 每 Runtime 排队召回 token 任务上限（不含处理中任务；超限丢弃并记诊断日志） |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_WRITE_TIMEOUT_SECONDS` | `1` | 单次召回 token 任务写入总预算（证据读取有同长独立预算；仅确认未应用时可在剩余预算内重试） |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_QUEUE_CAPACITY` | `256` | 每 Runtime 排队召回 token 任务上限（不含处理中的一批，每批最多 128 个；超限丢弃并记诊断日志） |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_WRITE_TIMEOUT_SECONDS` | `1` | 每批召回 token 任务的写入预算（证据读取有同长独立预算；预算用尽时最多丢弃一个任务，其余任务重新计时；提交可能已生效的写入不再重试） |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_FLUSH_TIMEOUT_SECONDS` | `0.5` | 统计读取等待本进程已收召回 token 任务的有界时长（普通请求不等待） |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL` | 未设置 | 抽取、生成、Handoff 与 rerank 共用的 Pydantic AI 模型 |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` | provider 默认值 | 自定义 generation provider base URL |

@@ -168,6 +168,16 @@ Dream attempt 日志使用相同的限额，并按 Family、操作、错误码�
 日志不包含用量载荷、SQL 或异常原文。独立的召回 token 测量和各 Family 自有的模型预算计数不在此范围。
 Prompt 示例生成目前没有接入共享记录器。
 
+## 召回 token 记账
+
+某次上下文准备无法计入统计时，已返回的上下文不受影响。无法读取或估算证据时，Runtime 记录
+`statistics.recall_tokens.estimation_failed`，其他失败记录 `statistics.recall_tokens.failed`，
+`unit` 均为 `statistics`。
+
+`input_item_count` 是这次失败使召回统计少计的上下文准备次数。把两个事件的计数相加，就是该进程丢失的数量；
+进程结束时尚未处理完的任务不会上报。提交结果不确定时不重复写入，计数包含整个批次，但数据库可能已经写入。
+flush 或关闭时的等待超时本身不丢弃任务，因此没有计数。
+
 ## 落地顺序
 
 1. 共享诊断契约、日志白名单字段、Worker 传播，以及 Memory / Atomic Memory 切片。
