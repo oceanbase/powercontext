@@ -308,7 +308,7 @@ not replace those schemas or enforce their constraints. It contains no scenario 
 ## mcp__powercontext__search_atomic_memory
 
 - Required: `query: string`, `scope_id: string`.
-- Optional: `kind: string | null`, `limit: integer = 20`, `mode: "text" | "vector" | "hybrid" = "text"`, `tag_match: "all" | "any"`, `tags: array<string>`.
+- Optional: `kind: string | null`, `limit: integer = 20`, `min_similarity: number | null`, `mode: "text" | "vector" | "hybrid" = "text"`, `tag_match: "all" | "any"`, `tags: array<string>`.
 
 ## mcp__powercontext__search_memory
 
