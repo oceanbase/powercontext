@@ -390,19 +390,21 @@ class EpochStore:
         elif not await connection.scalar(select(EPOCHS.c.handle).where(*conditions).with_for_update()):
             raise EpochConflict
 
-    async def assert_active(self, connection: AsyncConnection, session: Session, handle: str) -> None:
-        """Only expose replay data in this session's live epoch."""
+    async def assert_active(self, connection: AsyncConnection, session: Session, handle: str) -> int:
+        """Return the snapshot revision for the active Epoch of this session."""
         self._check_generation(session)
         columns = EPOCHS.c
-        if not await connection.scalar(
-            select(columns.handle).where(
+        revision = await connection.scalar(
+            select(columns.snapshot_revision).where(
                 columns.handle == handle,
                 columns.active_key == session.key,
                 columns.process_generation == self.generation,
                 columns.expires_at > int(self.clock()),
             )
-        ):
+        )
+        if revision is None:
             raise EpochConflict
+        return revision
 
     async def advance(self, session: Session, execution: Execution, step: Step) -> None:
         columns = EPOCHS.c

@@ -87,6 +87,9 @@ struct Peers {
     fixed_preparation: Mutex<bool>,
     captures: Mutex<Vec<Value>>,
     epoch: Mutex<(&'static str, u64)>,
+    replay_blocks: Mutex<Vec<Value>>,
+    reject_put: AtomicBool,
+    truncate_page: AtomicBool,
     fail_epoch_step: Mutex<Option<&'static str>>,
     epoch_unknown: tokio::sync::Notify,
     deny: Option<(&'static str, &'static str)>,
@@ -259,6 +262,38 @@ async fn capture(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) ->
     Json(json!({}))
 }
 
+async fn read_replay(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) -> Json<Value> {
+    assert_eq!(request["include_revision"], true);
+    assert_eq!(request["handle"], "epoch");
+    let blocks = peers.replay_blocks.lock().unwrap();
+    let index = request["after"][2].as_u64().map_or(0, |n| n as usize + 1);
+    let block = blocks
+        .get(index)
+        .filter(|_| !peers.truncate_page.load(Ordering::SeqCst));
+    Json(json!({
+        "version": 1, "snapshot_revision": blocks.len(),
+        "blocks": block.into_iter().collect::<Vec<_>>(),
+        "next_after": block.map(|b| json!([b["message_position"],0,b["ordinal"]]))
+    }))
+}
+
+async fn put_replay(
+    State(peers): State<Arc<Peers>>,
+    Json(mut request): Json<Value>,
+) -> Result<Json<Value>, axum::http::StatusCode> {
+    if peers.reject_put.load(Ordering::SeqCst) {
+        return Err(axum::http::StatusCode::CONFLICT);
+    }
+    assert_eq!(request["execution"]["handle"], "epoch");
+    assert_eq!(request["execution"]["process_generation"], "current");
+    assert_eq!(request["conversation_id"], "powercontext:chat-cost-test");
+    for field in ["execution", "generation", "scope_id", "conversation_id"] {
+        request.as_object_mut().unwrap().remove(field);
+    }
+    peers.replay_blocks.lock().unwrap().push(request);
+    Ok(Json(json!({"version": 1, "created": true})))
+}
+
 async fn advance_epoch(
     State(peers): State<Arc<Peers>>,
     Json(request): Json<Value>,
@@ -371,6 +406,8 @@ impl Gateway {
             .iter()
             .any(|(name, _)| *name == "PC_GATEWAY_STATE_TOKEN");
         let router = Router::new()
+            .route("/private/gateway-sessions/v1/blocks/read",post(read_replay))
+            .route("/private/gateway-sessions/v1/blocks/put",post(put_replay))
             .route("/_powercontext/private/gateway-epochs/process", post(|| async { Json(json!({"generation":"current"})) }))
             .route("/_powercontext/private/gateway-epochs/cleanup", post(|| async { axum::http::StatusCode::NO_CONTENT }))
             .route("/_powercontext/private/gateway-epochs/resolve", post(|State(peers): State<Arc<Peers>>| async move {
@@ -2474,6 +2511,105 @@ async fn codex_omits_unsupported_options_before_send_check() {
         assert_eq!(checked, expected, "before_send body for {subscription:?}");
         assert!(gateway.peers.sent.lock().unwrap().is_empty());
     }
+}
+
+async fn replay_gateway(replies: usize) -> Gateway {
+    Gateway::start_with_target_support(
+        (0..replies)
+            .map(|_| Reply::fixture("fantasy_chat_simple", 0))
+            .collect(),
+        None,
+        &[
+            ("PC_GATEWAY_STATE_TOKEN", "test-state"),
+            (
+                "PC_GATEWAY_DEV_REPLAY_KEY",
+                "test-only-key-for-replay-across-processes",
+            ),
+            ("PC_GATEWAY_INJECTION", "on"),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        true,
+        false,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn epoch_durable_replay_restores_native_positions_across_gateway_restart() {
+    let mut body = request("chat", "simple", false);
+    let first = replay_gateway(1).await;
+    *first.peers.fixed_preparation.lock().unwrap() = true;
+    let response = first.post_turn(&body).await;
+    assert_eq!(response.status(), 200);
+    let stored = first.peers.replay_blocks.lock().unwrap().clone();
+    assert_eq!(stored.len(), 1);
+    let original = first.peers.sent.lock().unwrap()[0].1.clone();
+    drop(first);
+
+    let restarted = replay_gateway(2).await;
+    *restarted.peers.replay_blocks.lock().unwrap() = stored;
+    assert_eq!(restarted.post_turn(&body).await.status(), 200);
+    assert!(restarted.peers.prepares.lock().unwrap().is_empty());
+    assert_eq!(restarted.peers.sent.lock().unwrap()[0].1, original);
+    body["messages"].as_array_mut().unwrap().extend([
+        json!({"role":"assistant","content":"Olá"}),
+        json!({"role":"user","content":"Next question"}),
+    ]);
+    assert_eq!(restarted.post_turn(&body).await.status(), 200);
+    assert_eq!(restarted.peers.prepares.lock().unwrap().len(), 1);
+    assert_eq!(restarted.peers.replay_blocks.lock().unwrap().len(), 2);
+    let payload: Value =
+        serde_json::from_slice(&restarted.peers.sent.lock().unwrap()[1].1).unwrap();
+    assert_eq!(
+        payload["messages"][1]["content"],
+        format!("{PREPARED_BLOCK}\n\nSay 'Hello' in Portuguese.")
+    );
+    assert_eq!(
+        payload["messages"][3]["content"],
+        "Prepared context 1\n\nNext question"
+    );
+    {
+        let checks = restarted.peers.checks.lock().unwrap();
+        let contexts = &checks[2]["prepared_contexts"];
+        assert_eq!(contexts[0]["binding"], "test-reuse");
+        assert_eq!(contexts[0]["location"]["pointer"], "/messages/1/content");
+        assert_eq!(contexts[0]["location"]["end_byte"], PREPARED_BLOCK.len());
+        assert_eq!(contexts[1]["binding"], "reuse-1");
+        assert_eq!(contexts[1]["location"]["pointer"], "/messages/3/content");
+        assert_eq!(checks[3]["phase"], "before_release");
+    }
+    body["messages"][1]["content"] = json!("edited");
+    assert_eq!(restarted.post_turn(&body).await.status(), 409);
+    assert_eq!(restarted.peers.sent.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn epoch_durable_replay_requires_a_committed_write_before_handoff() {
+    let gateway = replay_gateway(0).await;
+    gateway.peers.reject_put.store(true, Ordering::SeqCst);
+    assert_eq!(
+        gateway
+            .post_turn(&request("chat", "simple", false))
+            .await
+            .status(),
+        409
+    );
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+    assert!(gateway.peers.checks.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn epoch_durable_replay_rejects_corrupt_storage_before_send() {
+    let gateway = replay_gateway(1).await;
+    let body = request("chat", "simple", false);
+    assert_eq!(gateway.post_turn(&body).await.status(), 200);
+    gateway.peers.truncate_page.store(true, Ordering::SeqCst);
+    assert_eq!(gateway.post_turn(&body).await.status(), 409);
+    gateway.peers.truncate_page.store(false, Ordering::SeqCst);
+    gateway.peers.replay_blocks.lock().unwrap()[0]["content"] = json!("!!");
+    assert_eq!(gateway.post_turn(&body).await.status(), 503);
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+    assert_eq!(gateway.peers.prepares.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

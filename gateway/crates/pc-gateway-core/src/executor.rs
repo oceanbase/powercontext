@@ -744,12 +744,31 @@ where
             )
         });
         let list_key = renderer.message_list_key();
+        let durable = execution
+            .epoch
+            .as_ref()
+            .filter(|epoch| epoch.durable() && call.inject_context && !call.internal);
         let (payload, mut managed) = loop {
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
             let enrich = StageTimer::new(evidence, CallStage::Enrich);
-            if call.inject_context {
+            let mut pending = None;
+            if let Some(epoch) = durable {
+                if independent
+                    || list_key != "messages"
+                    || references_provider_history(&pristine_request, list_key)
+                {
+                    return epoch_outcome(crate::EpochError::Conflict);
+                }
+                pending = match self
+                    .enrich_durable(&mut call, epoch, kind, recording, execution)
+                    .await
+                {
+                    Ok(block) => block,
+                    Err(error) => return epoch_outcome(error),
+                };
+            } else if call.inject_context {
                 let _preparing = match &branch {
                     Some(branch) => Some(branch.preparing.lock().await),
                     None => None,
@@ -806,6 +825,11 @@ where
                     reason_codes: vec!["request_payload_too_large".into()],
                 };
             }
+            if let (Some(epoch), Some(block)) = (durable, pending) {
+                if let Err(error) = epoch.persist(block).await {
+                    return epoch_outcome(error);
+                }
+            }
             if independent {
                 if call.target_url.is_empty()
                     || call
@@ -849,7 +873,8 @@ where
             }
             let admission = match checked {
                 Err(GateError::GateUnavailable(_))
-                    if !self.require_target_binding
+                    if durable.is_none()
+                        && !self.require_target_binding
                         && !self.require_privacy_coverage
                         && !call.target_url.is_empty()
                         && call.degrade_policy == DegradePolicy::PassthroughWithoutMemory =>
@@ -885,7 +910,8 @@ where
                     // 复用证明的依赖已变化（例如 Agent 改了被引用的代码文件）：丢弃该会话的重放，从注入前的
                     // 请求重新准备一次再送检，不把可恢复的过期交给客户端。每个请求最多刷新一次。
                     CheckDecision::Withhold
-                        if !refreshed
+                        if durable.is_none()
+                            && !refreshed
                             && !call.prepared_contexts.is_empty()
                             && result
                                 .reason_codes
@@ -1486,7 +1512,9 @@ where
             return;
         };
         policy.rewritten_query = rewritten_query;
-        self.inject(call, &block, &binding, renderer.message_list_key());
+        if let Some(index) = last_user_index(&call.request) {
+            self.inject_at(call, index, &block, &binding, renderer.message_list_key());
+        }
     }
 
     async fn disambiguate<R: WireRenderer>(
@@ -1550,6 +1578,51 @@ where
         drop(timer);
         evidence.record_recall_rewrite(result);
         decision
+    }
+
+    async fn enrich_durable(
+        &self,
+        call: &mut ManagedCall,
+        epoch: &crate::EpochGuard,
+        kind: TurnKind,
+        recording: &mut CallRecorder<'_>,
+        execution: &Execution,
+    ) -> Result<Option<crate::epoch::PendingBlock>, crate::EpochError> {
+        use crate::EpochError;
+        let mut replay = epoch.restore(&call.request).await?;
+        // Prepare from the original request. Persist only after the rendered size check.
+        let pending = if let Some((position, anchor)) = replay.pending.take() {
+            if kind != TurnKind::UserTurn {
+                return Err(EpochError::Conflict);
+            }
+            let query = last_user_text(&call.request).ok_or(EpochError::Conflict)?;
+            let (prepared, expiry) = self
+                .prepare_turn(call, query, false, recording, execution)
+                .await
+                .ok_or(EpochError::Unavailable)?;
+            let (content, binding) =
+                prepared.map_or_else(|| (String::new(), String::new()), |p| (p.block, p.binding));
+            let expires = match expiry.as_deref() {
+                Some(value) => parse_rfc3339_ms(value).ok_or(EpochError::Malformed)?,
+                None if content.is_empty() => now_ms() + MAX_REPLAY_MS,
+                None => return Err(EpochError::Malformed),
+            };
+            Some(replay.append(position, anchor, content, binding, expires)?)
+        } else {
+            recording.sink().record_prepare(PrepareResult::Replay);
+            None
+        };
+        for (position, content, binding) in replay.history {
+            if content.is_empty() {
+                continue;
+            }
+            let count = call.prepared_contexts.len();
+            self.inject_at(call, position, &content, &binding, "messages");
+            if call.prepared_contexts.len() == count {
+                return Err(EpochError::Conflict);
+            }
+        }
+        Ok(pending)
     }
 
     /// 调用 prepare：失败返回 None（不缓存、不阻塞主请求）；
@@ -1623,6 +1696,37 @@ where
                 return None;
             }
         };
+        if execution
+            .epoch
+            .as_ref()
+            .is_some_and(crate::EpochGuard::durable)
+        {
+            use pc_gateway_types::PrepareContextResult;
+            let context = match &prepared {
+                PrepareContextResult::WithReuse {
+                    schema,
+                    context,
+                    reuse,
+                } if schema == pc_gateway_types::PREPARED_CONTEXT_WITH_REUSE_SCHEMA
+                    && reuse.schema == "powercontext.context-reuse.v1"
+                    && !reuse.binding.is_empty() =>
+                {
+                    context
+                }
+                PrepareContextResult::Plain(context) if context.status == "empty" => context,
+                _ => return None,
+            };
+            if context.schema != pc_gateway_types::PREPARED_CONTEXT_SCHEMA {
+                return None;
+            }
+            match (context.status.as_str(), context.content.as_deref()) {
+                ("empty", None) if context.content_bytes == 0 => {}
+                ("ready", Some(content))
+                    if !content.trim().is_empty()
+                        && content.len() as u64 == context.content_bytes => {}
+                _ => return None,
+            }
+        }
         let expires_at = prepared.expires_at().map(str::to_owned);
         let block = if self.independent() {
             match &prepared {
@@ -1668,10 +1772,14 @@ where
     }
 
     /// 把准备好的块注入最后一条用户消息，并声明它在渲染后请求体中的位置。
-    fn inject(&self, call: &mut ManagedCall, block: &str, binding: &str, list_key: &str) {
-        let Some(index) = last_user_index(&call.request) else {
-            return;
-        };
+    fn inject_at(
+        &self,
+        call: &mut ManagedCall,
+        index: usize,
+        block: &str,
+        binding: &str,
+        list_key: &str,
+    ) {
         let Some(message) = call.request.messages.get_mut(index) else {
             return;
         };

@@ -214,6 +214,8 @@ with unix_socket_listener(Path(sys.argv[-1])) as listener:
         assert page.status_code == 200, page.text
         expected = {k: v for k, v in block.items() if k not in session and k != "execution"}
         assert page.json() == {"version": 1, "blocks": [expected], "next_after": [2, 3, 0]}
+        snapshot = client.post(read, json={**identity, "include_revision": True})
+        assert snapshot.json() == {**page.json(), "snapshot_revision": 1}
         assert client.post(read, json={**identity, "after": [2, 3, 0], "limit": 1}).json()["blocks"] == []
         assert client.post(read, json={**identity, "conversation_id": "other"}).status_code == 409
         assert client.post(read, json={**identity, "limit": 2}).status_code == 422

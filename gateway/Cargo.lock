@@ -1011,6 +1011,7 @@ name = "pc-gateway-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "bytes",
  "getrandom 0.4.3",
  "hyper",
@@ -1019,6 +1020,7 @@ dependencies = [
  "pc-gateway-transport",
  "pc-gateway-types",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

@@ -777,3 +777,88 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
         provider.server_close()
         thread.join(timeout=5)
         assert not thread.is_alive()
+
+
+def test_durable_recall_survives_gateway_restart(tmp_path, short_tmp_path, gateway_binary, monkeypatch):
+    import sqlite3
+    import sys
+
+    from tests.e2e import test_server_uds
+
+    # Only this test Server exposes the development replay endpoints.
+    script = """
+import os
+import sys
+from pathlib import Path
+import uvicorn
+from powercontext.server.factory import create_server_app
+from powercontext.server.gateway_sessions import install_gateway_session_dev_routes
+from powercontext.server.settings import ServerSettings
+from powercontext.server.uds import unix_socket_listener
+sys.path.insert(0, sys.argv[1])
+from tests.e2e.server_storage import prepare_server_database
+
+os.environ["POWERCONTEXT_SERVER_HTTP_UDS"] = sys.argv[-1]
+settings = ServerSettings()
+prepare_server_database(settings)
+app = create_server_app(settings=settings)
+install_gateway_session_dev_routes(app, token=os.environ["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"])
+with unix_socket_listener(Path(sys.argv[-1])) as listener:
+    uvicorn.Server(uvicorn.Config(app, log_level='error', proxy_headers=False)).run(sockets=[listener])
+"""
+    monkeypatch.setattr(test_server_uds, "_CLI", [sys.executable, "-c", script, str(_ROOT)])
+    protocol = "openai-chat"
+    uds = short_tmp_path / "core.sock"
+    path, body = _model_request(protocol)
+    body["messages"][0]["content"] = "Alpha port"
+    headers = {"Authorization": f"Bearer {_KEY}", "X-PowerContext-Conversation-ID": "session"}
+    settings = {
+        "PC_GATEWAY_STATE_TOKEN": "disposable-epoch-key",
+        "PC_GATEWAY_DEV_REPLAY_KEY": "disposable-replay-key-for-local-processes",
+        "PC_GATEWAY_INJECTION": "on",
+        "PC_GATEWAY_STEERING": "off",
+    }
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        return "Done."
+
+    with _Provider(protocol, reply) as provider:
+        endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+        epoch_key = settings["PC_GATEWAY_STATE_TOKEN"]
+        with _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=epoch_key) as (core, scope):
+            core.post(
+                "/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": "Alpha port stays at 8123."}
+            ).raise_for_status()
+            worker = Thread(target=provider.serve_forever)
+            worker.start()
+            try:
+                for turn in range(2):
+                    with _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, client, _):
+                        if turn == 0:
+                            _open_session_epoch(core, scope, protocol, epoch_key)
+                        response = client.post(path, headers=headers, json=body)
+                        assert response.status_code == 201, response.text
+                        injected = requests[turn]["messages"][0]["content"]
+                        assert "8123" in injected
+                        with closing(sqlite3.connect(tmp_path / "runtime.db")) as database:
+                            rows = database.execute(
+                                "SELECT message_position, content, core_binding FROM pc_gateway_replay_blocks"
+                            ).fetchall()
+                        assert len(rows) == 1
+                        assert rows[0][0] == 0 and rows[0][2]
+                        assert injected.encode() == rows[0][1] + b"\n\nAlpha port"
+                        if turn == 1:
+                            body["messages"].extend([
+                                {"role": "assistant", "content": "Done."},
+                                {"role": "user", "content": "Alpha port again"},
+                            ])
+                            followup = client.post(path, headers=headers, json=body)
+                            assert followup.status_code == 201, followup.text
+                            assert requests[2]["messages"][0] == requests[0]["messages"][0]
+                            assert "8123" in requests[2]["messages"][2]["content"]
+                assert requests[0] == requests[1]
+            finally:
+                provider.shutdown()
+                worker.join()

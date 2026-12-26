@@ -20,6 +20,9 @@ use std::time::Duration;
 use tokio::sync::mpsc::{self, OwnedPermit, Sender};
 use tokio::task::JoinSet;
 
+mod replay;
+pub(crate) use replay::PendingBlock;
+
 const PATH: &str = "/_powercontext/private/gateway-epochs";
 const CLEANUP_CAPACITY: usize = 64;
 
@@ -27,6 +30,7 @@ const CLEANUP_CAPACITY: usize = 64;
 pub struct EpochClient {
     transport: Arc<EpochTransport>,
     generation: String,
+    replay_key: Option<ring::hmac::Key>,
     cleanup: Sender<Cleanup>,
 }
 
@@ -103,6 +107,7 @@ impl EpochClient {
         let client = Self {
             transport,
             generation: generation.generation,
+            replay_key: None,
             cleanup,
         };
         let _ = client.cleanup().await;
@@ -229,6 +234,7 @@ impl EpochClient {
             transport: self.transport.clone(),
             session,
             execution: expected,
+            replay_key: self.replay_key.clone(),
             cleanup: Some(cleanup),
             stage: EpochStage::Preparing,
         };
@@ -385,6 +391,7 @@ pub struct EpochGuard {
     transport: Arc<EpochTransport>,
     session: EpochSession,
     execution: EpochExecution,
+    replay_key: Option<ring::hmac::Key>,
     cleanup: Option<OwnedPermit<Cleanup>>,
     stage: EpochStage,
 }

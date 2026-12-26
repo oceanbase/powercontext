@@ -92,6 +92,7 @@ class _Put(_Request):
 
 
 class _Read(_Request):
+    include_revision: bool = Field(default=False, strict=True)
     handle: Annotated[str, Field(min_length=1, max_length=64)]
     after: tuple[Position, InsertionPosition, Position] | None = None
     limit: Annotated[int, Field(strict=True, ge=1, le=1)] = 1
@@ -171,11 +172,14 @@ async def _dispatch(request: Request, *, write: bool):  # noqa: C901
                     values[name] = None if value is None else base64.b64encode(value).decode("ascii")
                 result.append(values)
             last = blocks[-1] if blocks else None
-            return {
+            page = {
                 "version": 1,
                 "blocks": result,
                 "next_after": None if last is None else [last.message_position, last.insertion_position, last.ordinal],
             }
+            if payload.include_revision:
+                page["snapshot_revision"] = await store.assert_active(connection, session, payload.handle)
+            return page
     except EpochConflict as error:
         raise HTTPException(409, "epoch_conflict") from error
     except StoredPayloadConflictError as error:

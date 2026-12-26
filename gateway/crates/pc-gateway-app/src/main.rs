@@ -271,6 +271,18 @@ async fn main() {
         }
         Err(_) => None,
     };
+    let epochs = match std::env::var("PC_GATEWAY_DEV_REPLAY_KEY") {
+        Err(std::env::VarError::NotPresent) => epochs,
+        Ok(key) if key.len() >= 32 && epochs.is_some() => {
+            epochs.map(|client| client.with_dev_replay(key.as_bytes()))
+        }
+        _ => {
+            eprintln!(
+                "PC_GATEWAY_DEV_REPLAY_KEY requires Epoch coordination and at least 32 bytes"
+            );
+            std::process::exit(2);
+        }
+    };
     if target_binding_required {
         core_link.validate_target_resolution_transport().unwrap_or_else(|_| {
             eprintln!("PC_GATEWAY_TARGET_BINDING=required requires Core over UDS, HTTPS or literal loopback HTTP");
