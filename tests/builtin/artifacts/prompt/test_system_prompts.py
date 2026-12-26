@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 from hashlib import sha256
-from typing import Literal
+from typing import Literal, cast
 
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
@@ -131,14 +131,14 @@ def test_topic_matching_rules_survive_guidance_overrides(
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "d5710373a98de39210622d8885a33aff7da823239c5ca6da4ec4ce2f1ae9e205"),
-        ("coding", "custom", "2847c4a9850e0781b261a563b2004a6c9ab0a30a99d92289b68b1e80420b4b37"),
-        ("conversation", "auto", "998de756954c6ef8f0a4d0e41925a40a4b30802221b1f10893e90d37112f5cd5"),
-        ("conversation", "custom", "77e27ae58317b011116a7310b8639d7bda2691154460a56df32e1a307d430353"),
+        ("coding", "auto", "0447a85b775479522a6c86d180d4f61ea4a240405a557ff3531d0b6abe0d49f4"),
+        ("coding", "custom", "cfced4b463e844503ea8129b13e598b0e85d2fc9f4ef49c73d6f70d33ba48752"),
+        ("conversation", "auto", "9f5f83aa7cf3d728d8aa05b0e17e6eb45064cb95444e29139d164f25e82c9bb7"),
+        ("conversation", "custom", "71f942364ead50010539a76ffb733a457b23e2ec8724eb07fc0ebb34a90950f4"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
-    # The unassigned path must preserve the built-in guidance for every family, including Topic evidence binding.
+    # Pin intentional built-in guidance, including Topic v4 evidence-content rules, on the unassigned path.
     content = PromptContent(
         schema_version="powercontext.prompt.v1",
         mode=mode,
@@ -285,3 +285,39 @@ def test_exported_traces_report_the_deployment_entry_without_its_body(mode: Lite
         assert all(GUIDANCE not in span.to_json() for span in spans)
     finally:
         provider.shutdown()
+
+
+@pytest.mark.parametrize("stage", ["probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile"])
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+@pytest.mark.parametrize("assignment", [None, ENTRY])
+def test_topic_evidence_rules_survive_guidance_overrides(stage, mode, assignment) -> None:
+    key: PromptKey = cast(PromptKey, f"topic_memory.{stage}")
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    resolved = definition.resolve(
+        "scope-a",
+        _prompt(mode, key),
+        assignment=assignment,
+        system_prompts={ENTRY: SystemPromptEntry(version=2, keys={key: GUIDANCE})},
+    )
+    instructions = resolved.compiled_instructions
+    assert "Do not describe what the evidence leaves out" in instructions
+    assert "Keep uncertainty and negation explicitly stated by the evidence" in instructions
+    assert "Copy prohibitions verbatim as standalone sentences" in instructions
+    assert "An explicitly stated hypothesis is durable evidence" in instructions
+    assert "Titles name subjects, not release conditions" in instructions
+    if assignment is not None:
+        assert GUIDANCE in instructions
+        assert resolved.system_prompt_id == ENTRY
+
+
+@pytest.mark.parametrize("stage", ["probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile"])
+def test_request_only_noop_rules_do_not_reach_intermediate_stages(stage) -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get(cast(PromptKey, f"topic_memory.{stage}"))
+    instructions = definition.resolve("scope-a", None).compiled_instructions
+    assert ("including requests alone" in instructions) == (stage in {"probe", "global", "evolve"})
+
+
+@pytest.mark.parametrize("stage", ["global", "evolve"])
+def test_topic_rewrites_can_noop_without_new_durable_evidence(stage) -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get(cast(PromptKey, f"topic_memory.{stage}"))
+    assert "no durable addition or correction" in definition.resolve("scope-a", None).compiled_instructions

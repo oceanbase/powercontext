@@ -3,6 +3,9 @@ evaluation/memory/atomic_extraction/cases/*.json text eol=lf
 evaluation/memory/source_poisoning/cases.json text eol=lf
 evaluation/memory/source_poisoning/collection_cases.json text eol=lf
 evaluation/memory/source_poisoning/collect.py text eol=lf
+# Topic evidence snapshots and saved runs are verified by exact byte hashes.
+evaluation/memory/topic_evidence/**/*.json text eol=lf
+evaluation/memory/topic_evidence/**/*.jsonl text eol=lf
 evaluation/knowledge_base/** text eol=lf
 e2e/bub/harbor-tasks/** text eol=lf
 e2e/bub/tasks/*.yaml text eol=lf

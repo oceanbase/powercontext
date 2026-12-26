@@ -6,6 +6,7 @@ the shared `evaluation/` environment.
 
 | Suite | Purpose |
 | --- | --- |
+| [Topic evidence content](topic_evidence/README.md) | Bilingual paired evaluation of missing-evidence commentary and explicit constraint retention. |
 | [Atomic extraction](atomic_extraction/README.md) | Subject-bound fact retention and instruction-leakage evaluation. |
 | [LoCoMo](locomo/README.md) | End-to-end Source ingestion, Memory retrieval, answer generation, and judging on LoCoMo. |
 | [LongMemEval-V2](longmemeval_v2/README.md) | Long-horizon memory retrieval, prepared context, reader answers, and official scoring. |

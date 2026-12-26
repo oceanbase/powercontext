@@ -1,0 +1,52 @@
+{
+  "evidence_valid": true,
+  "measured_acceptance": true,
+  "arms": {
+    "baseline": {
+      "windows": 66,
+      "topics": 54,
+      "body_bytes": 20339,
+      "requests": 120,
+      "input_tokens": 92614,
+      "output_tokens": 9620,
+      "incomplete_usage_calls": 0
+    },
+    "updated": {
+      "windows": 66,
+      "topics": 54,
+      "body_bytes": 17545,
+      "requests": 125,
+      "input_tokens": 113823,
+      "output_tokens": 9344,
+      "incomplete_usage_calls": 0
+    }
+  },
+  "semantic_review": {
+    "baseline": {
+      "missing_evidence_commentary": 8,
+      "lost_concepts": 0,
+      "unsupported_claims": 9
+    },
+    "updated": {
+      "missing_evidence_commentary": 0,
+      "lost_concepts": 0,
+      "unsupported_claims": 0
+    }
+  },
+  "raw_semantic_review": {
+    "baseline": {
+      "missing_evidence_commentary": 0,
+      "lost_concepts": 1,
+      "unsupported_claims": 9
+    },
+    "updated": {
+      "missing_evidence_commentary": 0,
+      "lost_concepts": 1,
+      "unsupported_claims": 0
+    }
+  },
+  "adjudication_applied": true,
+  "newly_lost_concepts": [],
+  "pure_requests_empty": true,
+  "limitation": "Model-assisted judgment requires inspection; finite synthetic windows are not universal acceptance."
+}
