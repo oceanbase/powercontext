@@ -20,6 +20,7 @@ import logging
 import pickle
 import threading
 from collections import deque
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -305,8 +306,9 @@ async def _repositories(config: SQLiteConfig | None = None, *, embedding_profile
     return profile, opened, SourceRepository(SOURCE_ADAPTERS), topics
 
 
+@pytest.mark.parametrize("shared_transaction", [False, True])
 @pytest.mark.parametrize("reconcile", [False, True])
-def test_processor_create_and_noop_advance_cursor_atomically(reconcile: bool) -> None:
+def test_processor_create_and_noop_advance_cursor_atomically(shared_transaction: bool, reconcile: bool) -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
@@ -348,9 +350,11 @@ def test_processor_create_and_noop_advance_cursor_atomically(reconcile: bool) ->
                 stages=stages,
                 publisher=publisher,
                 id_factory=lambda: next(artifact_ids),
+                generation_concurrency=2,
             )
 
-            assert (await processor.process(_assignment())).outcome.value == "succeeded"
+            async with asyncio.timeout(5), profile.database.transaction() if shared_transaction else nullcontext():
+                assert (await processor.process(_assignment())).outcome.value == "succeeded"
             async with profile.database.transaction() as connection:
                 page = await topics.browse_current(connection, "scope-a", limit=10)
                 cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
@@ -1714,6 +1718,71 @@ def test_planner_rejects_unbound_or_inconsistently_split_targets(
                 evidence,
                 cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
             )
+
+    asyncio.run(scenario())
+
+
+def test_planner_allows_independent_candidate_components() -> None:
+    from dataclasses import replace
+
+    async def scenario() -> None:
+        second_finished = asyncio.Event()
+
+        class Evolver:
+            async def generate(self, value: TopicMemoryEvolveInput, /):
+                item = value.evidence[0]
+                if item.content == "first":
+                    await asyncio.wait_for(second_finished.wait(), timeout=5)
+                else:
+                    second_finished.set()
+                proposal = TopicMemoryProposal(
+                    content=TopicMemoryContent(title=item.content, summary="summary", detail="detail"),
+                    evidence_ids=(item.evidence_id,),
+                )
+                return GenerationResult(output=TopicMemoryEvolveOutput(proposal=proposal))
+
+        probes = (
+            TopicMemoryProbeCandidates(
+                probe_id="probe-0001",
+                query="first",
+                evidence_ids=("evidence-0001",),
+                candidate_ids=("candidate-0001",),
+            ),
+            TopicMemoryProbeCandidates(
+                probe_id="probe-0002",
+                query="second",
+                evidence_ids=("evidence-0002",),
+                candidate_ids=("candidate-0002",),
+            ),
+        )
+        stages = _stages(
+            probe=TopicMemoryProbeOutput(),
+            global_output=TopicMemoryGlobalOutput(),
+            planner=TopicMemoryPlannerOutput(
+                items=(
+                    TopicMemoryPlanItem(probe_ids=("probe-0001",)),
+                    TopicMemoryPlanItem(probe_ids=("probe-0002",)),
+                )
+            ),
+        )
+        evidence = (
+            TopicMemoryEvidence(evidence_id="evidence-0001", source_type="note", content="first"),
+            TopicMemoryEvidence(evidence_id="evidence-0002", source_type="note", content="second"),
+        )
+
+        async with SQLiteProfile.open(SQLiteConfig(), tables=()) as profile:
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=cast(Any, None),
+                topics=cast(Any, None),
+                stages=replace(stages, evolver=Evolver()),
+                generation_concurrency=2,
+                publisher=cast(Any, None),
+            )
+            proposals, _, _ = await processor._plan(
+                probes, (), evidence, cast(Any, {"candidate-0001": object(), "candidate-0002": object()})
+            )
+        assert [item.content.title for item in proposals] == ["first", "second"]
 
     asyncio.run(scenario())
 

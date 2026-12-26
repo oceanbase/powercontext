@@ -528,7 +528,9 @@ def test_spawned_memory_worker_reconstructs_configured_write_gate(monkeypatch, t
         async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
             yield RelationalContexts(database=profile.database)
 
-    async def fake_process_family_invocation(contexts, assignment, *, config, security=None, dream_generator=None):
+    async def fake_process_family_invocation(
+        contexts, assignment, *, config, security=None, dream_generator=None, **_kwargs
+    ):
         assert contexts is not None
         assert assignment.artifact_family == "memory"
         assert config.runtime.memory_write_gate_enabled is True

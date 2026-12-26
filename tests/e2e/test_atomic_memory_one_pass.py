@@ -32,6 +32,7 @@ from powercontext.builtin.inference import GenerationResult, InvalidInferenceOut
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.persistence.artifacts import RepositoryArtifactDraft
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
 from powercontext.builtin.persistence.tables import SCOPES_TABLE
 from powercontext.builtin.plugins.families import PluginArtifactContent, plugin_artifact_repository
 from powercontext.builtin.records import ArtifactWrite
@@ -80,7 +81,7 @@ def _write(action: str, text: str, *targets: str, **extra: Any) -> dict[str, Any
 
 
 def _run(
-    tmp_path: Path,
+    tmp_path: Path | None,
     conversation: _Conversation,
     scenario,
     *,
@@ -97,8 +98,11 @@ def _run(
         reconciliation_conversation=reconciliation_conversation,
     )
     config = BuiltinConfig(
-        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'one-pass.db'}"),
+        database=SQLiteConfig()
+        if tmp_path is None
+        else SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'one-pass.db'}"),
         runtime=RuntimeConfig(
+            generation_concurrency=2,
             atomic_memory_related_mode="fts",
             atomic_memory_processing_mode=mode,
             atomic_memory_input_tokens_limit=input_tokens_limit,
@@ -117,6 +121,55 @@ def _run(
 
 async def _texts(memory) -> set[str]:
     return {item.artifact.content.text for item in (await memory.list(limit=100)).items}
+
+
+def test_one_pass_recall_sees_uncommitted_memories_in_shared_transaction() -> None:
+    conversation = _Conversation(
+        _facts("rollout budget"),
+        {"operations": [_write("create", BUDGET_100)]},
+        _facts("rollout budget payments"),
+        lambda shown: {"operations": [_write("revise", BUDGET_200, shown["existing_memories"][0]["id"])]},
+    )
+
+    async def scenario(contexts, memory) -> None:
+        async with asyncio.timeout(5), contexts.database.transaction():
+            await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+            assert (await contexts.process_memory(SCOPE, 1)).processed
+            await contexts.records.capture_source(SCOPE, "content", "second", BUDGET_200, {})
+            assert (await contexts.process_memory(SCOPE, 1)).current_cursor == 2
+        assert await _texts(memory) == {BUDGET_200}
+
+    _run(None, conversation, scenario)
+
+
+def test_one_pass_rank_lookups_overlap_outside_shared_transaction(tmp_path: Path, monkeypatch) -> None:
+    queries = ("rollout budget", "payments owner")
+    conversation = _Conversation(
+        _facts(*queries),
+        {"operations": [_write("create", BUDGET_100), _write("create", OWNER)]},
+    )
+    related_ranks = SQLiteAtomicMemoryIndex.related_ranks
+
+    async def scenario(contexts, memory) -> None:
+        started = set()
+        both_started = asyncio.Event()
+
+        async def rank(index, connection, scope_id, request):
+            if request.query in queries:
+                started.add(request.query)
+                if started == set(queries):
+                    both_started.set()
+                await both_started.wait()
+            return await related_ranks(index, connection, scope_id, request)
+
+        monkeypatch.setattr(SQLiteAtomicMemoryIndex, "related_ranks", rank)
+        await contexts.records.capture_source(SCOPE, "content", "first", f"{BUDGET_100} {OWNER}", {})
+        async with asyncio.timeout(5):
+            assert (await contexts.process_memory(SCOPE, 1)).processed
+        assert both_started.is_set()
+        assert await _texts(memory) == {BUDGET_100, OWNER}
+
+    _run(tmp_path, conversation, scenario)
 
 
 @pytest.mark.parametrize("repeat", ["neither", "target", "operation", "different explanation"])

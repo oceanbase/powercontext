@@ -160,6 +160,15 @@ def test_pending_watermarks_are_monotonic_and_keys_are_independent() -> None:
             assert other_scope.source_through == 7
             assert other_binding.source_through == 5
 
+            await pending.note_source_many(connection, "scope-a", (BINDING, "other", "new"), 4)
+            rows = await pending.scan(connection)
+            assert {(row.scope_id, row.binding_name): row.source_through for row in rows} == {
+                ("scope-a", BINDING): 4,
+                ("scope-a", "other"): 5,
+                ("scope-a", "new"): 4,
+                ("scope-b", BINDING): 7,
+            }
+
     asyncio.run(scenario())
 
 
