@@ -515,6 +515,78 @@ def test_query_parameters_cannot_override_path_authorization(tmp_path: Path) -> 
     asyncio.run(scenario())
 
 
+def test_parallel_requests_that_store_grants_all_succeed(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        settings = ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'parallel-access.db'}"),
+            metrics=MetricsConfig(enabled=False),
+            mcp=McpConfig(enabled=False),
+        )
+        await asyncio.to_thread(prepare_server_database, settings)
+
+        async def create_scope(client: httpx.AsyncClient, key: str) -> httpx.Response:
+            return await client.post("/v1/scopes", json={"title": key, "summary": key, "idempotency_key": key})
+
+        async def prepare(client: httpx.AsyncClient, scope_id: str) -> httpx.Response:
+            return await client.post("/v1/context/prepare", json={"scope_id": scope_id, "query": "release date"})
+
+        async with _transport(create_server_app(settings=settings)) as client:
+            older = [(await create_scope(client, f"older-{index}")).json()["scope_id"] for index in range(9)]
+
+        # The static token gets its grants with the first request to an older Scope.
+        settings.auth = BearerAuthConfig(enabled=True, token=SecretStr("static-token"))
+        settings.access = AccessControlConfig(mode="enforced", deployment_id=DEPLOYMENT_ID)
+        async with _transport(create_server_app(settings=settings), "static-token") as client:
+            first_requests = await asyncio.gather(
+                *(prepare(client, scope_id) for scope_id in older[:8]), *(prepare(client, older[8]) for _ in range(8))
+            )
+            assert [response.status_code for response in first_requests] == [200] * 16, [r.text for r in first_requests]
+
+            different = await asyncio.gather(*(create_scope(client, f"new-{index}") for index in range(8)))
+            assert [response.status_code for response in different] == [201] * 8, [r.text for r in different]
+
+            same = await asyncio.gather(*(create_scope(client, "shared") for _ in range(8)))
+            assert [response.status_code for response in same] == [201] * 8, [r.text for r in same]
+            assert len({response.json()["scope_id"] for response in same}) == 1
+
+            async def change(operation: str, body: dict[str, object]) -> httpx.Response:
+                return await client.post(f"/v1/access/bindings/{operation}", json=body)
+
+            def grant(user: str) -> dict[str, object]:
+                return {
+                    "subject": {"type": "user", "id": user},
+                    "resource": {"type": "scope", "scope_id": older[0]},
+                    "role": "scope.viewer",
+                    "idempotency_key": user,
+                }
+
+            grants = await asyncio.gather(*(change("create", grant(f"viewer-{index}")) for index in range(8)))
+            assert [response.status_code for response in grants] == [201] * 8, [r.text for r in grants]
+            revisions = {int(response.json()["policy_revision"]) for response in grants}
+            assert len(revisions) == 8
+
+            # Identical requests change the policy once, and each of them gets the stored result.
+            binding = {"binding_id": grants[0].json()["binding_id"], "expected_version": 1}
+            replacement = {"subject": {"type": "user", "id": "successor"}, "reason": None, "expires_at": None}
+            requests: list[tuple[str, dict[str, object], int]] = [
+                ("create", grant("repeated"), 201),
+                ("replace", {**binding, "replacement": replacement, "idempotency_key": "replace"}, 200),
+                (
+                    "revoke",
+                    {"binding_id": grants[1].json()["binding_id"], "expected_version": 1, "idempotency_key": "revoke"},
+                    200,
+                ),
+            ]
+            for operation, body, status in requests:
+                repeated = await asyncio.gather(*(change(operation, body) for _ in range(8)))
+                assert [response.status_code for response in repeated] == [status] * 8, [r.text for r in repeated]
+                assert all(response.json() == repeated[0].json() for response in repeated)
+            last = await change("create", grant("last"))
+            assert int(last.json()["policy_revision"]) == max(revisions) + len(requests) + 1
+
+    asyncio.run(scenario())
+
+
 def _scheduled_content_memory_worker(spec, assignment):
     from powercontext.builtin.authz.worker import open_worker_security
     from powercontext.builtin.runtime.composition import open_builtin_contexts
@@ -1014,6 +1086,18 @@ def _app(
         access_control=access_control,
         authentication_provider=authentication,
     )
+
+
+@asynccontextmanager
+async def _transport(app, token: str | None = None) -> AsyncIterator[httpx.AsyncClient]:
+    headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers
+        ) as client,
+    ):
+        yield client
 
 
 @asynccontextmanager
