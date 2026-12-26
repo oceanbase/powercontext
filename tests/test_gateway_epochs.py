@@ -22,10 +22,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import Column, MetaData, String, Table, insert, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.models import MigrationError
+from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.server.gateway_epochs import (
     CLEANUP_LIMIT,
@@ -300,6 +302,125 @@ def test_restart_fences_unfinished_executions(tmp_path, stage) -> None:
             assert recovered.version == lease.version + 1
             with pytest.raises(EpochConflict):
                 await store.advance(SESSION, lease, "failed")
+
+    asyncio.run(scenario())
+
+
+def test_assert_execution_requires_the_current_unexpired_preparing_owner(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'execution.db'}")
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            now = 1000
+            store = EpochStore(profile.database, clock=lambda: now)
+            await store.initialize()
+            session = replace(SESSION, generation=store.generation)
+            epoch = await store.open(session, SPEC)
+            execution = await store.acquire(session, epoch.handle, epoch.version, "writer")
+            preparing = await store.resolve(session)
+            async with profile.database.transaction() as connection:
+                assert await store.assert_execution(connection, session, execution) is None
+            assert await store.resolve(session) == preparing
+
+            for field in ("deployment", "principal", "scope", "conversation", "generation"):
+                with pytest.raises(EpochConflict):
+                    async with profile.database.transaction() as connection:
+                        await store.assert_execution(connection, replace(session, **{field: "other"}), execution)
+            for change in (
+                {"handle": "other"},
+                {"version": epoch.version},
+                {"owner": "other"},
+                {"process_generation": "old"},
+            ):
+                with pytest.raises(EpochConflict):
+                    async with profile.database.transaction() as connection:
+                        await store.assert_execution(connection, session, execution.model_copy(update=change))
+
+            await store.advance(session, execution, "sending")
+            with pytest.raises(EpochConflict):
+                async with profile.database.transaction() as connection:
+                    await store.assert_execution(connection, session, execution)
+            await store.advance(session, execution, "failed")
+            next_owner = await store.acquire(session, epoch.handle, execution.version, "next")
+            now = SPEC.expires_at
+            with pytest.raises(EpochConflict):
+                async with profile.database.transaction() as connection:
+                    await store.assert_execution(connection, session, next_owner)
+
+    asyncio.run(scenario())
+
+
+def test_assert_execution_holds_ownership_through_the_callers_transaction(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'execution-lock.db'}", busy_timeout_ms=0)
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            store = EpochStore(profile.database, clock=lambda: 1000)
+            await store.initialize()
+            epoch = await store.open(SESSION, SPEC)
+            execution = await store.acquire(SESSION, epoch.handle, epoch.version, "writer")
+            async with profile.database.transaction() as connection:
+                await store.assert_execution(connection, SESSION, execution)
+                with pytest.raises(OperationalError, match="database is locked"):
+                    await store.advance(SESSION, execution, "failed")
+                with pytest.raises(OperationalError, match="database is locked"):
+                    await store.start_generation()
+            await store.advance(SESSION, execution, "failed")
+            with pytest.raises(EpochConflict):
+                async with profile.database.transaction() as connection:
+                    await store.assert_execution(connection, SESSION, execution)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "seekdb"])
+def test_transition_and_history_share_rollback_and_reject_late_writes(short_tmp_path, backend) -> None:
+    history = Table("history", MetaData(), Column("handle", String(64), primary_key=True), Column("value", String(64)))
+    if backend == "seekdb":
+        pytest.importorskip("pylibseekdb")
+        storage = SeekDBProfile.open(SeekDBConfig(path=short_tmp_path / "db"), tables=(history,))
+    else:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{short_tmp_path / 'history.db'}")
+        storage = SQLiteProfile.open(config, tables=(history,))
+
+    async def scenario() -> None:
+        async with storage as profile:
+            store = EpochStore(profile.database, clock=lambda: 1000)
+            await store.initialize()
+            first = await store.open(SESSION, SPEC)
+            writer = await store.acquire(SESSION, first.handle, first.version, "old-writer")
+            async with profile.database.transaction() as connection:
+                await store.assert_execution(connection, SESSION, writer)
+                await connection.execute(insert(history).values(handle=first.handle, value="original"))
+            await store.advance(SESSION, writer, "failed")
+            predecessor = await store.resolve(SESSION)
+            spec = SPEC.model_copy(update={"establishment_reference": "second"})
+            command = (SESSION, first.handle, writer.version, "switch", spec)
+            migrate = update(history).where(history.c.handle == first.handle)
+
+            with pytest.raises(IntegrityError):
+                async with profile.database.transaction() as connection:
+                    pending, created = await store.transition_in_transaction(connection, *command)
+                    assert created
+                    await connection.execute(migrate.values(handle=pending.handle))
+                    await connection.execute(insert(history).values(handle=pending.handle, value="duplicate"))
+            assert await store.resolve(SESSION) == predecessor
+            with pytest.raises(EpochConflict):
+                await store.transition_result(SESSION, "switch")
+
+            async with profile.database.transaction() as connection:
+                second, created = await store.transition_in_transaction(connection, *command)
+                assert created
+                await connection.execute(migrate.values(handle=second.handle))
+            async with profile.database.transaction() as connection:
+                assert await store.transition_in_transaction(connection, *command) == (second, False)
+            with pytest.raises(EpochConflict):
+                async with profile.database.transaction() as connection:
+                    await store.assert_execution(connection, SESSION, writer)
+                    await connection.execute(update(history).values(value="late"))
+            assert await store.resolve(SESSION) == second
+            async with profile.database.transaction() as connection:
+                assert (await connection.execute(select(history))).all() == [(second.handle, "original")]
 
     asyncio.run(scenario())
 
