@@ -40,6 +40,7 @@ from powercontext.builtin.authz import (
     AccessRole,
     AccessRoleCardinality,
     AccessUnavailableError,
+    BindingSearchRequest,
     BuiltinAuthorizationProvider,
     CandidateOwnerAttestation,
     CreateBinding,
@@ -878,5 +879,66 @@ def test_legacy_topic_memory_owners_are_removed_without_touching_other_relations
             # A repeated run is a no-op: no deletion, and no revision churn.
             assert await relationships.delete_legacy_topic_memory_owners() == 0
             assert await relationships.policy_revision() == clean
+
+    asyncio.run(scenario())
+
+
+def test_access_relationship_queries_use_composite_indexes_without_table_scans(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'indexed-access.db'}")
+        async with open_builtin_access_control(config, bootstrap_administrators=(ADMIN,)) as service:
+            await service.create_binding(
+                ADMIN,
+                CreateBinding(
+                    subject=ALICE,
+                    resource=ResourceRef.scope("scope-indexed"),
+                    role=AccessRole.SCOPE_CONTRIBUTOR,
+                    idempotency_key="grant-alice-indexed",
+                ),
+                context=AUDIT,
+            )
+            page = await service.list_bindings(
+                ADMIN,
+                BindingSearchRequest(management_resource=ResourceRef.scope("scope-indexed"), limit=10),
+                context=AUDIT,
+            )
+            assert len(page.items) == 1
+
+            captured_relationship_sql: list[tuple[str, tuple[object, ...] | dict[str, object]]] = []
+            repository = service.relationships
+            assert isinstance(repository, RelationalAccessRepository)
+            engine = repository._database.engine.sync_engine
+
+            @event.listens_for(engine, "after_cursor_execute")
+            def record_selects(_conn, _cursor, statement, parameters, _context, _executemany):
+                if "FROM pc_access_relationships" in statement and statement.lstrip().startswith("SELECT"):
+                    captured_relationship_sql.append((statement, parameters))
+
+            decision = await service.check(
+                ALICE, AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope("scope-indexed"), context=AUDIT
+            )
+            assert decision.allowed
+            resources = await service.list_resources(
+                ALICE, action=AccessAction.SCOPE_READ, resource_type=AccessResourceType.SCOPE, context=AUDIT
+            )
+            assert resources.total == 1
+            paged = await service.list_bindings(
+                ADMIN,
+                BindingSearchRequest(management_resource=ResourceRef.scope("scope-indexed"), limit=10),
+                context=AUDIT,
+            )
+            assert len(paged.items) == 1
+            assert len(captured_relationship_sql) >= 3
+
+            async with repository._database.connection() as connection:
+                plans = []
+                for statement, parameters in captured_relationship_sql:
+                    rows = (await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)).all()
+                    details = " | ".join(str(row[-1]) for row in rows)
+                    assert "SCAN pc_access_relationships" not in details, details
+                    plans.append(details)
+                joined = "\n".join(plans)
+                assert "ix_pc_access_relationships_subject_resource" in joined
+                assert "ix_pc_access_relationships_scope_binding" in joined
 
     asyncio.run(scenario())

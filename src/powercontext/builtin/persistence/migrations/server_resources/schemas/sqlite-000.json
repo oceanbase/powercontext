@@ -1,0 +1,6 @@
+{
+  "statements": [
+    "CREATE INDEX ix_pc_access_relationships_subject_resource ON pc_access_relationships (subject_type, subject_id, state, resource_type, resource_key_hash)",
+    "CREATE INDEX ix_pc_access_relationships_scope_binding ON pc_access_relationships (scope_id, binding_id)"
+  ]
+}
