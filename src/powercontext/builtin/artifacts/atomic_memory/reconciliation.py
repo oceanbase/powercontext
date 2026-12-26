@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
+from itertools import chain
 from typing import Any, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -29,6 +30,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import LANGUAGE_RUL
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent, AtomicMemoryRead
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    check_grounded_time_literals,
     preserves_time_literals,
     source_time_literals,
     text_time_literals,
@@ -291,9 +293,11 @@ class AtomicMemoryWindowWorkset:
         proposal_key: str,
         related: tuple[AtomicMemoryWorkingItem, ...],
         output: AtomicMemoryReconciliationOutput,
+        *,
+        revised_texts: tuple[str, ...] = (),
     ) -> str:
         request = self.request(proposal_key, related)
-        output = _checked_decision(request, output)
+        output = _checked_decision(request, output, revised_texts=revised_texts)
         key = self.resolve(proposal_key)
         proposal = self.items[key]
         supplied = {item.key: item for item in related}
@@ -416,7 +420,10 @@ def validate_reconciliation_output(
 
 
 def validate_reconciliation_decision(
-    request: AtomicMemoryReconciliationInput, output: AtomicMemoryReconciliationOutput
+    request: AtomicMemoryReconciliationInput,
+    output: AtomicMemoryReconciliationOutput,
+    *,
+    revised_texts: tuple[str, ...] = (),
 ) -> None:
     """Also enforce identity retention and reject revisions that can keep unchanged facts through ``noop``.
 
@@ -424,11 +431,14 @@ def validate_reconciliation_decision(
     the decision. Demonstration validation keeps the structural rules of ``validate_reconciliation_output``.
     """
 
-    _checked_decision(request, output)
+    _checked_decision(request, output, revised_texts=revised_texts)
 
 
 def _checked_decision(
-    request: AtomicMemoryReconciliationInput, output: AtomicMemoryReconciliationOutput
+    request: AtomicMemoryReconciliationInput,
+    output: AtomicMemoryReconciliationOutput,
+    *,
+    revised_texts: tuple[str, ...] = (),
 ) -> AtomicMemoryReconciliationOutput:
     """Normalize only generated decisions. Prompt demonstrations must satisfy the original contract."""
     target_ids = tuple(dict.fromkeys(output.target_ids))
@@ -440,18 +450,7 @@ def _checked_decision(
     validate_reconciliation_output(request, output)
     related = {item.item_id: item for item in request.related}
     targets = tuple(related[identifier] for identifier in output.target_ids)
-    if output.action == "revise" and (
-        len({read.ref.artifact_id for item in (request.proposal, *targets) for read in item.original_refs}) != 1
-    ):
-        # Checked before content rules: its recovery keeps the proposal and never uses the rejected content.
-        raise attach_diagnostics(
-            AtomicMemoryRevisionIdentityError(),
-            ProcessingDiagnostics(
-                stage=ProcessingStage.BUSINESS_VALIDATION,
-                reason=ProcessingFailureReason.INVALID_OUTPUT,
-                failure_location="atomic-memory-reconcile",
-            ),
-        )
+    _validate_revision_identity(request, output, targets)
     if output.content is not None and any(
         not preserves_time_literals(
             output.content.text,
@@ -465,6 +464,23 @@ def _checked_decision(
         if evidence.evidence_id in output.evidence_ids
     ):
         _invalid("final text must retain explicit time qualifiers from the selected evidence")
+    if output.content is not None:
+        cited_values = (
+            value
+            for evidence in request.evidence
+            if evidence.evidence_id in output.evidence_ids
+            for value in (
+                (evidence.content, evidence.source_metadata)
+                if isinstance(evidence, AtomicMemoryEvidence)
+                else (evidence.content.text,)
+            )
+        )
+        check_grounded_time_literals(
+            output.content.text,
+            chain(cited_values, revised_texts),
+            "atomic-memory-reconcile",
+            output,
+        )
     proposal_refs = _published(request.proposal)
     if output.action == "noop":
         if not targets and proposal_refs:
@@ -488,6 +504,26 @@ def _checked_decision(
                 ),
             )
     return output
+
+
+def _validate_revision_identity(
+    request: AtomicMemoryReconciliationInput,
+    output: AtomicMemoryReconciliationOutput,
+    targets: tuple[AtomicMemoryComparisonItem, ...],
+) -> None:
+    if (
+        output.action != "revise"
+        or len({read.ref.artifact_id for item in (request.proposal, *targets) for read in item.original_refs}) == 1
+    ):
+        return
+    raise attach_diagnostics(
+        AtomicMemoryRevisionIdentityError(),
+        ProcessingDiagnostics(
+            stage=ProcessingStage.BUSINESS_VALIDATION,
+            reason=ProcessingFailureReason.INVALID_OUTPUT,
+            failure_location="atomic-memory-reconcile",
+        ),
+    )
 
 
 def _published(item: AtomicMemoryComparisonItem) -> set[tuple[str, str, int]]:

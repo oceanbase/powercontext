@@ -16,11 +16,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from base64 import urlsafe_b64encode
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext, suppress
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -36,10 +37,12 @@ from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConf
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryEvidence,
     AtomicMemoryExtractionInput,
+    AtomicMemoryExtractionOutput,
     AtomicMemoryGenerationPipeline,
     log_prefixed_extraction,
     project_atomic_memory_evidence,
     require_atomic_memory_pipeline,
+    validated_candidates,
 )
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.one_pass import (
@@ -66,6 +69,9 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryWindowWorkset,
     AtomicMemoryWorkingItem,
     RedundantAtomicMemoryRevisionError,
+)
+from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    UngroundedTimeLiteralError,
 )
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
@@ -554,7 +560,25 @@ class AtomicMemorySourceWindowProcessor:
             eligible,
             prompt_refs,
         )
-        candidates = await pipeline.extract(extraction_input)
+        try:
+            candidates = await pipeline.extract(extraction_input)
+        except UngroundedTimeLiteralError as error:
+            # Correction could not remove fabricated ISO dates. Keep the candidates whose own cited evidence
+            # grounds them and drop only the fabricated ones, so the window still advances.
+            if not isinstance(error.rejected, AtomicMemoryExtractionOutput):
+                raise
+            retained = []
+            for candidate in error.rejected.candidates:
+                try:
+                    # Validation also fills an omitted single-Source citation, so keep its result, not the raw one.
+                    retained.extend(
+                        validated_candidates(extraction_input, AtomicMemoryExtractionOutput(candidates=(candidate,)))
+                    )
+                except UngroundedTimeLiteralError:
+                    continue
+            candidates = tuple(retained)
+            dropped = len(error.rejected.candidates) - len(candidates)
+            _log_ungrounded_time_recovery("atomic_memory.extract", "dropped", dropped)
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
         admitted_prompts = {(ref.family, ref.artifact_id, ref.revision) for ref in prompt_refs}
         for ref in prompt_refs:
@@ -672,6 +696,10 @@ class AtomicMemorySourceWindowProcessor:
                         # Correction could not label the combination. Keeping the proposal's current content,
                         # identities and evidence equals create; the batch's items stay unchanged and compared.
                         pass
+                    except UngroundedTimeLiteralError:
+                        # Correction could not remove fabricated ISO dates. The rejected write is dropped and
+                        # the proposal keeps its current content, identities and evidence, as above.
+                        _log_ungrounded_time_recovery("atomic_memory.reconcile", "recovered")
                     del pending[:selected_count]
                     compared_keys.update(workset.resolve(item) for item in looked)
                     reconciled = True
@@ -827,11 +855,14 @@ class AtomicMemorySourceWindowProcessor:
             return None
         basis = tuple(workset.items[key] for key in shown.values())
         await self._authorize_comparison_basis(scope_id, context, basis)
-        operations = await conversation.turn(
-            message,
-            lambda reply: apply_one_pass_operations(workset, reply, shown, extraction_input, entries.output),
-            entries,
-        )
+        try:
+            operations = await conversation.turn(
+                message,
+                lambda reply: apply_one_pass_operations(workset, reply, shown, extraction_input, entries.output),
+                entries,
+            )
+        except UngroundedTimeLiteralError as error:
+            operations = _rewrite_fabricated_operations(error, workset, shown, extraction_input, entries)
         workset, created = operations.output
 
         workset = await self._recheck_one_pass(
@@ -893,28 +924,40 @@ class AtomicMemorySourceWindowProcessor:
                     *(workset.items[workset.resolve(item)] for label in batch for item in unseen[label].values()),
                 ),
             )
-            # A memory merged by an earlier batch holds several identities. Once identity correction is exhausted,
-            # keep this batch's creations unchanged and discard the rejected reply.
-            with suppress(AtomicMemoryRevisionIdentityError):
-                rechecked = await conversation.turn(
-                    message,
-                    partial(
-                        apply_one_pass_recheck,
-                        workset,
-                        created=batch,
-                        unseen={label: unseen[label] for label in batch},
-                        extraction_input=extraction_input,
-                    ),
-                    operations,
-                )
-                if rechecked.output is None:
-                    raise InvalidInferenceOutputError(
-                        "atomic-memory-recheck-conflict", "conflicting decisions for the same rechecked memory"
-                    )
-                workset = rechecked.output
+            workset = await self._apply_recheck(
+                conversation, message, workset, batch, unseen, operations, extraction_input
+            )
             for label in batch:
                 del pending[label]
         return workset
+
+    async def _apply_recheck(self, conversation, message, workset, batch, unseen, operations, extraction_input):
+        try:
+            rechecked = await conversation.turn(
+                message,
+                partial(
+                    apply_one_pass_recheck,
+                    workset,
+                    created=batch,
+                    unseen={label: unseen[label] for label in batch},
+                    extraction_input=extraction_input,
+                ),
+                operations,
+            )
+        except AtomicMemoryRevisionIdentityError:
+            # A memory merged by an earlier batch holds several identities. Once correction is exhausted, keep
+            # this batch's created memories unchanged, as a create for each; the rejected reply is not applied.
+            return workset
+        except UngroundedTimeLiteralError:
+            # The same recovery covers fabricated ISO dates: the rejected reply is not applied and this
+            # batch's created memories keep their step 2 content.
+            _log_ungrounded_time_recovery("atomic_memory.one_pass", "recovered")
+            return workset
+        if rechecked.output is None:
+            raise InvalidInferenceOutputError(
+                "atomic-memory-recheck-conflict", "conflicting decisions for the same rechecked memory"
+            )
+        return rechecked.output
 
     async def _filter_related_reads(self, connection, scope_id, hits, context, admissions, policy_revision):
         from powercontext.builtin.authz import AccessDeniedError
@@ -1639,5 +1682,55 @@ def _log_one_pass(
                     "effective_budget": conversation.input_tokens_limit,
                 }
             ),
+        },
+    )
+
+
+def _rewrite_fabricated_operations(
+    error: UngroundedTimeLiteralError,
+    workset: AtomicMemoryWindowWorkset,
+    shown: dict[str, str],
+    extraction_input: AtomicMemoryExtractionInput,
+    entries: ConversationReply[Any],
+) -> ConversationReply[Any]:
+    """Re-apply a step 2 reply with each fabricated write reduced to a noop.
+
+    Its grounded sibling operations still take effect. The conversation continues from step 1 because the
+    generator discards a rejected turn's history, and step 3's messages restate what they need.
+    """
+
+    if not error.operations or not error.fabricated_ordinals:
+        raise error
+    rewritten = json.dumps({
+        "operations": [
+            {
+                **operation.model_dump(),
+                **({"action": "noop", "target_ids": []} if ordinal in error.fabricated_ordinals else {}),
+            }
+            for ordinal, operation in enumerate(error.operations)
+        ]
+    })
+    workset, created = apply_one_pass_operations(workset, rewritten, shown, extraction_input, entries.output)
+    _log_ungrounded_time_recovery("atomic_memory.one_pass", "recovered", dropped_count=len(error.fabricated_ordinals))
+    return ConversationReply(output=(workset, created), history=entries.history, transcript=entries.transcript)
+
+
+def _log_ungrounded_time_recovery(operation: str, outcome: str, dropped_count: int | None = None) -> None:
+    """Report a window continuing past fabricated ISO dates once correction for them is exhausted.
+
+    The rejected text never enters this record; only which processing stage recovered and how much of the
+    model's output was dropped counts.
+    """
+
+    log_safely(
+        logger,
+        logging.WARNING,
+        "Atomic Memory processing continued past unsupported ISO dates",
+        extra={
+            "event": "atomic_memory.ungrounded_time",
+            "operation": operation,
+            "unit": "inference",
+            "outcome": outcome,
+            **({} if dropped_count is None else {"dropped_count": dropped_count}),
         },
     )

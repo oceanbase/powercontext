@@ -131,10 +131,10 @@ def test_topic_matching_rules_survive_guidance_overrides(
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "d5710373a98de39210622d8885a33aff7da823239c5ca6da4ec4ce2f1ae9e205"),
-        ("coding", "custom", "2847c4a9850e0781b261a563b2004a6c9ab0a30a99d92289b68b1e80420b4b37"),
-        ("conversation", "auto", "998de756954c6ef8f0a4d0e41925a40a4b30802221b1f10893e90d37112f5cd5"),
-        ("conversation", "custom", "77e27ae58317b011116a7310b8639d7bda2691154460a56df32e1a307d430353"),
+        ("coding", "auto", "6122e2dcae525ac5df508fa538cd6fde31ea73365dae2f6eca783c78c40d73ec"),
+        ("coding", "custom", "fd55a624ee95cbb23e33add63121fb3e1b822871ad38c6d72153057b2caa4ef2"),
+        ("conversation", "auto", "cefda1da716c63c02ff767d84bdb53e0ea9838921e8fa378a5751d514ed4bb36"),
+        ("conversation", "custom", "0d2b5aeb82b0abb10ed6da009ceb19cee1b8431fa5bcf73b903aa9e2111606e3"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
