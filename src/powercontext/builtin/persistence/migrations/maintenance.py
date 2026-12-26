@@ -43,6 +43,7 @@ class ManagedMaintenanceRunner:
 
     operation: str
     affected_objects: tuple[str, ...]
+    supports_vector_profile: bool = False
 
     def __init__(
         self,

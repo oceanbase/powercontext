@@ -1,0 +1,13 @@
+{
+  "format": "powercontext.mysql-state-layouts.v1",
+  "revisions": {
+    "000": {
+      "statements": [
+        "SELECT 1"
+      ],
+      "changes": [
+        {}
+      ]
+    }
+  }
+}
