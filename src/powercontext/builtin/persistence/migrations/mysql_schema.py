@@ -250,7 +250,7 @@ class MySQLSchema:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
             if (
-                not statements
+                (not statements and "gateway_replay" not in entry)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):
@@ -274,6 +274,33 @@ class MySQLSchema:
             self._statements[revision] = tuple(statements)
             self._prefixes[revision] = prefixes
             self._schemas[revision] = _layout_snapshot(inventory)
+
+    def replay_recovery(self, inventory: dict[str, Any], *, active: bool) -> MySQLRecovery:
+        """Only resume an exact prefix under the original active maintenance intent."""
+        registration = self.bundle.gateway_replay
+        revision = registration["revision"]
+        path = self.bundle.snapshot_directory / registration["mysql"]
+        entry = json.loads(path.read_text(encoding="utf-8"))["revisions"][revision]["gateway_replay"]
+        statements = tuple(entry["statements"])
+        changes = entry["changes"]
+        if not statements or len(changes) != len(statements):
+            raise MigrationError("invalid_bundle", "Each Gateway DDL statement requires a schema transition.")
+        names = {name for change in changes for name in change}
+        observed = {
+            "tables": {name: table for name, table in inventory["tables"].items() if name in names},
+            "views": [name for name in inventory["views"] if name in names],
+            "triggers": [item for item in inventory["triggers"] if item.get("Table") in names],
+        }
+        expected = _empty_inventory()
+        if observed == expected:
+            return MySQLRecovery(revision, statements)
+        for position, change in enumerate(changes, 1):
+            expected["tables"].update(change)
+            if _matches(observed, expected):
+                if position < len(statements) and not active:
+                    raise MigrationError("recovery_required", "Partial Gateway DDL requires its maintenance intent.")
+                return MySQLRecovery(revision, statements[position:])
+        raise MigrationError("incompatible_schema", "Gateway replay storage has an unregistered layout.")
 
     def execute(self, connection: Connection, statement: str, configuration: dict[str, Any], *, revision: str) -> None:
         if statement.startswith("@"):

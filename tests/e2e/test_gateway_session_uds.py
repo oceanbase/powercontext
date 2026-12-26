@@ -15,14 +15,15 @@
 """Development installer acceptance through a real UDS and Server-owned SQLite."""
 
 import base64
+import json
 import sqlite3
 import sys
 
 import pytest
-from sqlalchemy.dialects.sqlite import dialect
-from sqlalchemy.schema import CreateIndex, CreateTable
+from typer.testing import CliRunner
 
-from powercontext.builtin.persistence.tables import GATEWAY_PERSISTENCE_TABLES
+from powercontext.cli.app import create_cli
+from powercontext.server.cli import app
 from powercontext.server.gateway_sessions import PREFIX
 from tests.e2e import test_server_uds as uds
 
@@ -43,12 +44,22 @@ def test_gateway_sessions_persist_over_uds(tmp_path, short_tmp_path, monkeypatch
             == []
         )
 
-    # Prepare the optional schema explicitly for this development-only test.
-    with sqlite3.connect(tmp_path / "runtime.db") as connection:
-        for table in GATEWAY_PERSISTENCE_TABLES:
-            connection.execute(str(CreateTable(table).compile(dialect=dialect())))
-            for index in table.indexes:
-                connection.execute(str(CreateIndex(index).compile(dialect=dialect())))
+    # Enable replay after normal startup has already installed the Server head.
+    cli = create_cli([app])
+
+    def migrate(action, *options):
+        result = CliRunner().invoke(
+            cli, ["server", "db-migrate", action, "--bundle", "gateway-state", *options], env=environment
+        )
+        assert result.exit_code == 0, result.output
+        return json.loads(result.output)
+
+    plan = migrate("plan", "--backup", "auto")
+    assert plan["state"] == "migration_required"
+    assert "pc_gateway_replay_conversations" in plan["affected_objects"]
+    migrate("apply", "--backup", "auto", "--plan-id", plan["plan_id"], "--yes", "--maintenance-confirmed")
+    assert migrate("verify")["server_ready"]
+    assert migrate("plan")["state"] == "ready"
 
     # Mount explicitly in the spawned process; production startup does not install it.
     script = """

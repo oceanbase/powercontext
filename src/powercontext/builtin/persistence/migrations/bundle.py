@@ -125,6 +125,11 @@ class MigrationBundle:
         self.readiness_scope = manifest.get("readiness_scope", "registered_bundle")
         self.mysql_wrappers = self._mysql_wrappers(manifest, resources)
         self.affected_objects = tuple(manifest.get("affected_objects", ()))
+        self._gateway_replay = manifest.get("gateway_replay")
+        if self._gateway_replay and self._gateway_replay["revision"] in self.revisions:
+            owned = manifest["revision_resources"][self._gateway_replay["revision"]]
+            if not {self._gateway_replay["sqlite"], self._gateway_replay["mysql"]} <= set(owned):
+                raise MigrationError("invalid_bundle", "Gateway replay layouts must belong to the registered revision.")
         self.retained_objects = tuple(manifest.get("retained_objects", ()))
         self.retained_fingerprints = manifest.get("retained_fingerprints", {})
         self.retained_revisions = manifest.get("retained_revisions", {})
@@ -154,6 +159,14 @@ class MigrationBundle:
                 inputs["server_vector_profile"] = self.vector_profile.checksum
             self.checksums[item.revision] = digest(inputs)
         self.checksum = digest(self.resources)
+
+    @property
+    def gateway_replay(self) -> dict[str, Any]:
+        """Resolve optional storage only for an explicit gateway-state operation."""
+        registration = self._gateway_replay
+        if not registration or registration["revision"] not in self.revisions:
+            raise MigrationError("invalid_bundle", "This Server chain does not register Gateway replay storage.")
+        return registration
 
     def _mysql_wrappers(self, manifest: dict[str, Any], resources: dict[str, bytes]) -> dict[str, str]:
         wrappers = manifest.get("mysql_wrappers", {})

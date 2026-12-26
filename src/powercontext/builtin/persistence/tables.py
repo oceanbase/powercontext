@@ -1541,7 +1541,7 @@ RECURRENCE_TABLES = (RECURRENCE_MATCH_TABLE, RECURRENCE_OBSERVATION_TABLE)
 # key within MySQL's index-size limit. The complete partition is stored in the
 # conversation row and verified by the repository on every lookup.
 GATEWAY_CONVERSATIONS_TABLE = Table(
-    "pc_gateway_conversations",
+    "pc_gateway_replay_conversations",
     SHARED_METADATA,
     Column("conversation_key", LargeBinary(32).with_variant(BINARY(32), "mysql"), primary_key=True),
     Column("principal_type", identity_string(16), nullable=False),
@@ -1552,7 +1552,7 @@ GATEWAY_CONVERSATIONS_TABLE = Table(
     Column("created_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
     Column("updated_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
     ForeignKeyConstraint(("scope_id",), ("pc_scopes.scope_id",), ondelete="CASCADE"),
-    CheckConstraint("state_version > 0", name="ck_pc_gateway_conversations_state_version"),
+    CheckConstraint("state_version > 0", name="ck_pc_gateway_replay_conversations_state_version"),
 )
 
 GATEWAY_REPLAY_BLOCKS_TABLE = Table(
@@ -1569,7 +1569,7 @@ GATEWAY_REPLAY_BLOCKS_TABLE = Table(
     Column("format_version", Integer, nullable=False, default=1),
     ForeignKeyConstraint(
         ("conversation_key",),
-        ("pc_gateway_conversations.conversation_key",),
+        ("pc_gateway_replay_conversations.conversation_key",),
         ondelete="CASCADE",
     ),
     UniqueConstraint("conversation_key", "ordinal", name="uq_pc_gateway_replay_blocks_ordinal"),

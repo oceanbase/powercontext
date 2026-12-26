@@ -100,6 +100,19 @@ def server_schema() -> MySQLSchema:
     return MySQLSchema(server_bundle())
 
 
+def test_replay_recovery_requires_active_intent_and_exact_ddl_prefix(server_schema: MySQLSchema) -> None:
+    database = _ReflectedDatabase({})
+    statements = server_schema.replay_recovery(_inventory(database), active=False).pending_statements
+    conversation, blocks, index = statements
+    database.tables["pc_gateway_replay_blocks"] = blocks
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        server_schema.replay_recovery(_inventory(database), active=True)
+    database.tables["pc_gateway_replay_conversations"] = conversation
+    with pytest.raises(MigrationError, match="recovery_required"):
+        server_schema.replay_recovery(_inventory(database), active=False)
+    assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == (index,)
+
+
 def test_server_schema_accepts_compatible_extensions_without_changing_evidence(server_schema: MySQLSchema) -> None:
     revision = server_schema.bundle.revisions[0]
     inventory = server_schema.required(revision)

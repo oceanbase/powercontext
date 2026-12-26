@@ -453,7 +453,12 @@ class MySQLMigrationRunner:
             raise MigrationError("plan_changed", "The database changed before the maintenance lock was acquired.")
         journal = _Journal(self.evidence_directory, identity)
         previous = journal.read()
-        if not initial.revisions and not initial.adopt_baseline and (previous is None or previous.state == "complete"):
+        if (
+            not initial.revisions
+            and not initial.adopt_baseline
+            and (previous is None or previous.state == "complete")
+            and "gateway_replay" not in initial.domain_steps
+        ):
             # A completed migration can retain its run receipt after an
             # interrupted connection close. Acknowledgement still requires
             # the lock and full schema/data reinspection, but no new backup.
@@ -504,6 +509,8 @@ class MySQLMigrationRunner:
             evidence.release_checksums[target] = self.checksums[target]
             journal.write(evidence)
             current = target
+        if self.configuration.get("gateway_replay"):
+            self._provision_replay(connection, guard)
         self.schema.verify(mysql_inventory(connection), self.bundle.head)
         self.schema.validate_data(connection, self.bundle.head)
         self.bundle.domains.validate(
@@ -525,6 +532,17 @@ class MySQLMigrationRunner:
             backup_state=evidence.backup_state,
             backup_ref=evidence.backup.location if evidence.backup else evidence.manual_ref,
         )
+
+    def _provision_replay(self, connection: Connection, guard: Callable[[], None]) -> None:
+        # The Server head may have been installed earlier without this component.
+        recovery = self.schema.replay_recovery(mysql_inventory(connection), active=True)
+        for position, statement in enumerate(recovery.pending_statements, 1):
+            guard()
+            self.schema.execute(connection, statement, self.configuration, revision=recovery.revision)
+            guard()
+            observed = self.schema.replay_recovery(mysql_inventory(connection), active=True)
+            if observed.pending_statements != recovery.pending_statements[position:]:
+                raise MigrationError("verification_failed", "Gateway replay DDL did not reach its registered layout.")
 
     def _adopt(
         self,
@@ -715,7 +733,13 @@ class MySQLMigrationRunner:
                 connection, current, backend=identity.product, configuration=self.configuration
             )
         fingerprint = self.schema.fingerprint(inventory)
-        state = "migration_required" if self.bundle.pending(current) or adopt else "ready"
+        replay = (
+            self.configuration.get("gateway_replay")
+            and self.schema.replay_recovery(
+                inventory, active=evidence is not None and evidence.state == "active"
+            ).pending_statements
+        )
+        state = "migration_required" if self.bundle.pending(current) or adopt or replay else "ready"
         if not initialized and current is None:
             state = "uninitialized"
         if evidence and evidence.state != "complete":
@@ -768,6 +792,9 @@ class MySQLMigrationRunner:
             fields["affected_objects"] = tuple(
                 sorted(set(self.bundle.affected_objects) | set(self._compatibility_objects))
             )
+        if replay:
+            fields["domain_steps"] = (*fields["domain_steps"], "gateway_replay")
+            fields["affected_objects"] = (*fields["affected_objects"], *self.bundle.gateway_replay["objects"])
         return MigrationPlan.model_validate({"plan_id": digest(fields), **fields})
 
     def _initializing(self, current: str | None, evidence: _Evidence | None) -> bool:
