@@ -72,15 +72,21 @@ class WorkerSecurity:
         self.access = access
         self.principal = principal
         self.context = AccessAuditContext(transport="background", operation="artifact_processing")
+        self._contributor_binding_id: str | None = None
 
     async def authorize_scope(self, scope_id: str) -> None:
         await self._authorize_scope(self.access, scope_id)
 
     async def _authorize_scope(self, access: AccessControlService, scope_id: str) -> None:
         await access.bootstrap_static_scope(self.principal, scope_id, context=self.context)
-        await access.require(
+        # Only give the transaction-local provider a lookup hint. The final guard
+        # may run under the owner publication lock; avoid scanning all grants there.
+        if type(access.provider) is BuiltinAuthorizationProvider and access.provider is not self.access.provider:
+            access.provider.scope_contribution_hint = self._contributor_binding_id
+        decision = await access.require(
             self.principal, AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(scope_id), context=self.context
         )
+        self._contributor_binding_id = decision.matched_binding_id
 
     async def authorize_transaction(self, connection: AsyncConnection, scope_id: str) -> None:
         await self._authorize_scope(self.access.with_connection(connection), scope_id)
