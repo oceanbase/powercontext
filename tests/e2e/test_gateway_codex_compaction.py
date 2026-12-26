@@ -42,7 +42,7 @@ from tests.e2e.test_gateway_http1_lifecycle import (
 )
 
 
-def _run_codex(executable, directory, gateway, host):
+def _run_codex(executable, directory, gateway, host, statuses):
     work = directory / "empty"
     home = directory / "codex"
     work.mkdir()
@@ -58,13 +58,13 @@ def _run_codex(executable, directory, gateway, host):
                 self.send_error(403)
                 return
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            body.setdefault("max_output_tokens", 64)
             request, extra = controller.before_request(body)
             response = gateway.post(
                 "/gateway/v1/responses",
                 json=request,
                 headers={**extra, "Authorization": "Bearer " + _KEY, "X-PowerContext-Conversation-ID": "session"},
             )
+            statuses.append(response.status_code)
             self.send_response(response.status_code)
             self.send_header("Content-Type", response.headers["Content-Type"])
             self.send_header("Content-Length", str(len(response.content)))
@@ -125,8 +125,17 @@ def _start_thread(proc, host):
 
     rpc("initialize", {"clientInfo": {"name": "pc_test", "version": "1.0"}, "capabilities": {"experimentalApi": True}})
     proc.stdin.write('{"method":"initialized"}\n')
-    thread = rpc("thread/start", {"approvalPolicy": "never", "sandbox": "read-only", "experimentalRawEvents": True})
-    return CodexAutoCompaction(host, thread["thread"]["id"])
+    tool = {
+        "type": "function",
+        "name": "lookup_port",
+        "description": "Look up the port",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    }
+    thread = rpc(
+        "thread/start",
+        {"approvalPolicy": "never", "sandbox": "read-only", "experimentalRawEvents": True, "dynamicTools": [tool]},
+    )
+    return CodexAutoCompaction(host, thread["thread"]["id"], max_output_tokens=64)
 
 
 def _turn(proc, controller, number):
@@ -136,13 +145,20 @@ def _turn(proc, controller, number):
     for line in proc.stdout:
         event = json.loads(line)
         controller.observe(event)
+        if event.get("method") == "item/tool/call":
+            assert event["params"]["threadId"] == controller.thread
+            assert event["params"]["tool"] == "lookup_port"
+            result = {"success": True, "contentItems": [{"type": "inputText", "text": "fixture result 8345"}]}
+            proc.stdin.write(json.dumps({"id": event["id"], "result": result}) + "\n")
+            proc.stdin.flush()
         if event.get("method") == "turn/completed":
             assert event["params"]["turn"]["status"] == "completed"
             return
     pytest.fail("Codex stopped before completing the turn")
 
 
-def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_binary):
+@pytest.mark.parametrize("mode", ["text", "tool", "mid_turn", "block_tool", "refuse_summary", "repeat"])
+def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_binary, mode):
     executable = shutil.which("codex")
     if not executable:
         pytest.skip("requires Codex app-server with experimental raw events")
@@ -158,17 +174,29 @@ def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_b
         "PC_GATEWAY_SEDIMENT": "off",
     }
     sent = []
+    statuses = []
+    forbidden = {"block_tool": ["fixture result 8345"], "refuse_summary": ["Preserve the port."]}.get(mode, [])
+    trigger = 2 if mode == "tool" else 1
 
     def reply(request):
         sent.append(request["input"])
-        count = 85000 if len(sent) == 1 else 1000
+        count = 85000 if len(sent) == trigger else 1000
         provider.usage = {
             "input_tokens": count,
             "output_tokens": 1,
             "total_tokens": count + 1,
             "input_tokens_details": {"cached_tokens": 0},
         }
-        return "Preserve the port." if len(sent) == 2 else "OK"
+        if (len(sent) == 1 and mode != "text") or (len(sent) == 3 and mode == "repeat"):
+            return {
+                "id": f"fc_{len(sent)}",
+                "type": "function_call",
+                "name": "lookup_port",
+                "arguments": "{}",
+                "call_id": f"call_{len(sent)}",
+                "status": "completed",
+            }
+        return "Preserve the port." if len(sent) == trigger + 1 else "OK"
 
     with _Provider(protocol, reply) as provider:
         endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
@@ -176,7 +204,9 @@ def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_b
         worker.start()
         try:
             with (
-                _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=token, native_codex=True) as (core, scope),
+                _lifecycle_core(
+                    tmp_path, uds, endpoint, protocol, epoch_key=token, native_codex=True, forbidden_values=forbidden
+                ) as (core, scope),
                 _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, gateway, _),
             ):
                 handle = _open_session_epoch(core, scope, protocol, token)
@@ -186,12 +216,30 @@ def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_b
                 host = CompactionHarness(
                     core, state_token=token, scope=scope, conversation="session", handle=handle, history=[]
                 )
-                _run_codex(executable, tmp_path, gateway, host)
+                if forbidden:
+                    with pytest.raises(RuntimeError, match="compaction interrupted"):
+                        _run_codex(executable, tmp_path, gateway, host, statuses)
+                    assert len(sent) == (1 if mode == "block_tool" else 2)
+                    assert statuses == [200, 403]
+                    assert host.handle == handle
+                    assert _read_first_block(core, scope, token, handle)["message_position"] >= 0
+                    return
+                if mode == "repeat":
+                    with pytest.raises(RuntimeError, match="reconcile repeated"):
+                        _run_codex(executable, tmp_path, gateway, host, statuses)
+                    assert len(sent) == 3
+                    return
+                _run_codex(executable, tmp_path, gateway, host, statuses)
                 assert host.handle != handle
-                assert len(sent) == 3
-                assert "8123" in json.dumps(sent[1])
-                assert "Preserve the port." in json.dumps(sent[2])
-                assert _read_first_block(core, scope, token, host.handle)["message_position"] == len(sent[2]) - 1
+                assert len(sent) == (3 if mode == "text" else 4)
+                if mode != "text":
+                    assert "fixture result 8345" in json.dumps(sent[trigger])
+                    assert "function_call_output" not in json.dumps(sent[trigger + 1])
+                assert "8123" in json.dumps(sent[trigger])
+                assert "Preserve the port." in json.dumps(sent[trigger + 1])
+                assert (
+                    _read_first_block(core, scope, token, host.handle)["message_position"] == len(sent[trigger + 1]) - 1
+                )
         finally:
             provider.shutdown()
             worker.join()

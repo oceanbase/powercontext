@@ -441,15 +441,76 @@ def codex_compaction_settings(
     return {"model_auto_compact_token_limit": limit, "model_auto_compact_token_limit_scope": "total"}
 
 
+class _ToolBatch:
+    """Bind the current turn's raw function events to the next inline request."""
+
+    def __init__(self) -> None:
+        self.turn: str | None = None
+        self.calls: dict[str, str] = {}
+        self.outputs: dict[str, str] = {}
+        self.ready = Event()
+
+    @staticmethod
+    def _signature(item: dict[str, Any]) -> str:
+        fields = ("name", "arguments") if item["type"] == "function_call" else ("output",)
+        return _digest([item[field] for field in fields])
+
+    def observe(self, turn: str, item: dict[str, Any]) -> None:
+        call = item.get("call_id")
+        if not turn or self.turn not in (None, turn) or not isinstance(call, str) or not call:
+            raise ValueError("invalid tool identity")  # noqa: TRY003
+        self.turn = turn
+        if item["type"] == "function_call":
+            if call in self.calls:
+                raise ValueError("duplicate tool call")  # noqa: TRY003
+            self.ready.clear()
+            self.calls[call] = self._signature(item)
+        else:
+            if call not in self.calls or call in self.outputs:
+                raise ValueError("unmatched tool output")  # noqa: TRY003
+            self.outputs[call] = self._signature(item)
+            if self.outputs.keys() == self.calls.keys():
+                self.ready.set()
+
+    def verify(self, history: History) -> None:
+        if not self.ready.is_set():
+            raise ValueError("incomplete tool batch")  # noqa: TRY003
+        pending = dict(self.calls)
+        outputs = dict(self.outputs)
+        for item in history:
+            call = item.get("call_id")
+            if call not in self.calls:
+                continue
+            if item.get("type") == "function_call" and pending.pop(call, None) == self._signature(item):
+                continue
+            if (
+                item.get("type") == "function_call_output"
+                and call not in pending
+                and outputs.pop(call, None) == self._signature(item)
+            ):
+                continue
+            raise ValueError("tool history mismatch")  # noqa: TRY003
+        if pending or outputs:
+            raise ValueError("missing tool history")  # noqa: TRY003
+
+
 class CodexAutoCompaction:
     """Single-thread app-server controller. Serialize notifications and outbound Responses calls."""
 
-    def __init__(self, host: CompactionHarness, thread: str):
+    def __init__(self, host: CompactionHarness, thread: str, *, max_output_tokens: int | None = None):
+        if max_output_tokens is not None and (type(max_output_tokens) is not int or max_output_tokens <= 0):
+            raise ValueError("invalid output budget")  # noqa: TRY003
+        self._max_output_tokens = max_output_tokens
         if not thread or host.thread_id not in (None, thread) or host._sending:
             raise ValueError("inactive Codex thread")  # noqa: TRY003
         self.host = host
         self.thread = thread
         self._ready = Event()
+        self._tools = _ToolBatch()
+        self._mid_turn = False
+        self._invocations: dict[str, str] = {}
+        self._prior_invocations: set[str] = set()
+        self._tool_turn: str | None = None
         self._item: tuple[str, str] | None = None
         self._source: dict[str, Any] | None = None
         self._summary: str | None = None
@@ -463,50 +524,103 @@ class CodexAutoCompaction:
         method = notification.get("method")
         item = params.get("item", {})
         turn = params.get("turnId")
-        if method == "item/completed" and item.get("type") == "userMessage":
+        if method == "item/tool/call":
+            self._check_invocation(params)
+            return
+        if method == "rawResponseItem/completed" and item.get("type") in ("function_call", "function_call_output"):
+            if self._item:
+                raise ValueError("tool call during summary")  # noqa: TRY003
+            self._tools.observe(turn, item)
+        elif method == "item/completed" and item.get("type") == "userMessage":
             self._ready.set()
         elif item.get("type") == "contextCompaction" and method in ("item/started", "item/completed"):
             self._event(method, turn, item.get("id"))
         elif method == "rawResponseItem/completed" and self._item and not self._completed:
             if turn != self._item[0] or item.get("role") != "assistant":
                 return
-            parts = item.get("content", [])
-            if self._source is None or self._summary or len(parts) != 1 or parts[0].get("type") != "output_text":
-                raise ValueError("ambiguous native summary")  # noqa: TRY003
-            text = parts[0].get("text")
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("missing native summary")  # noqa: TRY003
-            self._summary = text
+            self._summary = self._read_summary(item)
         elif method == "turn/completed" and self._item and params["turn"]["status"] != "completed":
             raise RuntimeError("native compaction interrupted")  # noqa: TRY003
+
+    def _check_invocation(self, params: dict[str, Any]) -> None:
+        # A replacement call ID after compaction does not prove a new user intent.
+        turn = params.get("turnId")
+        call = params.get("callId")
+        if not turn or not call or self._tools.turn != turn or call not in self._tools.calls:
+            raise ValueError("unbound dynamic tool call")  # noqa: TRY003
+        if self._tool_turn != turn:
+            self._tool_turn = turn
+            self._invocations.clear()
+            self._prior_invocations.clear()
+        signature = _digest([params.get("namespace"), params["tool"], params["arguments"]])
+        if call in self._invocations or signature in self._prior_invocations:
+            raise RuntimeError("reconcile repeated dynamic tool call")  # noqa: TRY003
+        self._invocations[call] = signature
+
+    def _read_summary(self, item: dict[str, Any]) -> str:
+        parts = item.get("content", [])
+        if self._source is None or self._summary or len(parts) != 1 or parts[0].get("type") != "output_text":
+            raise ValueError("ambiguous native summary")  # noqa: TRY003
+        text = parts[0].get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("missing native summary")  # noqa: TRY003
+        return text
 
     def _event(self, method: str, turn: str, item: str) -> None:
         if not turn or not item:
             raise ValueError("missing compaction identity")  # noqa: TRY003
         if method == "item/started" and self._item is None:
+            self._mid_turn = bool(self._tools.calls)
+            if self._mid_turn and (self._tools.turn != turn or not self._tools.ready.is_set()):
+                raise ValueError("compaction crossed unresolved tools")  # noqa: TRY003
+            if self._mid_turn and turn == self._tool_turn:
+                self._prior_invocations.update(self._invocations.values())
             self._item = turn, item
             self._ready.set()
         elif method == "item/completed" and self._item == (turn, item) and self._summary and not self._completed:
             self._completed = True
+            if self._mid_turn:
+                self._ready.set()
         else:
             raise ValueError("unexpected compaction event")  # noqa: TRY003
 
-    def before_request(self, body: dict[str, Any], *, timeout: float = 5) -> tuple[dict[str, Any], dict[str, str]]:
-        """Run before dispatch. Stop the controller on any exception, never retry the request."""
+    def _wait_for_request(self, history: History, timeout: float) -> None:
         # The HTTP request can arrive before the RPC reader handles its notification.
+        if history[-1].get("type") == "function_call_output":
+            if not self._tools.ready.wait(timeout) or self._item is not None:
+                raise RuntimeError("unexpected tool continuation")  # noqa: TRY003
+            self._tools.verify(history)
+            self._tools = _ToolBatch()
+            return
         if not self._ready.wait(timeout):
             raise TimeoutError("missing Codex request event")  # noqa: TRY003
         self._ready.clear()
-        if self._item is None:
-            return body, {}
+        if self._tools.calls:
+            if not self._mid_turn:
+                raise ValueError("unresolved tool output")  # noqa: TRY003
+            self._tools.verify(history)
+            self._tools = _ToolBatch()
+
+    def before_request(self, body: dict[str, Any], *, timeout: float = 5) -> tuple[dict[str, Any], dict[str, str]]:
+        """Run before dispatch. Stop the controller on any exception, never retry the request."""
         history = body.get("input")
         if (
             body.get("store") is not False
             or not isinstance(history, list)
             or not history
+            or not all(isinstance(entry, dict) for entry in history)
             or "previous_response_id" in body
+            or "conversation" in body
         ):
             raise ValueError("requires inline Responses history")  # noqa: TRY003
+        if self._max_output_tokens is not None:
+            requested = body.get("max_output_tokens", self._max_output_tokens)
+            if type(requested) is not int or not 0 < requested <= self._max_output_tokens:
+                raise ValueError("invalid output budget")  # noqa: TRY003
+            body = {**body, "max_output_tokens": requested}
+        self._wait_for_request(history, timeout)
+        if self._item is None:
+            return body, {}
         if self._source is None:
             # Native summarization can change tools. Use a host-owned extract
             # on an internal call, never replay against a different prefix.
@@ -525,14 +639,20 @@ class CodexAutoCompaction:
             return body, {"X-PowerContext-Turn": "internal"}
         if not self._completed or not self._summary:
             raise RuntimeError("awaiting native compaction completion")  # noqa: TRY003
-        baseline = self._baseline(history, self._summary)
+        baseline = self._baseline(history, self._summary, self._mid_turn)
         self._adopt(baseline)
         self._item = self._source = self._summary = None
-        self._completed = False
+        self._completed = self._mid_turn = False
         return body, {}
 
     @staticmethod
-    def _baseline(history: History, summary: str) -> History:
+    def _baseline(history: History, summary: str, mid_turn: bool) -> History:
+        if mid_turn:
+            # Codex keeps the leading instructions in place during a tool turn.
+            # They stay outside the user baseline handed to the Server.
+            if history[0].get("role") != "developer":
+                raise ValueError("missing native instructions")  # noqa: TRY003
+            history = history[1:]
         # Local Codex compaction retains user messages followed by the wrapped summary.
         for index, entry in enumerate(history):
             if entry.get("role") != "user":
@@ -543,8 +663,11 @@ class CodexAutoCompaction:
                 and len(parts) == 1
                 and parts[0].get("type") == "input_text"
                 and parts[0].get("text", "").endswith("\n" + summary)
-                and index + 1 < len(history)
-                and history[index + 1].get("role") == "developer"
+                and (
+                    index + 1 == len(history)
+                    if mid_turn
+                    else index + 1 < len(history) and history[index + 1].get("role") == "developer"
+                )
             ):
                 return deepcopy(history[: index + 1])
         raise ValueError("native summary absent from adopted prefix")  # noqa: TRY003

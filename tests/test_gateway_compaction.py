@@ -226,3 +226,39 @@ def test_native_summary_requires_matching_events_and_actual_adopted_history():
         with pytest.raises(ValueError, match="adopted prefix"):
             controller.before_request(body)
         assert host.handle == "old"
+
+
+def test_native_tool_continuation_requires_complete_matching_inline_results():
+    from powercontext.client.gateway_compaction import CodexAutoCompaction
+
+    with httpx.Client() as core:
+        host = CompactionHarness(
+            core, state_token=secrets.token_hex(), scope="scope", conversation="session", handle="old", history=[]
+        )
+        controller = CodexAutoCompaction(host, "thread", max_output_tokens=256)
+
+        def observe(item):
+            controller.observe({
+                "method": "rawResponseItem/completed",
+                "params": {"threadId": "thread", "turnId": "turn", "item": item},
+            })
+
+        first = {"type": "function_call", "call_id": "a", "name": "lookup", "arguments": "{}"}
+        second = {**first, "call_id": "b"}
+        a = {"type": "function_call_output", "call_id": "a", "output": "one"}
+        b = {"type": "function_call_output", "call_id": "b", "output": "two"}
+        request = {"input": [first, second, b, a], "store": False}
+        for item in (first, second, b):
+            observe(item)
+        with pytest.raises(RuntimeError, match="unexpected tool continuation"):
+            controller.before_request(request, timeout=0)
+        observe(a)
+        with pytest.raises(ValueError, match="tool history mismatch"):
+            controller.before_request({**request, "input": [first, second, b, {**a, "output": "changed"}]})
+        with pytest.raises(ValueError, match="output budget"):
+            controller.before_request({**request, "max_output_tokens": 257})
+        approved, headers = controller.before_request(request)
+        assert approved == {**request, "max_output_tokens": 256}
+        assert headers == {}
+        with pytest.raises(RuntimeError, match="unexpected tool continuation"):
+            controller.before_request(request, timeout=0)

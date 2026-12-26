@@ -114,7 +114,9 @@ class _ProviderHandler(BaseHTTPRequestHandler):
                 "object": "response",
                 "model": "test",
                 "status": "completed",
-                "output": [
+                "output": [content]
+                if isinstance(content, dict)
+                else [
                     {
                         "type": "message",
                         "id": "msg-local",
