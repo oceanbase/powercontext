@@ -27,7 +27,6 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
@@ -728,8 +727,7 @@ def test_idle_discovery_recovery_waits_one_tick_before_second_pass(tmp_path, mon
     asyncio.run(scenario())
 
 
-def test_discovery_failure_logs_bypass_rate_limit(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(processing_diagnostics, "_failure_log_times", {})
+def test_discovery_failure_logs_bypass_rate_limit(tmp_path, caplog):
     for _ in range(32):
         if not allow_processing_failure_log("", "artifact_processing.failed", "processing_failed", None):
             break
@@ -1006,10 +1004,7 @@ def test_continuously_due_retries_do_not_starve_fresh_discovery(tmp_path, caplog
     asyncio.run(scenario())
 
 
-def test_control_conflict_ends_the_claim_and_keeps_the_failure_history(tmp_path, monkeypatch, caplog):
-    # The failure logs below are evidence: other tests must not have used up the process-wide allowance.
-    monkeypatch.setattr(processing_diagnostics, "_failure_log_times", {})
-
+def test_control_conflict_ends_the_claim_and_keeps_the_failure_history(tmp_path, caplog):
     async def scenario():
         retry_delay = 3600
         async with _profile(tmp_path, "conflict-history") as profile:
