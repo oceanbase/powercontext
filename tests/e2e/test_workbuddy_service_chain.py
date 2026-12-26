@@ -17,9 +17,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -44,7 +46,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 WORKBUDDY_PLUGIN = PROJECT_ROOT / "integrations" / "workbuddy" / "plugins" / "powercontext"
 AUTH_TOKEN = "workbuddy-e2e-token"  # noqa: S105 - non-secret test credential.
 AUTHORIZATION = f"Bearer {AUTH_TOKEN}"
-_AUTHORIZATION_TEMPLATE = "${POWERCONTEXT_WORKBUDDY_AUTHORIZATION:-}"
 
 
 @pytest.mark.parametrize("authentication_enabled", [False, True], ids=["public", "authenticated"])
@@ -114,9 +115,10 @@ def test_workbuddy_hook_and_mcp_share_one_service_configuration(
 
         settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
         command = _powercontext_hook_command(settings)
-        authorization = AUTHORIZATION if authentication_enabled else None
-        environment = _workbuddy_environment(base_url, authorization=authorization)
-        scope_id = _resolve_default_scope(base_url, authorization=authorization)
+        # Setup is enough: the environment of WorkBuddy names neither the address, the credential, nor the home.
+        environment = _workbuddy_environment()
+        scope_id = _resolve_default_scope(base_url, authorization=AUTHORIZATION if authentication_enabled else None)
+        assert _run_scope_resolver(home, environment=environment) == scope_id
 
         captured = _run_hook(
             command,
@@ -155,10 +157,20 @@ def test_workbuddy_hook_and_mcp_share_one_service_configuration(
         plugin_mcp_entry = json.loads((WORKBUDDY_PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"][
             "powercontext"
         ]
-        assert mcp_entry == {**plugin_mcp_entry, "url": "${POWERCONTEXT_WORKBUDDY_SERVER_URL:-" + base_url + "}/mcp"}
-        endpoint, headers = _workbuddy_mcp_connection(mcp_entry, environment)
+        connection = (
+            {"url": f"{base_url}/mcp", "headers": {"Authorization": AUTHORIZATION}}
+            if authentication_enabled
+            else {"url": "${POWERCONTEXT_WORKBUDDY_SERVER_URL:-" + base_url + "}/mcp"}
+        )
+        assert mcp_entry == {**plugin_mcp_entry, **connection}
+        # A manual installation keeps the packaged entry, which takes both values from the environment.
+        exported = {
+            **environment,
+            "POWERCONTEXT_WORKBUDDY_SERVER_URL": base_url,
+            **({"POWERCONTEXT_WORKBUDDY_AUTHORIZATION": AUTHORIZATION} if authentication_enabled else {}),
+        }
 
-        async def verify_mcp() -> None:
+        async def verify_mcp(endpoint: str, headers: dict[str, str]) -> None:
             async with Client(StreamableHttpTransport(endpoint, headers=headers)) as client:
                 result = await client.call_tool(
                     "search_memory",
@@ -172,7 +184,8 @@ def test_workbuddy_hook_and_mcp_share_one_service_configuration(
             assert isinstance(hits, list)
             assert hits[0]["memory"]["text"] == "Use the WorkBuddy service chain for project context."
 
-        asyncio.run(verify_mcp())
+        asyncio.run(verify_mcp(*_workbuddy_mcp_connection(mcp_entry, environment)))
+        asyncio.run(verify_mcp(*_workbuddy_mcp_connection(plugin_mcp_entry, exported)))
     finally:
         server.should_exit = True
         thread.join(timeout=10)
@@ -197,17 +210,15 @@ def _powercontext_hook_command(settings: dict[str, Any]) -> list[str]:
     raise AssertionError
 
 
-def _workbuddy_environment(base_url: str, *, authorization: str | None) -> dict[str, str]:
+def _workbuddy_environment() -> dict[str, str]:
     environment: dict[str, str] = {
         **os.environ,
         "POWERCONTEXT_WORKBUDDY_FLUSH_ON_CAPTURE": "true",
         "POWERCONTEXT_WORKBUDDY_HTTP_BUDGET_SECONDS": "10",
         "POWERCONTEXT_WORKBUDDY_REQUEST_TIMEOUT_SECONDS": "5",
-        "POWERCONTEXT_WORKBUDDY_SERVER_URL": base_url,
     }
-    environment.pop("POWERCONTEXT_WORKBUDDY_AUTHORIZATION", None)
-    if authorization is not None:
-        environment["POWERCONTEXT_WORKBUDDY_AUTHORIZATION"] = authorization
+    for name in ("POWERCONTEXT_WORKBUDDY_SERVER_URL", "POWERCONTEXT_WORKBUDDY_AUTHORIZATION", "WORKBUDDY_HOME"):
+        environment.pop(name, None)
     return environment
 
 
@@ -249,13 +260,23 @@ def _run_hook(
     )
 
 
-def _workbuddy_mcp_connection(
-    entry: dict[str, object],
-    environment: dict[str, str],
-) -> tuple[str, dict[str, str]]:
-    configured_url = environment["POWERCONTEXT_WORKBUDDY_SERVER_URL"]
-    assert entry["url"] == f"${{POWERCONTEXT_WORKBUDDY_SERVER_URL:-{configured_url}}}/mcp"
-    assert entry["headers"] == {"Authorization": _AUTHORIZATION_TEMPLATE}
-    endpoint = f"{configured_url}/mcp"
-    authorization = environment.get("POWERCONTEXT_WORKBUDDY_AUTHORIZATION", "")
-    return endpoint, {"Authorization": authorization}
+def _run_scope_resolver(home: Path, *, environment: dict[str, str]) -> str:
+    """Resolve the Scope as the Skill does."""
+    result = subprocess.run(
+        [sys.executable, str(home / "hooks/powercontext_scope_binding.py"), "--cwd", str(PROJECT_ROOT)],
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    return result.stdout.strip()
+
+
+def _workbuddy_mcp_connection(entry: dict[str, Any], environment: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Expand ``${NAME:-default}`` as WorkBuddy does when it connects to an MCP server."""
+
+    def expand(value: str) -> str:
+        return re.sub(r"\$\{(\w+):-([^}]*)\}", lambda match: environment.get(match[1]) or match[2], value)
+
+    return expand(entry["url"]), {name: expand(value) for name, value in entry["headers"].items()}
