@@ -26,6 +26,7 @@ from powercontext.builtin.authz.errors import AccessControlError, AccessDeniedEr
 from powercontext.builtin.authz.models import AccessAction, PrincipalRef, ResourceRef
 from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService
 from powercontext.builtin.dream.models import DreamError
+from powercontext.builtin.persistence.scope_ownership import read_scope_authority_deployment
 
 if TYPE_CHECKING:
     # Annotation-only: importing the Dream service here would load the Runtime package.
@@ -66,6 +67,12 @@ class DreamAuthorization:
 
     def _request_id(self) -> str | None:
         return None
+
+    async def require_deployment(self, connection: AsyncConnection) -> None:
+        """Fence the worker to its deployment. Each run checks its own requester separately."""
+        deployment = await read_scope_authority_deployment(connection)
+        if deployment is not None and deployment != self.access.deployment_id:
+            raise AccessDeniedError
 
     async def authorize(
         self,

@@ -113,7 +113,11 @@ from powercontext.builtin.artifacts.topic_memory import (
 from powercontext.builtin.context import BuiltinArtifacts, BuiltinSources
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.dream.models import DreamBudget, DreamOperation
-from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer, DreamService
+from powercontext.builtin.dream.service import (
+    CandidateAttester,
+    DreamAuthorizer,
+    DreamService,
+)
 from powercontext.builtin.evidence.resolver import AuthorizationContext, EvidenceAuthorizer, EvidenceResolver
 from powercontext.builtin.inference import (
     EmbeddingModel,

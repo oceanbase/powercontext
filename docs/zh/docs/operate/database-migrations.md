@@ -116,6 +116,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
+| `000` | 未发布 | — | `000` | 组织成员资格、凭据、团队、项目和 Scope 归属 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 
@@ -123,7 +124,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 即使继续使用默认的内存队列或选择 Redis，已有受管数据库也需要完成整库迁移。请停止所有写入，[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
 
-两条已登记来源路径均从 `v1_6_3` 升级到 `v1_6_4`。CI 升级验收选择 1.3.0 基线。
+两条已登记来源路径均从 `v1_6_3` 升级到 `v1_6_4`。开发版本随后应用共享草稿 `000`，保留独立 Scope 及其已有授权。CI 升级验收选择 1.3.0 基线。
 
 ```mermaid
 flowchart LR

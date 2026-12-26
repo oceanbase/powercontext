@@ -18,12 +18,29 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncConnection
+
 from powercontext.builtin.authz import AccessControlService, PrincipalRef
 from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.authz.service import BuiltinAuthorizationProvider
 from powercontext.builtin.authz.worker import HostSecuritySpec, WorkerSecuritySpec
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+from powercontext.builtin.persistence.scope_ownership import read_scope_authority_deployment
+from powercontext.builtin.runtime.artifact_processing import LeaseAdmission
 from powercontext.builtin.runtime.composition import BuiltinConfigurationError
 from powercontext.server.settings import ServerSettings
+
+
+def processing_lease_admission(settings: ServerSettings) -> LeaseAdmission | None:
+    if not isinstance(settings.database, OceanBaseConfig):
+        return None
+    configured = settings.access.deployment_id if settings.access.mode == "enforced" else None
+
+    async def admit(connection: AsyncConnection) -> bool:
+        deployment = await read_scope_authority_deployment(connection)
+        return deployment is None or deployment == configured
+
+    return admit
 
 
 def build_worker_security(

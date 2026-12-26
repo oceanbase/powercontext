@@ -183,6 +183,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
+| `000` | Unreleased | — | `000` | Organization membership, credentials, teams, projects and Scope ownership |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -197,7 +198,8 @@ Existing managed databases require the full Server migration even if you keep th
 Stop all writers, [back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
 
-Both registered source paths reach `v1_6_4` after `v1_6_3`. CI selects the 1.3.0 baseline for upgrade acceptance.
+Both registered source paths reach `v1_6_4` after `v1_6_3`. Development builds then apply the shared draft `000`,
+preserving standalone Scopes and their existing grants. CI selects the 1.3.0 baseline for upgrade acceptance.
 
 ```text
 1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4

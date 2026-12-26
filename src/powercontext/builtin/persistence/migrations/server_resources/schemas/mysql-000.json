@@ -1,0 +1,1355 @@
+{
+  "format": "powercontext.mysql-state-layouts.v1",
+  "revisions": {
+    "000": {
+      "statements": [
+        "CREATE TABLE pc_organizations (\n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsingleton INTEGER NOT NULL, \n\tdeployment_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tinvitation_key_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tslug VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tstate VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcreator_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tupdated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (org_id), \n\tCONSTRAINT uq_pc_organizations_singleton UNIQUE (singleton), \n\tCONSTRAINT uq_pc_organizations_slug UNIQUE (slug), \n\tCONSTRAINT ck_pc_organizations_singleton CHECK (singleton = 1), \n\tCONSTRAINT ck_pc_organizations_state CHECK (state IN ('initializing', 'active', 'removed'))\n)",
+        "CREATE TABLE pc_invitation_codes (\n\tinvitation_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcode VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\temail VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tmember_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\torg_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\torg_slug VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tmember_kind VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\texpire_seconds INTEGER NOT NULL, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tused_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tdeleted_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tPRIMARY KEY (invitation_id), \n\tCONSTRAINT uq_pc_invitation_codes_code UNIQUE (code), \n\tCONSTRAINT ck_pc_invitation_codes_target CHECK ((org_id IS NULL AND org_name IS NOT NULL AND org_slug IS NOT NULL AND member_kind = 'admin') OR (org_id IS NOT NULL AND member_id IS NOT NULL AND org_name IS NULL AND org_slug IS NULL)), \n\tCONSTRAINT ck_pc_invitation_codes_consumed CHECK (used_at IS NULL OR member_id IS NOT NULL), \n\tFOREIGN KEY(org_id) REFERENCES pc_organizations (org_id),\n\tKEY ix_pc_invitation_codes_member (org_id, member_id)\n)",
+        "CREATE TABLE pc_organization_scope_owners (\n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\towner_kind VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\towner_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (scope_id), \n\tCONSTRAINT uq_pc_org_scope_owner UNIQUE (org_id, owner_kind, owner_id), \n\tCONSTRAINT ck_pc_org_scope_owners_kind CHECK (owner_kind IN ('team', 'project', 'personal')), \n\tFOREIGN KEY(scope_id) REFERENCES pc_scopes (scope_id), \n\tFOREIGN KEY(org_id) REFERENCES pc_organizations (org_id)\n)",
+        "CREATE TABLE pc_projects (\n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tproject_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (org_id, project_id), \n\tCONSTRAINT uq_pc_projects_scope_id UNIQUE (scope_id), \n\tFOREIGN KEY(org_id) REFERENCES pc_organizations (org_id), \n\tFOREIGN KEY(scope_id) REFERENCES pc_scopes (scope_id)\n)",
+        "CREATE TABLE pc_teams (\n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tteam_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (org_id, team_id), \n\tCONSTRAINT uq_pc_teams_scope_id UNIQUE (scope_id), \n\tFOREIGN KEY(org_id) REFERENCES pc_organizations (org_id), \n\tFOREIGN KEY(scope_id) REFERENCES pc_scopes (scope_id)\n)",
+        "CREATE TABLE pc_organization_members (\n\tmember_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tinvite_email VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tkind VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tstate VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tinvited_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tupdated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tteam_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tpersonal_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tPRIMARY KEY (member_id), \n\tFOREIGN KEY(org_id, team_id) REFERENCES pc_teams (org_id, team_id), \n\tCONSTRAINT uq_pc_org_members_account UNIQUE (org_id, account_id), \n\tCONSTRAINT uq_pc_org_members_scope UNIQUE (personal_scope_id), \n\tCONSTRAINT ck_pc_org_members_kind CHECK (kind IN ('admin', 'collaborator')), \n\tCONSTRAINT ck_pc_org_members_state CHECK (state IN ('invited', 'active', 'rejected', 'expired')), \n\tCONSTRAINT ck_pc_org_members_active CHECK (state <> 'active' OR (account_id IS NOT NULL AND personal_scope_id IS NOT NULL)), \n\tFOREIGN KEY(org_id) REFERENCES pc_organizations (org_id), \n\tFOREIGN KEY(personal_scope_id) REFERENCES pc_scopes (scope_id),\n\tKEY ix_pc_org_members_account (account_id),\n\tKEY ix_pc_org_members_email (org_id, invite_email),\n\tKEY ix_pc_org_members_team (org_id, team_id)\n)",
+        "CREATE TABLE pc_organization_accounts (\n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tinvited_email VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttoken_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (account_id), \n\tCONSTRAINT uq_pc_org_account_email UNIQUE (invited_email), \n\tCONSTRAINT uq_pc_org_account_token UNIQUE (token_digest)\n)"
+      ],
+      "changes": [
+        {
+          "pc_organizations": {
+            "columns": {
+              "org_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "singleton": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "deployment_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "invitation_key_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "slug": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "name": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "state": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "creator_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "updated_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "org_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {
+              "ck_pc_organizations_singleton": {
+                "expression": [
+                  "binary",
+                  "=",
+                  [
+                    "column",
+                    "singleton"
+                  ],
+                  [
+                    "number",
+                    1
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_organizations_state": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "state"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "initializing"
+                    ],
+                    [
+                      "literal",
+                      "active"
+                    ],
+                    [
+                      "literal",
+                      "removed"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "uq_pc_organizations_singleton": {
+                "columns": [
+                  [
+                    "singleton",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "uq_pc_organizations_slug": {
+                "columns": [
+                  [
+                    "slug",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              }
+            }
+          }
+        },
+        {
+          "pc_invitation_codes": {
+            "columns": {
+              "invitation_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "code": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "email": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "org_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "member_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "org_name": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "org_slug": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "member_kind": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "expire_seconds": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "used_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "deleted_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "invitation_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "org_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organizations",
+                "referred_columns": [
+                  "org_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {
+              "ck_pc_invitation_codes_target": {
+                "expression": [
+                  "binary",
+                  "or",
+                  [
+                    "binary",
+                    "and",
+                    [
+                      "binary",
+                      "and",
+                      [
+                        "binary",
+                        "and",
+                        [
+                          "is_null",
+                          [
+                            "column",
+                            "org_id"
+                          ]
+                        ],
+                        [
+                          "is_not_null",
+                          [
+                            "column",
+                            "org_name"
+                          ]
+                        ]
+                      ],
+                      [
+                        "is_not_null",
+                        [
+                          "column",
+                          "org_slug"
+                        ]
+                      ]
+                    ],
+                    [
+                      "binary",
+                      "=",
+                      [
+                        "column",
+                        "member_kind"
+                      ],
+                      [
+                        "literal",
+                        "admin"
+                      ]
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "and",
+                    [
+                      "binary",
+                      "and",
+                      [
+                        "binary",
+                        "and",
+                        [
+                          "is_not_null",
+                          [
+                            "column",
+                            "org_id"
+                          ]
+                        ],
+                        [
+                          "is_not_null",
+                          [
+                            "column",
+                            "member_id"
+                          ]
+                        ]
+                      ],
+                      [
+                        "is_null",
+                        [
+                          "column",
+                          "org_name"
+                        ]
+                      ]
+                    ],
+                    [
+                      "is_null",
+                      [
+                        "column",
+                        "org_slug"
+                      ]
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_invitation_codes_consumed": {
+                "expression": [
+                  "binary",
+                  "or",
+                  [
+                    "is_null",
+                    [
+                      "column",
+                      "used_at"
+                    ]
+                  ],
+                  [
+                    "is_not_null",
+                    [
+                      "column",
+                      "member_id"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "uq_pc_invitation_codes_code": {
+                "columns": [
+                  [
+                    "code",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_invitation_codes_member": {
+                "columns": [
+                  [
+                    "org_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "member_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_organization_scope_owners": {
+            "columns": {
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "org_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "owner_kind": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "owner_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "scope_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "org_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organizations",
+                "referred_columns": [
+                  "org_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              },
+              {
+                "columns": [
+                  "scope_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_scopes",
+                "referred_columns": [
+                  "scope_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {
+              "ck_pc_org_scope_owners_kind": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "owner_kind"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "team"
+                    ],
+                    [
+                      "literal",
+                      "project"
+                    ],
+                    [
+                      "literal",
+                      "personal"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "uq_pc_org_scope_owner": {
+                "columns": [
+                  [
+                    "org_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "owner_kind",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "owner_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              }
+            }
+          }
+        },
+        {
+          "pc_projects": {
+            "columns": {
+              "org_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "project_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "name": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "org_id",
+                null,
+                "asc"
+              ],
+              [
+                "project_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "org_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organizations",
+                "referred_columns": [
+                  "org_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              },
+              {
+                "columns": [
+                  "scope_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_scopes",
+                "referred_columns": [
+                  "scope_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {},
+            "indexes": {
+              "uq_pc_projects_scope_id": {
+                "columns": [
+                  [
+                    "scope_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              }
+            }
+          }
+        },
+        {
+          "pc_teams": {
+            "columns": {
+              "org_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "team_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "name": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "org_id",
+                null,
+                "asc"
+              ],
+              [
+                "team_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "org_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organizations",
+                "referred_columns": [
+                  "org_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              },
+              {
+                "columns": [
+                  "scope_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_scopes",
+                "referred_columns": [
+                  "scope_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {},
+            "indexes": {
+              "uq_pc_teams_scope_id": {
+                "columns": [
+                  [
+                    "scope_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              }
+            }
+          }
+        },
+        {
+          "pc_organization_members": {
+            "columns": {
+              "member_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "org_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "account_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "invite_email": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "kind": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "state": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "invited_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "updated_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "team_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "personal_scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "member_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "personal_scope_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_scopes",
+                "referred_columns": [
+                  "scope_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              },
+              {
+                "columns": [
+                  "org_id",
+                  "team_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_teams",
+                "referred_columns": [
+                  "org_id",
+                  "team_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              },
+              {
+                "columns": [
+                  "org_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organizations",
+                "referred_columns": [
+                  "org_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {
+              "ck_pc_org_members_kind": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "kind"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "admin"
+                    ],
+                    [
+                      "literal",
+                      "collaborator"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_org_members_state": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "state"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "invited"
+                    ],
+                    [
+                      "literal",
+                      "active"
+                    ],
+                    [
+                      "literal",
+                      "rejected"
+                    ],
+                    [
+                      "literal",
+                      "expired"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_org_members_active": {
+                "expression": [
+                  "binary",
+                  "or",
+                  [
+                    "binary",
+                    "<>",
+                    [
+                      "column",
+                      "state"
+                    ],
+                    [
+                      "literal",
+                      "active"
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "and",
+                    [
+                      "is_not_null",
+                      [
+                        "column",
+                        "account_id"
+                      ]
+                    ],
+                    [
+                      "is_not_null",
+                      [
+                        "column",
+                        "personal_scope_id"
+                      ]
+                    ]
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "uq_pc_org_members_account": {
+                "columns": [
+                  [
+                    "org_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "account_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "uq_pc_org_members_scope": {
+                "columns": [
+                  [
+                    "personal_scope_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_org_members_account": {
+                "columns": [
+                  [
+                    "account_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              },
+              "ix_pc_org_members_email": {
+                "columns": [
+                  [
+                    "org_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "invite_email",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              },
+              "ix_pc_org_members_team": {
+                "columns": [
+                  [
+                    "org_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "team_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_organization_accounts": {
+            "columns": {
+              "account_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "invited_email": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "name": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "token_digest": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "account_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {
+              "uq_pc_org_account_email": {
+                "columns": [
+                  [
+                    "invited_email",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "uq_pc_org_account_token": {
+                "columns": [
+                  [
+                    "token_digest",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

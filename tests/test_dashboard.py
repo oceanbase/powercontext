@@ -28,8 +28,10 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import insert
 
+from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.tables import MODEL_USAGE_DAILY_TABLE
+from powercontext.server.authentication import AuthenticationRequest, AuthenticationResult
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
 from powercontext.server.dashboard.navigation import collection_return
@@ -60,6 +62,16 @@ def dashboard(tmp_path: Path):
     with TestClient(app) as client:
         client.headers["Authorization"] = f"Bearer {token}"
         yield client
+
+
+def authenticate_as(patch: pytest.MonkeyPatch, app, principal: PrincipalRef) -> None:
+    authenticate = app.state.authentication_provider.authenticate
+
+    async def identify(request: AuthenticationRequest) -> AuthenticationResult:
+        await authenticate(request)
+        return AuthenticationResult(principal)
+
+    patch.setattr(app.state.authentication_provider, "authenticate", identify)
 
 
 def test_dashboard_assets_revalidate_after_an_update(dashboard: TestClient) -> None:
@@ -235,7 +247,8 @@ def test_dashboard_preserves_injected_atomic_read_rules(dashboard: TestClient, m
                 raise AccessDeniedError
             await super().authorize(connection, scope_id, context, action, ref)
 
-    scope = create_scope(dashboard, "Injected memory access")
+    parent = create_scope(dashboard, "Injected project")
+    scope = create_scope(dashboard, "Injected memory access", parent["scope_id"])
     saved = dashboard.post(
         "/v1/memory/remember",
         json={"scope_id": scope["scope_id"], "kind": "fact", "text": "Custom access protected memory."},
@@ -259,6 +272,12 @@ def test_dashboard_preserves_injected_atomic_read_rules(dashboard: TestClient, m
     try:
         with monkeypatch.context() as patch:
             patch.setattr(app.state, "application", injected)
+            options = dashboard.get("/dashboard/scope-options", params={"query": "Injected"})
+            assert options.status_code == 200, options.text
+            assert {item["scope_id"]: item["parent_scope_id"] for item in options.json()["items"]} == {
+                parent["scope_id"]: None,
+                scope["scope_id"]: parent["scope_id"],
+            }
             denied = dashboard.post("/v1/atomic-memory/list", json={"scope_id": scope["scope_id"]})
             assert denied.status_code == 403, denied.text
             page = dashboard.get("/dashboard/notes", params={"scope": scope["scope_id"]})

@@ -58,6 +58,91 @@ Teams use the API, MCP, or host integrations with their own identities and permi
 personal and demonstration deployments, with optional static token authentication. It is not a team RBAC interface; leave
 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` in team deployments.
 
+## Onboard an organization
+
+Start the Server with enforced Access, a deployment administrator token, and persistent storage shared by Scope and Access.
+
+```dotenv
+POWERCONTEXT_SERVER_ACCESS_MODE=enforced
+POWERCONTEXT_SERVER_AUTH_TOKEN=<deployment-administrator-token>
+```
+
+Use the deployment administrator token to call `POST /v1/org-bootstrap` with the organization `name`, `slug`,
+and the first administrator's `email`. The code has no organization association. Share the returned
+`invitation_code` with that person. Redeeming it creates the organization and activates its first administrator.
+Organization administrators issue subsequent codes for that organization through
+`POST /v1/orgs/{slug}/members/invite`. Existing accounts accept pending invitations through
+`POST /v1/my/org-membership-requests/{slug}/accept`.
+
+The Python client's `register_organization_account` generates a random Bearer token and calls the supplied
+`save_token` callback before it sends `POST /v1/org-registration`. The request carries the invitation code
+and SHA-256 token digest. Pass the saved token back through the `token` argument when retrying. The client
+uses that token for subsequent Bearer requests. The Server stores the account and digest in the shared database.
+Use the returned `personal_scope_id` as the explicit Scope for the first session.
+
+Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can pass
+an existing account directory to `create_server_app` for authenticated accounts provisioned outside PowerContext.
+
+Each member, team, and project gets a dedicated root Scope. Use the Scope API to organize independent
+Scopes into trees. Creating or moving an independent Scope under a managed root returns `422`.
+
+Active organization administrators can list, grant, replace, and revoke Scope roles on every team and project
+through `/v1/access/bindings`. This includes restoring access after the last direct administrator leaves.
+Organization administrators cannot demote or remove themselves. Their organization role alone grants no
+memory access, content editing, review, or Artifact sharing privileges.
+
+The owner of a new personal Scope receives `scope.admin`, `scope.contributor`, and `scope.reviewer`.
+These grants follow membership and cannot be transferred or removed through the Access API.
+
+Workspace and Session keys are shared across callers. Resolution stops at the first match, even if access is denied.
+The caller needs `scope.read` on the selected Scope. For independent Scopes, `server.observe` still permits
+descriptor inspection. Creating or clearing a binding requires `scope.admin` or organization administration
+for a team or project. Rebinding requires management of both targets. Deployment administrators retain control
+of independent bindings and can clear stale keys without reading personal content. The deployment default
+still requires `server.admin` to change. Binding management does not grant permission to write content.
+Key kinds other than `workspace` and `session` still require `server.observe` to resolve and `server.admin` to modify.
+
+A project creator receives `scope.admin` and `scope.contributor`. A new team starts without members.
+Assign people to the team before granting them roles. Any active organization member can administer a
+project with an explicit `scope.admin` grant. Team administration through that grant requires current team
+membership. The grant applies only to the specified Scope and does not include `scope.read`.
+
+Demotion removes organization-wide authority and preserves valid direct grants. Leaving a team revokes
+that team's bindings while preserving project access. Removal from the organization revokes the member's
+bindings across its managed Scopes. Rejoining does not restore revoked grants.
+
+On a managed Scope, the original Artifact owner needs a current `scope.contributor` grant to exercise owner
+permissions. Returning to a team or receiving only `scope.admin` does not restore content access. A viewer
+grant or an explicit Artifact share still permits its own reads. Restoring `scope.contributor` lets the owner
+edit the original Artifact again. Independent Scopes retain their existing ownership rules.
+
+To run automatic Source processing on a managed Scope, grant `scope.contributor` on that Scope to the service identity
+configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker checks the current Access grant and
+Scope ownership when it runs. Direct HTTP requests from the same service identity still follow the usual organization
+eligibility checks.
+
+Active organization administrators can use `GET /v1/orgs/{slug}/members` to find each member's current
+`personal_scope_id`. Inactive memberships return `null` for this field. Removed members leave the roster
+and receive a new personal Scope if they rejoin. Members can use `GET /v1/my/org-session` to find their own
+personal Scope ID.
+
+Rotating or disabling a background service leaves existing grants in place. Personal Scope owners and organization
+administrators can use `POST /v1/access/bindings/list` to find former grants. Specify the personal Scope in
+`management_resource` and set `state` to `active`. The former service ID is optional. Owners can see all their
+bindings. Organization administrators inspecting another member's personal Scope can list only Scope roles granted
+to services. They cannot view member grants, Artifact shares, or personal content.
+
+To revoke the former service's `scope.contributor` grant, send the binding's `binding_id`, its `version` as
+`expected_version`, and a new `idempotency_key` to `POST /v1/access/bindings/revoke`. Restoring the former
+configuration does not restore a revoked grant. Only the currently configured background service is eligible for
+new or replacement service grants.
+
+Explicit Dream requests use the original requester's current permissions on both managed and standalone Scopes.
+Revoking the requester's required access before commit prevents publication. Revoking only the service grant
+blocks automatic processing and leaves the requester's Dream authorization intact.
+
+For the membership, team, and project interfaces, see [RFC 2857](https://github.com/oceanbase/powercontext/pull/2857).
+
 ## Recover external ownership writes
 
 When `create_server_app` composes the built-in Runtime with relationship/audit stores outside its business transaction,

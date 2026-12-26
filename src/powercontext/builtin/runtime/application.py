@@ -149,7 +149,11 @@ from powercontext.builtin.code.models import CodeConfig, CodeQueryRequest, CodeQ
 from powercontext.builtin.code.service import CodeService
 from powercontext.builtin.context import BuiltinArtifacts, BuiltinSources
 from powercontext.builtin.dream.application import DreamApplication
-from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer, DreamService
+from powercontext.builtin.dream.service import (
+    CandidateAttester,
+    DreamAuthorizer,
+    DreamService,
+)
 from powercontext.builtin.evidence.resolver import (
     AuthorizationContext,
     ScopedEvidenceAuthorizer,
@@ -1141,11 +1145,14 @@ class StatisticsApplication:
         *,
         period: StatisticsPeriod = StatisticsPeriod.THIRTY_DAYS,
         include_processing: bool = False,
+        filter_scopes: Callable[[Sequence[ScopeDescriptor]], Awaitable[Sequence[ScopeDescriptor]]] | None = None,
     ) -> Statistics:
         if self._runtime.scopes is None:
             raise _RuntimeStateError("statistics")
         async with self._runtime._operation():
             resolved = await self._runtime.scopes.resolve_selection(selection)
+            if filter_scopes is not None:
+                resolved = tuple(await filter_scopes(resolved))
             captured_at = self._runtime._clock()
             snapshots = await overview_selection(
                 tuple(self._runtime._statistics(scope.scope_id) for scope in resolved),

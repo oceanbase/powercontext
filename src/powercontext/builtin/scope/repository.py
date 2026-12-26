@@ -422,16 +422,17 @@ class ScopeRepository:
         if result.rowcount == 0:
             await connection.execute(insert(SCOPE_SETTINGS_TABLE).values(name=_DEFAULT_SETTING, scope_id=scope_id))
 
-    async def binding(self, connection: AsyncConnection, key: ScopeBindingKey, /) -> ScopeBinding | None:
-        value = (
-            await connection.execute(
-                select(SCOPE_BINDINGS_TABLE.c.scope_id).where(
-                    SCOPE_BINDINGS_TABLE.c.integration == key.integration,
-                    SCOPE_BINDINGS_TABLE.c.kind == key.kind,
-                    SCOPE_BINDINGS_TABLE.c.external_id == key.external_id,
-                )
-            )
-        ).scalar_one_or_none()
+    async def binding(
+        self, connection: AsyncConnection, key: ScopeBindingKey, /, *, for_update: bool = False
+    ) -> ScopeBinding | None:
+        statement = select(SCOPE_BINDINGS_TABLE.c.scope_id).where(
+            SCOPE_BINDINGS_TABLE.c.integration == key.integration,
+            SCOPE_BINDINGS_TABLE.c.kind == key.kind,
+            SCOPE_BINDINGS_TABLE.c.external_id == key.external_id,
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        value = (await connection.execute(statement)).scalar_one_or_none()
         return None if value is None else ScopeBinding(key=key, scope_id=str(value))
 
     async def ensure_binding(self, connection: AsyncConnection, key: ScopeBindingKey, scope_id: str, /) -> ScopeBinding:
@@ -450,13 +451,15 @@ class ScopeRepository:
     async def set_binding(
         self,
         connection: AsyncConnection,
-        key: ScopeBindingKey,
+        previous: ScopeBinding,
         scope_id: str,
         /,
     ) -> ScopeBinding:
+        key = previous.key
         result = await connection.execute(
             update(SCOPE_BINDINGS_TABLE)
             .where(
+                SCOPE_BINDINGS_TABLE.c.scope_id == previous.scope_id,
                 SCOPE_BINDINGS_TABLE.c.integration == key.integration,
                 SCOPE_BINDINGS_TABLE.c.kind == key.kind,
                 SCOPE_BINDINGS_TABLE.c.external_id == key.external_id,
@@ -464,15 +467,8 @@ class ScopeRepository:
             .values(scope_id=scope_id, external_id_search=key.external_id)
         )
         if result.rowcount == 0:
-            await connection.execute(
-                insert(SCOPE_BINDINGS_TABLE).values(
-                    integration=key.integration,
-                    kind=key.kind,
-                    external_id=key.external_id,
-                    external_id_search=key.external_id,
-                    scope_id=scope_id,
-                )
-            )
+            # A concurrent replacement conflicts on the unique key and forces a fresh authorization.
+            return await self.ensure_binding(connection, key, scope_id)
         return ScopeBinding(key=key, scope_id=scope_id)
 
     async def clear_binding(self, connection: AsyncConnection, key: ScopeBindingKey, /) -> bool:

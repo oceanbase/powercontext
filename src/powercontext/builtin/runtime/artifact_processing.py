@@ -912,6 +912,9 @@ class _FamilyState:
     pending_since: dict[str, float] = field(default_factory=dict)
 
 
+LeaseAdmission = Callable[[AsyncConnection], Awaitable[bool]]
+
+
 class ArtifactProcessingSupervisor:
     """One Lease and scheduling loop, with independent capacity for each Family."""
 
@@ -928,6 +931,7 @@ class ArtifactProcessingSupervisor:
         holder_id: str | None = None,
         oceanbase_tick_seconds: float = _OCEANBASE_TICK_SECONDS,
         oceanbase_lease_seconds: float = _OCEANBASE_LEASE_SECONDS,
+        lease_admission: LeaseAdmission | None = None,
         retry_base_seconds: float = RETRY_BASE_SECONDS,
         retry_cap_seconds: float = RETRY_CAP_SECONDS,
         retry_jitter: Callable[[str, int], float] = retry_jitter,
@@ -962,6 +966,7 @@ class ArtifactProcessingSupervisor:
         self.holder_id = holder_id or str(uuid4())
         self._tick = oceanbase_tick_seconds
         self._lease_seconds = oceanbase_lease_seconds
+        self._lease_admission = lease_admission
         self._retry_base = retry_base_seconds
         self._retry_cap = retry_cap_seconds
         # Every node must derive the same due time from the same report, so the factor is a function of the row.
@@ -1244,6 +1249,9 @@ class ArtifactProcessingSupervisor:
             self._status = ArtifactProcessingSupervisorStatus.DEGRADED
             return
         async with self._database.transaction() as connection:
+            if self._lease_admission is not None and not await self._lease_admission(connection):
+                self._status = ArtifactProcessingSupervisorStatus.STANDBY
+                return
             # The same row lock the acquisition takes; this reads the term it is about to replace.
             replaced = await self._leases.load(connection, self._supervisor_group, for_update=True)
             if self._lease_mode == "single-process":
@@ -1287,6 +1295,10 @@ class ArtifactProcessingSupervisor:
                 await asyncio.sleep(self._lease_seconds / 3)
                 fence = self._require_current_fence()
                 async with self._database.transaction() as connection:
+                    if self._lease_admission is not None and not await self._lease_admission(connection):
+                        self._lease_lost = True
+                        self._wake.set()
+                        return
                     await self._leases.renew(connection, fence, self._lease_seconds)
         except asyncio.CancelledError:
             raise

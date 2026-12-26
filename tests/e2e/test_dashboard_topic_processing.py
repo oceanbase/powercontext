@@ -47,7 +47,7 @@ from powercontext.server.settings import (
     McpConfig,
     ServerSettings,
 )
-from tests.test_dashboard import create_scope, page_link, record_links
+from tests.test_dashboard import authenticate_as, create_scope, page_link, record_links
 from tests.test_dashboard import dashboard as dashboard
 
 
@@ -352,7 +352,7 @@ def test_scope_denial_and_audit_failure_disclose_no_processing_facts(dashboard: 
     _seed(dashboard, scope)
     app = cast(FastAPI, dashboard.app)
     with monkeypatch.context() as patch:
-        patch.setattr(app.state.authentication_provider, "_principal", PrincipalRef(type="user", id="stranger"))
+        authenticate_as(patch, app, PrincipalRef(type="user", id="stranger"))
         denied = dashboard.get("/dashboard/topics", params={"scope": scope, "lang": "en"})
         assert denied.status_code == 403, denied.text
         assert "Private topic scope" not in denied.text and "window_attempt_limit" not in denied.text

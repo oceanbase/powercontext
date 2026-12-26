@@ -134,6 +134,7 @@ Format version 1 carries the portable relational representation of these support
 | Preserved | Not portable |
 | --- | --- |
 | Scope identity, hierarchy, context/external references, and creation identity | Scope access bindings and host-local default selection |
+| Managed Scope ownership for target validation | Organization membership, team assignments, project participation, and invitations |
 | Source journal heads, Source records, and referenced remote Source Definition manifests | Search projections and indexes |
 | Accepted Memory evidence: per-Source declaration bindings, the Definition manifests they reference, and exact-revision evidence snapshots | Today's registry declarations, which never replace a saved snapshot |
 | Artifact Revisions, their timestamps/actors/rollback metadata, stable handles, lineage, cross-Scope publication provenance, and heads | Source cursors and scheduler state |
@@ -171,6 +172,15 @@ Restore is idempotent. Replaying the same archive recognizes identical records a
 payload for an existing immutable identity never overwrites it: restore exits with code `3` and leaves the write
 transaction rolled back. Resolve the conflicting target data or choose a clean destination, then run the same restore
 command again.
+
+For an organization-managed Scope, a `scope_organization_owner` record carries `scope_id`, `org_id`, `owner_kind`,
+and `owner_id`. A personal Scope records its original `member_id` as the owner ID. Dry-run and restore require the
+target database to already contain the same Scope ownership in the same organization. A missing or different
+ownership record fails before restore writes start. Membership and Access permissions remain under the target's
+control. Use a native database backup to recover the organization catalog itself, and preserve the deployment's cursor
+signing secret (`POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET`, or the sibling `.<database-name>.cursor-key` file next to
+a SQLite database when no explicit secret is configured) so the restored Server passes invitation-key validation at
+startup.
 
 The restore command opens its maintenance Runtime without bootstrapping a new default scope. This lets an archive
 containing the canonical default scope restore its original identity and creation key into a fresh target. On the next
@@ -251,9 +261,13 @@ Logical export is not a substitute for a crash-consistent deployment backup:
 - SQLite: stop all PowerContext writers before copying the database, or use the SQLite online backup API, for example
   `sqlite3 powercontext.db ".backup './backups/powercontext.db'"`. Verify the copy with
   `sqlite3 ./backups/powercontext.db "PRAGMA integrity_check"`, protect it like the source database, and test reopening it.
+  If the deployment runs an organization catalog without an explicit `POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET`, back up
+  and restore the sibling `.<database-name>.cursor-key` file alongside the SQLite database (with matching `0600`
+  permissions); otherwise restore the same `POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET` value before starting the Server.
 - OceanBase: enable tenant data backup and log archiving according to the deployed OceanBase version, retain the backup
-  destination and encryption material independently, and perform a restore drill into an isolated tenant. Use native
-  backup for point-in-time recovery and the portable bundle for logical cross-backend migration.
+  destination and encryption material independently, and perform a restore drill into an isolated tenant. Keep
+  `POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET` with your deployment secrets when recovering an organization deployment.
+  Use native backup for point-in-time recovery and the portable bundle for logical cross-backend migration.
 
 ## Current boundaries
 

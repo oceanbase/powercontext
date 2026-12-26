@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import secrets
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
 import rfc8785
 from pydantic import JsonValue
@@ -28,10 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursor_codec import Clock, SignedCursorCodec
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
+from powercontext.builtin.persistence.scope_ownership import read_managed_scope_ids
 from powercontext.builtin.scope.errors import (
     ScopeBindingNotFoundError,
     ScopeBindingTargetMissingError,
     ScopeIdempotencyConflictError,
+    ScopeManagedParentError,
     ScopeNotFoundError,
     ScopeRelationshipError,
     ScopeVersionConflictError,
@@ -50,6 +52,7 @@ from powercontext.builtin.scope.models import (
 from powercontext.builtin.scope.repository import ScopeRepository
 
 ScopeIdFactory = Callable[[], str]
+BindingAuthorization = Callable[[AsyncConnection, str], Awaitable[None]]
 _CROCKFORD = "0123456789abcdefghjkmnpqrstvwxyz"
 _DEFAULT_IDEMPOTENCY_KEY = "powercontext.default-scope.v1"
 
@@ -94,20 +97,10 @@ class ScopeApplication:
             return await self._create(draft)
 
     async def _create(self, draft: ScopeDraft) -> ScopeDescriptor:
-        digest = _draft_digest(draft)
         try:
             async with self._database.transaction() as connection:
                 await self._repository.lock_write_transaction(connection)
-                existing = await self._repository.creation(connection, draft.idempotency_key)
-                if existing is not None:
-                    return await self._resolve_creation(connection, draft.idempotency_key, digest, existing)
-                await self._validate_relationships(
-                    connection,
-                    scope_id=None,
-                    parent_scope_id=draft.parent_scope_id,
-                    context_references=draft.context_references,
-                )
-                return await self._repository.add(connection, self._id_factory(), draft, digest)
+                return await self.create_in_transaction(connection, draft)
         except IntegrityError:
             # The transaction must roll back before reading the request that won
             # the unique-key race. An unrelated integrity failure remains visible.
@@ -115,7 +108,25 @@ class ScopeApplication:
                 existing = await self._repository.creation(connection, draft.idempotency_key)
                 if existing is None:
                     raise
-                return await self._resolve_creation(connection, draft.idempotency_key, digest, existing)
+                return await self._resolve_creation(connection, draft.idempotency_key, _draft_digest(draft), existing)
+
+    async def create_in_transaction(
+        self, connection: AsyncConnection, draft: ScopeDraft, /, *, organization_managed: bool = False
+    ) -> ScopeDescriptor:
+        """Create a Scope inside its caller's already acquired writer boundary."""
+        if organization_managed and draft.parent_scope_id is not None:
+            raise ScopeManagedParentError
+        digest = _draft_digest(draft)
+        existing = await self._repository.creation(connection, draft.idempotency_key)
+        if existing is not None:
+            return await self._resolve_creation(connection, draft.idempotency_key, digest, existing)
+        await self._validate_relationships(
+            connection,
+            scope_id=None,
+            parent_scope_id=draft.parent_scope_id,
+            context_references=draft.context_references,
+        )
+        return await self._repository.add(connection, self._id_factory(), draft, digest)
 
     async def _resolve_creation(
         self,
@@ -150,13 +161,16 @@ class ScopeApplication:
                 connection, exclude_external_reference_kind=exclude_external_reference_kind
             )
 
-    async def navigation(self, scope_ids):
+    async def navigation(self, scope_ids, *, readable=None):
         """Resolve ancestor names without discovering unrelated Scopes or their contents."""
         items = {}
         pending = set(scope_ids)
         async with self._database.transaction(consistent_snapshot=True) as connection:
             while pending:
                 rows = await self._repository.navigation(connection, tuple(pending))
+                if readable is not None:
+                    allowed = await readable(connection, tuple(row["scope_id"] for row in rows))
+                    rows = tuple(row for row in rows if row["scope_id"] in allowed)
                 items.update((row["scope_id"], row) for row in rows)
                 missing = pending - items.keys()
                 pending = (
@@ -165,6 +179,8 @@ class ScopeApplication:
                     - missing
                 )
         for item in items.values():
+            if item["parent_scope_id"] not in items:
+                item["parent_scope_id"] = None
             names = []
             parent = item["parent_scope_id"]
             visited = {item["scope_id"]}
@@ -175,7 +191,15 @@ class ScopeApplication:
             item["display_title"] = item["title"] + (" (" + " / ".join(names) + ")" if names else "")
         return items
 
-    async def discover(self, discovery: ScopeDiscovery, /, *, caller: str) -> ScopeDescriptorPage:
+    async def discover(
+        self,
+        discovery: ScopeDiscovery,
+        /,
+        *,
+        caller: str,
+        visible: Callable[[AsyncConnection, Sequence[ScopeDescriptor]], Awaitable[Sequence[ScopeDescriptor]]]
+        | None = None,
+    ) -> ScopeDescriptorPage:
         expected: dict[str, JsonValue] = {
             "version": 1,
             "endpoint": "list_scopes",
@@ -193,8 +217,15 @@ class ScopeApplication:
         # Bind the original query and filters without growing the opaque cursor.
         expected = {"version": 3, "context_digest": hashlib.sha256(rfc8785.dumps(expected)).hexdigest()}
         after = self._cursor_codec.after_text(discovery.cursor, expected)
-        async with self._database.transaction() as connection:
+        async with self._database.transaction(consistent_snapshot=visible is not None) as connection:
             items, has_more = await self._repository.discover(connection, discovery, after=after)
+            if visible is not None:
+                matching = list(await visible(connection, items))
+                while has_more and len(matching) <= discovery.limit:
+                    items, has_more = await self._repository.discover(connection, discovery, after=items[-1].scope_id)
+                    matching.extend(await visible(connection, items))
+                items = tuple(matching[: discovery.limit])
+                has_more = len(matching) > discovery.limit
         next_cursor = self._cursor_codec.encode(expected, items[-1].scope_id) if has_more and items else None
         return ScopeDescriptorPage(items=items, next_cursor=next_cursor)
 
@@ -208,10 +239,13 @@ class ScopeApplication:
             current = await self._required(connection, scope_id)
             if current.version != mutation.expected_version:
                 raise ScopeVersionConflictError(scope_id, mutation.expected_version, current.version)
+            if mutation.parent_scope_id is not None and await read_managed_scope_ids(connection, (scope_id,)):
+                raise ScopeManagedParentError
             await self._validate_relationships(
                 connection,
                 scope_id=scope_id,
                 parent_scope_id=mutation.parent_scope_id,
+                previous_parent=current.parent_scope_id,
                 context_references=mutation.context_references,
             )
             if not await self._repository.replace(connection, scope_id, mutation):
@@ -249,30 +283,50 @@ class ScopeApplication:
             await self._repository.set_default(connection, scope_id)
             return scope
 
-    async def bind(self, key: ScopeBindingKey, scope_id: str, /) -> ScopeBinding:
+    async def bind(
+        self, key: ScopeBindingKey, scope_id: str, /, *, authorize: BindingAuthorization | None = None
+    ) -> ScopeBinding:
         async with self._write_lock:
             try:
-                return await self._bind(key, scope_id)
-            except IntegrityError:
-                async with self._database.transaction() as connection:
-                    await self._repository.lock_write_transaction(connection)
-                    if await self._repository.binding(connection, key) is None:
-                        raise
-                    await self._required(connection, scope_id)
-                    return await self._repository.set_binding(connection, key, scope_id)
+                return await self._bind(key, scope_id, authorize)
+            except IntegrityError as conflict:
+                # Another replica inserted or moved this key. Check its new target before retrying.
+                return await self._bind(key, scope_id, authorize, conflict=conflict)
 
-    async def _bind(self, key: ScopeBindingKey, scope_id: str) -> ScopeBinding:
+    async def _bind(
+        self,
+        key: ScopeBindingKey,
+        scope_id: str,
+        authorize: BindingAuthorization | None,
+        *,
+        conflict: IntegrityError | None = None,
+    ) -> ScopeBinding:
         async with self._database.transaction() as connection:
             await self._repository.lock_write_transaction(connection)
+            previous = await self._repository.binding(connection, key)
+            if conflict is not None and previous is None:
+                raise conflict
+            if authorize is not None:
+                await authorize(connection, scope_id)
+                if previous is not None and previous.scope_id != scope_id:
+                    await authorize(connection, previous.scope_id)
             await self._required(connection, scope_id)
-            return await self._repository.set_binding(connection, key, scope_id)
+            if previous is None:
+                return await self._repository.ensure_binding(connection, key, scope_id)
+            return await self._repository.set_binding(connection, previous, scope_id)
 
     async def binding(self, key: ScopeBindingKey, /) -> ScopeBinding | None:
         async with self._database.transaction() as connection:
             return await self._repository.binding(connection, key)
 
-    async def clear_binding(self, key: ScopeBindingKey, /) -> bool:
+    async def clear_binding(self, key: ScopeBindingKey, /, *, authorize: BindingAuthorization | None = None) -> bool:
         async with self._write_lock, self._database.transaction() as connection:
+            await self._repository.lock_write_transaction(connection)
+            previous = await self._repository.binding(connection, key, for_update=True)
+            if previous is None:
+                return False
+            if authorize is not None:
+                await authorize(connection, previous.scope_id)
             return await self._repository.clear_binding(connection, key)
 
     async def resolve_binding(
@@ -337,11 +391,16 @@ class ScopeApplication:
         scope_id: str | None,
         parent_scope_id: str | None,
         context_references: tuple[str, ...],
+        previous_parent: str | None = None,
     ) -> None:
         if scope_id is not None and parent_scope_id == scope_id:
             raise ScopeRelationshipError("Parent", "a Scope cannot parent itself")
         if parent_scope_id is not None:
             parent = await self._required(connection, parent_scope_id)
+            if parent_scope_id != previous_parent and await read_managed_scope_ids(connection, (parent_scope_id,)):
+                raise ScopeRelationshipError(
+                    "parent", "independent Scopes cannot attach to an organization-managed Scope"
+                )
             while parent.parent_scope_id is not None:
                 if parent.parent_scope_id == scope_id:
                     raise ScopeRelationshipError("Parent", "relationships must be acyclic")
