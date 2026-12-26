@@ -1,5 +1,6 @@
 {
   "powercontext": {
-    "memoryProtocol": "atomic-artifact-v1"
+    "memoryProtocol": "atomic-artifact-v1",
+    "savedServerUrlFirst": true
   }
 }

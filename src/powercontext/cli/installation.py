@@ -176,11 +176,12 @@ def setup(
             )
             if installer is None:
                 installer = installers()[host](**options)
-            report = (
-                installer.install(source_package, connection=connection, package=package)
-                if host == "minimax"
-                else installer.install(source_package)
-            )
+            if host == "minimax":
+                report = installer.install(source_package, connection=connection, package=package)
+            elif getattr(installer, "checks_shared_server_url", False):
+                report = installer.install(source_package, connection=connection)
+            else:
+                report = installer.install(source_package)
         try:
             report.update(installer.configure(connection))
         except Exception as error:

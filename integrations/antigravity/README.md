@@ -16,7 +16,7 @@ All shared lifecycle flows (`SessionStart`, `UserPromptSubmit`, Scope binding, p
 
 ## Environment variables
 
-- `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` (fallback: `POWERCONTEXT_CLIENT_SERVER_URL`, `powercontext.json`, `mcp_config.json`, `http://127.0.0.1:8000`)
+- `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` (Hooks and `scripts/scope_binding.py` only; fallback: `powercontext.json`, the Antigravity entry in `clients.json`, `mcp_config.json`, `POWERCONTEXT_CLIENT_SERVER_URL`, `http://127.0.0.1:8000`)
 - `POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION` (or `0600` `credentials.json` in `${PLUGIN_DATA}` / `~/.gemini/config/powercontext/`)
 - `POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP`
 - `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID` (fallback: `POWERCONTEXT_SCOPE_ID`)
