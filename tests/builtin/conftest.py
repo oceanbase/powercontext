@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared setup for the Runtime tests."""
+"""Shared setup for the tests of the built-in Runtime and its services."""
 
 import pytest
 
