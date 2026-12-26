@@ -395,7 +395,7 @@ jobs:
 
   isolated-installations:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').isolated_installations) }}
     timeout-minutes: 20
     runs-on: powercontext-ci-light
     strategy:
@@ -857,7 +857,7 @@ jobs:
 
   windows-unit-portability:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').tests) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').windows_portability) }}
     timeout-minutes: 20
     runs-on: windows-latest
     env:
@@ -1867,7 +1867,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.quality.result == 'success' &&
           contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
-          (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+          (fromJSON(needs.quality.outputs.suites || '{}').script_installation) }}
     uses: ./.github/workflows/installation.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}

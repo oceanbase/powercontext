@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from pathlib import Path
 
 import ci_changes
 import pytest
+import yaml
 from ci_changes import select_suites
 
 ROOT = Path(__file__).parents[1]
@@ -36,9 +38,9 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["docs/zh/docs/quickstart.md"], {"website", "docs_tests"}),
         (["docs/en/rfcs/0001_design.md", "README_CN.md"], {"website", "docs_tests"}),
         (["website/src/app/page.tsx"], {"website"}),
-        (["website/public/install.sh"], {"website", "packaging"}),
-        (["website/public/install.ps1"], {"website", "packaging"}),
-        ([".github/workflows/installation.yml"], {"packaging"}),
+        (["website/public/install.sh"], {"website", "script_installation"}),
+        (["website/public/install.ps1"], {"website", "script_installation"}),
+        ([".github/workflows/installation.yml"], {"script_installation"}),
         ([".github/workflows/gateway-distribution.yml"], {"tests"}),
         (["scripts/gateway_distribution.py"], {"tests"}),
         (["tests/e2e/gateway_distribution_smoke.py"], {"tests"}),
@@ -48,9 +50,9 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/e2e/test_gateway_process_fixture.py"], {"tests", "gateway"}),
         (["tests/evaluation/gateway/benchmark.py"], {"tests", "gateway"}),
         (["tests/evaluation/gateway/test_benchmark.py"], {"tests", "gateway"}),
-        (["tests/test_installation_contract.py"], {"tests", "packaging"}),
-        (["tests/native/test_installation.py"], {"tests", "native", "packaging"}),
-        (["tests/native/test_install_sources.py"], {"tests", "native", "packaging"}),
+        (["tests/test_installation_contract.py"], {"tests", "script_installation"}),
+        (["tests/native/test_installation.py"], {"tests", "native", "script_installation"}),
+        (["tests/native/test_install_sources.py"], {"tests", "native", "script_installation"}),
         (["tests/e2e/test_blog_site.py"], {"website", "tests"}),
         (["tests/e2e/test_homepage_browser.py"], {"website", "tests"}),
         (["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"], set()),
@@ -72,7 +74,10 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["deploy/helm/powercontext/README.md"], {"helm"}),
         (["tests/test_helm_chart.py"], {"tests", "helm"}),
         (["tests/e2e/helm_probe.py"], {"tests", "helm"}),
-        (["integrations/langchain/src/powercontext_langchain/middleware.py"], {"tests", "packaging", "observability"}),
+        (
+            ["integrations/langchain/src/powercontext_langchain/middleware.py"],
+            {"tests", "isolated_installations", "observability"},
+        ),
         (["tests/langchain_middleware/test_default_langfuse_tracing.py"], {"tests", "observability"}),
         (["integrations/pi/plugins/powercontext/index.ts"], {"tests", "pi", "zcode"}),
         (["integrations/hermes/plugins/powercontext/__init__.py"], {"tests", "hermes"}),
@@ -97,7 +102,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["e2e/bub/scenarios/new.json"], {"harness"}),
         (["tests/e2e/test_runtime_server.py"], {"tests", "oceanbase_acceptance"}),
         (["tests/e2e/test_server_metrics_oceanbase.py"], {"tests", "oceanbase_acceptance"}),
-        (["tests/e2e/test_portable_archive.py"], {"tests", "oceanbase_acceptance"}),
+        (["tests/e2e/test_portable_archive.py"], {"tests", "oceanbase_acceptance", "windows_portability"}),
         (["tests/e2e/test_atomic_memory_read_snapshot.py"], {"tests", "database", "oceanbase_acceptance"}),
         (["tests/builtin/runtime/test_recall_sufficiency.py"], {"tests"}),
         (["tests/builtin/runtime/test_statistics.py"], {"tests"}),
@@ -128,7 +133,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
             {"tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"},
         ),
         (["desktop/ui/src/app/App.tsx"], {"desktop"}),
-        (["release/upgrade-support.json"], {"upgrade", "packaging"}),
+        (["release/upgrade-support.json"], {"upgrade", "isolated_installations", "script_installation"}),
         ([".github/workflows/desktop.yml"], {"desktop"}),
         ([".github/actions/setup-openapi-generator/action.yml"], {"desktop"}),
         ([".github/actions/setup-playwright/action.yml"], {"website", "knowledge_base"}),
@@ -141,7 +146,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         ([".github/workflows/managed-resource-candidates.yml"], {"managed_resources"}),
         (["scripts/produce_managed_resources.py"], {"managed_resources"}),
         (["scripts/build_intel_managed_wheel.py"], {"managed_resources"}),
-        (["scripts/build_ops_bundle.py"], {"managed_resources", "upgrade", "packaging"}),
+        (["scripts/build_ops_bundle.py"], {"managed_resources", "upgrade", "script_installation"}),
         (["scripts/ci_ops_bundle_smoke.py"], {"managed_resources", "upgrade"}),
         (["tests/test_managed_resource_producer.py"], {"tests", "managed_resources"}),
         (["tests/test_ops_resources.py"], {"tests", "managed_resources"}),
@@ -158,9 +163,9 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
             {"database", "upgrade", "candidate_replay", "release_schema"},
         ),
         (["tests/e2e/test_worker_otlp.py"], {"tests", "observability"}),
-        (["scripts/ci_role_smoke.py"], {"tests", "packaging"}),
-        (["scripts/ci_installation_roles.py"], {"tests", "packaging"}),
-        (["tests/test_ci_installation_roles.py"], {"tests", "packaging"}),
+        (["scripts/ci_role_smoke.py"], {"tests", "isolated_installations"}),
+        (["scripts/ci_installation_roles.py"], {"tests", "isolated_installations"}),
+        (["tests/test_ci_installation_roles.py"], {"tests", "isolated_installations"}),
         (["scripts/capture_release_schema.py"], {"upgrade", "release_schema"}),
         (["scripts/probe_seekdb_migration_lock.py"], {"seekdb_lock"}),
         (["tests/seekdb_support.py"], {"tests", "database", "seekdb_lock"}),
@@ -181,7 +186,19 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         ),
         (
             ["integrations/agent-plugin/powercontext/skills/powercontext-project-context/SKILL.md"],
-            {"tests", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode", "kimi", "skill_guidance"},
+            {
+                "tests",
+                "windows_portability",
+                "dify",
+                "hermes",
+                "dsh",
+                "pi",
+                "opencode",
+                "openclaw",
+                "zcode",
+                "kimi",
+                "skill_guidance",
+            },
         ),
     ],
 )
@@ -208,35 +225,137 @@ def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "path",
+    ("path", "expected_present", "expected_absent"),
     [
-        "src/powercontext/builtin/authz/owner_recovery.py",
-        "src/powercontext/builtin/persistence/mysql.py",
-        "uv.lock",
-        "pyproject.toml",
+        (
+            "src/powercontext/builtin/authz/owner_recovery.py",
+            {"tests", "isolated_installations", "pi", "claude_code"},
+            {
+                "desktop",
+                "managed_resources",
+                "native",
+                "script_installation",
+                "windows_portability",
+                "zcode",
+                "kimi",
+                "upgrade",
+                "pc-mate",
+            },
+        ),
+        (
+            "src/powercontext/builtin/persistence/mysql.py",
+            {"tests", "isolated_installations", "upgrade", "candidate_replay", "harness", "database", "seekdb_lock"},
+            {"desktop", "managed_resources", "native", "pc-mate"},
+        ),
+        (
+            "src/powercontext/ops/installer.py",
+            {
+                "tests",
+                "native",
+                "script_installation",
+                "managed_resources",
+                "upgrade",
+                "windows_portability",
+                "desktop",
+            },
+            {"pc-mate"},
+        ),
+        (
+            "uv.lock",
+            {
+                "tests",
+                "windows_portability",
+                "isolated_installations",
+                "script_installation",
+                "managed_resources",
+                "native",
+                "desktop",
+                "upgrade",
+                "harness",
+                "database",
+                "seekdb_lock",
+            },
+            {"release_schema", "pc-mate"},
+        ),
+        (
+            "pyproject.toml",
+            {
+                "tests",
+                "windows_portability",
+                "isolated_installations",
+                "script_installation",
+                "managed_resources",
+                "native",
+                "desktop",
+                "upgrade",
+                "harness",
+                "database",
+                "seekdb_lock",
+            },
+            {"release_schema", "pc-mate"},
+        ),
     ],
 )
-def test_shared_runtime_inputs_keep_backend_upgrade_and_consumer_coverage(path: str) -> None:
-    selected = select_suites([path], RULES)
-    assert {
+def test_runtime_and_dependency_scope_boundaries(
+    path: str, expected_present: set[str], expected_absent: set[str]
+) -> None:
+    selected = {suite for suite, enabled in select_suites([path], RULES).items() if enabled}
+    assert expected_present <= selected
+    assert selected.isdisjoint(expected_absent)
+
+
+def test_non_src_precision_fixes_avoid_false_positive_suites() -> None:
+    assert {s for s, on in select_suites(["tests/test_api_contract.py"], RULES).items() if on} == {"tests"}
+    assert {s for s, on in select_suites(["tests/test_api_generation.py"], RULES).items() if on} == {"tests"}
+    assert {s for s, on in select_suites(["tests/test_server.py"], RULES).items() if on} == {"tests", "native"}
+    assert {s for s, on in select_suites(["deploy/observability/init.py"], RULES).items() if on} == {
         "tests",
-        "database",
-        "upgrade",
         "observability",
-        "packaging",
-        "native",
-        "desktop",
-        "pi",
-        "bub",
-        "claude_code",
-        "zcode",
-        "cindy",
-        "managed_resources",
-        "harness",
-        "oceanbase_acceptance",
-    } <= {suite for suite, enabled in selected.items() if enabled}
-    assert not selected["release_schema"]
-    assert selected["seekdb_lock"] is (path != "src/powercontext/builtin/authz/owner_recovery.py")
+    }
+    assert select_suites(["src/powercontext_service_bootstrap/__main__.py"], RULES)["native"]
+    assert select_suites(["src/powercontext/server/cursor_secret.py"], RULES)["native"]
+    assert {s for s, on in select_suites(["tests/claude_code_plugin/conftest.py"], RULES).items() if on} == {
+        "tests",
+        "windows_portability",
+    }
+    assert len(ci_changes.test_matrix("pull_request", ["tests/claude_code_plugin/conftest.py"], RULES)["include"]) == 4
+
+
+def test_windows_unit_portability_inputs_retain_windows_validation() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/master.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["windows-unit-portability"]["steps"]
+    referenced_tests = {
+        match.group(0) for step in steps for match in re.finditer(r"tests/[A-Za-z0-9_./-]+\.py", step.get("run", ""))
+    }
+    assert "tests/test_system_cli.py" in referenced_tests
+    assert "tests/test_opencode_cli.py" in referenced_tests
+    for path in sorted(referenced_tests):
+        selected = select_suites([path], RULES)
+        assert selected["windows_portability"], f"{path} must trigger windows_portability"
+
+    for input_path in (
+        "src/powercontext/cli/minimax.py",
+        "src/powercontext/cli/opencode.py",
+        "src/powercontext/cli/openclaw.py",
+        "src/powercontext/cli/guidance.py",
+        "src/powercontext/cli/zcode.py",
+        "src/powercontext/cli/archive.py",
+        "src/powercontext/cli/native_transport.py",
+        "src/powercontext/cli/transport.py",
+        "src/powercontext/paths.py",
+        "src/powercontext/builtin/code/application.py",
+        "src/powercontext/builtin/portability/bundle.py",
+        "src/powercontext/builtin/artifacts/skill/package.py",
+        "src/powercontext_service_bootstrap/__main__.py",
+        "integrations/minimax/plugins/powercontext/README.md",
+        "integrations/claude-code/plugins/powercontext/hooks/session_start.py",
+        "integrations/codex/plugins/powercontext/hooks/session_binding.py",
+        "tests/install_support.py",
+        "tests/git_worktree_support.py",
+    ):
+        assert select_suites([input_path], RULES)["windows_portability"], (
+            f"{input_path} must trigger windows_portability"
+        )
 
 
 def git(repository: Path, *arguments: str) -> str:
@@ -319,7 +438,7 @@ def test_guidance_cli_keeps_only_required_checks(repository, event, extra_paths,
         ("scripts/run_atomic_memory_clean_migration.py", {"upgrade-acceptance"}),
         (
             ".github/actions/cache-pnpm/action.yml",
-            {"tests", "windows-unit-portability", "cindy-package", "zcode-acceptance"},
+            {"tests", "cindy-package", "zcode-acceptance"},
         ),
         ("deploy/helm/powercontext/values.yaml", {"helm"}),
         ("plugins/knowledge-base/pc_knowledge_base/content.py", {"knowledge-base"}),
@@ -361,7 +480,7 @@ def test_changed_shared_input_requires_its_consumers_in_result_gate(repository, 
         ("tests/e2e/test_bub_service_chain.py", {"tests", "bub"}),
         ("tests/e2e/test_codex_host_service_chain.py", {"tests", "codex"}),
         ("tests/e2e/host_models/responses.py", {"tests", "codex", "pi", "kimi", "zcode"}),
-        ("integrations/codex/plugins/powercontext/hooks/recall.py", {"tests", "codex"}),
+        ("integrations/codex/plugins/powercontext/hooks/recall.py", {"tests", "codex", "windows_portability"}),
         ("tests/e2e/test_claude_code_host_service_chain.py", {"tests", "claude_code"}),
         ("tests/e2e/host_models/messages.py", {"tests", "codex", "claude_code"}),
         ("tests/e2e/host_models/script.py", {"tests", "codex", "claude_code", "pi", "kimi", "zcode"}),
@@ -369,7 +488,10 @@ def test_changed_shared_input_requires_its_consumers_in_result_gate(repository, 
         ("tests/e2e/test_gateway_http1_lifecycle.py", {"tests", "gateway"}),
         ("tests/e2e/test_server_uds.py", {"tests", "pi", "kimi", "zcode"}),
         ("tests/e2e/test_zcode_gateway_chain.py", {"tests", "zcode"}),
-        ("integrations/claude-code/plugins/powercontext/hooks/user_prompt_submit.py", {"tests", "claude_code"}),
+        (
+            "integrations/claude-code/plugins/powercontext/hooks/user_prompt_submit.py",
+            {"tests", "claude_code", "windows_portability"},
+        ),
         (".claude-plugin/marketplace.json", {"tests", "claude_code"}),
         ("tests/e2e/cross_host_work_continuity/fixtures/task.py", {"tests", "zcode"}),
     ],
@@ -469,11 +591,11 @@ def test_moves_and_deletions_keep_the_original_suite(repository: Path) -> None:
 
 def test_large_diff_includes_code_after_hundreds_of_docs(repository: Path) -> None:
     base = git(repository, "rev-parse", "HEAD")
-    head = commit(repository, *(f"docs/page-{index}.md" for index in range(350)), "src/powercontext/client.py")
+    head = commit(repository, *(f"docs/page-{index}.md" for index in range(350)), "src/powercontext/client/client.py")
     selected = run_selector(repository, "pull_request", base, head)
-    assert selected["tests"] and selected["upgrade"]
+    assert selected["tests"] and selected["isolated_installations"]
     assert not selected["database"]
-    assert selected["desktop"] and selected["website"]
+    assert selected["website"] and selected["bub"] and selected["opendal"]
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch"])
@@ -689,3 +811,23 @@ def test_explicit_full_validation_includes_plugin_on_core_only_pr(repository, mo
     head = commit(repository, "src/powercontext/cli/system.py")
     monkeypatch.setenv("CI_FULL_VALIDATION", "true")
     assert run_selector(repository, "pull_request", base, head)["knowledge_base"]
+
+
+def test_check_ownership_cli_reports_unclassified_tracked_files(repository: Path) -> None:
+    ok = subprocess.run(
+        [sys.executable, str(repository / "scripts/ci_changes.py"), "--check-ownership"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0
+
+    commit(repository, "brand-new-top-dir/module.py")
+    failed = subprocess.run(
+        [sys.executable, str(repository / "scripts/ci_changes.py"), "--check-ownership"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert failed.returncode != 0
+    assert "brand-new-top-dir/module.py" in failed.stderr

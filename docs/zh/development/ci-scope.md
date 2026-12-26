@@ -30,9 +30,10 @@ CI 的目标是让每次变更获得必要的验证，避免重复和过时的�
 
 ```bash
 make ci-runners-check
+make ci-paths-check
 ```
 
-`make check` 和 `CI preflight` 都包含这项检查。它校验实际工作流和共用示例，并指出需要处理的工作流、job 和 runner。按照对应示例修正路由后，再运行受影响的测试。请求合并前，查看当前提交实际选中的任务；任务被跳过不能证明它的 runner 或依赖配置可用。
+`make check`、`make check-quality` 和 `CI preflight` 都包含这两项检查。`ci-runners-check` 校验实际工作流和共用示例，并指出需要处理的工作流、job 和 runner。`ci-paths-check` 校验仓库内所有受 Git 跟踪的文件都在 `.github/ci-paths.toml` 中具有显式归属声明，防止新增文件静默回退到全量升级。按照对应示例修正路由或补齐路径归属后，再运行受影响的测试。请求合并前，查看当前提交实际选中的任务；任务被跳过不能证明它的 runner 或依赖配置可用。
 
 ## 入口和执行顺序
 
@@ -149,7 +150,7 @@ Docker 构建使用 `setup-buildx`。helper 复用 runner 提供的配置；内�
 
 每个 Linux E2E 组合运行两个任务，按各测试 ID 的稳定摘要分片。两个分片互不重叠，合并后覆盖完整的并行 E2E 测试集。第一个分片还运行串行 ZCode 验收，每个 Python 版本仅执行一次。单元测试仍为每个 Python 版本一个任务，因此普通层级运行 4 个任务，全量层级运行 12 个任务。Main 当前为单元测试任务设置 75 分钟、E2E 任务设置 90 分钟；分片不保证运行时间均分。本地 `make e2e-test` 仍运行完整的并行及串行测试集。
 
-安装验证在 packaging 范围选中时运行两个任务，分别使用 Python 3.11 和 3.14。每个任务只构建一次 wheel，依次验证不带 extras 的 `core`，以及 `builtin`、`cli`、`builtin,cli`、`server,cli`，共五种角色。每个角色使用独立的虚拟环境、应用状态和临时目录，针对已安装 wheel 验证，排除 checkout 源码导入。core 角色检查未安装可选依赖时的公共导入。CLI 角色还检查安装无关的 SQLAlchemy、FastAPI 包后不会启用可选角色。各角色分别产生结果，任何角色失败都会使所属任务失败。全部十个 Python/角色组合仍受验证，同时减少八次 runner 分配和八次重复 wheel 构建。任务数量减少不代表已测得等待时间或吞吐量改善。
+安装角色验证在 `isolated_installations` 范围选中时（包括所有 `src/**`、依赖和发布/打包变更）运行两个 Linux 任务，分别使用 Python 3.11 和 3.14。每个任务只构建一次 wheel，依次验证不带 extras 的 `core`，以及 `builtin`、`cli`、`builtin,cli`、`server,cli`，共五种角色。每个角色使用独立的虚拟环境、应用状态和临时目录，针对已安装 wheel 验证，排除 checkout 源码导入。core 角色检查未安装可选依赖时的公共导入。CLI 角色还检查安装无关的 SQLAlchemy、FastAPI 包后不会启用可选角色。各角色分别产生结果，任何角色失败都会使所属任务失败。全部十个 Python/角色组合仍受验证，同时减少八次 runner 分配和八次重复 wheel 构建。三平台 `script_installation` 套件（`ubuntu-latest`、`macos-latest`、`windows-latest`）已从 `isolated_installations` 中拆分出来，仅在安装脚本、Ops/service/CLI 安装、Docker/发布、依赖、`ci:full` 和夜间运行时执行。同样，`windows_portability`（`windows-unit-portability`）已从 `tests` 中拆出，仅在运行时/worker、Python 生命周期辅助、Ops/service/CLI 安装、Windows 便携性测试、依赖、`ci:full` 和夜间运行时执行。任务数量减少不代表已测得等待时间或吞吐量改善。
 
 `ci:full` 在 PR 的 opened/synchronize/reopened/ready 事件中读取。给一个正在运行的 PR 添加标签不会再触发一套流水线；需要随后更新提交或重新打开 PR。手动 Main 使用 Actions 界面选择的仓库内 ref；fork PR 应在其来源仓库选择对应分支，不能把默认分支的通过结果当成 PR head 的通过结果。
 
@@ -184,7 +185,7 @@ gh workflow run master.yml --repo oceanbase/powercontext --ref master -f upgrade
 
 报告记录源运行及执行次数、提交、分支、北京时间、Main 结论、各任务结果和执行耗时、异常步骤，以及日志和保留产物的链接。任务数量不是测试用例数量。跳过和取消会明确列出；API 数据获取不全时，报告会标为不完整，报告任务也会失败。报告任务成功只表示报告生成成功，不表示 Main 验收通过。重跑的任务结果限定在对应执行次数，产物清单则属于整个源运行，可能包含此前执行的产物。原始证据仍按各自产物的到期时间保留。
 
-报告由独立的 `workflow_run: completed` 工作流生成，只使用只读权限，检出默认分支上的报告脚本，不执行或下载源运行中的代码。PR 和 push 结束时不会分配报告 runner。此监听工作流合入默认分支后生效，不发送邮件或聊天通知。
+报告由独立的 `workflow_run: completed` 工作流生成，检出默认分支上的报告脚本，不执行或下载源运行中的代码。PR 和 push 结束时不会分配报告 runner。在发布任务摘要并上传报告产物之后，仅针对定时（`schedule`）触发的运行，工作流会额外使用 `issues: write` 权限维护带 `ci:nightly-failure` 标签、以 `<YYYY-MM-DD> Nightly CI Fail` 命名并区分失败与恢复隐藏去重标记的追踪 Issue：定时夜间运行失败、取消或报告数据不完整时，仅在其 `(run_id, attempt)` 高于最近已关闭追踪 Issue 的失败/恢复水位线且不早于最近一次成功的定时 `Main` 运行时才会新建追踪 Issue（或在存在未关闭追踪 Issue 时追加去重失败评论），避免重跑或延迟到达的已恢复/已关闭 attempt 报告误开重复 Issue；当定时夜间运行以 `success` 结束且报告数据完整、并且其 `(run_id, attempt)` 不早于该追踪 Issue 已记录的最新失败时，自动发表去重恢复评论并关闭该追踪 Issue（避免延迟到达的旧绿重跑误关新失败）。维护者也可将误报手动关闭，后续定时失败会按新日期另开追踪 Issue。手动 `workflow_dispatch` 运行只生成报告，不创建或修改 Issue。此监听工作流合入默认分支后生效，不发送邮件或聊天通知。
 
 ## 变更归属与基线
 
@@ -194,11 +195,11 @@ gh workflow run master.yml --repo oceanbase/powercontext --ref master -f upgrade
 - 主干 push 比较同一 Main 工作流、同一分支上最近的成功祖先，最多检查 100 次成功 push。失败或取消的提交不会成为基线，其变更保留到后续比较。
 - 无可信基线、API 不可用、历史缺失或 diff 失败时，选择当前事件允许的全部范围和完整 Python 矩阵。未知路径也保守回退，不能静默漏检。
 - 通过 Git 读取完整差异，禁用重命名检测，同时考虑迁移前后的路径，不受原生 paths 文件数量截断影响。
-- 运行时、API、根依赖变更保守覆盖消费者；网站和独立集成仍按归属选择。长时间锁观察是手动操作。历史 schema 捕获在自身输入变化时只运行 SQLite，夜间或手动运行时覆盖全部后端。短 seekDB 锁探针在夜间或手动运行，长时间锁观察仍保留手动入口。
+- 根依赖（`pyproject.toml`、`uv.lock`）保守覆盖 Python 运行时消费者（不包含独立的 Rust `pc-mate` 工作区）。所有 `src/**` 变更都会保留完整的内部 Linux 覆盖，包括 `tests`、`isolated_installations`、`observability`、`evaluation` 以及全部 11 个纯 Linux 宿主/SDK 套件（普通 PR 不占 hosted macOS/Windows runner）；重型多 OS、hosted Windows 和升级套件则收拢到对应边界触发：`openapi/**`（文档、Desktop、skill 引导、harness 及全部宿主）、站点生成器扫描的 7 个公开 SDK 模块（`website`）、`server/**`（SQLite `harness`）、`builtin/persistence/` 与 `server/database_*.py`（SQLite `upgrade`、`candidate_replay` 与 `harness`）、`builtin/runtime/` 与 `src/powercontext_integration_lifecycle/**`（`windows_portability`）、`cli/{zcode,pi,kimi_code}.py`（`zcode` / `kimi`），以及 `ops/`、`service/` 与核心 CLI 安装入口（`native`、`script_installation`、`managed_resources`、`upgrade`、`windows_portability` 与 `desktop`）。全量跨平台打包、Desktop 三端、hosted Windows 验收及原生数据库继续由对应目录变更、依赖变更、`ci:full` 和夜间运行覆盖。长时间锁观察是手动操作。历史 schema 捕获在自身输入变化时只运行 SQLite，夜间或手动运行时覆盖全部后端。短 seekDB 锁探针在夜间或手动运行，长时间锁观察仍保留手动入口。
 
-例如：纯文档变更只选择网站和文档合约；Cindy 改动选择 Python 回归和 Cindy 包检查；迁移与共享运行时改动在 PR 中保留 SQLite 回归和升级验收，原生数据库验收在夜间或手动运行时使用真实引擎。
+例如：纯文档变更只选择网站和文档合约；Cindy 改动选择 Python 回归和 Cindy 包检查；持久化与迁移改动在 PR 中保留 SQLite 回归和升级验收，原生数据库验收在夜间或手动运行时使用真实引擎。
 
-Helm chart 改动选择部署合约检查。托管资源生产器通过 Main 选择 Windows x86-64、macOS arm64 和 macOS x86-64 候选构建，在质量检查和被选中的 Python 测试通过后执行。Main 按相同的范围选择条件单独调用 Linux 目标；其结果不阻断 Main 的必需门禁，并非需要手动开启的目标。这些构建不再独立响应 PR。共享运行时和依赖改动仍覆盖这些构建；无关的网站或桌面 UI 改动不启动它们。候选产物仍需通过独立的资源资格验证流程才能用于交付。
+Helm chart 改动选择部署合约检查。托管资源生产器通过 Main 选择 Windows x86-64、macOS arm64 和 macOS x86-64 候选构建，在质量检查和被选中的 Python 测试通过后执行。Main 按相同的范围选择条件单独调用 Linux 目标；其结果不阻断 Main 的必需门禁，并非需要手动开启的目标。这些构建不再独立响应 PR。Ops、service、打包和依赖改动仍覆盖这些构建；无关的核心业务逻辑、网站或桌面 UI 改动不启动它们。候选产物仍需通过独立的资源资格验证流程才能用于交付。
 
 共享辅助文件按实际消费者选择：干净迁移 runner 脚本同时选择升级验收，原生 managed-startup 在夜间或手动运行时成为必需任务；pnpm 缓存 action 同时覆盖 Python 测试环境及 Cindy 包。路径规则需要沿依赖关系判定，不能只看目录名称。
 
