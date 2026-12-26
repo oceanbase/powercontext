@@ -1055,11 +1055,17 @@ def _reuse_assignment() -> ArtifactProcessingWorkAssignment:
     )
 
 
+def test_reuse_rejects_nonpositive_max_jobs() -> None:
+    with pytest.raises(ValueError, match="max_jobs"):
+        SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True, max_jobs=0)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
 def test_reuse_preserves_assignment_identity_and_reaps_idle_children() -> None:
     async def scenario() -> None:
         assignment = _reuse_assignment()
-        launcher = SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True)
+        assert SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True)._max_jobs == 128
+        launcher = SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True, max_jobs=8)
         reports = []
         try:
             for index in range(9):

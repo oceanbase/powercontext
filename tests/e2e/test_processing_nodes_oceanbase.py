@@ -19,7 +19,7 @@ with database create/drop rights. In one case two separate processes each run
 a real Supervisor on a shared queue; their Worker is a stand-in that only
 acknowledges its request. It runs on the database-table queue, and on the
 Redis queue when POWERCONTEXT_TEST_REDIS_URL names a real Redis server. In the
-other case, several connections put and pop the queue table at once. Each case
+others, several connections put and pop the queue table at once. Each case
 creates and drops its own database, and the Redis case its own keys. The Redis
 case disconnects only the nodes' own connections.
 """
@@ -44,6 +44,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.engine import make_url
 
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
@@ -275,6 +276,40 @@ def test_two_processes_share_a_queue_and_one_takes_over_an_expired_claim(oceanba
                 process.wait(timeout=10)
         for log in logs.values():
             log.close()
+
+
+def test_pop_takes_the_oldest_available_messages_while_the_head_is_locked(oceanbase_url):
+    async def scenario():
+        config = OceanBaseConfig(url=SecretStr(oceanbase_url))
+        table = ARTIFACT_PROCESSING_QUEUE_TABLE
+        async with OceanBaseProfile.open(config, tables=(table,)) as profile:
+            queue = DatabaseArtifactProcessingQueue(profile.database)
+            start = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+            later = start + timedelta(seconds=1)
+            await queue.put(BINDING, [QueuedScope("a", 1), QueuedScope("b", 2)], start)
+            await queue.put(BINDING, [QueuedScope("d", 4), QueuedScope("c", 3)], later)
+            await queue.put("other", [QueuedScope("b", 5)], start)
+
+            async with profile.database.transaction() as connection:
+                assert (
+                    await connection.scalar(
+                        select(table.c.scope_id)
+                        .where(table.c.binding_name == BINDING, table.c.scope_id == "a")
+                        .with_for_update()
+                    )
+                    == "a"
+                )
+                # A concurrent pop must make progress without waiting for the holder to release "a".
+                async with asyncio.timeout(10):
+                    assert await queue.pop(BINDING, 1) == (QueuedScope("b", 2, start),)
+                    assert await queue.pop(BINDING, 2) == (QueuedScope("c", 3, later), QueuedScope("d", 4, later))
+                    assert await queue.pop(BINDING, 1) == ()
+
+            assert await queue.pop(BINDING, 2) == (QueuedScope("a", 1, start),)
+            assert await queue.size(BINDING) == 0
+            assert await queue.pop("other", 1) == (QueuedScope("b", 5, start),)
+
+    asyncio.run(scenario())
 
 
 async def _put_again(master, scopes, put_at):

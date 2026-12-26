@@ -33,14 +33,13 @@ class _InjectedRollback(Exception):
 class _FailingIntents(ArtifactProcessingIntentRepository):
     boundary: str | None = None
 
-    async def admit(self, connection, scope_id, binding_name, scan_generation, /):
-        result = await super().admit(connection, scope_id, binding_name, scan_generation)
-        if self.boundary is not None and scope_id in {"b", "d"}:
+    async def admit_many(self, connection, scope_ids, binding_name, scan_generation, /):
+        await super().admit_many(connection, scope_ids, binding_name, scan_generation)
+        if self.boundary is not None and {"b", "d"}.intersection(scope_ids):
             boundary, self.boundary = self.boundary, None
             if boundary == "cancel":
                 raise asyncio.CancelledError
             raise _InjectedRollback
-        return result
 
 
 class _FailingBindingStates(ArtifactProcessingBindingStateRepository):

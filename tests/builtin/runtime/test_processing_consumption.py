@@ -25,18 +25,20 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
+from typing import Any, cast
 
 import fakeredis
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy import event
+from sqlalchemy.exc import DBAPIError
 
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
     ArtifactProcessingLeadershipLostError,
 )
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, FailureReport
-from powercontext.builtin.persistence.supervision import database_utc_now
+from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository, database_utc_now
 from powercontext.builtin.runtime import artifact_processing as processing
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
 from powercontext.builtin.runtime.processing_contracts import (
@@ -758,6 +760,182 @@ def test_worker_that_ended_its_claim_keeps_its_slot_until_it_exits(tmp_path, end
     asyncio.run(scenario())
 
 
+def test_shared_queue_refills_a_slot_freed_during_discovery(tmp_path):
+    async def scenario():
+        scanning = asyncio.Event()
+        resume = asyncio.Event()
+
+        class SlowDiscovery:
+            async def reconcile(self, after_scope_id, limit, *, fence):
+                if after_scope_id is None:
+                    return "first-page"
+                scanning.set()
+                await resume.wait()
+                return None
+
+        async with _profile(tmp_path, "refill-during-discovery") as profile:
+            for scope in ("first", "queued"):
+                await _request(profile.database, BINDING, scope)
+            queue = _SharedQueue()
+            launcher = _LingeringLauncher(profile.database)
+            binding = ArtifactProcessingBinding(
+                BINDING,
+                "memory",
+                launcher,
+                max_workers=1,
+                pending_provider=SlowDiscovery(),
+            )
+            async with _supervisor(
+                profile, launcher, binding=binding, queue=queue, lease_mode="oceanbase"
+            ) as supervisor:
+                try:
+                    await _wait(scanning.is_set)
+                    await _wait_handled(profile.database, "first", 1)
+                    # Its claim has ended but the Worker still owns the only slot.
+                    assert supervisor.family_status["memory"]["used_workers"] == 1
+                    assert await queue.size(BINDING) == 1
+                    launcher.release.set()
+                    # Both Workers must exit before the blocked scan resumes or reaches its timeout.
+                    await _wait(lambda: supervisor.family_status["memory"]["completed"] == 2, timeout_seconds=1)
+                    assert await queue.size(BINDING) == 0
+                    await _wait_handled(profile.database, "queued", 1)
+                    assert launcher.maximum_alive == 1
+                finally:
+                    resume.set()
+
+    asyncio.run(scenario())
+
+
+def test_leader_keeps_queueing_while_its_local_pop_is_blocked(tmp_path):
+    async def scenario():
+        blocked = asyncio.Event()
+        resume = asyncio.Event()
+        queued = asyncio.Event()
+
+        class SlowPop(DatabaseArtifactProcessingQueue):
+            stall = False
+
+            async def put(self, binding_name, items, put_at):
+                await super().put(binding_name, items, put_at)
+                queued.set()
+
+            async def pop(self, binding_name, limit):
+                if self.stall:
+                    blocked.set()
+                    await resume.wait()
+                return await super().pop(binding_name, limit)
+
+        async with _profile(tmp_path, "discover-during-pop") as profile:
+            queue = SlowPop(profile.database)
+            launcher = _Launcher(profile.database)
+            async with _supervisor(profile, launcher, queue=queue, lease_mode="oceanbase") as supervisor:
+                try:
+                    queue.stall = True
+                    supervisor.wake(BINDING)
+                    await _wait(blocked.is_set)
+                    await _request(profile.database, BINDING, "next")
+                    supervisor.wake(BINDING)
+                    # A different node must be able to claim new work while this consumer is stuck.
+                    await _wait(queued.is_set, timeout_seconds=1)
+                    assert await queue.size(BINDING) == 1
+                    assert not launcher.assignments
+                finally:
+                    resume.set()
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("drop_first", [False, True])
+def test_shared_queue_does_not_reoffer_a_scope_between_local_pop_and_claim(tmp_path, drop_first):
+    async def scenario():
+        checking = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def admit(_connection, scopes):
+            if not checking.is_set():
+                checking.set()
+                await resume.wait()
+                if drop_first:
+                    return ()
+            return scopes
+
+        async with _profile(tmp_path, "claim-in-flight") as profile:
+            launcher = _Launcher(profile.database)
+            intents = _ObservedIntents()
+            queue = _SharedQueue()
+            binding = ArtifactProcessingBinding(BINDING, "memory", launcher, invocation_scope_filter=admit)
+            await _request(profile.database, BINDING, "pending")
+            async with _supervisor(profile, launcher, binding=binding, queue=queue, intents=intents) as supervisor:
+                try:
+                    await _wait(checking.is_set)
+                    await _request(profile.database, BINDING, "pending")
+                    await intents.more_request_scans()
+                    # The pop has already removed the hint. A second hint would compete with the local claim.
+                    assert await queue.size(BINDING) == 0
+                finally:
+                    resume.set()
+                # A dropped claim must not pin this Scope, and either way the newer request must survive.
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert [work.claimed_request_generation for work in launcher.assignments] == [2]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("end", ["lease_loss", "replacement", "shutdown"])
+def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end):
+    async def scenario():
+        scanning = asyncio.Event()
+        stopped = asyncio.Event()
+
+        class BlockedDiscovery:
+            async def reconcile(self, after_scope_id, limit, *, fence):
+                scanning.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+
+        async with _profile(tmp_path, f"stop-discovery-{end}") as profile:
+            launcher = _Launcher(profile.database)
+            successor = _Launcher(profile.database)
+            await _request(profile.database, BINDING, "pending")
+            queue = DatabaseArtifactProcessingQueue(profile.database)
+            binding = ArtifactProcessingBinding(BINDING, "memory", launcher, pending_provider=BlockedDiscovery())
+            supervisor = _supervisor(
+                profile, launcher, binding=binding, queue=queue, lease_mode="oceanbase", oceanbase_lease_seconds=0.6
+            )
+            try:
+                await supervisor.start()
+                await _wait(scanning.is_set)
+                assert not stopped.is_set()
+                # The old scan must unwind before its own two-second timeout.
+                async with asyncio.timeout(1):
+                    if end == "lease_loss":
+                        async with profile.database.transaction() as connection:
+                            await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "successor")
+                        await _wait(lambda: supervisor.fence is None)
+                    elif end == "replacement":
+                        await supervisor.replace_binding(
+                            BINDING, ArtifactProcessingBinding(BINDING, "memory", successor)
+                        )
+                    else:
+                        await supervisor.close()
+                    assert stopped.is_set()
+                if end == "replacement":
+                    await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                    async with asyncio.timeout(5):
+                        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
+                            await asyncio.sleep(0.005)
+                    assert [work.scope_id for work in successor.assignments] == ["pending"]
+                assert not launcher.assignments
+                assert await queue.size(BINDING) == 0
+            finally:
+                await supervisor.close()
+
+    asyncio.run(scenario())
+
+
 def test_failed_scope_is_retried_while_new_scopes_keep_arriving(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "steady-arrivals") as profile:
@@ -832,8 +1010,9 @@ class _StuckHandle(_Handle):
         await super().terminate()
 
 
+@pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("persistent", [False, True])
-def test_slot_is_freed_once_a_later_termination_confirms_the_exit(tmp_path, persistent):
+def test_slot_is_freed_once_a_later_termination_confirms_the_exit(tmp_path, persistent, shared):
     async def scenario():
         async with _profile(tmp_path, f"termination-{persistent}") as profile:
             database = profile.database
@@ -844,7 +1023,8 @@ def test_slot_is_freed_once_a_later_termination_confirms_the_exit(tmp_path, pers
                 BINDING, "memory", launcher, worker_timeout_seconds=STUCK_TIMEOUT_SECONDS
             )
             intents = _ObservedIntents()
-            supervisor = _supervisor(profile, launcher, binding=binding, intents=intents)
+            queue = _SharedQueue() if shared else InMemoryArtifactProcessingQueue()
+            supervisor = _supervisor(profile, launcher, binding=binding, queue=queue, intents=intents)
             await supervisor.start()
             try:
                 if persistent:
@@ -1220,7 +1400,8 @@ def test_pops_follow_their_interval_when_scans_wake_the_node_in_between(tmp_path
     asyncio.run(scenario())
 
 
-def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path):
+@pytest.mark.parametrize("shared", [False, True])
+def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path, shared):
     async def scenario():
         async with _profile(tmp_path, "popped-queue") as profile:
             for index in range(5):
@@ -1235,9 +1416,10 @@ def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path):
             launcher = _Launcher(profile.database)
             binding = ArtifactProcessingBinding(BINDING, "memory", launcher, work_block=block)
             started = asyncio.get_running_loop().time()
+            queue = DatabaseArtifactProcessingQueue(profile.database) if shared else None
             # Longer than a scheduling cycle, so the loop waits for the delay instead of finding it already passed.
             async with _default_intervals(
-                profile, launcher, binding=binding, queue_limit=1, discovery_page_delay_seconds=0.2
+                profile, launcher, binding=binding, queue_limit=1, queue=queue, discovery_page_delay_seconds=0.2
             ) as supervisor:
                 # Each message is popped and found blocked. The queue then has room again, so the next page
                 # follows its short delay instead of the one-second intervals.
@@ -1377,5 +1559,188 @@ def test_ready_counts_each_queued_scope_once_across_scans(tmp_path):
                 for gate in launcher.gates.values():
                     gate.set()
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == len(scopes))
+
+    asyncio.run(scenario())
+
+
+def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path):
+    async def scenario():
+        in_cleanup = asyncio.Event()
+        release_cleanup = asyncio.Event()
+        rescanned = asyncio.Event()
+
+        class SlowProvider:
+            async def reconcile(self, after_scope_id, limit, *, fence):
+                assert fence is not None and limit > 0 and after_scope_id is None
+                if in_cleanup.is_set():
+                    rescanned.set()
+                    return None
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    in_cleanup.set()
+                    await release_cleanup.wait()
+
+        async with _profile(tmp_path, "replace-during-timeout-cleanup") as profile:
+            original = _Launcher(profile.database)
+            replacement = _Launcher(profile.database)
+            queue = DatabaseArtifactProcessingQueue(profile.database)
+            binding = ArtifactProcessingBinding(BINDING, "memory", original, pending_provider=SlowProvider())
+            supervisor = _supervisor(
+                profile,
+                original,
+                binding=binding,
+                queue=queue,
+                lease_mode="oceanbase",
+                oceanbase_lease_seconds=1.2,
+                discovery_timeout_seconds=0.05,
+            )
+            await _request(profile.database, BINDING, "pending")
+            try:
+                starter = asyncio.create_task(supervisor.start())
+                await asyncio.wait_for(in_cleanup.wait(), timeout=2.0)
+                replacing = asyncio.create_task(
+                    supervisor.replace_binding(BINDING, ArtifactProcessingBinding(BINDING, "memory", replacement))
+                )
+                await asyncio.sleep(0.02)
+                release_cleanup.set()
+                await asyncio.wait_for(starter, timeout=2.0)
+                await asyncio.wait_for(replacing, timeout=2.0)
+                await _wait(lambda: len(replacement.assignments) == 1)
+                assert not rescanned.is_set()
+                assert not original.assignments
+                assert await queue.size(BINDING) == 0
+            finally:
+                release_cleanup.set()
+                await asyncio.wait_for(supervisor.close(), timeout=4.0)
+
+    asyncio.run(scenario())
+
+
+class _FakeQueueResult:
+    def __init__(self, rows=(), rowcount=0):
+        self._rows = list(rows)
+        self.rowcount = rowcount
+
+    def all(self):
+        return list(self._rows)
+
+
+class _ScriptedQueueConnection:
+    def __init__(self, steps):
+        self.steps = list(steps)
+        self.calls: list[tuple[str, str]] = []
+        self.dialect = type("_Dialect", (), {"name": "mysql"})()
+
+    async def execute(self, statement):
+        sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        self.calls.append(("execute", sql))
+        action = self.steps.pop(0)
+        if isinstance(action, BaseException):
+            raise action
+        return action
+
+    async def scalar(self, statement):
+        sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        self.calls.append(("scalar", sql))
+        action = self.steps.pop(0)
+        if isinstance(action, BaseException):
+            raise action
+        return action
+
+
+class _ScriptedQueueDatabase:
+    def __init__(self, connections):
+        self._connections = list(connections)
+        self.engine = type("_Engine", (), {"dialect": type("_Dialect", (), {"name": "mysql"})()})()
+
+    def transaction(self):
+        conn = self._connections.pop(0)
+
+        class _Tx:
+            async def __aenter__(self):
+                return conn
+
+            async def __aexit__(self, *_):
+                return False
+
+        return _Tx()
+
+
+def test_skip_locked_pop_avoids_widening_on_short_queues():
+    now = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+
+    async def scenario():
+        empty_conn = _ScriptedQueueConnection([_FakeQueueResult(()), None])
+        partial_conn = _ScriptedQueueConnection([_FakeQueueResult([("a", 1, now)]), None, _FakeQueueResult(rowcount=1)])
+        full_conn = _ScriptedQueueConnection([
+            _FakeQueueResult([("a", 1, now), ("b", 2, now)]),
+            _FakeQueueResult(rowcount=2),
+        ])
+        widened_conn = _ScriptedQueueConnection([
+            _FakeQueueResult(()),
+            1,
+            _FakeQueueResult([("c", 3, now)]),
+            None,
+            _FakeQueueResult(rowcount=1),
+        ])
+        db = cast(Any, _ScriptedQueueDatabase([empty_conn, partial_conn, full_conn, widened_conn]))
+        queue = DatabaseArtifactProcessingQueue(db)
+
+        assert await queue.pop(BINDING, 2) == ()
+        assert [kind for kind, _ in empty_conn.calls] == ["execute", "scalar"]
+
+        assert await queue.pop(BINDING, 2) == (QueuedScope("a", 1, now),)
+        assert [kind for kind, _ in partial_conn.calls] == ["execute", "scalar", "execute"]
+
+        assert await queue.pop(BINDING, 2) == (QueuedScope("a", 1, now), QueuedScope("b", 2, now))
+        assert [kind for kind, _ in full_conn.calls] == ["execute", "execute"]
+
+        assert await queue.pop(BINDING, 2) == (QueuedScope("c", 3, now),)
+        assert [kind for kind, _ in widened_conn.calls] == ["execute", "scalar", "execute", "scalar", "execute"]
+
+    asyncio.run(scenario())
+
+
+def test_skip_locked_pop_falls_back_on_unsupported_mysql_and_propagates_other_errors(tmp_path):
+    now = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+
+    async def scenario():
+        async with _profile(tmp_path, "skip-locked-fallback") as profile:
+            fallback_queue = DatabaseArtifactProcessingQueue(profile.database)
+            fallback_queue._skip_locked = True
+            await fallback_queue.put(BINDING, [QueuedScope("s1", 1)], now)
+
+            unsupported = DBAPIError(
+                "SELECT ... SKIP LOCKED", {}, Exception(1235, "This version does not support SKIP LOCKED")
+            )
+            orig_execute = profile.database.transaction
+            calls = 0
+
+            class _InjectingDb:
+                engine = fallback_queue._database.engine
+
+                def transaction(self):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        conn = _ScriptedQueueConnection([unsupported])
+                        return _ScriptedQueueDatabase([conn]).transaction()
+                    return orig_execute()
+
+            fallback_queue._database = cast(Any, _InjectingDb())
+            popped = await fallback_queue.pop(BINDING, 1)
+            assert len(popped) == 1 and popped[0].scope_id == "s1"
+            assert not fallback_queue._skip_locked
+
+        lock_timeout = DBAPIError("SELECT", {}, Exception(1205, "Lock wait timeout exceeded"))
+        failing_db = cast(Any, _ScriptedQueueDatabase([_ScriptedQueueConnection([lock_timeout])]))
+        with pytest.raises(DBAPIError):
+            await DatabaseArtifactProcessingQueue(failing_db).pop(BINDING, 1)
+
+        invalidated = DBAPIError("SELECT", {}, Exception(1064, "syntax"), connection_invalidated=True)
+        inv_db = cast(Any, _ScriptedQueueDatabase([_ScriptedQueueConnection([invalidated])]))
+        with pytest.raises(DBAPIError):
+            await DatabaseArtifactProcessingQueue(inv_db).pop(BINDING, 1)
 
     asyncio.run(scenario())
