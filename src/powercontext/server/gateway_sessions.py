@@ -12,10 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Internal development-only v1 replay persistence routes.
+"""Private authenticated UDS routes for tool receipts and experimental replay.
 
-Not installed by normal Server startup. Mount only on a private UDS application
-for development acceptance. The Server owns the replay encryption key.
+Only tool receipts are configurable at normal Server startup. The Server owns the replay encryption key.
 Cumulative quotas are not provided.
 Bytes use canonical RFC 4648 base64. Put retries compare the authenticated logical block;
 read continuation is the exclusive (message_position, insertion_position, ordinal).
@@ -229,8 +228,19 @@ def install_gateway_session_dev_routes(app: FastAPI, *, token: str, storage_key:
     async def read(request: Request):
         return await _dispatch(request, storage_key, write=False)
 
-    from powercontext.server.app import _authorize_checks, _require_access_control
     from powercontext.server.gateway_compaction import mount_compaction
+
+    dependencies = [Depends(gateway_channel(token))]
+    mount_compaction(app, token=token, storage_key=storage_key)
+    app.add_api_route(PREFIX + "/blocks/put", put, methods=["POST"], dependencies=dependencies, include_in_schema=False)
+    app.add_api_route(
+        PREFIX + "/blocks/read", read, methods=["POST"], dependencies=dependencies, include_in_schema=False
+    )
+
+
+def mount_gateway_tools(app: FastAPI, *, token: str, storage_key: bytes) -> None:
+    """Expose only authenticated tool operations. Never mount replay or adoption here."""
+    from powercontext.server.app import _authorize_checks, _require_access_control
 
     async def tools(request: Request, response: Response, operation: Literal["claim", "status", "complete"]):
         response.headers["Cache-Control"] = "no-store"
@@ -258,12 +268,10 @@ def install_gateway_session_dev_routes(app: FastAPI, *, token: str, storage_key:
         except (EpochConflict, ToolConflict, InvalidTag, ValueError):
             raise HTTPException(409, "tool_conflict") from None
 
-    dependencies = [Depends(gateway_channel(token))]
-    mount_compaction(app, token=token, storage_key=storage_key)
     app.add_api_route(
-        PREFIX + "/tools/{operation}", tools, methods=["POST"], dependencies=dependencies, include_in_schema=False
-    )
-    app.add_api_route(PREFIX + "/blocks/put", put, methods=["POST"], dependencies=dependencies, include_in_schema=False)
-    app.add_api_route(
-        PREFIX + "/blocks/read", read, methods=["POST"], dependencies=dependencies, include_in_schema=False
+        PREFIX + "/tools/{operation}",
+        tools,
+        methods=["POST"],
+        dependencies=[Depends(gateway_channel(token))],
+        include_in_schema=False,
     )

@@ -23,6 +23,7 @@ import base64
 import http.client
 import json
 import os
+import secrets
 import shutil
 import signal
 import socket
@@ -331,6 +332,8 @@ def _lifecycle_core(tmp_path, uds, endpoint, protocol, *, epoch_key=None, forbid
         }
     })
     roles = ["scope.contributor"]
+    if native_codex:
+        environment["POWERCONTEXT_SERVER_GATEWAY_TOOL_KEY"] = secrets.token_hex(32)
     if epoch_key:
         environment["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"] = epoch_key
         roles.append("gateway.user")
@@ -995,8 +998,6 @@ def test_core_window_refusal_signals_host_without_provider_send(tmp_path, short_
 
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
 def test_harness_compacts_after_core_window_refusal(tmp_path, short_tmp_path, gateway_binary, monkeypatch, protocol):
-    import secrets
-
     from powercontext.client.gateway_compaction import CompactionHarness, HarnessCheckpoint
 
     _mount_replay_server(monkeypatch)

@@ -150,6 +150,12 @@ asyncio.run(main())
 | `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 反向代理转发客户端请求至 Core 时保留客户端自身凭据，不会用此令牌替换。 |
 | Core 认证（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署对外开放前必须启用 Core 鉴权并配置有效令牌。 |
 
+### 网关工具执行回执
+
+要启用私有工具执行回执，请配置 [gateway-state 组件](database-migrations.md)，在私有 Unix 套接字上运行一个强制访问控制的 Server。配置 `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN`，并将 `POWERCONTEXT_SERVER_GATEWAY_TOOL_KEY` 设为独立随机生成的 32 字节密钥，编码为 64 位十六进制字符串。请保持加密密钥稳定，与数据库分开备份，切勿分发给工作进程。未配置密钥时，回执接口关闭。启用回执不会开放重放或压缩接口。
+
+工作进程需要 Server 认证、网关状态令牌、网关调用权限以及作用域读取和贡献权限。所有工作进程必须共用同一 Server 身份和认证会话。重启后，请刷新进程代次并查询原调用。密钥缺失或解密失败均不允许重新执行。对账前，请停止原工作进程并独立核实未决操作的实际结果。已完成回执在 24 小时后可被清理，请勿在此期限后重新投递。未决记录会保留。
+
 ### 网关 OAuth 订阅
 
 通过 `PC_GATEWAY_SUBSCRIPTION` 选择上游订阅渠道，HTTP 渠道需配合 `PC_GATEWAY_SUBSCRIPTION_CREDENTIALS` 指定私有凭据文件：

@@ -44,6 +44,23 @@ SESSION = Session("deployment", "service:host", "scope", "powercontext:chat")
 SPEC = EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat-v1")
 
 
+def test_tool_storage_requires_independent_key_and_private_channel(short_tmp_path):
+    key = SecretStr("ab" * 32)
+    channel = SecretStr("cd" * 32)
+    private = HttpConfig(uds=short_tmp_path / "core.sock")
+    enforced = AccessControlConfig(mode="enforced")
+    for token, secret, listener in (
+        (None, key, private),
+        (channel, SecretStr("z" * 64), private),
+        (channel, SecretStr("ab" * 31), private),
+        (key, key, private),
+        (channel, key, HttpConfig()),
+    ):
+        with pytest.raises(ValueError, match="GATEWAY_") as error:
+            ServerSettings(gateway_state_token=token, gateway_tool_key=secret, http=listener, access=enforced)
+        assert secret.get_secret_value() not in str(error.value)
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_managed_epoch_storage_requires_explicit_selection(tmp_path, enabled) -> None:
     config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'managed.db'}")

@@ -91,6 +91,7 @@ def test_gateway_sessions_persist_over_uds(tmp_path, short_tmp_path, monkeypatch
     # Mount explicitly in the spawned process; production startup does not install it.
     environment["POWERCONTEXT_SERVER_HTTP_UDS"] = str(socket_path)
     environment["POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN"] = secrets.token_hex(16)
+    environment["POWERCONTEXT_SERVER_GATEWAY_TOOL_KEY"] = secrets.token_hex(32)
     epoch_path = "/_powercontext/private/gateway-epochs"
 
     def generation(client):

@@ -161,6 +161,12 @@ Install a [prebuilt Gateway](install-gateway.md) to use the Rust executable with
 
 Before exposing a combined deployment, set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and configure valid Core authentication credentials, as in the UDS example above. Clients of protected Core routes must use Core credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls; the reverse proxy does not substitute it for client credentials.
 
+### Gateway tool receipts
+
+To enable private tool receipts, provision the [gateway-state bundle](database-migrations.md) and run one Server with enforced access control on a private Unix socket. Configure `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` and set `POWERCONTEXT_SERVER_GATEWAY_TOOL_KEY` to 32 independently generated random bytes encoded as 64 hexadecimal digits. Keep the encryption key stable, back it up separately from the database and never distribute it to workers. Without the key the receipt routes are disabled. Enabling receipts does not expose replay or compaction routes.
+
+Workers need Server authentication, the Gateway state token, Gateway invocation and scope read and contribute permissions. All workers must share the same Server identity and authenticated session. After a restart, refresh the process generation and check the original call. A missing key or failed decryption never authorizes re-execution. Stop the previous worker and independently verify pending effects before reconciliation. Completed receipts become eligible for deletion after 24 hours. Avoid redelivery beyond that window. Pending effects are retained.
+
 ### Gateway OAuth subscriptions
 
 Choose `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude` with `PC_GATEWAY_SUBSCRIPTION`. HTTP channels require `PC_GATEWAY_SUBSCRIPTION_CREDENTIALS` to point to a private file. Codex and Gemini reuse CLI logins; Grok coordinates renewal with its CLI. Copilot, Qwen and Kimi can create independent device grants.
