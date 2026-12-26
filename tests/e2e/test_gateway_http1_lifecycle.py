@@ -885,16 +885,53 @@ def test_durable_recall_survives_gateway_restart(
                             latest = requests[2][items][-1]["content"]
                             assert "8123" in (latest[-1]["text"] if items == "input" else latest)
                             if items == "input":
-                                for change in (
-                                    {"instructions": "Edited"},
-                                    {"input": [*body[items], {"type": "item_reference", "id": "msg_external"}]},
-                                    {"conversation": "conv_external"},
-                                    {"previous_response_id": "resp_external"},
-                                    {"store": True},
-                                ):
-                                    assert client.post(path, headers=headers, json=body | change).status_code == 409
-                                assert provider.sends == 3
+                                _assert_incompatible_history_rejected(client, path, headers, body, provider)
                 assert requests[0] == requests[1]
+                if items == "input":
+                    # A third process must recover both anchors, including the
+                    # tool pair between them, before extending the same Epoch.
+                    with _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, client, _):
+                        _exercise_responses_history(client, path, headers, body, requests)
             finally:
                 provider.shutdown()
                 worker.join()
+
+
+def _exercise_responses_history(client, path, headers, body, requests):
+    history = body["input"]
+    # Two anchors are already durable. Fill the documented 16-block limit.
+    for turn in range(2, 16):
+        previous = requests[-1]["input"]
+        history.extend([
+            {"type": "function_call", "call_id": f"call_{turn}", "name": "lookup", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": f"call_{turn}", "output": "结果 " * 80},
+            {"role": "user", "content": f"Alpha port {turn}"},
+        ])
+        response = client.post(path, headers=headers, json=body)
+        assert response.status_code == 200, response.text
+        current = requests[-1]["input"]
+        assert current[:-3] == previous
+        assert current[-3:-1] == history[-3:-1]
+        assert "8123" in current[-1]["content"][-1]["text"]
+
+    sent = len(requests)
+    history.append({"role": "user", "content": "Alpha port overflow"})
+    assert client.post(path, headers=headers, json=body).status_code == 409
+    assert len(requests) == sent
+    # The previous snapshot remains usable after refusing a new anchor.
+    history.pop()
+    assert client.post(path, headers=headers, json=body).status_code == 200
+    assert requests[-1] == requests[-2]
+
+
+def _assert_incompatible_history_rejected(client, path, headers, body, provider):
+    sent = provider.sends
+    for change in (
+        {"instructions": "Edited"},
+        {"input": [*body["input"], {"type": "item_reference", "id": "msg_external"}]},
+        {"conversation": "conv_external"},
+        {"previous_response_id": "resp_external"},
+        {"store": True},
+    ):
+        assert client.post(path, headers=headers, json=body | change).status_code == 409
+    assert provider.sends == sent
