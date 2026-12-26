@@ -36,6 +36,15 @@ pub fn needs_review(request: &str, reply: &str) -> bool {
     matches!((script(request), script(reply)), (Some(left), Some(right)) if left != right)
 }
 
+/// Select a short built-in status when the model cannot supply a localized reply.
+pub(crate) fn notice<'a>(request: &str, chinese: &'a str, english: &'a str) -> &'a str {
+    if script(request) == Some(Script::Han) {
+        chinese
+    } else {
+        english
+    }
+}
+
 /// A link contains no language signal; use only an earlier message by the same participant.
 pub(crate) fn link_clarification_from_context(text: &str) -> Option<&'static str> {
     match script(text) {
