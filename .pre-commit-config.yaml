@@ -15,6 +15,9 @@ repos:
       - id: end-of-file-fixer
         exclude: ^(?:evaluation/memory/locomo/dataset/locomo10\.json|gateway/crates/pc-gateway-app/tests/fixtures/republic/cases/.*\.sse)$
       - id: trailing-whitespace
+        # The OpenCode bundle includes zod, whose generated-code templates keep trailing spaces; CI checks the bundle
+        # matches the build byte for byte.
+        exclude: ^integrations/opencode/plugins/powercontext/lib/
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: "v0.15.7"

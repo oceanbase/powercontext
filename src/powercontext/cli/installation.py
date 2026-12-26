@@ -174,6 +174,8 @@ def setup(
                 dsh_target=options.get("dsh_target"),
                 **native,
             )
+            if host == "opencode":
+                options["connection"] = connection  # Its install saves the connection before the plugin can load.
             if installer is None:
                 installer = installers()[host](**options)
             report = (
