@@ -40,6 +40,10 @@
         "cursorSigningSecret": {
           "type": "string",
           "minLength": 1
+        },
+        "redisUrl": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
@@ -85,6 +89,13 @@
         "maxWorkers": {
           "type": "integer",
           "minimum": 1
+        },
+        "queue": {
+          "enum": [
+            "memory",
+            "database",
+            "redis"
+          ]
         },
         "resources": {
           "type": "object"

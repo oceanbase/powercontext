@@ -100,6 +100,18 @@ spec:
               value: global
             - name: POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_MAX_WORKERS
               value: {{ $root.Values.background.maxWorkers | quote }}
+            {{- if eq $role "background" }}
+            {{- /* API Pods run no processing, so they get neither the queue nor its Redis URL. */}}
+            - name: POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE
+              value: {{ $config.queue | quote }}
+            {{- if eq $config.queue "redis" }}
+            - name: POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ $root.Values.secretKeys.redisUrl | quote }}
+            {{- end }}
+            {{- end }}
             - name: POWERCONTEXT_SERVER_EXTERNAL_SKILLS
               value: '{"targets": []}'
             - name: POWERCONTEXT_SERVER_LOGGING_FORMAT

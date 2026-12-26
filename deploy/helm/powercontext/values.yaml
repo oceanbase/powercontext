@@ -44,6 +44,8 @@ secretKeys:
   databaseUrl: database-url
   bearerToken: bearer-token
   cursorSigningSecret: cursor-signing-secret
+  # Read only when background.queue is redis.
+  redisUrl: redis-url
 
 # Additional Secret containing provider environment variables (e.g. OPENAI_API_KEY).
 providerSecret: ""
@@ -82,6 +84,9 @@ background:
   replicas: 1
   # Legacy alias for topic-memory's worker quota, not a global process limit.
   maxWorkers: 2
+  # The processing queue. memory: only the lease holder runs workers.
+  # database or redis: every background replica runs workers from the shared queue.
+  queue: memory
   resources:
     requests:
       cpu: 100m

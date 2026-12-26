@@ -158,7 +158,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MIN_CANDIDATES` | `5` | 历史召回保底数量 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_MAX_WORKERS` | `10` | Topic 独立 Worker 额度（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_MAX_WORKERS`） |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Topic Scope 调用总超时（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_WORKER_TIMEOUT_SECONDS`） |
-| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | 进程角色：`all`、`api` 或 `background` |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | 进程角色：`all`、`api` 或 `background`（见[部署形态](#部署形态)） |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` 共用一条 Lease；`dedicated` 每 Family 独立 Lease |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | 根据模型推导 | JSON Family 列表；API 端可无模型凭据声明能力 |
 | `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | 仅在 Linux 上生效。启用后，符合条件的内置 Worker 进程在绑定、制品类型和 Supervisor 组均相同时最多处理 8 个任务。其他平台仍为每个任务启动新进程。Worker 并发上限不变。开启 Server 链路追踪后仍可复用进程，每个任务单独采集追踪上下文。 |
@@ -306,11 +306,78 @@ powercontext server run
 
 `OPENAI_API_KEY` 等凭据由对应推理 provider 从环境变量读取，请勿放入命令行参数、文档或 Memory。定时提取需同时配置 generation 模型与间隔；显式 Memory 写入不依赖这两项。
 
+### 部署形态
+
+同一部署的所有进程使用同一个数据库，每个进程有一个角色：`all`（默认）既提供 API 又运行后台处理，`api` 只提供 API，`background` 只运行后台处理。SQLite 和嵌入式 seekDB 只支持一个 `all` 进程；`oceanbase` 数据库类型（也用于连接独立 seekdb 服务器）支持任意数量、任意角色的进程。哪些进程运行 Worker 由处理队列决定：
+
+| 形态 | 数据库类型 | 队列 | 运行 Worker 的进程 |
+| --- | --- | --- | --- |
+| 单进程 | 任意 | `memory`（默认） | 这个 `all` 进程 |
+| 一主多备 | `oceanbase` | `memory`（默认） | 持有 Lease 的那个 `all` 或 `background` 进程；其余进程待命，它停止后由其中一个接手 |
+| 共享队列：数据库表 | `oceanbase` | `database` | 每个 `all` 和 `background` 进程 |
+| 共享队列：Redis | `oceanbase`，另需 Redis 服务 | `redis` | 每个 `all` 和 `background` 进程 |
+
+上表按默认的 `global` Supervisor 模式说明。`dedicated` 模式下每个 Family 有自己的 Lease，使用 `memory` 队列时，每个 Family 的 Worker 运行在持有该 Family Lease 的进程中。
+
+运行多个进程时，所有进程从同一个环境文件启动，以保证下列配置一致：
+
+- **数据库**：`DATABASE_KIND=oceanbase` 和相同的 `DATABASE_URL`。首次启动前先准备数据库，并用这个文件运行 `server db-migrate`，见[使用 OceanBase](../get-started/install-and-run.md#使用-oceanbase)。
+- **处理配置**：`db-migrate` 会记录 Supervisor 模式和处理 Family。每个进程启动时把自己的配置与这份记录比较，不一致时报 `Processing configuration differs from the completed maintenance manifest` 并停止。Family 由模型配置推导，没有配置模型的进程推导结果为空。因此要么给每个进程相同的模型配置，要么在每个进程上设置相同的 `ARTIFACT_PROCESSING_FAMILIES` 列表，后者让 API 进程可以不配置模型。修改模式或 Family 需要执行 [Processing 配置维护](database-migrations.md#processing-配置维护)。
+- **Cursor 签名密钥**：设置 `CURSOR_SIGNING_SECRET`。不设置时每台主机各自生成密钥，一台主机上的进程签发的分页 cursor 会被其他主机上的进程拒绝。
+- **队列**：`ARTIFACT_PROCESSING_QUEUE` 及其 Redis 地址只由 `all` 和 `background` 进程读取，这些进程必须使用相同的取值。
+
+每个进程单独设置的只有：
+
+- **角色**：`server run --role all|api|background`，或 `ARTIFACT_PROCESSING_ROLE`。
+- **端口（多个进程在同一主机上时）**：每个 `all` 或 `api` 进程监听各自的 `--port`（`HTTP_PORT`，默认 `8000`）。开启指标时，每个 `background` 进程在各自的 `METRICS_BACKGROUND_PORT`（默认 `8001`）上提供 `/metrics` 和 `/health/live`。
+
+**单进程**：`powercontext server run` 以 `memory` 队列启动一个 `all` 进程，数据库是用户数据目录下的 SQLite。配置生成模型后才会运行后台处理。`oceanbase` 数据库也可以只运行一个进程。
+
+**一主多备**：共用的环境文件：
+
+```dotenv
+POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
+POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encoded-password@host:2881/powercontext?charset=utf8mb4'
+POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET='<至少 32 字节的随机密钥>'
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=provider:model-name
+# 另加 provider 的凭据，例如 OPENAI_API_KEY
+```
+
+在一台主机上启动一个 API 进程和两个后台进程：
+
+```bash
+powercontext server run --env-file deployment.env --role api --port 8000
+POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT=8001 powercontext server run --env-file deployment.env --role background
+POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT=8002 powercontext server run --env-file deployment.env --role background
+```
+
+进程环境变量优先于环境文件，所以两个后台进程各用一个端口。在负载均衡后面增加 `api` 进程可以提高请求处理能力；增加 `background` 进程只增加待命进程，不增加 Worker。
+
+**共享队列：数据库表**：在环境文件中加一行，用同样的命令启动：
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database
+```
+
+这时每个后台进程按各自的 `*_MAX_WORKERS` 运行 Worker，每增加一个后台进程，部署的 Worker 总数就相应增加。
+
+**共享队列：Redis**：把 `database` 换成：
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=redis
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL='redis://:<password>@redis.internal:6379/0'
+```
+
+运行 `all` 和 `background` 进程的环境都要安装 `redis` 可选依赖，Docker 镜像已包含。
+
+在后三种形态之间切换时，停止全部 `all` 和 `background` 进程，再以新的队列启动，不需要数据库维护。共享队列的行为和调优见[多进程处理](#多进程处理)。在 Kubernetes 上，Helm Chart 在 OceanBase 上运行 `api` 和 `background` 两类 Pod，并用 `background.queue` 选择队列，见[在 Kubernetes 上部署](kubernetes.md)。
+
 ### 多进程处理
 
 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` 或 `redis` 让同一部署的每个 `all` 或 `background` 进程都运行 Worker。Leader 仍然只有一个，由它扫描待处理的 Scope 并放入队列，即数据库表 `pc_artifact_processing_queue`，或每个 binding 一个的 Redis 有序集合；每个后台进程按取出间隔从队列取出，在该 Scope 的处理 intent 上登记后启动 Worker。一个 Scope 同一时间只由一个进程处理。
 
 - **所有后台进程使用相同的取值**：切换队列实现时先停止全部 `all` 和 `background` 进程，再以新配置启动。队列内容不需要迁移，Leader 会从处理 intent 重新放入。
+- **Kubernetes**：Helm Chart 用 `background.queue` 设置后台 Pod 的队列，见[在 Kubernetes 上部署](kubernetes.md)。
 - **Worker 额度按进程计算**：`*_MAX_WORKERS` 是每个进程的上限，部署的总并发是各进程之和。模型服务有限流时按后台进程数下调。
 - **进程崩溃后的接手**：崩溃进程留下的登记在 Worker 超时加 60 秒后到期，之后由其他进程接手。正常停止的进程会立即释放登记。
 - **单进程部署**：SQLite 和嵌入式 seekDB 也可以选择 `database`，但只有一个进程，没有收益；进程崩溃重启后要等登记到期才恢复被中断的 Scope，而 `memory` 在重启后立即恢复。
@@ -321,7 +388,7 @@ Redis 队列：
 - **安装**：安装 `redis` 可选依赖，例如 `uv tool install "powercontext[cli,server,redis]"`。Docker 镜像已包含。未安装时，以 `redis` 运行后台处理的进程启动失败，并在错误中指出缺少的可选依赖。
 - **键**：每个 binding 一个有序集合，键名为 `powercontext:processing-queue:<binding>`。多个部署共用一个 Redis 服务时，在地址中使用不同的数据库编号。
 - **不需要持久化**：Redis 重启、清空或淘汰导致丢失的消息，Leader 会根据处理 intent 重新放入，因此 Redis 不开启 AOF 或 RDB 也可以。
-- **Redis 不可用时**：正在运行的 Worker 继续执行，新任务等 Redis 恢复后再开始。每次调用最多等待 2 秒，失败后在下一个间隔重试。`socket_timeout` 等连接参数可以写在地址的查询字符串中。
+- **Redis 不可用时**：正在运行的 Worker 继续执行，新任务等 Redis 恢复后再开始。建立连接和等待每次回复分别计算超时，默认各 2 秒（`socket_connect_timeout` 和 `socket_timeout`）。这两个超时针对每一步，不是整次调用的上限：在新连接上，一次调用还要先等连接初始化完成才发送命令，因此失败前可能超过 2 秒。失败的调用在下一个间隔重试。这两个参数都可以写在地址的查询字符串中，例如 `?socket_timeout=1`。
 
 调优：
 
