@@ -18,6 +18,7 @@ import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -330,3 +331,33 @@ except ServiceError:
         )
         assert child.stdout.strip() == "busy"
     assert competing_thread() == "acquired"
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_configuration_revision_preserves_installed_observability_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool
+) -> None:
+    controller, adapter, _target = _controller(tmp_path)
+    controller.install(env_file=_configuration(tmp_path, "original.env"), require_ready=True)
+    controller.stop()
+    assert adapter.definition is not None
+    # Same registration as `service install --observability`, without requiring the OTLP exporter extra.
+    observability_home = str(tmp_path / "observability")
+    adapter.write(adapter.render(replace(adapter.definition, observability_home=observability_home)))
+    assert controller.start().ok
+    revision = _configuration(tmp_path, "revision.env", 8100)
+
+    if interrupted:
+
+        def interrupt() -> None:
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as fault:
+            fault.setattr(adapter, "update_suspended", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                controller.configure(env_file=revision, restart=True)
+    controller.configure(env_file=revision, restart=True)
+
+    assert adapter.definition is not None and adapter.definition.endpoint == "http://127.0.0.1:8100"
+    assert adapter.definition.observability_home == observability_home
+    assert controller.start().ok

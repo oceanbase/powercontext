@@ -545,7 +545,11 @@ class ServiceController:
             if record is not None and record.get("phase") == "configuration_switching":
                 previous, _ = self._validated_switch(record)
                 previous_target = previous.target_definition
-                target = replace(target, data_dir=previous_target.data_dir)
+                target = replace(
+                    target,
+                    data_dir=previous_target.data_dir,
+                    observability_home=previous_target.observability_home,
+                )
                 if previous_target != target:
                     raise ServiceError("the configuration revision changed; cannot resume the accepted switch")  # noqa: TRY003
                 self._recover_definition_switch(configuration=True)
@@ -556,7 +560,7 @@ class ServiceController:
             definition = registration.definition
             if definition is None:
                 raise ServiceError("the installed service has no definition")  # noqa: TRY003
-            target = replace(target, data_dir=definition.data_dir)
+            target = replace(target, data_dir=definition.data_dir, observability_home=definition.observability_home)
             if definition.env_file is not None and target.env_file is not None:
                 if definition.env_file.path == target.env_file.path and definition.env_file != target.env_file:
                     raise ServiceError("configuration changes require a separate immutable revision")  # noqa: TRY003
