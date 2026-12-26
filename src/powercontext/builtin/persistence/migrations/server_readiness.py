@@ -328,18 +328,12 @@ def _processing_configuration_guidance(error, runner, database):
 
 
 def _persisted_processing_manifest(database):
-    """Read the persisted Processing declaration read-only; the guidance stays best effort.
-
-    Vector storage has no registered Processing configuration switch, so it also returns None there: there is no
-    supported operation to name.
-    """
+    """Read the persisted Processing declaration read-only; the guidance stays best effort."""
     if database.kind != "sqlite":
         return None
     from urllib.parse import quote
 
     from sqlalchemy import create_engine
-
-    from .vector_profile import read_embedding_profile
 
     try:
         url = make_url(database.url)
@@ -349,8 +343,6 @@ def _persisted_processing_manifest(database):
         engine = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true")
         try:
             with engine.connect() as connection:
-                if read_embedding_profile(connection) is not None:
-                    return None
                 row = connection.exec_driver_sql(
                     "SELECT config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
                 ).first()
