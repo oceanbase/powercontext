@@ -21,6 +21,9 @@ import copy
 import json
 import multiprocessing
 import os
+import signal
+import sys
+from contextlib import redirect_stdout
 from decimal import Decimal
 
 import httpx
@@ -81,6 +84,54 @@ def _terminate_v20_before_scoring(directory, rejected=False, during_state_write=
             transport=httpx.MockTransport(respond),
         )
     )
+
+
+def _run_cli_until_scoring_waits(directory, ready, rejected):
+    from powercontext_eval_evidence_admission.v20 import __main__ as cli
+
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    scoring_context = workflow._scoring_context
+    run_next = workflow.run_next
+
+    async def wait_during_scoring(*args):
+        value = await scoring_context(*args)
+        if read_json(directory / "state.json")["state"] == "scoring_pending":
+            ready.send(True)
+            await asyncio.Event().wait()
+        return value
+
+    response = mock_response()
+    response["model"] = "deepseek-flash"
+    response["choices"][0]["message"]["content"] = '{"candidates":[]}'
+    if rejected:
+        response["choices"][0]["message"]["content"] = json.dumps(
+            {
+                "candidates": [
+                    {
+                        "kind": "fact",
+                        "text": "Synthetic rejection.",
+                        "description": "Synthetic rejection.",
+                        "evidence_ids": ["not-supplied"],
+                    }
+                ]
+            }
+        )
+
+    def respond(_request):
+        with (directory / "cancel-mock-requests.txt").open("a", encoding="utf-8") as stream:
+            stream.write("request\n")
+        return httpx.Response(200, json=response)
+
+    async def run_offline(session, *, execute_live=False):
+        # Exercise the real CLI cancellation path with the native offline runner;
+        # no live credentials, freeze bypass or external provider is needed.
+        return await run_next(session, transport=httpx.MockTransport(respond))
+
+    workflow._scoring_context = wait_during_scoring
+    workflow.run_next = run_offline
+    sys.argv = ["v20", "run", "--session", str(directory), "--execute-live"]
+    with (directory / "cancel-cli.jsonl").open("w", encoding="utf-8") as output, redirect_stdout(output):
+        cli.main()
 
 
 def test_attempted_unknown_usage_is_excluded_from_remaining_plan():
@@ -311,6 +362,61 @@ def test_scoring_interruption_resumes_without_resending_or_double_charging(conti
     assert recovered["records"][-1]["score"] is not None
     assert recovered["records"][-1]["outcome"] == ("output_or_inference_failed" if rejected else "returned")
     assert recovered["records"][-1]["score"]["invalid_support_candidates"] == int(rejected)
+
+
+@pytest.mark.parametrize("rejected", [False, True], ids=["accepted", "citation-rejected"])
+@pytest.mark.parametrize("resume", [False, True], ids=["first-score", "recovered-score"])
+def test_sigint_during_pending_scoring_is_terminal_and_keeps_received_evidence(continuation, resume, rejected):
+    directory, source = continuation
+    original_history = (source / "state.json").read_bytes()
+    context = multiprocessing.get_context("fork")
+    if resume:
+        crashed = context.Process(target=_terminate_v20_before_scoring, args=(directory, rejected))
+        crashed.start()
+        crashed.join(60)
+        assert crashed.exitcode == 91
+
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=_run_cli_until_scoring_waits, args=(directory, sender, rejected))
+    try:
+        process.start()
+        sender.close()
+        assert receiver.poll(60), "CLI did not reach the pending-scoring wait"
+        assert receiver.recv() is True
+        pending = read_json(directory / "state.json")
+        assert pending["state"] == "scoring_pending"
+        record = pending["records"][-1]
+        assert record["scoring_state"] == "pending" and record["score"] is None
+        assert record["known_charge_cny"] is not None and record["provider_usage"] is not None
+        assert record["outcome"] == ("output_or_inference_failed" if rejected else "returned")
+        audit = {path: path.read_bytes() for path in (directory / "audit").glob("*.json")}
+        os.kill(process.pid, signal.SIGINT)
+        process.join(30)
+        assert process.exitcode == 130
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(10)
+        receiver.close()
+        sender.close()
+
+    state = read_json(directory / "state.json")
+    assert state == {**pending, "state": "cancelled", "stop_reason": "cancelled_during_scoring"}
+    assert {path: path.read_bytes() for path in (directory / "audit").glob("*.json")} == audit
+    assert (source / "state.json").read_bytes() == original_history
+    assert json.loads((directory / "cancel-cli.jsonl").read_text()) == {"state": "cancelled", "automatic_resend": False}
+    requests = directory / "cancel-mock-requests.txt"
+    assert (requests.read_text() if requests.exists() else "") == ("" if resume else "request\n")
+
+    def reject_request(_request):
+        pytest.fail("cancelled scoring must not resume or send another provider request")
+
+    with pytest.raises(EvaluationError, match="no_resend"):
+        asyncio.run(workflow.run_next(directory, transport=httpx.MockTransport(reject_request)))
+    assert workflow.status(directory)["state"] == "cancelled"
+    report = workflow.export(directory, directory / "cancel-report.json")
+    assert report["state"] == "cancelled" and report["decision"] == "insufficient_evidence"
+    assert read_json(directory / "state.json") == state
 
 
 @pytest.mark.parametrize("rejected", [False, True], ids=["accepted", "citation-rejected"])

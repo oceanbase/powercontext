@@ -313,6 +313,12 @@ async def _complete_pending_score(directory, manifest, state):
         record.update(score=score, scoring_state="complete", scoring_failed=False)
         save("attempt", record)
         core.dump(directory / "state.json", state)
+    except asyncio.CancelledError:
+        # The response and its usage are already durable; stop execution without
+        # advancing the cursor or changing the pending score and audit evidence.
+        state.update(state="cancelled", stop_reason="cancelled_during_scoring")
+        core.dump(directory / "state.json", state)
+        raise
     except Exception:  # noqa: BLE001 -- never retain evaluator or private response values
         record.update(score=None, scoring_state="failed", scoring_failed=True, failure_category="scoring_failure")
         save("attempt", record)

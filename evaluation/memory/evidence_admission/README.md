@@ -84,7 +84,14 @@ session lock; it does not promote temporary contents, resend a pending-scoring r
 The v18/v19/v20 command boundaries emit fixed error codes for invalid saved data, local configuration failures
 and unexpected exceptions. Validation details, private values, filesystem paths and tracebacks are excluded from
 these failure diagnostics. Failures exit with code 2; Ctrl-C retains the cancelled state output and exits with 130.
-The error handlers do not change persisted scoring, billing or cursor state and do not resend requests.
+These error-code handlers do not change persisted scoring, billing or cursor state and do not resend requests.
+
+In v19/v20, cancellation while rebuilding a pending score persists terminal `cancelled` state under the session
+lock before propagating to the CLI. The captured response, audit files, request outcome, usage, charges and cursor
+are preserved; an unfinished score remains pending. Running the cancelled session again cannot resume scoring or
+send later requests. Abrupt process termination without handled cancellation can instead leave `scoring_pending`
+for bound scoring recovery without resending the captured request. Neither case establishes completed evaluation,
+and local cancellation does not prove that the provider stopped execution or billing.
 
 Report generation reloads the bound review context and recomputes each imported review derivative's score. It rejects
 changed evidence, review bindings and cached scores, including numeric type changes; it never silently repairs them.
