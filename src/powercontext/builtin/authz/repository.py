@@ -20,6 +20,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import cache
 from hashlib import sha256
 from typing import Any
 
@@ -33,6 +34,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    bindparam,
     cast,
     delete,
     func,
@@ -650,67 +652,27 @@ class RelationalAccessRepository:
         Point decisions read only exact resources and their policy parents. Discovery
         leaves binding_resources unset so its complete resource filter stays complete.
         """
-        bindings, owners = ACCESS_BINDINGS_TABLE, ACCESS_OWNERS_TABLE
-        columns = {column.name: column for table in (bindings, owners) for column in table.c}
-
-        def projection(table, kind):
-            return select(
-                literal(kind).label("decision_kind"),
-                *(
-                    table.c[name] if name in table.c else literal(None, type_=column.type).label(name)
-                    for name, column in columns.items()
-                ),
-            )
-
-        revision = (
-            select(ACCESS_POLICY_HEADS_TABLE.c.revision)
-            .where(ACCESS_POLICY_HEADS_TABLE.c.name == _POLICY_HEAD)
-            .scalar_subquery()
+        statement = _decision_statement(
+            has_subjects=bool(subjects),
+            point=binding_resources is not None,
+            include_owners=bool(artifact_resources),
+            include_owned=owned_by is not None,
         )
-        statements = [
-            select(
-                literal("revision").label("decision_kind"),
-                *(
-                    cast(func.coalesce(revision, 0), String(MAX_POLICY_REVISION_LENGTH)).label(name)
-                    if name == "policy_revision"
-                    else literal(None, type_=column.type).label(name)
-                    for name, column in columns.items()
-                ),
-            )
-        ]
+        params: dict[str, object] = {}
         if subjects:
-            predicate = tuple_(bindings.c.subject_type, bindings.c.subject_id).in_([
-                (s.type, s.id) for s in subjects
-            ]) & (bindings.c.state == AccessBindingState.ACTIVE.value)
+            params["subjects"] = [(subject.type, subject.id) for subject in subjects]
             if binding_resources is not None:
                 resources = set(binding_resources)
                 resources.update(r.parent_scope for r in binding_resources if r.parent_scope is not None)
-                predicate &= or_(
-                    bindings.c.resource_type == AccessResourceType.SERVER.value,
-                    *(
-                        (bindings.c.resource_type == kind.value)
-                        & bindings.c.resource_key_hash.in_([_digest(r.key) for r in resources if r.type is kind])
-                        for kind in (AccessResourceType.SCOPE, AccessResourceType.ARTIFACT)
-                    ),
-                )
-            statements.append(projection(bindings, "binding").where(predicate))
+                for kind in (AccessResourceType.SCOPE, AccessResourceType.ARTIFACT):
+                    params[f"{kind.value}_keys"] = [_digest(r.key) for r in resources if r.type is kind]
         if artifact_resources:
-            statements.append(
-                projection(owners, "owner").where(
-                    owners.c.owner_kind == "artifact",
-                    owners.c.object_key_hash.in_([_digest(resource.key) for resource in artifact_resources]),
-                )
-            )
+            params["owner_keys"] = [_digest(resource.key) for resource in artifact_resources]
         if owned_by is not None:
-            statements.append(
-                projection(owners, "owned").where(
-                    owners.c.owner_kind == "artifact",
-                    owners.c.owner_type == owned_by.type,
-                    owners.c.owner_id == owned_by.id,
-                )
-            )
+            params["principal_type"] = owned_by.type
+            params["principal_id"] = owned_by.id
         async with self._database.connection(self._bound_connection) as connection:
-            rows = (await connection.execute(union_all(*statements))).mappings().all()
+            rows = (await connection.execute(statement, params)).mappings().all()
         return DecisionState(
             policy_revision=next(str(row["policy_revision"]) for row in rows if row["decision_kind"] == "revision"),
             bindings=tuple(
@@ -1035,6 +997,69 @@ class RelationalAccessRepository:
 
 def _receipt_identity_event_id(scope_id: str, source_id: str, *, operation: str) -> str:
     return _digest(json.dumps((operation, scope_id, source_id), ensure_ascii=False, separators=(",", ":")))
+
+
+@cache
+def _decision_statement(*, has_subjects: bool, point: bool, include_owners: bool, include_owned: bool):
+    """Reuse only the SQL structure. All request-specific values are bound at execution."""
+    bindings, owners = ACCESS_BINDINGS_TABLE, ACCESS_OWNERS_TABLE
+    columns = {column.name: column for table in (bindings, owners) for column in table.c}
+
+    def projection(table, kind):
+        return select(
+            literal(kind).label("decision_kind"),
+            *(
+                table.c[name] if name in table.c else literal(None, type_=column.type).label(name)
+                for name, column in columns.items()
+            ),
+        )
+
+    revision = (
+        select(ACCESS_POLICY_HEADS_TABLE.c.revision)
+        .where(ACCESS_POLICY_HEADS_TABLE.c.name == _POLICY_HEAD)
+        .scalar_subquery()
+    )
+    statements = [
+        select(
+            literal("revision").label("decision_kind"),
+            *(
+                cast(func.coalesce(revision, 0), String(MAX_POLICY_REVISION_LENGTH)).label(name)
+                if name == "policy_revision"
+                else literal(None, type_=column.type).label(name)
+                for name, column in columns.items()
+            ),
+        )
+    ]
+    if has_subjects:
+        predicate = tuple_(bindings.c.subject_type, bindings.c.subject_id).in_(
+            bindparam("subjects", expanding=True)
+        ) & (bindings.c.state == AccessBindingState.ACTIVE.value)
+        if point:
+            predicate &= or_(
+                bindings.c.resource_type == AccessResourceType.SERVER.value,
+                *(
+                    (bindings.c.resource_type == kind.value)
+                    & bindings.c.resource_key_hash.in_(bindparam(f"{kind.value}_keys", expanding=True))
+                    for kind in (AccessResourceType.SCOPE, AccessResourceType.ARTIFACT)
+                ),
+            )
+        statements.append(projection(bindings, "binding").where(predicate))
+    if include_owners:
+        statements.append(
+            projection(owners, "owner").where(
+                owners.c.owner_kind == "artifact",
+                owners.c.object_key_hash.in_(bindparam("owner_keys", expanding=True)),
+            )
+        )
+    if include_owned:
+        statements.append(
+            projection(owners, "owned").where(
+                owners.c.owner_kind == "artifact",
+                owners.c.owner_type == bindparam("principal_type"),
+                owners.c.owner_id == bindparam("principal_id"),
+            )
+        )
+    return union_all(*statements)
 
 
 async def _binding_by_id(connection: Any, binding_id: str, *, for_update: bool = False) -> Mapping[Any, Any] | None:

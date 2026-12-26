@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -34,6 +35,7 @@ from powercontext.builtin.authz import (
     AccessUnavailableError,
     BuiltinAuthorizationProvider,
     CasbinAuthorizationProvider,
+    GroupRef,
     PrincipalRef,
     ReplaceBinding,
     ResourceRef,
@@ -304,6 +306,43 @@ def test_providers_agree_on_point_and_list_for_direct_and_inherited_grants() -> 
                 context=AUDIT,
             )
             assert await builtin.resolve_resource_filter(search) == await casbin.resolve_resource_filter(search)
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_point_checks_and_discovery_isolate_subjects_groups_and_owners(tmp_path) -> None:
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'subjects.db'}")
+        async with SQLiteProfile.open(config, tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            first = await _seed_handoff(repository)
+            second = ResourceRef.artifact("scope-b", family="handoff", artifact_id="other")
+            team = GroupRef(type="group", id="readers")
+            grouped = replace(AUDIT, subject_groups=(team,))
+            await repository.create_binding(replace(_late_grant("group-read", second), subject=team))
+            provider = BuiltinAuthorizationProvider(repository)
+
+            async def check(subject, context, resources, expected):
+                decisions = await provider.check_batch(
+                    tuple(
+                        AccessRequest(subject, AccessAction.ARTIFACT_READ, resource, context) for resource in resources
+                    )
+                )
+                assert tuple(d.allowed for d in decisions) == expected
+                view = await provider.resolve_resource_filter(
+                    ResourceSearchRequest(subject, AccessAction.ARTIFACT_READ, first.type, "handoff", context)
+                )
+                assert set(view.exact_resources) == {
+                    r for r, allowed in zip(resources, expected, strict=True) if allowed
+                }
+
+            await asyncio.gather(
+                check(ALICE, AUDIT, (first,), (True,)),
+                check(BOB, grouped, (second, first), (True, True)),
+                check(CHARLIE, AUDIT, (first, second), (False, False)),
+                check(BOB, AUDIT, (first, second), (True, False)),
+                check(CHARLIE, grouped, (second,), (True,)),
+            )
 
     asyncio.run(scenario())
 
