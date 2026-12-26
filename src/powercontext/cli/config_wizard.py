@@ -1586,7 +1586,10 @@ def _agent_installation_steps(state: Wizard) -> list[str]:
         if source.ref:
             command += f" --ref {shlex.quote(source.ref)}"
         if spec.setup_server_url:
-            command += f" --server-url {shlex.quote(state.agent_addresses[agent])}"
+            address = state.agent_addresses[agent]
+            command += f" --server-url {shlex.quote(address)}"
+            if state.client.get(f"{CLIENT}SERVER_URL", address) != address:
+                command = f"POWERCONTEXT_CLIENT_SERVER_URL={shlex.quote(address)} {command}"
         lines += [command, f"powercontext doctor {agent}"]
     lines += ["```", ""]
     if "openclaw" in state.agents:

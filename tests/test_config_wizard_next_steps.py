@@ -17,6 +17,7 @@
 import io
 import json
 import re
+import shlex
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -26,9 +27,12 @@ import pytest
 from typer.testing import CliRunner
 
 import powercontext.cli.config_wizard as wizard
+from powercontext.cli.app import create_cli
 from powercontext.cli.config import app
 from powercontext.cli.config_wizard_ui import WizardUI
+from powercontext.cli.system import setup_app
 from powercontext.env_file import parse_environment
+from tests.install_support import stub_installer
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +48,9 @@ def available_listener(monkeypatch) -> None:
         "claude-code\nserver\n\ndefault\ncodex\nother\n\ndefault\n",
     ],
 )
-def test_mixed_ssh_agents_keep_their_endpoints_and_codex_client_checks(tmp_path, agents) -> None:
+def test_mixed_ssh_agents_keep_their_endpoints_and_codex_client_checks(
+    tmp_path, agents, monkeypatch, installed_agent_checks
+) -> None:
     output = tmp_path / "server.env"
     result = CliRunner().invoke(
         app,
@@ -59,6 +65,12 @@ def test_mixed_ssh_agents_keep_their_endpoints_and_codex_client_checks(tmp_path,
     steps = output.with_name("server.env.next-steps.md").read_text()
     assert "Run each Agent's commands on the computer where that Agent will run" in steps
     assert "POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429 powercontext ready" in steps
+
+    setup = next(line for line in steps.splitlines() if "powercontext setup claude-code --source " in line)
+    prefix, _, args = setup.partition("powercontext ")
+    stub_installer(monkeypatch, "claude-code", lambda request: {})
+    result = CliRunner().invoke(create_cli([setup_app]), shlex.split(args), env=client | parse_environment(prefix))
+    assert result.exit_code == 0, result.output
 
 
 def _state() -> wizard.Wizard:
