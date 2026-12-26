@@ -47,6 +47,7 @@ from powercontext.builtin.inference.budget import (
     admit_request,
     raise_if_rejected,
 )
+from powercontext.builtin.inference.dispatch import record_dispatch
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceConfigurationError
 from powercontext.builtin.inference.model_payload import PrivacyProtocol, contains_opaque_content
 from powercontext.builtin.inference.tokens import TokenEstimator, resolve_token_estimator
@@ -152,6 +153,27 @@ class _RequestExchange:
 _CURRENT_EXCHANGE: ContextVar[_RequestExchange | None] = ContextVar(
     "powercontext_inference_request_exchange", default=None
 )
+_PREFLIGHT: ContextVar[bool] = ContextVar("powercontext_request_budget_preflight", default=False)
+
+
+class _RequestBudgetChecked(BaseException):
+    """Stop SDK assembly before transport; provider retries must not consume this signal."""
+
+
+@contextmanager
+def request_budget_preflight() -> Iterator[None]:
+    """Assemble one request and stop at its budget boundary without sending it."""
+
+    token = _PREFLIGHT.set(True)
+    try:
+        try:
+            yield
+        except _RequestBudgetChecked:
+            pass
+        else:
+            raise InferenceConfigurationError("budget-preflight-unavailable")
+    finally:
+        _PREFLIGHT.reset(token)
 
 
 @contextmanager
@@ -271,7 +293,10 @@ def _require_admission(exchange: _RequestExchange, estimate: RequestEstimate) ->
         raise_if_rejected(decision)
     except InferenceBudgetExceededError as error:
         error.requests_sent = exchange.sent_requests
+        error.request_estimate = estimate
         raise
+    if _PREFLIGHT.get():
+        raise _RequestBudgetChecked
 
 
 @cache
@@ -324,6 +349,7 @@ async def _admit_http_request(request: httpx2.Request) -> None:
     _require_output_limit(exchange, max(outputs))
     _require_admission(exchange, estimate_http_request(body, estimator=exchange.estimator))
     exchange.sent_requests += 1
+    record_dispatch()
 
 
 def _require_output_limit(exchange: _RequestExchange, output: int) -> None:
@@ -372,6 +398,7 @@ def admit_claude_cli_request(prompt: bytes, max_tokens: int | None) -> None:
         ),
     )
     exchange.sent_requests += 1
+    record_dispatch()
 
 
 class BudgetedModel(WrapperModel):
@@ -433,6 +460,7 @@ class BudgetedModel(WrapperModel):
             estimate = estimate_outbound_request(messages, settings, parameters, estimator=exchange.estimator)
             _require_admission(exchange, estimate.model_copy(update={"scope": "complete_request"}))
             exchange.sent_requests += 1
+            record_dispatch()
 
     @override
     async def request(

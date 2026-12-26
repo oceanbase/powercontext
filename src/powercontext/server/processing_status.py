@@ -117,7 +117,11 @@ def processing_status_response(value: ArtifactProcessingStatus) -> ArtifactProce
         "progress": progress_availability,
         "invocation": "available" if value.invocation else "unavailable",
         "executor": "available" if executor else "unavailable",
-        "block": "available" if value.family == "topic-memory" else "not_applicable" if supported else "unavailable",
+        "block": "available"
+        if value.family in {"atomic-memory", "memory", "topic-memory"}
+        else "not_applicable"
+        if supported
+        else "unavailable",
         "dream": "available" if supported and value.dream_pending is not None else "unavailable",
     }
     evidence = {}

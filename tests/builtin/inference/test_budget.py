@@ -189,6 +189,14 @@ def test_budget_rejects_unexecutable_capacity() -> None:
         EffectiveRequestBudget(estimator=ESTIMATOR, provenance=_provenance(), context_semantics="separate_limits")
     with pytest.raises(ValidationError, match="leave no executable context"):
         _budget(context_window_tokens=2_000, output_reserve_tokens=1_000, safety_margin_tokens=1_000)
+    with pytest.raises(ValidationError, match="no executable input"):
+        EffectiveRequestBudget(
+            estimator=ESTIMATOR,
+            provenance=_provenance(),
+            context_semantics="separate_limits",
+            input_tokens_limit=1_000,
+            safety_margin_tokens=1_000,
+        )
     with pytest.raises(ValidationError, match="exceeds the declared output limit"):
         _budget(output_tokens_limit=500, output_reserve_tokens=1_000)
 

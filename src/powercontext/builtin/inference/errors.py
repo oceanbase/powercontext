@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Literal
 from powercontext.errors import PowerContextError
 
 if TYPE_CHECKING:
-    from powercontext.builtin.inference.budget import AdmissionDecision
+    from powercontext.builtin.inference.budget import AdmissionDecision, RequestEstimate
     from powercontext.builtin.inference.models import InferenceUsage
 
 
@@ -76,6 +76,7 @@ class InferenceBudgetExceededError(InferenceError):
 
     code = "inference_budget_exceeded"
     requests_sent: int = 0
+    request_estimate: RequestEstimate | None = None
 
     def __init__(self, decision: AdmissionDecision) -> None:
         self.decision = decision

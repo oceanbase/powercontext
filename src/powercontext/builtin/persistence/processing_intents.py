@@ -518,16 +518,30 @@ class ArtifactProcessingIntentRepository:
         /,
         *,
         report: ProcessingReport | None = None,
+        claimed_report_generation: int | None = None,
     ) -> None:
         """End the holder's claim, storing ``report`` when the attempt failed or was blocked.
 
-        Without a report the stored one and its generation are left as they are.
+        Without a report the stored one and its generation are left as they are. A report from a claim that
+        predates a manual block lift is discarded: that disposition already moved the schedule forward.
         """
 
         await self.require_claim(connection, scope_id, binding_name, claim_token)
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
         values: dict[str, object] = {"claim_token": None, "claim_expires_at": None}
-        if report is not None:
+        report_is_current = claimed_report_generation is None
+        if report is not None and claimed_report_generation is not None:
+            current_generation = (
+                await connection.execute(
+                    # A snapshot may predate a concurrent lift. Read the current
+                    # generation under the row lock already held by require_claim.
+                    select(table.c.report_generation)
+                    .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
+                    .with_for_update()
+                )
+            ).scalar_one()
+            report_is_current = current_generation == claimed_report_generation
+        if report is not None and report_is_current:
             values["last_report"] = canonical_json(report.model_dump(mode="json"))
             values["report_generation"] = table.c.report_generation + 1
         await connection.execute(
@@ -537,22 +551,22 @@ class ArtifactProcessingIntentRepository:
     async def lift_block(self, connection: AsyncConnection, scope_id: str, binding_name: str, /) -> None:
         """Lift a stored block for a manual disposition or an accepted Dream request, so the next scan puts the Scope.
 
-        Nothing else lifts a block before its recheck time. A failure report is left to its own backoff, and so is
-        the unresolved failure a block carries: it becomes the report again, with its count and failure time.
+        The generation advances even when no report or only a failure was stored yet, so a claim that started
+        under the earlier block cannot write its late report after this disposition. Nothing else lifts a block
+        before its recheck time. A failure report is left to its own backoff, and so is the unresolved failure a
+        block carries: it becomes the report again, with its count and failure time.
         """
 
         row = await self.schedule(connection, scope_id, binding_name, for_update=True)
-        if row is None or row.report is None or row.report.category != "blocked":
+        if row is None:
             return
-        failure = row.report.failure
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        values: dict[str, object] = {"report_generation": table.c.report_generation + 1}
+        if isinstance(row.report, BlockedReport):
+            failure = row.report.failure
+            values["last_report"] = None if failure is None else canonical_json(failure.model_dump(mode="json"))
         await connection.execute(
-            update(table)
-            .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
-            .values(
-                last_report=None if failure is None else canonical_json(failure.model_dump(mode="json")),
-                report_generation=table.c.report_generation + 1,
-            )
+            update(table).where(table.c.scope_id == scope_id, table.c.binding_name == binding_name).values(**values)
         )
 
     async def defer_claim(

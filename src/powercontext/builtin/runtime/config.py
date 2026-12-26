@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -382,12 +383,31 @@ def _narrowest(*values: int | None) -> int | None:
     return min(present) if present else None
 
 
-def _budget_source(operation: str | None, deployment_value: Any, operation_value: Any) -> str:
+def _budget_source(
+    operation: str | None,
+    deployment_value: Any,
+    operation_value: Any,
+    deployment_source: str = "generation_request_budget",
+) -> str:
     if operation_value is not None:
         return f"generation_operation_budgets.{operation}"
     if deployment_value is not None:
-        return "generation_request_budget"
+        return deployment_source
     return "default"
+
+
+@dataclass(frozen=True, slots=True)
+class _OperationEndpoint:
+    """The endpoint and limits that actually bound one generation operation."""
+
+    budget: GenerationRequestBudgetConfig | None
+    budget_source: str
+    context_window_tokens: int | None
+    context_window_source: str
+    max_requests: int
+    max_requests_source: str
+    timeout_seconds: float
+    timeout_seconds_source: str
 
 
 class GenerationRequestBudgetConfig(BaseModel):
@@ -534,7 +554,19 @@ class InferenceConfig(BaseModel):
                 raise ValueError(  # noqa: TRY003
                     f"generation_operation_budgets has an unknown generation operation: {operation}"
                 )
-            self._reject_widening(operation, allowance)
+            endpoint = self._operation_endpoint(operation)
+            self._reject_widening(operation, allowance, endpoint)
+            # Resolve each operation allowance too, so an allowance narrowed below
+            # the executable input capacity fails at startup instead of at dispatch.
+            if endpoint.budget is not None:
+                self._resolve_generation_budget(
+                    operation,
+                    allowance,
+                    declared=endpoint.budget,
+                    context_window_tokens=endpoint.context_window_tokens,
+                    context_window_source=endpoint.context_window_source,
+                    budget_source=endpoint.budget_source,
+                )
         settings_max_tokens = self.generation_model_settings.get("max_tokens")
         if isinstance(settings_max_tokens, int) and not isinstance(settings_max_tokens, bool):
             declared = budget.output_tokens_limit
@@ -547,28 +579,92 @@ class InferenceConfig(BaseModel):
         self._resolve_generation_budget(None, None)
         return self
 
-    def _reject_widening(self, label: str, allowance: GenerationOperationBudgetConfig) -> None:
+    def _operation_endpoint(self, operation: str) -> _OperationEndpoint:
+        """Return the effective endpoint capacity used when this operation is resolved."""
+
         budget = self.generation_request_budget
+        budget_source = "generation_request_budget"
+        context_window_tokens = self.generation_model_context_window_tokens
+        context_window_source = "generation_model_context_window_tokens"
         if (
-            allowance.input_tokens_limit is not None
+            operation == "memory.write-gate"
+            and self.decision_model is not None
+            and self.decision_request_budget is not None
+        ):
+            budget = self.decision_request_budget
+            budget_source = "decision_request_budget"
+            context_window_tokens = self.decision_context_window_tokens
+            context_window_source = "decision_context_window_tokens"
+        elif (
+            operation in {"memory.rerank", "prompt_demonstrations"}
+            and self.rerank_model is not None
+            and self.rerank_request_budget is not None
+        ):
+            budget = self.rerank_request_budget
+            budget_source = "rerank_request_budget"
+            context_window_tokens = self.rerank_context_window_tokens
+            context_window_source = "rerank_context_window_tokens"
+
+        max_requests = self.generation_max_requests
+        max_requests_source = "generation_max_requests"
+        timeout_seconds = self.generation_timeout_seconds
+        timeout_seconds_source = "generation_timeout_seconds"
+        if operation == "memory.write-gate":
+            if self.decision_max_requests is not None:
+                max_requests = self.decision_max_requests
+                max_requests_source = "decision_max_requests"
+            if self.decision_timeout_seconds is not None:
+                timeout_seconds = self.decision_timeout_seconds
+                timeout_seconds_source = "decision_timeout_seconds"
+        elif operation == "memory.rerank" or (operation == "prompt_demonstrations" and self.rerank_model is not None):
+            if self.rerank_max_requests is not None:
+                max_requests = self.rerank_max_requests
+                max_requests_source = "rerank_max_requests"
+            if self.rerank_timeout_seconds is not None:
+                timeout_seconds = self.rerank_timeout_seconds
+                timeout_seconds_source = "rerank_timeout_seconds"
+
+        return _OperationEndpoint(
+            budget=budget,
+            budget_source=budget_source,
+            context_window_tokens=context_window_tokens,
+            context_window_source=context_window_source,
+            max_requests=max_requests,
+            max_requests_source=max_requests_source,
+            timeout_seconds=timeout_seconds,
+            timeout_seconds_source=timeout_seconds_source,
+        )
+
+    def _reject_widening(
+        self, label: str, allowance: GenerationOperationBudgetConfig, endpoint: _OperationEndpoint
+    ) -> None:
+        budget = endpoint.budget
+        if (
+            budget is not None
+            and allowance.input_tokens_limit is not None
             and budget.input_tokens_limit is not None
             and allowance.input_tokens_limit > budget.input_tokens_limit
         ):
             raise ValueError(  # noqa: TRY003
-                f"{label}.input_tokens_limit must not exceed generation_request_budget.input_tokens_limit"
+                f"{label}.input_tokens_limit must not exceed {endpoint.budget_source}.input_tokens_limit"
             )
         if (
-            allowance.output_tokens_limit is not None
+            budget is not None
+            and allowance.output_tokens_limit is not None
             and budget.output_tokens_limit is not None
             and allowance.output_tokens_limit > budget.output_tokens_limit
         ):
             raise ValueError(  # noqa: TRY003
-                f"{label}.output_tokens_limit must not exceed generation_request_budget.output_tokens_limit"
+                f"{label}.output_tokens_limit must not exceed {endpoint.budget_source}.output_tokens_limit"
             )
-        if allowance.max_requests is not None and allowance.max_requests > self.generation_max_requests:
-            raise ValueError(f"{label}.max_requests must not exceed generation_max_requests")  # noqa: TRY003
-        if allowance.timeout_seconds is not None and allowance.timeout_seconds > self.generation_timeout_seconds:
-            raise ValueError(f"{label}.timeout_seconds must not exceed generation_timeout_seconds")  # noqa: TRY003
+        if allowance.max_requests is not None and allowance.max_requests > endpoint.max_requests:
+            raise ValueError(  # noqa: TRY003
+                f"{label}.max_requests must not exceed {endpoint.max_requests_source}"
+            )
+        if allowance.timeout_seconds is not None and allowance.timeout_seconds > endpoint.timeout_seconds:
+            raise ValueError(  # noqa: TRY003
+                f"{label}.timeout_seconds must not exceed {endpoint.timeout_seconds_source}"
+            )
 
     def generation_budget(self, operation: str) -> EffectiveRequestBudget:
         """Resolve deployment capacity and one operation allowance into a budget."""
@@ -633,6 +729,7 @@ class InferenceConfig(BaseModel):
             declared=self.decision_request_budget,
             context_window_tokens=self.decision_context_window_tokens,
             context_window_source="decision_context_window_tokens",
+            budget_source="decision_request_budget",
         )
 
     @property
@@ -652,6 +749,7 @@ class InferenceConfig(BaseModel):
             declared=self.rerank_request_budget,
             context_window_tokens=self.rerank_context_window_tokens,
             context_window_source="rerank_context_window_tokens",
+            budget_source="rerank_request_budget",
         )
 
     @property
@@ -671,6 +769,7 @@ class InferenceConfig(BaseModel):
             declared=self.rerank_request_budget,
             context_window_tokens=self.rerank_context_window_tokens,
             context_window_source="rerank_context_window_tokens",
+            budget_source="rerank_request_budget",
         )
 
     @property
@@ -715,6 +814,7 @@ class InferenceConfig(BaseModel):
         declared: GenerationRequestBudgetConfig | None = None,
         context_window_tokens: int | None = None,
         context_window_source: str = "generation_model_context_window_tokens",
+        budget_source: str = "generation_request_budget",
     ) -> EffectiveRequestBudget:
         budget = self.generation_request_budget if declared is None else declared
         operation_input = allowance.input_tokens_limit if allowance is not None else None
@@ -722,10 +822,10 @@ class InferenceConfig(BaseModel):
         explicit = budget.model_fields_set
         provenance = BudgetProvenance(
             context_window=context_window_source,
-            input_limit=_budget_source(operation, budget.input_tokens_limit, operation_input),
-            output_limit=_budget_source(operation, budget.output_tokens_limit, operation_output),
-            output_reserve="generation_request_budget" if budget.output_reserve_tokens is not None else "default",
-            safety_margin=self._safety_margin_source(budget, explicit),
+            input_limit=_budget_source(operation, budget.input_tokens_limit, operation_input, budget_source),
+            output_limit=_budget_source(operation, budget.output_tokens_limit, operation_output, budget_source),
+            output_reserve=budget_source if budget.output_reserve_tokens is not None else "default",
+            safety_margin=self._safety_margin_source(budget, explicit, budget_source),
             estimator=f"{budget.estimator_id}@{budget.estimator_version}",
         )
         output_tokens_limit = _narrowest(budget.output_tokens_limit, operation_output)
@@ -746,11 +846,13 @@ class InferenceConfig(BaseModel):
             safety_margin_tokens=budget.safety_margin_tokens,
         )
 
-    def _safety_margin_source(self, budget: GenerationRequestBudgetConfig, explicit: set[str]) -> str:
+    def _safety_margin_source(
+        self, budget: GenerationRequestBudgetConfig, explicit: set[str], budget_source: str
+    ) -> str:
         if "safety_margin_tokens" in explicit and budget.safety_margin_tokens > 0:
-            return "generation_request_budget.absolute"
+            return f"{budget_source}.absolute"
         if "safety_margin_ratio" in explicit:
-            return "generation_request_budget.ratio"
+            return f"{budget_source}.ratio"
         return "default"
 
     @field_validator("generation_model", "embedding_model", "embedding_profile_id", "rerank_model", "decision_model")

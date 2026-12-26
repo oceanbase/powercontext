@@ -39,6 +39,7 @@ from pydantic import ValidationError
 
 from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.inference import InferenceError, InvalidInferenceOutputError, TokenEstimator
+from powercontext.builtin.inference.dispatch import record_dispatch
 from powercontext.builtin.inference.models import (
     ConversationReply,
     ConversationTurn,
@@ -64,6 +65,7 @@ _GATEWAY_METADATA_KEYS = {PREFIX_HANDLE_KEY, PREFIX_INPUT_TOKENS_KEY, PREFIX_OUT
 # Part of a turn captured as several Sources: ``{"source_id": <turn>, "part": i, "parts": n}``.
 TURN_KEY = "turn"
 EXTRACT_PATH = "/gateway/v1/extract"
+
 
 # Gateway refusals that name their cause; other refusals are reported by kind.
 _GATEWAY_REASONS = {
@@ -167,6 +169,7 @@ class GatewayPrefixedExtractor:
         body: dict[str, Any] = {"handle": handle, "instruction": instruction}
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
+        record_dispatch()
         try:
             response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(value.scope_id))
         except httpx.HTTPError as error:
@@ -342,6 +345,7 @@ class GatewayPrefixedConversation:
             body["continuation"] = [{"role": role, "text": text} for role, text in continuation]
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
+        record_dispatch()
         try:
             response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(start.scope_id))
         except httpx.HTTPError as error:
