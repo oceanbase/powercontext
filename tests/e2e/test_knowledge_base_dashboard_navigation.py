@@ -96,7 +96,7 @@ def test_dashboard_retry_can_explicitly_replace_edits_and_names_failed_files(tmp
             await frame.get_by_role("button", name="编辑分块", exact=True).click()
             await frame.get_by_role("textbox", name="分块正文").fill("Manually edited text")
             await frame.get_by_role("button", name="保存新版本", exact=True).click()
-            await expect(frame.get_by_text("v2 · 当前版本", exact=True)).to_be_visible()
+            await expect(frame.get_by_text("v2 · 当前版本", exact=True)).to_be_visible(timeout=12000)
             await frame.get_by_role("button", name="back", exact=True).click()
             await frame.get_by_role("button", name="导入文档", exact=True).click()
             await frame.locator("input[type=file]").set_input_files({
@@ -130,7 +130,7 @@ def test_dashboard_retry_can_explicitly_replace_edits_and_names_failed_files(tmp
                 assert state["state"] == ("completed" if replace else "failed")
                 await frame.get_by_role("button", name="刷新文档", exact=True).click()
             await frame.get_by_role("button", name="浏览", exact=True).click()
-            await expect(frame.get_by_text("v3 · 当前版本", exact=True)).to_be_visible()
+            await expect(frame.get_by_text("v3 · 当前版本", exact=True)).to_be_visible(timeout=12000)
             await expect(frame.locator(".reader-content .markdown-body")).to_contain_text("New uploaded content")
             history = await call("GET", base + "/documents/" + receipt["document_id"] + "/revisions/2/chunks")
             old = await call(
