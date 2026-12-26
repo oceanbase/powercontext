@@ -160,6 +160,19 @@ claude
 - `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE=true` 会让 Hook 同步等待 Source 处理完成，仅建议在调试或测试时开启。
 - 超时与 flush 控制见[环境变量](#环境变量)；这些配置作用于 Hook 进程，MCP 客户端仍由 Claude Code 管理。
 
+### 关闭提示词召回
+
+每次提交提示词时，`UserPromptSubmit` Hook 会准备上下文并注入当前轮次。若只想停止自动召回、保留提示词采集，可为单次启动设置：
+
+```bash
+export POWERCONTEXT_CLAUDE_PROMPT_RECALL=false
+claude
+```
+
+如需长期关闭，请在 `~/.claude/settings.json` 中将 `pluginConfigs["powercontext@powercontext"].options.prompt_recall` 设为 `false`；重新运行 setup 会保留该选项。
+
+关闭后，Hook 不再发送准备请求，也不注入 Prepared Context，但仍会采集提示词，并添加简短的任务结果记录指引。若同时关闭采集，Hook 不发送任何请求，也不添加任何内容。启动上下文与 MCP 工具不受影响，模型仍可在需要时检索 Memory。
+
 ## 连接启用认证的 Server
 
 从凭据管理器加载 token 后启动受保护的 Server：
@@ -232,6 +245,7 @@ powercontext setup claude-code --remove
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` | `false` | 在支持的 `SessionStart` 事件中注入精选启动 profile |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_MAX_BYTES` | `4096` | 启动上下文总预算；有效范围为 512 到 8192 bytes |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF` | 未设置 | 一个 exact committed Handoff 的 JSON 身份，例如 `{"artifact_id":"...","revision":3}` |
+| `POWERCONTEXT_CLAUDE_PROMPT_RECALL` | `true` | 为每个提示词准备并注入上下文 |
 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS` | `true` | 把用户 prompt 采集为普通 Source 证据 |
 | `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 | `POWERCONTEXT_CLAUDE_REQUEST_TIMEOUT_SECONDS` | `3` | Hook 单次请求超时 |

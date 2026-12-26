@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -419,9 +420,7 @@ def test_acknowledgement_lock_conflict_has_matching_spans_and_metric(tmp_path):
         tracing.shutdown()
 
 
-def test_failed_scope_waits_for_its_backoff_and_does_not_starve_other_scopes(tmp_path, monkeypatch):
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
-
+def test_failed_scope_waits_for_its_backoff_and_does_not_starve_other_scopes(tmp_path):
     async def scenario():
         retry_delay = 3600
         async with _profile(tmp_path, "fair-retry") as profile:
@@ -443,6 +442,7 @@ def test_failed_scope_waits_for_its_backoff_and_does_not_starve_other_scopes(tmp
                 retry_base_seconds=retry_delay,
                 retry_cap_seconds=retry_delay,
                 retry_jitter=lambda *_: 1,
+                discovery_page_size=2,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
                 await _wait(lambda: supervisor.family_status["memory"]["failed"] == 1)
@@ -466,9 +466,7 @@ def test_failed_scope_waits_for_its_backoff_and_does_not_starve_other_scopes(tmp
     asyncio.run(scenario())
 
 
-def test_notification_during_requested_scan_revisits_a_scope_behind_frontier(tmp_path, monkeypatch):
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
-
+def test_notification_during_requested_scan_revisits_a_scope_behind_frontier(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "notification") as profile:
             await _request(profile.database, "memory-binding", "first", requested=False)
@@ -480,6 +478,7 @@ def test_notification_during_requested_scan_revisits_a_scope_behind_frontier(tmp
                 database=profile.database,
                 bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
                 lease_mode="single-process",
+                discovery_page_size=2,
             ) as supervisor:
                 await _wait(lambda: len(launcher.assignments) == 1)
                 await _request(profile.database, "memory-binding", "first", dirty=False)
@@ -492,9 +491,8 @@ def test_notification_during_requested_scan_revisits_a_scope_behind_frontier(tmp
 
 
 def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_schedule(tmp_path, monkeypatch):
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
-
     async def scenario():
+        clock = _SchedulerClock(monkeypatch)
         async with _profile(tmp_path, "automatic") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
@@ -510,6 +508,7 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
                 ),
                 lease_mode="single-process",
                 intents=observed,
+                discovery_page_size=2,
             ) as supervisor:
                 await _wait(lambda: bool(launcher.assignments))
                 async with profile.database.transaction() as connection:
@@ -520,7 +519,7 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
                 await _request(profile.database, "memory-binding", "late", requested=False)
                 supervisor.wake("memory-binding")
                 gate.set()
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await clock.settle_before(1.0, lambda: supervisor.family_status["memory"]["completed"] == 5)
                 state = await _wait_scan_finished(profile.database, "memory-binding")
                 assert state is not None
                 assert not state.scan_in_progress and state.last_schedule_checkpoint_at == initial_checkpoint
@@ -848,9 +847,8 @@ def test_discovery_streak_does_not_cross_leadership_terms(tmp_path, monkeypatch,
 
 
 def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(tmp_path, monkeypatch):
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
-
     async def scenario():
+        clock = _SchedulerClock(monkeypatch)
         async with _profile(tmp_path, "scan-restart") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
@@ -863,6 +861,7 @@ def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(t
                     ),
                 ),
                 lease_mode="single-process",
+                discovery_page_size=2,
             ):
                 await _wait(lambda: bool(blocked.assignments))
             async with profile.database.transaction() as connection:
@@ -879,8 +878,9 @@ def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(t
                     ),
                 ),
                 lease_mode="single-process",
+                discovery_page_size=2,
             ) as supervisor:
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await clock.settle_before(1.0, lambda: supervisor.family_status["memory"]["completed"] == 5)
                 after = await _wait_scan_finished(profile.database, "memory-binding")
                 assert after is not None
                 assert after.scan_generation == before.scan_generation and not after.scan_in_progress
@@ -968,9 +968,8 @@ def test_large_failure_population_stays_within_the_queue_limit_and_reaches_the_h
 
 
 @pytest.mark.parametrize("admission", ["requested", "automatic"])
-def test_continuously_due_retries_do_not_starve_fresh_discovery(tmp_path, monkeypatch, caplog, admission):
+def test_continuously_due_retries_do_not_starve_fresh_discovery(tmp_path, caplog, admission):
     caplog.set_level(logging.CRITICAL, logger=processing.__name__)
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 4)
 
     async def scenario():
         async with _profile(tmp_path, "continuously-due") as profile:
@@ -999,6 +998,7 @@ def test_continuously_due_retries_do_not_starve_fresh_discovery(tmp_path, monkey
                 retry_base_seconds=0.001,
                 retry_cap_seconds=0.001,
                 retry_jitter=lambda *_: 1,
+                discovery_page_size=4,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=30)
                 assert (await _intent(profile.database, "memory-binding", "healthy-tail")).handled_generation == 1
@@ -1243,11 +1243,9 @@ def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog
     ids=["io", "timeout", "deadline", "storage-lock"],
 )
 def test_blocked_recheck_errors_preserve_spacing_and_diagnostics_across_requests_and_wakes(
-    tmp_path, monkeypatch, caplog, failure, expected_code
+    tmp_path, caplog, failure, expected_code
 ):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
-    # Long enough for an immediate check and its report write on a slow machine.
-    monkeypatch.setattr(processing, "_ADMISSION_PROBE_TIMEOUT_SECONDS", 1.0)
 
     async def scenario():
         async with _profile(tmp_path, "blocked-recheck") as profile:
@@ -1266,6 +1264,7 @@ def test_blocked_recheck_errors_preserve_spacing_and_diagnostics_across_requests
 
             launcher = _Launcher(profile.database)
             observed = _ObservedIntents()
+            # Long enough for an immediate check and its report write on a slow machine.
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, work_block=check),),
@@ -1276,6 +1275,7 @@ def test_blocked_recheck_errors_preserve_spacing_and_diagnostics_across_requests
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
                 retry_jitter=lambda *_: 1,
+                admission_probe_timeout_seconds=1.0,
             ) as supervisor:
                 await _wait(
                     lambda: any(getattr(r, "event", None) == "artifact_processing.blocked" for r in caplog.records)
@@ -1315,11 +1315,8 @@ def test_blocked_recheck_errors_preserve_spacing_and_diagnostics_across_requests
     asyncio.run(scenario())
 
 
-def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, monkeypatch, caplog):
+def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, caplog):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
-    # Both checks run in one pass and together exceed the shared allowance, while each stays
-    # far inside its own timeout.
-    monkeypatch.setattr(processing, "_DISCOVERY_TIMEOUT_SECONDS", 0.3)
 
     async def scenario():
         async with _profile(tmp_path, "admission-quantum") as profile:
@@ -1335,6 +1332,8 @@ def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, 
 
             topic = _Launcher(profile.database)
             memory = _Launcher(profile.database)
+            # Both checks run in one pass and together exceed the shared allowance, while each stays
+            # far inside its own timeout.
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(
@@ -1344,6 +1343,7 @@ def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, 
                 lease_mode="single-process",
                 retry_base_seconds=60,
                 retry_jitter=lambda *_: 1,
+                discovery_timeout_seconds=0.3,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
                 await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
@@ -1356,10 +1356,7 @@ def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, 
     asyncio.run(scenario())
 
 
-def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path, monkeypatch):
-    # The two checks before the healthy Scope use up the shared allowance of every pass.
-    monkeypatch.setattr(processing, "_DISCOVERY_TIMEOUT_SECONDS", 0.3)
-
+def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "admission-tail") as profile:
             for scope in ("slow-a", "slow-b", "healthy"):
@@ -1377,6 +1374,7 @@ def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path, m
                 return ArtifactProcessingBlock("0", "topic_memory", "window_attempt_limit")
 
             launcher = _Launcher(profile.database)
+            # The two checks before the healthy Scope use up the shared allowance of every pass.
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(
@@ -1387,6 +1385,7 @@ def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path, m
                 lease_mode="single-process",
                 scan_interval_seconds=0.01,
                 blocked_check_seconds=60,
+                discovery_timeout_seconds=0.3,
                 retry_jitter=lambda *_: 1,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
@@ -1476,5 +1475,57 @@ def test_worker_blocked_log_carries_diagnostics(tmp_path, caplog):
                 assert record.failure_reason == "usage_limit"
                 assert record.failure_location == "window_attempt_limit"
                 assert supervisor.family_status["topic-memory"]["failed"] == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"discovery_page_delay_seconds": -0.01}, "discovery page delay"),
+        ({"discovery_page_delay_seconds": math.nan}, "discovery page delay"),
+        ({"discovery_page_delay_seconds": math.inf}, "discovery page delay"),
+        ({"discovery_page_delay_seconds": -math.inf}, "discovery page delay"),
+        ({"discovery_timeout_seconds": 0.0}, "discovery timeout"),
+        ({"discovery_timeout_seconds": math.nan}, "discovery timeout"),
+        ({"discovery_timeout_seconds": math.inf}, "discovery timeout"),
+        ({"admission_probe_timeout_seconds": 0.0}, "admission probe timeout"),
+        ({"admission_probe_timeout_seconds": math.nan}, "admission probe timeout"),
+        ({"admission_probe_timeout_seconds": math.inf}, "admission probe timeout"),
+    ],
+)
+def test_supervisor_rejects_non_finite_or_out_of_range_discovery_budgets(tmp_path, kwargs, match):
+    async def scenario():
+        async with _profile(tmp_path, "invalid-discovery-budgets") as profile:
+            launcher = _Launcher(profile.database)
+            binding = ArtifactProcessingBinding("memory-binding", "memory", launcher)
+            with pytest.raises(ValueError, match=match):
+                ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(binding,),
+                    lease_mode="single-process",
+                    **kwargs,
+                )
+
+    asyncio.run(scenario())
+
+
+def test_supervisor_accepts_zero_discovery_page_delay(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "zero-discovery-delay") as profile:
+            await _request(profile.database, "memory-binding", "scope-a")
+            await _request(profile.database, "memory-binding", "scope-b")
+            launcher = _Launcher(profile.database)
+            binding = ArtifactProcessingBinding("memory-binding", "memory", launcher)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(binding,),
+                lease_mode="single-process",
+                scan_interval_seconds=0.05,
+                discovery_page_size=1,
+                discovery_page_delay_seconds=0.0,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 2)
+                assert {a.scope_id for a in launcher.assignments} == {"scope-a", "scope-b"}
 
     asyncio.run(scenario())

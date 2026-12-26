@@ -1891,6 +1891,60 @@ const OPERATIONS = {
 const OPERATION_IDS = Object.keys(OPERATIONS);
 
 //#endregion
+//#region src/request-construction.ts
+function queryString(payload) {
+	const params = new URLSearchParams();
+	for (const [key, value$1] of Object.entries(payload ?? {})) {
+		if (value$1 === void 0 || value$1 === null) continue;
+		for (const item of Array.isArray(value$1) ? value$1 : [value$1]) params.append(key, String(item));
+	}
+	const encoded = params.toString();
+	return encoded ? `?${encoded}` : "";
+}
+function encodePathSegment(value$1) {
+	return encodeURIComponent(String(value$1)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+function headerPayloadKey(name$1) {
+	return name$1.toLowerCase().replaceAll("-", "_");
+}
+function prepareRequest(spec, payload) {
+	const remaining = { ...payload ?? {} };
+	let path = spec.path;
+	for (const name$1 of spec.pathParameters) {
+		const value$1 = remaining[name$1];
+		if (value$1 === void 0 || value$1 === null) throw new TypeError(`${spec.method} ${spec.path} requires ${name$1}`);
+		path = path.replace(`{${name$1}}`, encodePathSegment(value$1));
+		delete remaining[name$1];
+	}
+	const headers = {};
+	for (const name$1 of spec.headerParams) {
+		const alias = headerPayloadKey(name$1);
+		const value$1 = remaining[name$1] ?? remaining[alias];
+		delete remaining[name$1];
+		delete remaining[alias];
+		if (value$1 !== void 0 && value$1 !== null) headers[name$1] = String(value$1);
+	}
+	const queryPayload = {};
+	for (const name$1 of spec.queryParams) {
+		const value$1 = remaining[name$1];
+		delete remaining[name$1];
+		if (value$1 !== void 0 && value$1 !== null) queryPayload[name$1] = value$1;
+	}
+	return {
+		path,
+		query: queryString(queryPayload),
+		headers,
+		body: spec.location === "body" ? remaining : void 0
+	};
+}
+function hasStatus(statuses, status) {
+	return statuses.includes(status);
+}
+function isRedirect(status) {
+	return status >= 300 && status < 400;
+}
+
+//#endregion
 //#region src/transport.ts
 function optionalText(value$1) {
 	return typeof value$1 === "string" ? value$1.trim() || void 0 : void 0;
@@ -2032,57 +2086,6 @@ function decodeError(bytes) {
 }
 function isPlainObject(value$1) {
 	return typeof value$1 === "object" && value$1 !== null && !Array.isArray(value$1);
-}
-function queryString(payload) {
-	const params = new URLSearchParams();
-	for (const [key, value$1] of Object.entries(payload ?? {})) {
-		if (value$1 === void 0 || value$1 === null) continue;
-		for (const item of Array.isArray(value$1) ? value$1 : [value$1]) params.append(key, String(item));
-	}
-	const encoded = params.toString();
-	return encoded ? `?${encoded}` : "";
-}
-function encodePathSegment(value$1) {
-	return encodeURIComponent(String(value$1)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-function headerPayloadKey(name$1) {
-	return name$1.toLowerCase().replaceAll("-", "_");
-}
-function prepareRequest(spec, payload) {
-	const remaining = { ...payload ?? {} };
-	let path = spec.path;
-	for (const name$1 of spec.pathParameters) {
-		const value$1 = remaining[name$1];
-		if (value$1 === void 0 || value$1 === null) throw new TypeError(`${spec.method} ${spec.path} requires ${name$1}`);
-		path = path.replace(`{${name$1}}`, encodePathSegment(value$1));
-		delete remaining[name$1];
-	}
-	const headers = {};
-	for (const name$1 of spec.headerParams) {
-		const alias = headerPayloadKey(name$1);
-		const value$1 = remaining[name$1] ?? remaining[alias];
-		delete remaining[name$1];
-		delete remaining[alias];
-		if (value$1 !== void 0 && value$1 !== null) headers[name$1] = String(value$1);
-	}
-	const queryPayload = {};
-	for (const name$1 of spec.queryParams) {
-		const value$1 = remaining[name$1];
-		delete remaining[name$1];
-		if (value$1 !== void 0 && value$1 !== null) queryPayload[name$1] = value$1;
-	}
-	return {
-		path,
-		query: queryString(queryPayload),
-		headers,
-		body: spec.location === "body" ? remaining : void 0
-	};
-}
-function hasStatus(statuses, status) {
-	return statuses.includes(status);
-}
-function isRedirect(status) {
-	return status >= 300 && status < 400;
 }
 var PowerContextClient = class {
 	baseUrl;

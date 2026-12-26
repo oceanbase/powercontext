@@ -178,6 +178,16 @@ export POWERCONTEXT_WORKBUDDY_FLUSH_ON_CAPTURE=true
 
 该选项会为每条提示词增加处理耗时，日常交互请保持默认的 `false`。
 
+## 控制提示词召回
+
+每轮开始前，Hook 会为提交的提示词准备上下文并注入。若只想停止自动召回、保留提示词采集，请在重启 WorkBuddy 前设置：
+
+```bash
+export POWERCONTEXT_WORKBUDDY_PROMPT_RECALL=false
+```
+
+此后 Hook 不再发送准备请求，也不注入上下文；MCP 工具仍可使用，模型可在需要时检索 Memory。若同时关闭提示词采集，Hook 不发送任何请求。
+
 ## 配置
 
 环境变量会覆盖 Hook 默认值，修改后需重启 WorkBuddy 生效：
@@ -188,6 +198,7 @@ export POWERCONTEXT_WORKBUDDY_FLUSH_ON_CAPTURE=true
 | `POWERCONTEXT_WORKBUDDY_ALLOW_INSECURE_HTTP` | 显式允许 Hook 使用非环回明文 HTTP（默认 `false`） |
 | `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` | 完整的 Authorization header，例如 `Bearer <token>` |
 | `POWERCONTEXT_WORKBUDDY_SCOPE_ID` | 显式的服务端 Scope ID |
+| `POWERCONTEXT_WORKBUDDY_PROMPT_RECALL` | 是否为每个提示词准备并注入上下文（默认 `true`） |
 | `POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS` | 是否把用户提示词采集为 Source（默认 `true`） |
 | `POWERCONTEXT_WORKBUDDY_FLUSH_ON_CAPTURE` | 是否等待采集的 Source 被处理（仅测试，默认 `false`） |
 | `POWERCONTEXT_WORKBUDDY_REQUEST_TIMEOUT_SECONDS` | 单次 HTTP 请求超时（默认 `3.0`） |

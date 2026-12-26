@@ -341,6 +341,7 @@ powercontext capabilities
 - **完成全量数据库迁移**：单纯替换程序包不会迁移数据库。升级已有数据库需按[数据库迁移](../operate/database-migrations.md)执行全量迁移，并确认 `state=ready` 与 `server_ready=true`（[Artifact 处理迁移](../operate/artifact-processing-migration.md)和 [Atomic Memory 迁移](../operate/atomic-memory-migration.md)仅覆盖各自局部数据，升级矩阵详见[准备发布](../../development/releasing.md)）。
 - **检查 Dream 与 Candidate 路由**：升级前请先查看 [Dream 协调升级要求](../workflows/review-dream-revisions.md#协调升级)。新版将 `/v1/artifact-candidates/*` 统一替换为 `/v1/candidates/*`，Dream 客户端需升级到契约 2，并在排空未完成任务后执行显式迁移。
 - **同步升级客户端与 CLI**：包含[上下文复用与最终准入](../operate/context-protection.md)的 Server 会在 `/v1/capabilities` 中返回 `context_protection` 字段（关闭保护开关时同样返回），旧版 Python SDK 的 `get_capabilities()` 与 CLI 会因未知字段而失败。升级 Server 时，请同步将连接的 Python SDK 和 CLI 升级到匹配的发布版本或 Git ref。
+- **原子记忆检索的 SDK 兼容性**：升级到会在 `POST /v1/atomic-memory/search` 返回通道评分的 Server 时，请同步升级 Python SDK。1.6.4 SDK 调用 `search_atomic_memory()` 时会因响应包含新字段而抛出 `InvalidResponseError`。新版 SDK 在省略 `min_similarity` 时可读取 1.6.4 Server 的响应，旧 Server 收到该请求字段时返回 HTTP 422。
 
 安装 1.6.4 到独立环境以试用新建部署：
 
