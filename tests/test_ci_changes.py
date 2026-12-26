@@ -24,6 +24,7 @@ from pathlib import Path
 
 import ci_changes
 import pytest
+import yaml
 from ci_changes import select_suites
 
 ROOT = Path(__file__).parents[1]
@@ -445,6 +446,49 @@ def test_diff_covers_all_pr_commits_and_excludes_base_branch_changes(repository:
         "docs_tests",
         "zcode",
     }
+
+
+def test_migration_check_uses_the_tested_merge_first_parent(repository: Path) -> None:
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("Bash is required to run the preflight step")
+    event_base = git(repository, "rev-parse", "HEAD")
+    git(repository, "checkout", "-b", "feature")
+    head = commit(repository, "plugin.py")
+    git(repository, "checkout", "master")
+    base = commit(repository, "release.py")
+    git(repository, "merge", "--no-edit", "feature")
+    merge = git(repository, "rev-parse", "HEAD")
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/master.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["quality"]["steps"]
+    step = next(step for step in steps if "schema_release.py check" in step.get("run", ""))
+    # Record the CLI arguments without installing a project in the fixture.
+    probe = 'uv() { printf "%s\\n" "$@"; }'
+
+    def check(sha: str, pr_head: str):
+        values = {
+            "${{ github.event.pull_request.base.sha }}": event_base,
+            "${{ github.event.pull_request.head.sha }}": pr_head,
+        }
+        env = {key: values[value] for key, value in step["env"].items()}
+        return subprocess.run(
+            [bash, "-e", "-c", probe + "\n" + step["run"]],
+            cwd=repository,
+            env={**os.environ, **env, "GITHUB_SHA": sha},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    result = check(merge, head)
+    assert result.returncode == 0, result.stderr
+    args = result.stdout.splitlines()
+    assert git(repository, "rev-parse", args[args.index("--base-ref") + 1]) == base
+    assert check(merge, event_base).returncode != 0
+    assert check(head, head).returncode != 0
+    git(repository, "checkout", "--detach", head)
+    assert check(head, head).returncode != 0
 
 
 def test_moves_and_deletions_keep_the_original_suite(repository: Path) -> None:
