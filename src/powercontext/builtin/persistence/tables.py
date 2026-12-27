@@ -1538,6 +1538,12 @@ RECURRENCE_OBSERVATION_TABLE = Table(
 
 RECURRENCE_TABLES = (RECURRENCE_MATCH_TABLE, RECURRENCE_OBSERVATION_TABLE)
 
+GATEWAY_EPOCH_ADMISSION_TABLE = Table(
+    "pc_gateway_epoch_admission",
+    SHARED_METADATA,
+    Column("singleton", Integer, primary_key=True, autoincrement=False),
+)
+
 GATEWAY_CONVERSATIONS_TABLE = Table(
     "pc_gateway_conversations",
     SHARED_METADATA,

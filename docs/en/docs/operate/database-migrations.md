@@ -28,7 +28,7 @@ powercontext server db-migrate apply --bundle gateway-state --env-file .env
 powercontext server db-migrate verify --bundle gateway-state --env-file .env
 ```
 
-The component verifies `pc_gateway_conversations`, `pc_gateway_replay_blocks` and `pc_gateway_tool_calls`, including the Epoch expiry, replay ordering and tool receipt expiry indexes. Rebuild development databases created with an earlier unpublished `000` layout. Running the default bundle later leaves these tables and their contents in place. Provisioning storage does not enable a model route or the development IPC interface.
+The component verifies `pc_gateway_conversations`, `pc_gateway_replay_blocks` and `pc_gateway_tool_calls`, including the Epoch expiry, replay ordering and tool receipt expiry indexes. Rebuild development databases created with an earlier unpublished `000` layout. MySQL also uses a singleton row in `pc_gateway_epoch_admission` to serialize capacity checks even when no Epoch exists. Running the default bundle later leaves these tables and their contents in place. Provisioning storage does not enable a model route or the development IPC interface.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.

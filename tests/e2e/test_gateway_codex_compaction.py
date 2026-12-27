@@ -223,7 +223,7 @@ def test_native_auto_compaction(tmp_path, short_tmp_path, monkeypatch, gateway_b
                 ) as (core, scope),
                 _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, gateway, _),
             ):
-                handle = _open_session_epoch(core, scope, protocol, token)
+                _, handle = _open_session_epoch(core, scope, protocol, token)
                 core.post(
                     "/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": "Alpha port stays at 8123."}
                 ).raise_for_status()
@@ -282,10 +282,8 @@ def test_native_adoption_during_queued_delivery(tmp_path, short_tmp_path, monkey
         epoch_key=token,
         native_codex=True,
     ) as (core, scope):
-        handle = _open_session_epoch(core, scope, protocol, token)
+        session, handle = _open_session_epoch(core, scope, protocol, token)
         core.headers["X-PowerContext-Gateway-State"] = token
-        generation = core.get(epochs + "process").raise_for_status().json()["generation"]
-        session = {"scope_id": scope, "conversation_id": "powercontext:session", "generation": generation}
 
         def command(path, **fields):
             return core.post(path, json={**session, **fields}).raise_for_status()

@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from secrets import token_urlsafe
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
@@ -39,15 +40,23 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext._logging import log_safely
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.gateway_tools import cleanup_tools
 from powercontext.builtin.persistence.schema import create_tables
 from powercontext.builtin.persistence.tables import GATEWAY_CONVERSATIONS_TABLE as EPOCHS
+from powercontext.builtin.persistence.tables import GATEWAY_EPOCH_ADMISSION_TABLE as EPOCH_ADMISSION
 from powercontext.builtin.persistence.tables import GATEWAY_PERSISTENCE_TABLES
+
+if TYPE_CHECKING:
+    from powercontext.server.metrics import ServerMetrics
+
+logger = logging.getLogger(__name__)
 
 RECOVERY_SECONDS = 86400
 CLEANUP_LIMIT = 100
@@ -185,7 +194,12 @@ class EpochStore:
 
     async def initialize(self) -> None:
         async with self.database.transaction() as connection:
-            await create_tables(connection, GATEWAY_PERSISTENCE_TABLES)
+            if connection.dialect.name == "sqlite":
+                await create_tables(connection, GATEWAY_PERSISTENCE_TABLES)
+            else:
+                await create_tables(connection, (EPOCH_ADMISSION, *GATEWAY_PERSISTENCE_TABLES))
+                seed = mysql_insert(EPOCH_ADMISSION).values(singleton=1)
+                await connection.execute(seed.on_duplicate_key_update(singleton=EPOCH_ADMISSION.c.singleton))
         await self.start_generation()
 
     async def start_generation(self) -> str:
@@ -213,14 +227,12 @@ class EpochStore:
 
     async def open(self, session: Session, spec: EpochSpec) -> Epoch:
         self._check_generation(session)
-        now = int(self.clock())
         async with self.database.transaction() as connection:
+            await self._lock_admission(connection)
+            now = int(self.clock())
             epoch, values = self._build_insert(session, spec, now, 1)
             if spec.expires_at <= now:
                 raise EpochConflict
-            sqlite = connection.dialect.name == "sqlite"
-            if not sqlite:
-                await self._assert_capacity(connection, session.key, values, lock=True)
             await connection.execute(
                 update(EPOCHS)
                 .where(
@@ -232,7 +244,7 @@ class EpochStore:
                 )
                 .values(active_key=None, lifecycle="expired", updated_at=now)
             )
-            return await self._insert(connection, session, epoch, values, check_capacity=sqlite)
+            return await self._insert(connection, session, epoch, values)
 
     def _build_insert(
         self,
@@ -260,20 +272,24 @@ class EpochStore:
         }
         return epoch, values
 
+    @staticmethod
+    async def _lock_admission(connection: AsyncConnection) -> None:
+        """Serialize admissions even when there are no Epoch rows to lock.
+
+        SQLite serializes writers on the predecessor update before the usage read.
+        """
+        if connection.dialect.name != "sqlite":
+            key = EPOCH_ADMISSION.c.singleton
+            if await connection.scalar(select(key).where(key == 1).with_for_update()) is None:
+                raise EpochConflict
+
     async def _assert_capacity(
-        self,
-        connection: AsyncConnection,
-        session_key: str,
-        values: Mapping[str, object],
-        *,
-        lock: bool,
+        self, connection: AsyncConnection, session_key: str, values: Mapping[str, object]
     ) -> None:
         record_bytes = _record_bytes(values)
         if record_bytes > self.limits.max_record_bytes:
             raise EpochConflict
-        session_records, session_bytes, total_records, total_bytes = await self._usage(
-            connection, session_key, for_update=lock
-        )
+        session_records, session_bytes, total_records, total_bytes = await self._usage(connection, session_key)
         if (
             session_records >= self.limits.max_session_records
             or session_bytes + record_bytes > self.limits.max_session_bytes
@@ -288,8 +304,6 @@ class EpochStore:
         session: Session,
         epoch: Epoch,
         values: Mapping[str, object],
-        *,
-        check_capacity: bool,
     ) -> Epoch:
         latest_generation = await connection.scalar(
             select(EPOCHS.c.process_generation)
@@ -299,8 +313,7 @@ class EpochStore:
         )
         if latest_generation is not None and latest_generation != self.generation:
             raise EpochConflict
-        if check_capacity:
-            await self._assert_capacity(connection, session.key, values, lock=False)
+        await self._assert_capacity(connection, session.key, values)
         try:
             await connection.execute(insert(EPOCHS).values(**values))
         except IntegrityError as error:
@@ -308,9 +321,7 @@ class EpochStore:
         return epoch
 
     @staticmethod
-    async def _usage(
-        connection: AsyncConnection, session_key: str, *, for_update: bool = False
-    ) -> tuple[int, int, int, int]:
+    async def _usage(connection: AsyncConnection, session_key: str) -> tuple[int, int, int, int]:
         record_bytes = _record_bytes_expression(connection)
         session = EPOCHS.c.session_key == session_key
         statement = select(
@@ -319,9 +330,9 @@ class EpochStore:
             func.count(),
             func.coalesce(func.sum(record_bytes), 0),
         ).select_from(EPOCHS)
-        if for_update:
-            statement = statement.with_for_update()
-        session_records, session_bytes, total_records, total_bytes = (await connection.execute(statement)).one()
+        session_records, session_bytes, total_records, total_bytes = (
+            await connection.execute(statement.with_for_update())
+        ).one()
         return int(session_records), int(session_bytes), int(total_records), int(total_bytes)
 
     async def close(
@@ -408,6 +419,7 @@ class EpochStore:
         if not connection.in_transaction():
             raise EpochConflict
         self._check_generation(session)
+        await self._lock_admission(connection)
         columns = EPOCHS.c
         now = int(self.clock())
         request = json.dumps([predecessor_handle, expected_version, spec.model_dump()], sort_keys=True)
@@ -415,12 +427,6 @@ class EpochStore:
             request = json.dumps([request, expected_revision])
         request_hash = sha256(request.encode()).hexdigest()
         epoch, values = self._build_insert(session, spec, now, expected_version + 1, transition_id, request_hash)
-        sqlite = connection.dialect.name == "sqlite"
-        if not sqlite:
-            try:
-                await self._assert_capacity(connection, session.key, values, lock=True)
-            except EpochConflict:
-                return await self._result(connection, session, transition_id, request_hash), False
         result = await connection.execute(
             update(EPOCHS)
             .where(
@@ -440,7 +446,7 @@ class EpochStore:
             return await self._result(connection, session, transition_id, request_hash), False
         if spec.expires_at <= now:
             raise EpochConflict
-        successor = await self._insert(connection, session, epoch, values, check_capacity=sqlite)
+        successor = await self._insert(connection, session, epoch, values)
         return successor, True
 
     async def transition_result(self, session: Session, transition_id: str) -> Epoch:
@@ -464,7 +470,9 @@ class EpochStore:
         return Epoch(row.handle, row.result_version, "idle", row.compatibility)
 
     @asynccontextmanager
-    async def periodic_cleanup(self, *, idle_seconds: float = 60, backlog_seconds: float = 1) -> AsyncIterator[None]:
+    async def periodic_cleanup(
+        self, *, metrics: ServerMetrics | None = None, idle_seconds: float = 60, backlog_seconds: float = 1
+    ) -> AsyncIterator[None]:
         async def sweep() -> None:
             delay = idle_seconds
             while True:
@@ -472,8 +480,22 @@ class EpochStore:
                 try:
                     removed = await self.cleanup()
                 except (SQLAlchemyError, PersistenceError, OSError):
-                    delay = idle_seconds
-                    continue
+                    removed = None
+                if metrics is not None:
+                    metrics.observe_epoch_reclaim(removed)
+                if removed != 0:
+                    log_safely(
+                        logger,
+                        logging.WARNING if removed is None else logging.INFO,
+                        "Gateway Epoch reclaim sweep finished",
+                        extra={
+                            "event": "gateway_epoch.reclaim.completed",
+                            "operation": "gateway_epoch.reclaim",
+                            "unit": "background",
+                            "outcome": "failure" if removed is None else "success",
+                            "result_count": removed,
+                        },
+                    )
                 delay = backlog_seconds if removed == CLEANUP_LIMIT else idle_seconds
 
         task = asyncio.create_task(sweep(), name="powercontext-epoch-cleanup")

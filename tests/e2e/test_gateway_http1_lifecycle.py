@@ -74,6 +74,7 @@ class _Provider(ThreadingHTTPServer):
         self.protocol = protocol
         self.reply = reply
         self.usage = None
+        self.stream_reply = None
         self.lock = Lock()
         self.sends = 0
         self.hold = False
@@ -130,7 +131,11 @@ class _ProviderHandler(BaseHTTPRequestHandler):
             },
             ensure_ascii=False,
         ).encode()
-        if streaming:
+        content_type = "application/json"
+        if streaming and provider.stream_reply is not None:
+            content_type, body = provider.stream_reply
+        elif streaming:
+            content_type = "text/event-stream"
             body = (
                 "data: "
                 + json.dumps(
@@ -148,7 +153,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
             ).encode()
         try:
             self.send_response(200 if streaming or provider.protocol == "openai-responses" else 201)
-            self.send_header("Content-Type", "text/event-stream" if streaming else "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -312,11 +317,21 @@ def _model_request(protocol):
 
 
 @contextmanager
-def _lifecycle_core(tmp_path, uds, endpoint, protocol, *, epoch_key=None, forbidden_values=(), native_codex=False):
+def _lifecycle_core(
+    tmp_path,
+    uds,
+    endpoint,
+    protocol,
+    *,
+    epoch_key=None,
+    forbidden_values=(),
+    native_codex=False,
+    protection="enforcing",
+):
     environment = _environment(tmp_path)
     environment["POWERCONTEXT_SERVER_INFERENCE"] = json.dumps({
         "protection": {
-            "mode": "enforcing",
+            "mode": protection,
             "forbidden_values": forbidden_values,
             "targets": {
                 "model": {
@@ -367,20 +382,19 @@ def _open_session_epoch(core, scope, protocol, epoch_key):
     epochs = "/_powercontext/private/gateway-epochs"
     headers = {"X-PowerContext-Gateway-State": epoch_key}
     generation = core.get(f"{epochs}/process", headers=headers).raise_for_status().json()["generation"]
+    session = {"scope_id": scope, "conversation_id": "powercontext:session", "generation": generation}
     opened = core.post(
         f"{epochs}/open",
         headers=headers,
         json={
-            "scope_id": scope,
-            "conversation_id": "powercontext:session",
-            "generation": generation,
+            **session,
             "establishment_reference": "lifecycle-session",
             "expires_at": int(time.time()) + 3600,
             "compatibility": json.dumps([protocol, "model", "test", "epoch-v1"], separators=(",", ":")),
         },
     )
     assert opened.status_code == 200, opened.text
-    return opened.json()["handle"]
+    return session, opened.json()["handle"]
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
@@ -458,6 +472,77 @@ def test_epoch_release_refusal_allows_a_new_request_without_resending(tmp_path, 
                 following = client.post(path, headers=headers, json=body)
                 assert following.status_code == 201, following.text
                 assert provider.sends == 2
+            finally:
+                provider.shutdown()
+                worker.join()
+
+
+@pytest.mark.parametrize(
+    ("protection", "content_type", "wire", "status", "reason"),
+    [
+        (
+            "enforcing",
+            "application/json",
+            b'{"choices":[{"index":0,"message":{"role":"assistant","content":"partial"},"finish_reason":null}]}',
+            400,
+            "response_incomplete",
+        ),
+        (
+            "enforcing",
+            "text/event-stream",
+            b'data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n',
+            400,
+            "carrier_unsupported",
+        ),
+        (
+            "disabled",
+            "text/event-stream",
+            b'data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}]}\n\n'
+            b'data: {"choices":[],"usage":{"prompt_tokens":',
+            502,
+            "send_indeterminate",
+        ),
+    ],
+    ids=["refused-json", "refused-sse", "truncated-usage"],
+)
+def test_incomplete_chat_stream_prevents_epoch_retry(
+    tmp_path, short_tmp_path, gateway_binary, protection, content_type, wire, status, reason
+):
+    epoch_key = "disposable-epoch-key"
+    protocol = "openai-chat"
+    uds = short_tmp_path / "core.sock"
+    path, body = _model_request(protocol)
+    body.update(stream=True, stream_options={"include_usage": True})
+    headers = {"Authorization": f"Bearer {_KEY}", "X-PowerContext-Conversation-ID": "session"}
+    settings = {"PC_GATEWAY_STATE_TOKEN": epoch_key}
+    with _Provider(protocol) as provider:
+        provider.stream_reply = content_type, wire
+        endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+        with (
+            _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=epoch_key, protection=protection) as (
+                core,
+                scope,
+            ),
+            _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, client, _),
+        ):
+            session, _ = _open_session_epoch(core, scope, protocol, epoch_key)
+            worker = Thread(target=provider.serve_forever)
+            worker.start()
+            try:
+                response = client.post(path, headers=headers, json=body)
+                assert response.status_code == status, response.text
+                assert reason in response.text
+                assert "partial" not in response.text
+                resolved = core.post(
+                    "/_powercontext/private/gateway-epochs/resolve",
+                    headers={"X-PowerContext-Gateway-State": epoch_key},
+                    json=session,
+                ).raise_for_status()
+                assert resolved.json()["execution_state"] == "unknown"
+                retry = client.post(path, headers=headers, json=body)
+                assert retry.status_code == 409, retry.text
+                assert retry.json()["code"] == "epoch_conflict"
+                assert provider.sends == 1
             finally:
                 provider.shutdown()
                 worker.join()
@@ -1049,7 +1134,7 @@ def test_harness_compacts_after_core_window_refusal(tmp_path, short_tmp_path, ga
                 _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=token) as (core, scope),
                 _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, gateway, _),
             ):
-                first = _open_session_epoch(core, scope, protocol, token)
+                _, first = _open_session_epoch(core, scope, protocol, token)
                 core.post(
                     "/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": "Alpha port stays at 8123."}
                 ).raise_for_status()

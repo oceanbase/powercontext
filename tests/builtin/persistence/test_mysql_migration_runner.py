@@ -318,6 +318,7 @@ def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
             from powercontext.server.gateway_epochs import EpochSpec, EpochStore, Session
 
             store = EpochStore(profile.database, clock=lambda: 1000)
+            await store.initialize()
             repository = GatewaySessionRepository(store, storage_key=b"k" * 32)
             identity = Session("deployment", "api_key:owner", "scope", "history")
             epoch = await store.open(

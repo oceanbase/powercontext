@@ -15,6 +15,7 @@
 use crate::{GateError, UdsGateClient};
 use pc_gateway_types::ModelSendState;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::{self, OwnedPermit, Sender};
@@ -37,6 +38,9 @@ pub struct EpochClient {
 struct EpochTransport {
     uds: UdsGateClient,
     token: String,
+    cleanup_success: AtomicU64,
+    cleanup_unavailable: AtomicU64,
+    cleanup_rejected: AtomicU64,
 }
 
 #[derive(Clone, Serialize)]
@@ -100,7 +104,13 @@ impl EpochClient {
         {
             return Err(EpochError::Malformed);
         }
-        let transport = Arc::new(EpochTransport { uds, token });
+        let transport = Arc::new(EpochTransport {
+            uds,
+            token,
+            cleanup_success: AtomicU64::new(0),
+            cleanup_unavailable: AtomicU64::new(0),
+            cleanup_rejected: AtomicU64::new(0),
+        });
         let generation: ProcessGeneration = transport.post("/process", None).await?;
         let (cleanup, tasks) = mpsc::channel(CLEANUP_CAPACITY);
         tokio::spawn(transport.clone().run_cleanup(tasks, cleanup.downgrade()));
@@ -110,8 +120,25 @@ impl EpochClient {
             replay_key: None,
             cleanup,
         };
-        let _ = client.cleanup().await;
+        if let Err(error) = client.cleanup().await {
+            tracing::warn!(?error, "Gateway Epoch startup reclaim failed");
+        }
         Ok(client)
+    }
+
+    pub fn cleanup_attempts(&self) -> [(&'static str, u64); 3] {
+        let transport = &self.transport;
+        [
+            ("success", transport.cleanup_success.load(Ordering::Relaxed)),
+            (
+                "unavailable",
+                transport.cleanup_unavailable.load(Ordering::Relaxed),
+            ),
+            (
+                "rejected",
+                transport.cleanup_rejected.load(Ordering::Relaxed),
+            ),
+        ]
     }
 
     pub fn session(&self, scope_id: &str, conversation_id: &str) -> EpochSession {
@@ -305,7 +332,7 @@ impl EpochTransport {
             let (session, execution, step) = match task {
                 Cleanup::Advance(session, execution, step) => (session, execution, step),
                 Cleanup::Complete(session, execution) => {
-                    match self.advance(&session, &execution, "completed").await {
+                    match self.finish_owner(&session, &execution, "completed").await {
                         Err(EpochError::Unavailable) => (session, execution, "unknown"),
                         _ => continue,
                     }
@@ -316,14 +343,16 @@ impl EpochTransport {
                     continue;
                 }
             };
-            if let Err(EpochError::Unavailable) = self.advance(&session, &execution, step).await {
+            if let Err(EpochError::Unavailable) =
+                self.finish_owner(&session, &execution, step).await
+            {
                 let transport = self.clone();
                 let clients = clients.clone();
                 retries.spawn(async move {
                     let mut delay = Duration::from_millis(250);
                     while clients.strong_count() > 0 {
                         tokio::time::sleep(delay).await;
-                        match transport.advance(&session, &execution, step).await {
+                        match transport.finish_owner(&session, &execution, step).await {
                             Err(EpochError::Unavailable) => {
                                 delay = (delay * 2).min(Duration::from_secs(10));
                             }
@@ -336,6 +365,25 @@ impl EpochTransport {
                 }
             }
         }
+    }
+
+    async fn finish_owner(
+        &self,
+        session: &EpochSession,
+        execution: &EpochExecution,
+        step: &str,
+    ) -> Result<(), EpochError> {
+        let result = self.advance(session, execution, step).await;
+        let counter = match &result {
+            Ok(()) => &self.cleanup_success,
+            Err(EpochError::Unavailable) => &self.cleanup_unavailable,
+            Err(_) => &self.cleanup_rejected,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        if let Err(error) = &result {
+            tracing::warn!(step, ?error, "Gateway Epoch ownership cleanup failed");
+        }
+        result
     }
 
     async fn advance(
@@ -480,7 +528,7 @@ impl EpochGuard {
         };
         let result = self
             .transport
-            .advance(&self.session, &self.execution, step)
+            .finish_owner(&self.session, &self.execution, step)
             .await;
         if !matches!(result, Err(EpochError::Unavailable)) {
             self.cleanup.take();

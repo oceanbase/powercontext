@@ -2783,6 +2783,11 @@ async fn epoch_completion_failure_preserves_authorized_provider_responses() {
         .await
         .unwrap();
         assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+        assert!(gateway.metrics().await.lines().any(|line| line
+            == r#"powercontext_gateway_epoch_cleanup_attempts_total{outcome="unavailable"} 1"#));
+        let log = gateway.files.read_log();
+        assert!(log.contains("Gateway Epoch ownership cleanup failed"));
+        assert!(!log.contains("test-state"));
     }
 }
 

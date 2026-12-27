@@ -245,6 +245,29 @@ async fn explicit_errors_finish_live_delivery_without_completing_the_model_step(
 }
 
 #[tokio::test]
+async fn buffered_chat_rejects_a_partial_usage_frame_after_the_last_choice() {
+    for ending in ["", "\r\n"] {
+        let wire = format!(
+            "data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\r\n\r\n\
+             data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":4}}}}{ending}"
+        );
+        let (outcome, observation) = independent_stream(
+            ReqwestTransport::default(),
+            "chat/completions",
+            &wire,
+            None,
+            false,
+        )
+        .await;
+        assert!(matches!(outcome, SendOutcome::Delivered(_)));
+        assert_eq!(observation.stream_ended, Some(false));
+        assert_eq!(observation.stream_complete, Some(false));
+        assert!(observation.stream_usage.is_none());
+        assert!(observation.stream_projection.is_none());
+    }
+}
+
+#[tokio::test]
 async fn buffered_chat_keeps_the_original_sse_and_projects_one_completion() {
     const WIRE: &str = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\r\n\r\n",

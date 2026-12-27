@@ -442,7 +442,7 @@ def create_server_app(  # noqa: C901
             app.state.capabilities = capabilities
             app.state.capability_provider = current_capabilities
             app.state.server_info = server_info(server_id)
-            await _initialize_gateway_epoch_state(app, runtime, resolved, resources)
+            await _initialize_gateway_epoch_state(app, runtime, resolved, resources, metrics)
             await readiness_probe()
             if metrics is not None:
                 await resources.enter_async_context(readiness_probe.monitor())
@@ -592,14 +592,18 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
 
 
 async def _initialize_gateway_epoch_state(
-    app: FastAPI, runtime: BuiltinRuntime, settings: ServerSettings, resources: AsyncExitStack
+    app: FastAPI,
+    runtime: BuiltinRuntime,
+    settings: ServerSettings,
+    resources: AsyncExitStack,
+    metrics: ServerMetrics | None,
 ) -> None:
     token = settings.gateway_state_token
     if token is None:
         return
     store = EpochStore(runtime.primary_database)
     await store.initialize()
-    await resources.enter_async_context(store.periodic_cleanup())
+    await resources.enter_async_context(store.periodic_cleanup(metrics=metrics))
     app.state.gateway_epoch_store = store
     mount_gateway_epoch_api(app, store, token.get_secret_value())
     if settings.gateway_tool_key is not None:
