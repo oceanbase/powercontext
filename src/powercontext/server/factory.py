@@ -20,14 +20,15 @@ import asyncio
 import hmac
 import logging
 import warnings
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
+from starlette.datastructures import State
 from starlette.middleware import Middleware
 
 from powercontext._logging import log_safely
@@ -57,12 +58,17 @@ from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.authz.worker import WorkerSecurity
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.inference import EmbeddingModel
+from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.records import RelationalRecordService
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import (
     BuiltinRuntime,
 )
-from powercontext.builtin.runtime.composition import open_builtin_runtime
+from powercontext.builtin.runtime.composition import (
+    artifact_processing_queue_options,
+    open_artifact_processing_queue,
+    open_builtin_runtime,
+)
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.context_bindings import BindingCodec
 from powercontext.builtin.runtime.context_check import (
@@ -90,8 +96,8 @@ from powercontext.server.access import HttpAccessLogMiddleware
 from powercontext.server.app import (
     _authenticate_remote_skill_request,
     _bind_evidence_access,
-    access_readiness_checks,
     create_app,
+    server_readiness,
 )
 from powercontext.server.authentication import (
     AuthenticationProvider,
@@ -203,6 +209,7 @@ def create_server_app(  # noqa: C901
         handoff_report=resolved.handoff_report,
         inference=resolved.inference,
         external_skills=resolved.external_skills,
+        system_prompts=resolved.system_prompts,
     )
     metrics = (
         ServerMetrics(
@@ -217,7 +224,6 @@ def create_server_app(  # noqa: C901
     )
     if metrics is not None:
         metrics.set_ready(False)
-    readiness_probe = _ServerReadinessProbe(metrics, tracing=resolved_tracing)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -226,116 +232,117 @@ def create_server_app(  # noqa: C901
             _log_insecure_remote_http_warning()
         if isinstance(config.database, SQLiteConfig) and config.database.is_in_memory:
             _log_in_memory_database_warning()
-        from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+        from powercontext.builtin.persistence.migrations.server_readiness import server_startup_storage
 
-        await asyncio.to_thread(
-            prepare_server_storage,
-            resolved,
-            embedding_profile=None if embedding_model is None else embedding_model.profile,
-        )
-        configured_cursor_secret = (
-            None if resolved.cursor_signing_secret is None else resolved.cursor_signing_secret.get_secret_value()
-        )
-        cursor_secret = resolve_cursor_secret(config.database, configured_cursor_secret)
-        configured_target = resolved_tracing.provider.resource.attributes.get("powercontext.service.target")
-        worker_target = configured_target if isinstance(configured_target, str) else None
         async with AsyncExitStack() as resources:
-            logging_bootstrap = resources.enter_context(
-                worker_logging(
-                    resolved.logging,
-                    role=resolved.runtime.artifact_processing_role,
-                    target=worker_target,
-                    owner_role=resolved.runtime.artifact_processing_role,
-                )
-            )
-            active_access_control = configured_access_control
-            if active_access_control is None and resolved.access.mode == "enforced":
-                active_access_control = await resources.enter_async_context(
-                    open_builtin_access_control(
-                        resolved.database,
-                        bootstrap_administrators=(static_principal,) if legacy_static_admin else (),
-                        server_administrators=(
-                            tuple(
-                                principal
-                                for principal in configured_authentication.principals()
-                                if f"{principal.type}:{principal.id}" in resolved.auth.administrators
-                            )
-                            if isinstance(configured_authentication, MultiBearerAuthenticationProvider)
-                            else ()
-                        ),
-                        deployment_id=resolved.access.deployment_id,
-                    )
-                )
-            dream_access = (
-                DreamAccess(active_access_control)
-                if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
-                else None
-            )
-            worker_security = build_worker_security(
+            async with server_startup_storage(
                 resolved,
-                active_access_control,
-                legacy_static_principal=static_principal if legacy_static_admin else None,
-                enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
-                injected=configured_access_control is not None,
-            )
-            runtime = await resources.enter_async_context(
-                open_builtin_runtime(
-                    config,
-                    candidate_pipeline=candidate_pipeline,
-                    experience_pipeline=experience_pipeline,
-                    experience_generator=experience_generator,
-                    profile_generator=profile_generator,
-                    skill_generator=skill_generator,
-                    dream_generator=dream_generator,
-                    dream_authorizer=None if dream_access is None else dream_access.authorize,
-                    dream_authorization_context=nullcontext
-                    if dream_access is None
-                    else dream_access.access.defer_decision_audit,
-                    dream_candidate_attester=None if dream_access is None else dream_access.attest_candidate,
-                    dream_candidate_authorizer=None if dream_access is None else dream_access.authorize_candidate,
-                    external_skill_provider=external_skill_provider,
-                    handoff_pipeline=handoff_pipeline,
-                    embedding_model=embedding_model,
-                    instrumentation=resolved_tracing.instrumentation,
-                    scope_cache_observer=None if metrics is None else metrics.set_runtime_scopes,
-                    topic_memory_search_observer=None if metrics is None else metrics.observe_topic_memory_search,
-                    tracing=resolved_tracing,
-                    model_usage_observer=None if metrics is None else metrics.observe_model_usage,
-                    worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
-                    provider_observer=None if metrics is None else metrics.observe_provider,
-                    worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
-                    processing_observer=None if metrics is None else metrics.observe_processing,
-                    auto_approval_security=WorkerSecurity(
-                        active_access_control,
-                        _scheduled_principal(
-                            resolved, legacy_static_principal=static_principal if legacy_static_admin else None
-                        ),
-                    )
-                    if active_access_control is not None
-                    and resolved.access.mode == "enforced"
-                    and (config.runtime.experience_auto_approve_scopes or config.runtime.skill_auto_approve_scopes)
-                    else None,
-                    worker_security=worker_security,
-                    worker_initializer=logging_bootstrap,
-                    worker_entrypoint_wrapper=WorkerTracing(
-                        resolved.tracing,
+                embedding_profile=None if embedding_model is None else embedding_model.profile,
+            ):
+                configured_cursor_secret = (
+                    None
+                    if resolved.cursor_signing_secret is None
+                    else resolved.cursor_signing_secret.get_secret_value()
+                )
+                cursor_secret = resolve_cursor_secret(config.database, configured_cursor_secret)
+                configured_target = resolved_tracing.provider.resource.attributes.get("powercontext.service.target")
+                worker_target = configured_target if isinstance(configured_target, str) else None
+                logging_bootstrap = resources.enter_context(
+                    worker_logging(
+                        resolved.logging,
+                        role=resolved.runtime.artifact_processing_role,
                         target=worker_target,
                         owner_role=resolved.runtime.artifact_processing_role,
-                    ).wrap,
-                    scheduled_profile_runner=_scheduled_profile_runner(
-                        resolved,
-                        active_access_control,
-                        enabled=config.runtime.profile_schedule_enabled
-                        and (profile_generator is not None or config.inference.generation_model is not None),
-                        legacy_static_principal=static_principal if legacy_static_admin else None,
-                    ),
-                    cursor_secret=cursor_secret,
-                    handoff_verification_keys=tuple(
-                        secret.get_secret_value().encode()
-                        for secret in resolved.handoff_generation_verification_secrets
-                    ),
+                    )
                 )
-            )
+                active_access_control = configured_access_control
+                if active_access_control is None and resolved.access.mode == "enforced":
+                    active_access_control = await resources.enter_async_context(
+                        open_builtin_access_control(
+                            resolved.database,
+                            bootstrap_administrators=(static_principal,) if legacy_static_admin else (),
+                            server_administrators=(
+                                tuple(
+                                    principal
+                                    for principal in configured_authentication.principals()
+                                    if f"{principal.type}:{principal.id}" in resolved.auth.administrators
+                                )
+                                if isinstance(configured_authentication, MultiBearerAuthenticationProvider)
+                                else ()
+                            ),
+                            deployment_id=resolved.access.deployment_id,
+                        )
+                    )
+                dream_access = (
+                    DreamAccess(active_access_control)
+                    if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
+                    else None
+                )
+                worker_security = build_worker_security(
+                    resolved,
+                    active_access_control,
+                    legacy_static_principal=static_principal if legacy_static_admin else None,
+                    enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
+                    injected=configured_access_control is not None,
+                )
+                runtime = await resources.enter_async_context(
+                    open_builtin_runtime(
+                        config,
+                        candidate_pipeline=candidate_pipeline,
+                        experience_pipeline=experience_pipeline,
+                        experience_generator=experience_generator,
+                        profile_generator=profile_generator,
+                        skill_generator=skill_generator,
+                        dream_generator=dream_generator,
+                        dream_authorizer=None if dream_access is None else dream_access.authorize,
+                        dream_authorization_context=nullcontext
+                        if dream_access is None
+                        else dream_access.access.defer_decision_audit,
+                        dream_candidate_attester=None if dream_access is None else dream_access.attest_candidate,
+                        dream_candidate_authorizer=None if dream_access is None else dream_access.authorize_candidate,
+                        external_skill_provider=external_skill_provider,
+                        handoff_pipeline=handoff_pipeline,
+                        embedding_model=embedding_model,
+                        instrumentation=resolved_tracing.instrumentation,
+                        scope_cache_observer=None if metrics is None else metrics.set_runtime_scopes,
+                        topic_memory_search_observer=None if metrics is None else metrics.observe_topic_memory_search,
+                        tracing=resolved_tracing,
+                        model_usage_observer=None if metrics is None else metrics.observe_model_usage,
+                        worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
+                        provider_observer=None if metrics is None else metrics.observe_provider,
+                        worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
+                        processing_observer=None if metrics is None else metrics.observe_processing,
+                        auto_approval_security=WorkerSecurity(
+                            active_access_control,
+                            _scheduled_principal(
+                                resolved, legacy_static_principal=static_principal if legacy_static_admin else None
+                            ),
+                        )
+                        if active_access_control is not None
+                        and resolved.access.mode == "enforced"
+                        and (config.runtime.experience_auto_approve_scopes or config.runtime.skill_auto_approve_scopes)
+                        else None,
+                        worker_security=worker_security,
+                        worker_initializer=logging_bootstrap,
+                        worker_entrypoint_wrapper=WorkerTracing(
+                            resolved.tracing,
+                            target=worker_target,
+                            owner_role=resolved.runtime.artifact_processing_role,
+                        ).wrap,
+                        scheduled_profile_runner=_scheduled_profile_runner(
+                            resolved,
+                            active_access_control,
+                            enabled=config.runtime.profile_schedule_enabled
+                            and (profile_generator is not None or config.inference.generation_model is not None),
+                            legacy_static_principal=static_principal if legacy_static_admin else None,
+                        ),
+                        cursor_secret=cursor_secret,
+                        handoff_verification_keys=tuple(
+                            secret.get_secret_value().encode()
+                            for secret in resolved.handoff_generation_verification_secrets
+                        ),
+                    )
+                )
             if (
                 active_access_control is not None
                 and runtime.owner_write_database is not None
@@ -350,10 +357,7 @@ def create_server_app(  # noqa: C901
             if not isinstance(records, RelationalRecordService):
                 raise TypeError("Plugins require relational record storage")  # noqa: TRY003
             _bind_evidence_access(runtime, active_access_control, resolved.access.mode)
-            dispatch_plugins = (
-                config.runtime.artifact_processing_supervisor_mode == "global"
-                and config.runtime.artifact_processing_role != "api"
-            )
+            dispatch_plugins = await _prepare_plugin_dispatch(config, records.database)
 
             def bind_supervisor(supervisors) -> None:
                 runtime.artifact_processing_supervisor = supervisors
@@ -386,6 +390,7 @@ def create_server_app(  # noqa: C901
                     rescan_seconds=resolved.plugins_rescan_seconds,
                     tag_max_per_artifact=resolved.runtime.tag_max_per_artifact,
                     tag_max_query_labels=resolved.runtime.tag_max_query_labels,
+                    supervisor_options=partial(artifact_processing_queue_options, config.runtime, records.database),
                     # Host processes authorize callers in every role that serves requests.
                     host_security_builder=lambda: build_host_security(
                         resolved,
@@ -419,15 +424,7 @@ def create_server_app(  # noqa: C901
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control
             app.state.authentication_provider = configured_authentication
-            readiness_probe.set_access_checks(_state_access_checks(app))
-            capabilities = await _server_capabilities(
-                runtime,
-                # Advertise target resolution only when a bound deployment can
-                # actually exist: access control is enforced and Core-side
-                # target profiles are configured. Gateways key their startup
-                # posture off this token (pure additive, no OpenAPI change).
-                target_binding=(resolved.access.mode == "enforced" and bool(runtime.inference_protection.targets)),
-            )
+            capabilities = await _server_capabilities(runtime, access_mode=resolved.access.mode)
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
@@ -493,7 +490,6 @@ def create_server_app(  # noqa: C901
 
     app = create_app(
         lifespan=lifespan,
-        readiness_probe=readiness_probe,
         middleware=configured_middleware,
         metrics=metrics,
         tracing=resolved_tracing,
@@ -504,6 +500,9 @@ def create_server_app(  # noqa: C901
         allow_insecure_remote_http=resolved.allow_insecure_http,
         tag_limits=resolved.runtime.tag_limits,
     )
+    readiness_probe = _ServerReadinessProbe(app.state, metrics, tracing=resolved_tracing)
+    app.state.builtin_readiness_probe = readiness_probe
+    app.state.readiness_probe = readiness_probe
     app.state.source_content_max_chars = resolved.source_content_max_chars
     # Admission must see the outward send; only non-buffering instrumentation
     # wraps it so early rejections retain the same correlation and observations.
@@ -561,6 +560,20 @@ def _upgrade_security(settings, access, legacy_static_principal, *, injected: bo
         return None
 
 
+async def _prepare_plugin_dispatch(config: BuiltinConfig, database: AsyncDatabase) -> bool:
+    """Whether plugins dispatch processing in this process, after checking that the configured queue opens.
+
+    A plugin opens the first Supervisor only when it is activated. A queue that cannot open, such as Redis without
+    its extra, fails startup here as it does for built-in processing.
+    """
+
+    runtime = config.runtime
+    if runtime.artifact_processing_supervisor_mode != "global" or runtime.artifact_processing_role == "api":
+        return False
+    await open_artifact_processing_queue(runtime, database).close()
+    return True
+
+
 async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: bytes | None) -> str:
     identity_repository = ServerIdentityRepository(runtime.primary_database)
     await identity_repository.initialize()
@@ -572,13 +585,6 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
             deployment_id=server_id,
         )
     return server_id
-
-
-def _state_access_checks(app: FastAPI) -> Callable[[], Awaitable[Mapping[str, str]]]:
-    async def checks() -> dict[str, str]:
-        return await access_readiness_checks(app.state)
-
-    return checks
 
 
 def _resolve_security_providers(
@@ -700,22 +706,19 @@ def _scheduled_principal(
 class _ServerReadinessProbe:
     def __init__(
         self,
+        state: State,
         metrics: ServerMetrics | None,
         *,
         tracing: ServerTracing,
-        access_checks: Callable[[], Awaitable[Mapping[str, str]]] | None = None,
     ) -> None:
+        self._state = state
         self._metrics = metrics
         self._tracing = tracing
-        self._access_checks = access_checks
         self._runtime: BuiltinRuntime | None = None
         self._last_status: ReadinessStatus | None = None
 
     def bind(self, runtime: BuiltinRuntime) -> None:
         self._runtime = runtime
-
-    def set_access_checks(self, access_checks: Callable[[], Awaitable[Mapping[str, str]]] | None) -> None:
-        self._access_checks = access_checks
 
     def unbind(self) -> None:
         self._runtime = None
@@ -727,35 +730,18 @@ class _ServerReadinessProbe:
         with self._tracing._suppress_readiness_spans():
             runtime = self._runtime
             if runtime is None:
-                response = ReadinessResponse(
+                runtime_result = ReadinessResponse(
                     status=ReadinessStatus.NOT_READY,
                     checks={"runtime": "not_ready"},
                 )
             else:
-                response = await self._check(runtime)
+                runtime_result = await self._check(runtime)
+            response = await server_readiness(runtime_result, self._state)
         if self._metrics is not None:
-            await self._publish(response)
+            self._metrics.set_ready(runtime_result.status is not ReadinessStatus.NOT_READY)
+            self._metrics.observe_readiness(response.status.value, response.checks)
         self._observe(response.status)
         return response
-
-    async def _publish(self, response: ReadinessResponse) -> None:
-        """Publish the readiness aggregate that `/health/ready` would return."""
-
-        metrics = self._metrics
-        if metrics is None:
-            return
-        status = response.status
-        checks: dict[str, str] = dict(response.checks)
-        provider = self._access_checks
-        if provider is not None:
-            try:
-                checks = {**checks, **await provider()}
-            except Exception:
-                # An unreadable access layer only means the Server is not ready.
-                checks = {**checks, "access_provider": "not_ready"}
-            if any(checks.get(name) == "not_ready" for name in ("authentication_provider", "access_provider")):
-                status = ReadinessStatus.NOT_READY
-        metrics.observe_readiness(status.value, checks)
 
     @asynccontextmanager
     async def monitor(self) -> AsyncIterator[None]:
@@ -788,8 +774,6 @@ class _ServerReadinessProbe:
         )
 
     def _observe(self, status: ReadinessStatus) -> None:
-        if self._metrics is not None:
-            self._metrics.set_ready(status is not ReadinessStatus.NOT_READY)
         if status is self._last_status:
             return
         self._last_status = status
@@ -833,9 +817,17 @@ def _log_insecure_remote_http_warning() -> None:
 async def _server_capabilities(
     runtime: BuiltinRuntime,
     *,
-    target_binding: bool,
+    access_mode: Literal["disabled", "enforced"],
 ) -> Capabilities:
     capabilities = await runtime.capabilities()
+    check_versions = ["powercontext.context-check.v1"]
+    if access_mode == "enforced" and runtime.inference_protection.targets:
+        check_versions.append("powercontext.context-target.v1")
+    # Even a static bearer can have Scope access revoked. Only a deployment
+    # without per-Scope authorization or inference checks can delegate local
+    # model calls and turn-local replay to a Gateway at startup.
+    if access_mode == "disabled" and runtime.inference_protection.mode == "disabled":
+        check_versions.append("powercontext.gateway-independent.v1")
     return Capabilities(
         source_types=[CONTENT_SOURCE_NAME],
         artifact_families=[
@@ -865,10 +857,7 @@ async def _server_capabilities(
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
-            "check_versions": [
-                "powercontext.context-check.v1",
-                *(["powercontext.context-target.v1"] if target_binding else []),
-            ],
+            "check_versions": check_versions,
             "payload_versions": ["powercontext.model-json-payload.v1"],
             "reuse_versions": list(capabilities.context_reuse_versions),
             "reuse_families": list(capabilities.context_reuse_families),

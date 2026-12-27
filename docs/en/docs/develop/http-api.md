@@ -119,10 +119,10 @@ an inference provider. It requires `scope.read` and, when a saved Prompt exists,
   memory extraction profile.
 - `artifact` and `artifact_etag`: the saved head reference and its conditional-write token. Both are null before the
   first save. A saved Auto revision retains its reference even though its effective instructions come from the runtime.
+- `system_prompt_id` and `system_prompt_version` report the effective deployment entry without its text.
 
-Disabled operations remain readable. Externally injected components return null for `effective` and `builtin` because
-they manage their own prompts. The read response is not a Prompt write payload: saving Auto still uses empty
-`instructions` and `demonstrations` in `powercontext.prompt.v1` content.
+Prompt content remains `powercontext.prompt.v1`. The Server administrator reads and updates an independent Scope
+assignment at `/v1/scopes/{scope_id}/prompt-assignment`. A PUT compares `expected_revision` with the current assignment revision.
 
 The `/dashboard/prompts` page shows all configured Prompts. For `profile.generate`, it also provides an editor
 accessible from **Profile → Generation prompt**: select a Scope, view Auto/Custom mode, effective instructions,
@@ -247,6 +247,10 @@ Errors use one JSON envelope:
   }
 }
 ```
+
+For `invalid_request`, `details` may contain `{"reason": "<stable-code>"}` when a route rejected a known
+request-level condition. The reason is a fixed lowercase identifier such as `context-binding-required`; it never
+echoes request content. The Gateway uses this code to report a non-retryable rejection.
 
 Atomic Memory text is limited to 8192 UTF-8 bytes; oversized content returns HTTP `422`.
 Legacy citation reads and mutations and collection revision preconditions return `legacy_memory_operation_unsupported`.

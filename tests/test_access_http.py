@@ -15,10 +15,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self, cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -39,6 +41,7 @@ from powercontext.builtin.authz import (
     GroupRef,
     PrincipalRef,
     ResourceRef,
+    bounded_idempotency_key,
 )
 from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
 from powercontext.builtin.authz.service import BindingSearchRequest
@@ -46,6 +49,7 @@ from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.publication import ArtifactPublication, ArtifactPublicationRequest
 from powercontext.builtin.runtime.composition import BuiltinConfigurationError
 from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
+from powercontext.http import ReadinessResponse, ReadinessStatus
 from powercontext.server.app import create_app
 from powercontext.server.authentication import (
     AuthenticationResult,
@@ -54,7 +58,7 @@ from powercontext.server.authentication import (
 )
 from powercontext.server.factory import create_server_app
 from powercontext.server.middleware import AuthenticationMiddleware
-from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, ServerSettings
+from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, MetricsConfig, ServerSettings
 
 ADMIN = PrincipalRef(type="service", id="admin", description="deployment administrator")
 BOB = PrincipalRef(type="user", id="bob")
@@ -267,6 +271,74 @@ def test_low_level_enforced_app_fails_closed_without_an_authorization_provider()
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("failed_check", ["authentication_provider", "access_provider"])
+def test_custom_ready_probe_still_requires_healthy_security_providers(failed_check) -> None:
+    async def ready_probe() -> ReadinessResponse:
+        return ReadinessResponse(status=ReadinessStatus.READY, checks={"database": "ready"})
+
+    access = AsyncMock(spec=AccessControlService)
+    access.readiness.return_value = failed_check != "access_provider"
+    auth = (
+        _FailingAuthenticationProvider()
+        if failed_check == "authentication_provider"
+        else _ActingAuthenticationProvider()
+    )
+    app = create_app(
+        readiness_probe=ready_probe,
+        access_mode="enforced",
+        authentication_provider=auth,
+        access_control=access,
+    )
+    with TestClient(app) as client:
+        response = client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "not_ready"
+    assert response.json()["checks"]["database"] == "ready"
+    assert response.json()["checks"][failed_check] == "not_ready"
+
+
+@pytest.mark.parametrize("stalled_check", ["authentication_provider", "access_provider"])
+def test_security_timeout_at_startup_is_reported_and_recovers_without_metrics(
+    tmp_path, monkeypatch, caplog, stalled_check
+):
+    stalled = True
+
+    async def access_readiness(self) -> bool:
+        if stalled and stalled_check == "access_provider":
+            await asyncio.sleep(1)
+        return True
+
+    class Authentication(_ActingAuthenticationProvider):
+        async def readiness(self) -> ProviderReadiness:
+            if stalled and stalled_check == "authentication_provider":
+                await asyncio.sleep(1)
+            return ProviderReadiness(ready=True)
+
+    monkeypatch.setattr(AccessControlService, "readiness", access_readiness)
+    monkeypatch.setattr("powercontext.server.app._SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS", 0.02)
+    app = create_server_app(
+        settings=ServerSettings(
+            access=AccessControlConfig(mode="enforced"),
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'auth-timeout.db'}"),
+            metrics=MetricsConfig(enabled=False),
+        ),
+        authentication_provider=Authentication(),
+    )
+    with caplog.at_level(logging.INFO, logger="powercontext.server.factory"), TestClient(app) as client:
+        transitions = {"server.ready", "server.degraded", "server.not_ready"}
+        events = [getattr(record, "event", None) for record in caplog.records]
+        assert [event for event in events if event in transitions] == ["server.not_ready"]
+        assert client.get("/health/live").status_code == 200
+        unavailable = client.get("/health/ready")
+        assert unavailable.status_code == 503
+        assert unavailable.json()["checks"][stalled_check] == "not_ready"
+        stalled = False
+        recovered = client.get("/health/ready")
+        assert recovered.status_code == 200
+        assert recovered.json()["status"] == "ready"
+
+
 def test_authentication_provider_failures_use_a_stable_secret_safe_response() -> None:
     async def scenario() -> None:
         provider = _FailingAuthenticationProvider()
@@ -346,6 +418,7 @@ def test_access_audit_time_range_filters_results_and_binds_the_cursor() -> None:
                     },
                 )
                 assert changed_filter.status_code == 422
+                assert changed_filter.json()["error"]["details"] == {"reason": "cursor"}
 
                 invalid = await client.post(
                     "/v1/access/audit/list",
@@ -353,6 +426,7 @@ def test_access_audit_time_range_filters_results_and_binds_the_cursor() -> None:
                     json=payload | {"time_range": {"start": now.isoformat(), "end": now.isoformat()}},
                 )
                 assert invalid.status_code == 422
+                assert invalid.json()["error"]["details"] == {"reason": "time-range"}
 
     asyncio.run(scenario())
 
@@ -560,6 +634,54 @@ def test_access_binding_replace_is_generic_and_atomic() -> None:
     asyncio.run(scenario())
 
 
+def test_task_outcome_pre_authorization_validation_returns_safe_field_details() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            bob_bearer = "bob-token"
+            payload: dict[str, Any] = {
+                "scope_id": "scope-a",
+                "source_id": "outcome-a",
+                "outcome": {
+                    "schema": "powercontext.task-outcome.v1",
+                    "trust": "untrusted_observation",
+                    "objective": "Review a task",
+                    "status": "private-test-status",
+                    "summary": "Review completed",
+                    "observations": [],
+                    "checks": [{"name": "Build", "status": "passed", "evidence": []}],
+                    "produced_artifacts": [{"family": "memory", "revision": 1}],
+                    "remaining_work": [" "],
+                },
+            }
+            async with _client(_app(service, principal=BOB, token=bob_bearer)) as client:
+                invalid = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
+                assert invalid.status_code == 422
+                error = invalid.json()["error"]
+                assert error["code"] == "invalid_request"
+                assert [{"loc": item["loc"], "type": item["type"]} for item in error["details"]["errors"]] == [
+                    {"loc": ["body", "outcome", "status"], "type": "enum"},
+                    {"loc": ["body", "outcome", "observations"], "type": "too_short"},
+                    {"loc": ["body", "outcome", "checks", 0, "basis"], "type": "missing"},
+                    {"loc": ["body", "outcome", "produced_artifacts", 0, "artifact_id"], "type": "missing"},
+                    {"loc": ["body", "outcome", "remaining_work", 0], "type": "string_pattern_mismatch"},
+                ]
+                assert "private-test-" not in invalid.text
+
+                payload["outcome"]["observations"] = [{"text": "Build completed", "basis": "declared", "evidence": []}]
+                payload["outcome"].update(status="succeeded", checks=[], produced_artifacts=[], remaining_work=[])
+                denied = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
+                assert denied.status_code == 403
+                assert denied.json()["error"]["details"] is None
+
+    asyncio.run(scenario())
+
+
 def test_connector_checkpoint_routes_enforce_the_nested_scope_boundary() -> None:
     async def scenario() -> None:
         async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
@@ -681,8 +803,9 @@ class _HandoffShareability:
 
 
 class _ArtifactPublicationApplication:
-    def __init__(self) -> None:
+    def __init__(self, target_artifact_id: str = "published-skill") -> None:
         self.requests: list[ArtifactPublicationRequest] = []
+        self._target_artifact_id = target_artifact_id
 
     async def publish(self, request: ArtifactPublicationRequest) -> ArtifactPublication:
         self.requests.append(request)
@@ -690,7 +813,9 @@ class _ArtifactPublicationApplication:
             source=request.source,
             target=ArtifactAddress(
                 scope_id=request.target_scope_id,
-                artifact=ArtifactRef(family=request.source.artifact.family, artifact_id="published-skill", revision=1),
+                artifact=ArtifactRef(
+                    family=request.source.artifact.family, artifact_id=self._target_artifact_id, revision=1
+                ),
             ),
             content_digest="0" * 64,
         )
@@ -944,14 +1069,18 @@ def test_artifact_publication_requires_logical_share_and_target_scope_admin() ->
                 assert published.status_code == 201, published.json()
                 assert published.json()["source"] == payload["source"]
                 assert publications.requests[0].source.artifact.revision == 7
+                target_artifact_id = published.json()["target"]["artifact"]["artifact_id"]
                 target_resource = ResourceRef.artifact(
                     "scope-b",
                     family="skill",
-                    artifact_id=published.json()["target"]["artifact"]["artifact_id"],
+                    artifact_id=target_artifact_id,
                 )
                 target_owner = await service.artifact_owner(target_resource)
                 assert target_owner is not None
                 assert target_owner.owner == BOB
+                assert target_owner.idempotency_key == bounded_idempotency_key(
+                    "skill-owner", "scope-b", target_artifact_id
+                )
                 assert (
                     await service.check(
                         BOB,
@@ -983,6 +1112,122 @@ def test_artifact_publication_requires_logical_share_and_target_scope_admin() ->
                 )
                 assert denied.status_code == 403
             assert len(publications.requests) == 2
+
+    asyncio.run(scenario())
+
+
+def test_artifact_publication_retry_accepts_legacy_key_for_same_owner_only() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            skill = ResourceRef.artifact("scope-a", family="skill", artifact_id="skill-a")
+            await service.establish_artifact_owner(
+                skill,
+                BOB,
+                idempotency_key="owner-skill-a",
+                context=AUDIT,
+            )
+            for principal, key in ((BOB, "bob-target-admin"), (ALICE, "alice-target-admin")):
+                await service.create_binding(
+                    ADMIN,
+                    CreateBinding(
+                        subject=principal,
+                        resource=ResourceRef.scope("scope-b"),
+                        role=AccessRole.SCOPE_ADMIN,
+                        idempotency_key=key,
+                    ),
+                    context=AUDIT,
+                )
+            await service.create_binding(
+                ADMIN,
+                CreateBinding(
+                    subject=ALICE,
+                    resource=ResourceRef.scope("scope-a"),
+                    role=AccessRole.SCOPE_ADMIN,
+                    idempotency_key="alice-source-admin",
+                ),
+                context=AUDIT,
+            )
+            target_resource = ResourceRef.artifact("scope-b", family="skill", artifact_id="published-skill")
+            legacy_owner = await service.establish_artifact_owner(
+                target_resource,
+                BOB,
+                idempotency_key="artifact-publication-owner:published-skill",
+                context=AUDIT,
+            )
+            publications = _ArtifactPublicationApplication()
+            application = SimpleNamespace(publications=publications)
+            payload = {
+                "source": {
+                    "scope_id": "scope-a",
+                    "artifact": {"family": "skill", "artifact_id": "skill-a", "revision": 7},
+                },
+                "target_scope_id": "scope-b",
+                "idempotency_key": "publish-skill-a-r7",
+            }
+
+            bob_provider = StaticBearerAuthenticationProvider("bob-token", BOB)
+            bob_app = create_app(
+                application=application,
+                access_control=service,
+                authentication_provider=bob_provider,
+                middleware=(Middleware(AuthenticationMiddleware, provider=bob_provider),),
+            )
+            async with _client(bob_app) as bob:
+                repeated = await bob.post(
+                    "/v1/artifact-publications",
+                    headers=_auth("bob-token"),
+                    json=payload,
+                )
+                assert repeated.status_code == 201, repeated.json()
+                assert await service.artifact_owner(target_resource) == legacy_owner
+
+            alice_provider = StaticBearerAuthenticationProvider("alice-token", ALICE)
+            alice_app = create_app(
+                application=application,
+                access_control=service,
+                authentication_provider=alice_provider,
+                middleware=(Middleware(AuthenticationMiddleware, provider=alice_provider),),
+            )
+            async with _client(alice_app) as alice:
+                conflict = await alice.post(
+                    "/v1/artifact-publications",
+                    headers=_auth("alice-token"),
+                    json=payload,
+                )
+                assert conflict.status_code == 409, conflict.json()
+                assert conflict.json()["error"]["code"] == "artifact-owner"
+                assert await service.artifact_owner(target_resource) == legacy_owner
+
+            unrelated_target = ResourceRef.artifact("scope-b", family="skill", artifact_id="unrelated-skill")
+            unrelated_owner = await service.establish_artifact_owner(
+                unrelated_target,
+                BOB,
+                idempotency_key="unrelated-owner-key",
+                context=AUDIT,
+            )
+            unrelated_publications = _ArtifactPublicationApplication("unrelated-skill")
+            unrelated_app = create_app(
+                application=SimpleNamespace(publications=unrelated_publications),
+                access_control=service,
+                authentication_provider=bob_provider,
+                middleware=(Middleware(AuthenticationMiddleware, provider=bob_provider),),
+            )
+            async with _client(unrelated_app) as bob:
+                unrelated_conflict = await bob.post(
+                    "/v1/artifact-publications",
+                    headers=_auth("bob-token"),
+                    json=payload,
+                )
+                assert unrelated_conflict.status_code == 409, unrelated_conflict.json()
+                assert unrelated_conflict.json()["error"]["code"] == "artifact-owner"
+                assert await service.artifact_owner(unrelated_target) == unrelated_owner
 
     asyncio.run(scenario())
 
@@ -1064,6 +1309,49 @@ def test_artifact_search_uses_path_scope_permission_without_unrelated_owner_chec
                 assert context.audit.operation == "search_artifacts"
                 assert context.audit.transport == "http"
                 assert context.audit.request_id == ready.headers["x-powercontext-request-id"]
+
+    asyncio.run(scenario())
+
+
+def test_enforced_access_reports_generation_body_shape_errors() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            app = _app(service, principal=ADMIN, token="admin-token")  # noqa: S106 - test credential.
+            async with _client(app) as client:
+                for payload, location in (
+                    (
+                        {
+                            "scope_id": "scope-a",
+                            "source_refs": [],
+                            "artifact_refs": [],
+                            "target": {"kind": "experience", "scope_id": "scope-a"},
+                        },
+                        ["body", "target", "family"],
+                    ),
+                    (
+                        {
+                            "scope_id": "scope-a",
+                            "source_refs": [],
+                            "artifact_refs": [
+                                {"family": "experience", "artifact_id": "artifact-a", "revision": 1, "kind": "x"}
+                            ],
+                        },
+                        ["body", "artifact_refs", 0, "kind"],
+                    ),
+                ):
+                    response = await client.post("/v1/experience/generate", headers=_auth("admin-token"), json=payload)
+
+                    assert response.status_code == 422, response.text
+                    body = response.json()
+                    assert body["error"]["code"] == "invalid_request"
+                    assert any(error["loc"] == location for error in body["error"]["details"]["errors"])
 
     asyncio.run(scenario())
 

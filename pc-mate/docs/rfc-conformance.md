@@ -17,8 +17,10 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
   `POST /v1/memory/remember` (`kind: lesson`) and read back with `POST /v1/memory/search` in
   `powercontext.memoryScopeId`. The local keynotes file is only the offline fallback for an
   installation without PowerContext.
-- GitHub issue and comment writes use a per-repository GitHub App installation token after a
-  configured maintainer approves the exact stored text at the current case version.
+- GitHub issue and comment writes use a per-repository GitHub App installation token. By default,
+  queued writes require a configured maintainer to approve the exact text at the current case
+  version. The optional `github.issueAutoCreate` setting lets selected Feishu groups create issues
+  without that per-write approval; this explicitly departs from RFC 2919's issue approval rule.
 - PC content writes outside pc-mate's own lesson memory, private Memory, group-message Source
   capture and knowledge ingestion remain out of scope.
 - The implementation stage runs the agent with write access inside a per-case Git worktree
@@ -99,6 +101,7 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 | A failed send may be retried; an approved-but-unsent action may be finished | `PendingAction::approve` accepts `Pending`, `Failed` and `Approved`, always rechecking the token and version; `Sending` is intentionally excluded | `an_approved_action_can_be_finished_by_approving_it_again` |
 | GitHub comments are not posted directly by the supervisor | `App::queue_github_comment` creates a pending `GithubComment` action instead of writing, and `App::reply` withholds GitHub command responses | `a_typed_approval_names_the_action_and_the_text_that_was_read`; no live platform test |
 | Every queued GitHub write asks the maintainer chat | `notify_approval` is called for comments, labels and issues; `feishu.approvalChat` is mandatory and has no public-chat fallback | `a_typed_approval_names_the_action_and_the_text_that_was_read` |
+| Opt-in direct issue requests are group-scoped and durable | A human must explicitly address the bot in a `feishu.taskChats` group and supply the title and body; a durable content reservation precedes GitHub delivery. This is an operator-selected exception to the RFC's issue approval rule | `direct_issue_requests_are_scoped_and_duplicate_messages_reuse_the_result`, `direct_issue_reservations_do_not_repeat_a_sent_or_uncertain_write` |
 | A case and its pending action commit together | `Store::commit_case_and_action` writes both in one transaction | `a_case_and_its_pending_action_are_written_together` |
 | An event is recorded before its side effects and survives a restart | `Store::reserve` writes first; `complete`/`fail` follow; `MAX_ATTEMPTS = 3` | reserve/replay/attempt tests in `store.rs` |
 | Every state change is auditable | `audit` rows for reservation, triage, resolution, approval, send, failure, unknown and cancellation | `audit_rows_come_back_in_the_order_they_happened` |

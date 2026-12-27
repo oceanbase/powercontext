@@ -180,7 +180,7 @@ def test_builtin_runtime_rejects_unregistered_scope_without_persisting_data(tmp_
 def test_builtin_runtime_uses_sqlite_fts_without_vector_extension(tmp_path, monkeypatch) -> None:
     missing_extension = tmp_path / "missing-sqlite-vec"
     monkeypatch.setattr(
-        "powercontext.builtin.persistence.sqlite.profile.sqlite_vec.loadable_path",
+        "powercontext.builtin.persistence.sqlite.profile.sqlite_vec_loadable_path",
         lambda: str(missing_extension),
     )
 

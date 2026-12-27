@@ -20,14 +20,14 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef
@@ -38,6 +38,7 @@ from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryCont
 from powercontext.builtin.artifacts.atomic_memory.service import AtomicMemoryService
 from powercontext.builtin.artifacts.experience import (
     EXPERIENCE_INCUBATION_CURSOR_NAME,
+    MAX_EXPERIENCE_INCUBATION_SOURCES,
     Experience,
     ExperienceCandidateInput,
     ExperienceCandidatePipeline,
@@ -68,8 +69,9 @@ from powercontext.builtin.artifacts.profile import Profile
 from powercontext.builtin.artifacts.profile.management import ProfileManagementWriter
 from powercontext.builtin.artifacts.profile.models import ProfileCandidateProposal
 from powercontext.builtin.artifacts.profile.service import RelationalProfileService
-from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptRegistry
+from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
 from powercontext.builtin.artifacts.prompt.service import (
     DemonstrationGenerator,
     PromptService,
@@ -117,6 +119,7 @@ from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorize
 from powercontext.builtin.evidence.resolver import AuthorizationContext, EvidenceAuthorizer, EvidenceResolver
 from powercontext.builtin.inference import (
     EmbeddingModel,
+    InferenceBudgetExceededError,
     InferenceUsage,
     InvalidInferenceOutputError,
     TokenEstimator,
@@ -128,7 +131,11 @@ from powercontext.builtin.persistence.artifact_governance import (
     ArtifactLifecycleState,
 )
 from powercontext.builtin.persistence.artifact_readers import TopicMemoryArtifactListReader
-from powercontext.builtin.persistence.artifacts import ArtifactRepository, with_artifact_content
+from powercontext.builtin.persistence.artifacts import (
+    ArtifactRepository,
+    RepositoryArtifactDraft,
+    with_artifact_content,
+)
 from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndex
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.connectors import ConnectorCheckpointRepository
@@ -169,7 +176,7 @@ from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingBindingStateRepository,
     ArtifactProcessingLeaseRepository,
 )
-from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE
+from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, SCOPES_TABLE
 from powercontext.builtin.persistence.tags import RelationalTagService
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_index import NoTopicMemoryIndex, TopicMemoryIndex
@@ -212,7 +219,11 @@ from powercontext.builtin.runtime.protocols import (
     RuntimeTracing,
     TraceAttribute,
 )
-from powercontext.builtin.runtime.recall import RelationalRecallTokenEstimator
+from powercontext.builtin.runtime.recall import (
+    RecallEstimate,
+    RecallTokenRecorder,
+    RelationalRecallTokenEstimator,
+)
 from powercontext.builtin.runtime.recurrence import RelationalRecurrenceLedger
 from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
@@ -237,7 +248,7 @@ from powercontext.builtin.sources.observation_validation import (
     validate_source_definition_manifest,
     validate_source_observation,
 )
-from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose, RecallTokenMeasurement
+from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
 from powercontext.builtin.triggers import (
     HANDOFF_BOUNDARY_TRIGGER_NAME,
     SOURCE_WINDOW_TRIGGER_NAME,
@@ -283,7 +294,8 @@ def _artifact_identity(ref: ArtifactRef) -> tuple[str, str, int]:
     return ref.family, ref.artifact_id, ref.revision
 
 
-BUILTIN_ARTIFACT_TYPES = (Handoff, AtomicMemory, Experience, Skill, Profile, Prompt, TopicMemory)
+BUILTIN_ARTIFACT_TYPES = (Handoff, AtomicMemory, Experience, Skill, Profile, Prompt, TopicMemory, PromptAssignment)
+_PROMPT_ASSIGNMENT_ID = "deployment"
 BUILTIN_CANDIDATE_PROPOSAL_TYPES = {
     Experience.family: ExperienceContent,
     Skill.family: SkillContent,
@@ -346,6 +358,7 @@ class _ScopedServices:
     topic_writer: TopicMemoryManagementWriter
     handoff_writer: HandoffManagementWriter
     model_usage: _ModelUsageRecorder
+    recall_accounting: RecallTokenRecorder
     atomic_memory_processor: AtomicMemorySourceWindowProcessor
     atomic_memory_service: AtomicMemoryService
     statistics_write_timeout_seconds: float
@@ -516,19 +529,8 @@ class _ScopedServices:
             artifacts=self.repositories.artifacts,
             token_estimator=None if self.token_estimator is None else self.token_estimator.profile,
             model_usage=self.model_usage,
+            recall_accounting=self.recall_accounting,
             write_timeout_seconds=self.statistics_write_timeout_seconds,
-        )
-
-    def recall_tokens(self) -> RelationalRecallTokenEstimator | None:
-        if self.token_estimator is None:
-            return None
-
-        return RelationalRecallTokenEstimator(
-            database=self.database,
-            scope_id=self.scope_id,
-            sources=self.repositories.sources,
-            artifacts=self.repositories.artifacts,
-            estimator=self.token_estimator,
         )
 
 
@@ -586,6 +588,9 @@ class RelationalContexts:
         model_usage_queue_capacity: int = 256,
         model_usage_write_timeout_seconds: float = 1.0,
         model_usage_flush_timeout_seconds: float = 0.5,
+        recall_token_queue_capacity: int = 256,
+        recall_token_write_timeout_seconds: float = 1.0,
+        recall_token_flush_timeout_seconds: float = 0.5,
     ) -> None:
         self.database = database
         self._tag_max_per_artifact = tag_max_per_artifact
@@ -684,11 +689,20 @@ class RelationalContexts:
             write_timeout_seconds=model_usage_write_timeout_seconds,
             flush_timeout_seconds=model_usage_flush_timeout_seconds,
         )
+        self.recall_accounting = RecallTokenRecorder(
+            database,
+            self.repositories.statistics,
+            self.estimate_recall_tokens,
+            queue_capacity=recall_token_queue_capacity,
+            write_timeout_seconds=recall_token_write_timeout_seconds,
+            flush_timeout_seconds=recall_token_flush_timeout_seconds,
+        )
         self.experience_auto_approve_scopes: tuple[str, ...] = ()
         self.skill_auto_approve_scopes: tuple[str, ...] = ()
         self.approval_security: WorkerSecurity | None = None
         self.unsecured_experience_worker_auto_approval = False
         self._statistics_write_timeout_seconds = model_usage_write_timeout_seconds
+        self._recall_token_read_timeout_seconds = recall_token_write_timeout_seconds
         self._id_factory = _scoped_id_factory(id_factory)
         self.prompt_registry = prompt_registry or PromptRegistry(
             builtin_prompt_definitions(),
@@ -706,7 +720,13 @@ class RelationalContexts:
                 if component is not None
             ),
         )
-        self.prompts = PromptService(self.prompt_registry, self._prompt_heads, prompt_demonstrators)
+        self.prompts = PromptService(
+            self.prompt_registry,
+            self._prompt_heads,
+            prompt_demonstrators,
+            assignment_reader=self._read_prompt_assignment,
+            assignment_writer=self._write_prompt_assignment,
+        )
         self.atomic_memory_processor = AtomicMemorySourceWindowProcessor(
             self.atomic_memory,
             self.repositories.sources,
@@ -927,14 +947,14 @@ class RelationalContexts:
         return report
 
     async def aclose_usage_recorder(self) -> None:
-        """Drain the usage recorder after its producers and before the database.
+        """Drain the statistics recorders after their producers and before the database.
 
         Ordering is load-bearing: closing the database first would reject the
         recorder's own write, and closing this before producers stop would drop
         records that were already accepted.
         """
 
-        await self._model_usage.close()
+        await asyncio.gather(self._model_usage.close(), self.recall_accounting.close())
 
     async def flush_model_usage(self) -> None:
         """Make usage accepted so far visible at an operation's completion boundary.
@@ -1050,12 +1070,58 @@ class RelationalContexts:
 
     async def estimate_recall_tokens(
         self,
-        scope_id: str,
-        build: PreparedContextBuild,
+        builds: Sequence[tuple[str, PreparedContextBuild]],
         /,
-    ) -> RecallTokenMeasurement | None:
-        estimator = self._services_for(scope_id).recall_tokens()
-        return None if estimator is None else await estimator.estimate(build)
+    ) -> tuple[RecallEstimate, ...] | None:
+        for scope_id, _ in builds:
+            validate_scope_id(scope_id)
+        if self._token_estimator is None:
+            return None
+        # Queued accounting can outlive the request's scope lease. It needs no cached services or locks.
+        estimator = RelationalRecallTokenEstimator(
+            database=self.database,
+            sources=self.repositories.sources,
+            artifacts=self.repositories.artifacts,
+            estimator=self._token_estimator,
+            read_timeout_seconds=self._recall_token_read_timeout_seconds,
+        )
+        return await estimator.estimate(builds)
+
+    async def _read_prompt_assignment(
+        self, scope_id: str, connection: AsyncConnection | None = None
+    ) -> PromptAssignment | None:
+        async with self.database.connection(connection) as bound:
+            try:
+                artifact = await self.repositories.artifacts.latest(
+                    bound, scope_id, PromptAssignment.family, _PROMPT_ASSIGNMENT_ID
+                )
+            except RepositoryNotFoundError:
+                return None
+        return cast(PromptAssignment, artifact)
+
+    async def _write_prompt_assignment(
+        self, scope_id: str, entry_id: str | None, expected_revision: int
+    ) -> PromptAssignment | None:
+        async with self.database.transaction() as connection:
+            # Serialize an initial assignment too, before there is an Artifact head to lock.
+            await connection.execute(
+                update(SCOPES_TABLE).where(SCOPES_TABLE.c.scope_id == scope_id).values(version=SCOPES_TABLE.c.version)
+            )
+            current = await self._read_prompt_assignment(scope_id, connection)
+            revision = 0 if current is None else current.revision
+            if revision != expected_revision:
+                raise PromptError("system_prompt_assignment_conflict")
+            if entry_id == (None if current is None else current.content.entry_id):
+                return current
+            draft = RepositoryArtifactDraft(
+                family=PromptAssignment.family, content=PromptAssignmentContent(entry_id=entry_id)
+            )
+            artifacts = self.repositories.artifacts
+            if current is None:
+                saved = await artifacts.create(connection, scope_id, _PROMPT_ASSIGNMENT_ID, draft)
+            else:
+                saved = await artifacts.revise(connection, scope_id, current, draft)
+            return cast(PromptAssignment, saved)
 
     async def _prompt_heads(self, scope_id: str, keys: tuple[str, ...]) -> dict[str, Prompt]:
         statement = select(ARTIFACT_HEADS_TABLE).where(
@@ -1726,6 +1792,7 @@ class RelationalContexts:
             topic_writer=self._topic_memory_writer,
             handoff_writer=self._handoff_writer,
             model_usage=self._model_usage,
+            recall_accounting=self.recall_accounting,
             atomic_memory_processor=self.atomic_memory_processor,
             atomic_memory_service=self.atomic_memory.service,
             statistics_write_timeout_seconds=self._statistics_write_timeout_seconds,
@@ -1964,7 +2031,10 @@ class _RelationalExperienceIncubator:
                     self._services.scope_id,
                 )
                 transition = self._trigger.activate(
-                    SourceHighWatermark(sequence=high_watermark, limit=limit),
+                    SourceHighWatermark(
+                        sequence=high_watermark,
+                        limit=min(limit, MAX_EXPERIENCE_INCUBATION_SOURCES),
+                    ),
                     state,
                 )
                 rows = () if not transition.actions else await self._sources(connection, transition.actions[0])
@@ -2004,10 +2074,13 @@ class _RelationalExperienceIncubator:
                     source_count=0,
                     candidate_count=0,
                 )
-            plans = await pipeline.incubate(tuple(row.value for row in eligible_rows))
+            incubated_rows, plans = await _incubate_prefix(pipeline, eligible_rows)
+            through = action.through
+            if len(incubated_rows) < len(eligible_rows):
+                through = eligible_rows[len(incubated_rows)].journal_position - 1
             selection = current_prompt("experience.incubate")
             prompt_refs = () if selection is None or selection.artifact is None else (selection.artifact,)
-            _validate_experience_plans(plans, eligible_rows)
+            _validate_experience_plans(plans, incubated_rows)
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:
@@ -2017,7 +2090,7 @@ class _RelationalExperienceIncubator:
                 for candidate in await review.propose_experience_batch(plans, artifacts=prompt_refs):
                     candidate_ids.append(candidate.candidate_id)
                     candidates.append(candidate)
-                for proposal in await self._services.recurrence_ledger().record_window(connection, eligible_rows):
+                for proposal in await self._services.recurrence_ledger().record_window(connection, incubated_rows):
                     target_content = await self._services.repositories.artifacts.get(
                         connection,
                         self._services.scope_id,
@@ -2036,7 +2109,7 @@ class _RelationalExperienceIncubator:
                     connection,
                     self._services.scope_id,
                     EXPERIENCE_INCUBATION_CURSOR_NAME,
-                    transition.state,
+                    SourceCursor(sequence=through),
                     expected_generation=None if state_row is None else state_row.generation,
                 )
                 if on_commit is not None:
@@ -2045,12 +2118,12 @@ class _RelationalExperienceIncubator:
                     for candidate in candidates:
                         await self._services.approve_generated(connection, candidate)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=action.through < high_watermark)
+                    await processing.complete(connection, remaining_work=through < high_watermark)
             return ExperienceIncubationResult(
                 previous_cursor=action.after,
                 high_watermark=high_watermark,
-                current_cursor=action.through,
-                source_count=len(eligible_rows),
+                current_cursor=through,
+                source_count=len(incubated_rows),
                 candidate_count=len(candidate_ids),
                 candidate_ids=tuple(candidate_ids),
             )
@@ -2066,6 +2139,31 @@ class _RelationalExperienceIncubator:
             after=action.after,
             through=action.through,
         )
+
+
+async def _incubate_prefix(
+    pipeline: ExperienceCandidatePipeline,
+    rows: tuple[StoredSource, ...],
+) -> tuple[tuple[StoredSource, ...], tuple[ExperienceCandidateInput, ...]]:
+    """Incubate the window, or as much of its beginning as one request can hold.
+
+    A window that is rejected before anything was sent is halved and tried again. The
+    rest stays behind the cursor for the next window. A single Task Outcome that does
+    not fit on its own is still rejected instead of being silently skipped.
+    """
+
+    while True:
+        try:
+            return rows, await pipeline.incubate(tuple(row.value for row in rows))
+        except InferenceBudgetExceededError as error:
+            if (
+                len(rows) == 1
+                or error.requests_sent
+                or error.decision.phase not in {"selection", "initial_dispatch"}
+                or error.decision.dimension not in {"input_tokens", "context_tokens", "input_bytes"}
+            ):
+                raise
+            rows = rows[: len(rows) // 2]
 
 
 def _validate_experience_plans(

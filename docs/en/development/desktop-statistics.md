@@ -8,8 +8,8 @@ description: "Exact-Scope native statistics, isolation and qualification."
 ## Inventory and usage view
 
 **Observation → Current-Scope inventory & usage** contains the Statistics view.
-Explicitly select the statistics-qualified `sqlite-stats-63e9665c-v1` profile,
-activate the connection, select an exact Scope, choose a UTC usage period
+Check and activate a connection to a Server advertising `get_stats`,
+select an exact Scope, choose a UTC usage period
 and press **Load statistics**. Loading is explicit; opening the view does not
 silently restore a connection or issue a statistics request. The shared shell mounts `Statistics` in the Observation inventory panel with the
 current state, language, pending-context guard and state-refresh callback.
@@ -36,7 +36,7 @@ renderer supplies only the active generation and `today`, `7d` or `30d`; native
 code obtains the current Scope and constructs an exact, single-Scope selection.
 There is no renderer-supplied endpoint, Scope list or all/subtree mode.
 
-The connection must have a matching qualified operation profile. Each read
+The connection must advertise `get_stats` in verified discovery and capabilities. Each read
 rechecks identity using the existing connection policy, preserves Server
 authorization failures, and applies the existing transport timeout and 1 MiB
 response bound. A denial never retries against a broader selection. Responses

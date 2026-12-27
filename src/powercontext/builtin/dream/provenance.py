@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from pydantic import BaseModel
 
 from powercontext.builtin.dream.bindings import DREAM_OPERATIONS
-from powercontext.builtin.dream.models import DREAM_PROMPT_VERSION, DreamRecord
+from powercontext.builtin.dream.models import DreamRecord
 from powercontext.builtin.evidence.models import EvidenceNode, ResolvedEvidence, content_digest
 from powercontext.builtin.persistence.candidates import proposal_digest
 from powercontext.builtin.review.models import CandidateAudit
@@ -31,7 +31,7 @@ def validation_policy_digest(record: DreamRecord) -> str:
     return _digest({
         "operation": spec.operation,
         "spec_version": spec.spec_version,
-        "prompt_version": DREAM_PROMPT_VERSION,
+        "prompt_version": record.run.prompt_version,
         "profile_policy": None if record.profile_policy is None else record.profile_policy.model_dump(mode="json"),
     })
 

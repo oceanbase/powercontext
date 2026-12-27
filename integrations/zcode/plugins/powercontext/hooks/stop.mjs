@@ -26,7 +26,12 @@ function diagnostic(code) {
 
 async function stop(input, signal) {
   if ((input.hookEventName ?? input.hook_event_name) !== 'Stop') return
-  const settings = loadSettings()
+  let settings
+  try { settings = loadSettings() } catch (error) {
+    // Rejected settings send no request and record no observation.
+    diagnostic(failureCode(error))
+    return
+  }
   let observation
   const observe = async (stage, result, scopeId) => {
     try { await observation?.stage(stage, result, scopeId) } catch { diagnostic('runtime_state_unavailable') }

@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -31,6 +33,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingBlock,
     ArtifactProcessingBlockedError,
     ArtifactProcessingWorkAssignment,
+    ArtifactProcessingWorkerCompletion,
 )
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings, TracingConfig
@@ -42,14 +45,18 @@ from tests.e2e.server_startup import wait_for_server_startup
 _WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
 
 OTLPSpanExporter = pytest.importorskip("opentelemetry.exporter.otlp.proto.http.trace_exporter").OTLPSpanExporter
+ExportLogsServiceRequest = pytest.importorskip(
+    "opentelemetry.proto.collector.logs.v1.logs_service_pb2"
+).ExportLogsServiceRequest
 ExportTraceServiceRequest = pytest.importorskip(
     "opentelemetry.proto.collector.trace.v1.trace_service_pb2"
 ).ExportTraceServiceRequest
 
 
 @contextmanager
-def _receiver(timeout=False):
+def _receiver(timeout=False, *, log_events=None):
     received = []
+    logs_received = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002 - BaseHTTPRequestHandler signature.
@@ -61,11 +68,25 @@ def _receiver(timeout=False):
                 request = ExportTraceServiceRequest()
                 request.ParseFromString(payload)
                 received.append(request)
+                if log_events is not None:
+                    logs_received.wait(timeout=2)
+                self.send_response(200)
+                self.end_headers()
+            elif self.path == "/v1/logs" and log_events is not None:
+                logs = ExportLogsServiceRequest.FromString(payload)
+                log_events.extend(
+                    record.event_name
+                    for resource in logs.resource_logs
+                    for scope in resource.scope_logs
+                    for record in scope.log_records
+                )
+                logs_received.set()
                 self.send_response(200)
                 self.end_headers()
             else:
                 if timeout:
-                    time.sleep(0.5)
+                    # Longer than the generation timeout, which leaves the child time to send the request first.
+                    time.sleep(2)
                     self.send_response(503)
                     self.end_headers()
                 else:
@@ -168,6 +189,109 @@ def test_wait_for_failure_stats_requires_the_observed_attempt(monkeypatch):
     result = _wait_for_failure_stats(Client(), "scope", "topic-memory", "expected")
     assert result["last_error_worker_id"] == "current"
     assert result["last_error_trace_id"] == "expected"
+
+
+def _report_pid(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    return ArtifactProcessingWorkerCompletion(held_count=os.getpid())
+
+
+def _assignment(i: int) -> ArtifactProcessingWorkAssignment:
+    return ArtifactProcessingWorkAssignment(
+        binding_name="memory-source-window",
+        scope_id=f"scope-{i}",
+        artifact_family="memory",
+        claimed_request_generation=1,
+        worker_id=f"attempt-{i}",
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
+@pytest.mark.parametrize("jobs", [2, 8], ids=["idle-shutdown", "rotation"])
+def test_reused_worker_flushes_logs_while_trace_export_is_pending(monkeypatch, jobs):
+    import asyncio
+
+    from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
+    from powercontext.server.logging import WorkerLogging
+    from powercontext.server.settings import ServerLoggingConfig
+    from powercontext.server.worker_tracing import WorkerTracing
+
+    events = []
+    with _receiver(log_events=events) as (endpoint, received):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint + "/v1/traces")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", endpoint + "/v1/logs")
+        monkeypatch.setenv("OTEL_BSP_SCHEDULE_DELAY", "60000")
+        monkeypatch.setenv("OTEL_BLRP_SCHEDULE_DELAY", "60000")
+        launcher = SpawnArtifactProcessingWorkerLauncher(
+            _report_pid,
+            initializer=WorkerLogging(ServerLoggingConfig(otlp_enabled=True)),
+            entrypoint_wrapper=WorkerTracing(TracingConfig(enabled=True)).wrap,
+            reuse=True,
+        )
+
+        async def run():
+            try:
+                for i in range(jobs):
+                    handle = await launcher.start(_assignment(i))
+                    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
+                        await handle.wait()
+            finally:
+                await launcher.drain_idle()
+
+        asyncio.run(run())
+        assert len(_spans(received)) == jobs
+        assert events.count("artifact_processing.worker.started") == jobs
+        assert events.count("artifact_processing.worker.returned") == jobs
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
+def test_reused_worker_exports_each_assignments_own_trace(monkeypatch):
+    import asyncio
+
+    from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
+    from powercontext.server.worker_tracing import WorkerTracing
+
+    with _receiver() as (endpoint, received):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint + "/v1/traces")
+        monkeypatch.setenv("OTEL_BSP_SCHEDULE_DELAY", "60000")
+        provider = TracerProvider(shutdown_on_exit=False)
+        tracer = provider.get_tracer(__name__)
+        launcher = SpawnArtifactProcessingWorkerLauncher(
+            _report_pid, entrypoint_wrapper=WorkerTracing(TracingConfig(enabled=True)).wrap, reuse=True
+        )
+        parents = {}
+        pids = []
+
+        async def run():
+            try:
+                for i in range(3):
+                    assignment = _assignment(i)
+                    if i < 2:
+                        with tracer.start_as_current_span("parent") as span:
+                            parents[assignment.scope_id] = span.get_span_context()
+                            handle = await launcher.start(assignment)
+                    else:
+                        handle = await launcher.start(assignment)
+                    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
+                        pids.append((await handle.wait()).held_count)
+            finally:
+                await launcher.drain_idle()
+
+        try:
+            asyncio.run(run())
+        finally:
+            provider.shutdown()
+        assert len(set(pids)) == 1
+        executions = {}
+        for span, _ in _spans(received):
+            if span.name == "artifact_processing.worker.execute":
+                attrs = {item.key: item.value.string_value for item in span.attributes}
+                executions[attrs["powercontext.scope.id"]] = span
+        assert set(executions) == {"scope-0", "scope-1", "scope-2"}
+        for scope, parent in parents.items():
+            assert executions[scope].trace_id == parent.trace_id.to_bytes(16, "big")
+            assert executions[scope].parent_span_id == parent.span_id.to_bytes(8, "big")
+        assert not executions["scope-2"].parent_span_id
+        assert len({span.trace_id for span in executions.values()}) == 3
 
 
 def _blocked_worker(_assignment: ArtifactProcessingWorkAssignment):
@@ -273,7 +397,7 @@ def test_builtin_spawned_worker_exports_model_and_execution_spans_to_otlp(
                 inference=InferenceConfig(
                     generation_model="openai-chat:fixture",
                     generation_base_url=endpoint + "/model",
-                    generation_timeout_seconds=0.1 if timeout else 30,
+                    generation_timeout_seconds=0.5 if timeout else 30,
                 ),
                 runtime=RuntimeConfig.model_validate({
                     "artifact_processing_families": (family,),

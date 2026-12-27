@@ -41,6 +41,9 @@ impl AgentRunner for ClaudeRunner {
     }
 
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
+        if !run.images.is_empty() {
+            bail!("the claude runner does not support image inputs");
+        }
         let args = self.args_for(&run);
         let checkout_before = if run.read_only {
             checkout_status(&run.cwd).await
@@ -175,6 +178,7 @@ mod tests {
         AgentRun {
             prompt: "hi".to_string(),
             cwd: PathBuf::from("/tmp"),
+            images: Vec::new(),
             env: BTreeMap::new(),
             model: None,
             read_only,

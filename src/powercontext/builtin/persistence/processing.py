@@ -55,6 +55,20 @@ class StoredArtifactProcessingAutoWaveTarget(BaseModel):
     completed: bool
 
 
+async def lock_source_head(connection: AsyncConnection, scope_id: str) -> None:
+    """Freeze the existing journal before locking processing intent or cursor rows.
+
+    A transaction that checks the Supervisor term locks the Lease before this. Worker commits check their claim on
+    the intent row and never lock the Lease, so no transaction holds the journal while it waits for the Lease.
+    The no-op update also starts SQLite's write transaction before savepoints.
+    """
+    await connection.execute(
+        update(SOURCE_JOURNAL_HEADS_TABLE)
+        .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
+        .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
+    )
+
+
 class ArtifactProcessingPendingRepository:
     """Persist coalesced processing intent inside caller-owned transactions."""
 
@@ -187,11 +201,7 @@ class ArtifactProcessingPendingRepository:
         _require_identifier("binding_name", binding_name, MAX_BINDING_NAME_LENGTH)
         # Match Source publication and Topic target capture: journal head is
         # locked before Pending or Intent. This also freezes the accepted head.
-        await connection.execute(
-            update(SOURCE_JOURNAL_HEADS_TABLE)
-            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-        )
+        await lock_source_head(connection, scope_id)
         head = await connection.scalar(
             select(SOURCE_JOURNAL_HEADS_TABLE.c.position).where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
         )

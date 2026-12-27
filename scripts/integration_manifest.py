@@ -88,6 +88,7 @@ class PreCompactionMode(StrEnum):
 class ToolSurfaceProbe(StrEnum):
     SERVER_MCP = "server_mcp"
     JSON_PROMPT_HOOK = "json_prompt_hook"
+    ANTIGRAVITY_PROMPT_HOOK = "antigravity_prompt_hook"
     ZCODE_PROMPT_HOOK = "zcode_prompt_hook"
     KIMI_CODE_MCP = "kimi_code_mcp"
     KIMI_CODE_PROMPT_HOOK = "kimi_code_prompt_hook"
@@ -101,10 +102,12 @@ class ToolSurfaceProbe(StrEnum):
     OPENCLAW_TOOLS = "openclaw_tools"
     OPENCLAW_LIFECYCLE = "openclaw_lifecycle"
     OPENCODE_TOOLS = "opencode_tools"
+    OPENCODE_LIFECYCLE = "opencode_lifecycle"
     PI_TOOLS = "pi_tools"
     PI_COMMANDS = "pi_commands"
     PI_LIFECYCLE = "pi_lifecycle"
     PYDANTIC_AI_TOOLS = "pydantic_ai_tools"
+    PYDANTIC_AI_LIFECYCLE = "pydantic_ai_lifecycle"
     LANGCHAIN_MIDDLEWARE = "langchain_middleware"
     DEEPAGENTS_ADAPTER = "deepagents_adapter"
     LANGGRAPH_TOOLS = "langgraph_tools"
@@ -263,6 +266,13 @@ class IntegrationDeclaration(BaseModel):
     release_tag: str | None = None
     proposal: str | None = None
     rationale: str | None = None
+
+    @field_validator("id")
+    @classmethod
+    def reject_reserved_id(cls, value: str) -> str:
+        if value == "shared":
+            raise ValueError("'shared' is reserved for cross-host workspace Scope bindings")
+        return value
 
     @field_validator("capabilities", "profiles", "toolsets")
     @classmethod
@@ -600,6 +610,8 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
         ):
             raise ValueError("missing Kimi prompt capture or context output")
         return {"kimi-code:UserPromptSubmit"}
+    if probe is ToolSurfaceProbe.ANTIGRAVITY_PROMPT_HOOK:
+        return _antigravity_prompt_hook_ids(root)
     if probe is ToolSurfaceProbe.ZCODE_PROMPT_HOOK:
         return _zcode_prompt_hook_ids(root)
     if probe is ToolSurfaceProbe.DIFY_TOOLS:
@@ -632,6 +644,8 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
         return _typescript_operation_tools(
             root / "integrations/opencode/plugins/powercontext/src/index.ts", "operationTool"
         )
+    if probe is ToolSurfaceProbe.OPENCODE_LIFECYCLE:
+        return _opencode_lifecycle_ids(root)
     if probe is ToolSurfaceProbe.PI_TOOLS:
         return _typescript_operation_tools(
             root / "integrations/pi/plugins/powercontext/src/tools.ts", "registerOperationTool"
@@ -668,6 +682,15 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
         )
     if probe is ToolSurfaceProbe.PYDANTIC_AI_TOOLS:
         return _pydantic_ai_tool_ids(root)
+    if probe is ToolSurfaceProbe.PYDANTIC_AI_LIFECYCLE:
+        return _python_method_markers(
+            root / "integrations/pydantic-ai/src/powercontext_pydantic_ai/capability.py",
+            {
+                "before_model_request:prepare_context": ("before_model_request", "_prepare_context("),
+                "before_model_request:capture_content_source": ("before_model_request", "_capture_event("),
+                "after_run:flush_memory": ("after_run", "_flush_locked("),
+            },
+        )
     if probe is ToolSurfaceProbe.LANGCHAIN_MIDDLEWARE:
         return _python_method_markers(
             root / "integrations/langchain/src/powercontext_langchain/middleware.py",
@@ -851,6 +874,63 @@ def _zcode_prompt_hook_ids(root: Path) -> set[str]:
     return result
 
 
+def _antigravity_prompt_hook_ids(root: Path) -> set[str]:
+    plugin = root / "integrations/antigravity/plugins/powercontext"
+    hook_script = plugin / "hooks/hook.py"
+    bind_script = plugin / "hooks/bind_tools.py"
+    try:
+        hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8")).get("powercontext", {})
+        hook_source = hook_script.read_text(encoding="utf-8")
+        lifecycle_submit = (plugin / "powercontext_lifecycle/user_prompt_submit.py").read_text(encoding="utf-8")
+        combined_hook_source = hook_source + "\n" + lifecycle_submit
+        bind_source = bind_script.read_text(encoding="utf-8")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {
+            "antigravity:SessionStart:incomplete",
+            "antigravity:PreInvocation:incomplete",
+            "antigravity:PreToolUse:incomplete",
+        }
+
+    definitions = {
+        "SessionStart": (
+            "./hooks/hook.py session-start",
+            hook_source,
+            ("run_session_start", "injectSteps", "resolve_scope_id"),
+        ),
+        "PreInvocation": (
+            "./hooks/hook.py pre-invocation",
+            combined_hook_source,
+            ("run_user_prompt_submit", "injectSteps", "/v1/sources/content", "/v1/context/prepare"),
+        ),
+        "PreToolUse": (
+            "./hooks/bind_tools.py",
+            bind_source,
+            ("resolve_scope_id", "overwrite", "call_mcp_tool"),
+        ),
+    }
+    result: set[str] = set()
+    for event, (cmd_marker, source, markers) in definitions.items():
+        entries = hooks.get(event) if isinstance(hooks, dict) else None
+        registered = False
+        if isinstance(entries, list) and entries:
+            if event == "PreToolUse":
+                registered = any(
+                    isinstance(group, dict)
+                    and any(
+                        isinstance(item, dict) and cmd_marker in str(item.get("command", ""))
+                        for item in group.get("hooks", [])
+                    )
+                    for group in entries
+                )
+            else:
+                registered = any(
+                    isinstance(item, dict) and cmd_marker in str(item.get("command", "")) for item in entries
+                )
+        complete = registered and all(marker in source for marker in markers)
+        result.add(f"antigravity:{event}" if complete else f"antigravity:{event}:incomplete")
+    return result
+
+
 def _is_complete_hook(integration_id: str, event: str, scripts: set[Path]) -> bool:
     if event == "UserPromptSubmit":
         return any(_is_complete_prompt_hook(script) for script in scripts)
@@ -1014,6 +1094,23 @@ def _typescript_event_markers(path: Path, markers: dict[str, str]) -> set[str]:
     return actual
 
 
+def _opencode_lifecycle_ids(root: Path) -> set[str]:
+    source = _read(root, "integrations/opencode/plugins/powercontext/src/index.ts")
+
+    def require(owner: str, end: str, *markers: str) -> None:
+        match = re.search(rf"{re.escape(owner)}[\s\S]*?{end}", source)
+        if match is None or not all(marker in match.group(0) for marker in markers):
+            raise ValueError(f"missing {owner} surface for {', '.join(markers)}")
+
+    # The prompt hook prepares and captures the turn; the transform hook adds the prepared context to the request.
+    require("'chat.message': async", r"\n    \},\n", "prepareTurn(")
+    require("'experimental.chat.messages.transform': async", r"\n    \},\n", "${CONTEXT_PREFIX}\\n")
+    require("async function prepareTurn(", r"\n\}\n", "'prepare_context'", "capturePrompt(")
+    require("async function capturePrompt(", r"\n\}\n", "'capture_content_source'", "flushThrough(")
+    require("async function flushThrough(", r"\n\}\n", "'flush_memory'")
+    return {"chat.message:prepare_context", "chat.message:capture_content_source", "chat.message:flush_memory"}
+
+
 def _pydantic_ai_tool_ids(root: Path) -> set[str]:
     return set(
         re.findall(
@@ -1032,6 +1129,7 @@ def _python_decorator_tool_ids(path: Path) -> set[str]:
 
 def _mcp_configuration_errors(integration_id: str, root: Path) -> list[str]:
     paths = {
+        "antigravity": "integrations/antigravity/plugins/powercontext/mcp_config.json",
         "codex": "integrations/codex/plugins/powercontext/.mcp.json",
         "claude-code": "integrations/claude-code/plugins/powercontext/.mcp.json",
         "workbuddy": "integrations/workbuddy/plugins/powercontext/.mcp.json",

@@ -36,11 +36,17 @@ const wanted = [
   "get_capabilities",
   "get_access_principal",
   "list_scopes",
+  "create_scope",
   "get_scope",
+  "update_scope",
   "get_default_scope",
   "remember_memory",
+  "list_atomic_memories",
   "search_memory",
   "get_artifact_revision",
+  "replace_artifact",
+  "get_atomic_memory_state",
+  "change_atomic_memory_lifecycle",
   "get_stats",
 ];
 const operations = {};

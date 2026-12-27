@@ -23,6 +23,8 @@ export const messages = {
     scopeUpdatingHint:
       "Scope 选择仍在进行。关闭对话框不会取消已提交的选择；完成前记忆编辑、保存、搜索、精确读取及再次切换 Scope 暂不可用。",
     setUpLocally: "本地设置",
+    registrationBlocked:
+      "无法确认上次使用的配置。为保留原有模型设置，已阻止重新注册。",
     connectExisting: "连接已有 Server",
     startPathsHint:
       "可以查看本地 Server 准备说明，或连接已经运行的本地／远程 Server。两条路径都不会自动安装或激活连接。",
@@ -35,7 +37,7 @@ export const messages = {
     prepareServerDocs:
       "通过下方“使用帮助”复制并打开文档，按指引在 Desktop 外独立安装、配置和运行 PowerContext Server。",
     prepareServerAddress:
-      "确认实际 Server 地址、认证方式及受支持的兼容配置；已有独立运行的 Server 可直接连接，无需重复安装。",
+      "确认实际 Server 地址与认证方式；已有独立运行的 Server 可直接连接，无需重复安装。",
     prepareServerConnect:
       "准备完成后，连接已有 Server，保存配置并显式激活，再选择精确 Scope。Desktop 不会自动连接或恢复 Scope。",
     quickConnectFailed: "连接失败",
@@ -48,10 +50,42 @@ export const messages = {
       "可以浏览其他页面。连接操作完成前，记忆编辑、保存、搜索、精确读取及范围切换暂不可用；完成后请核对当前连接与精确 Scope。",
     unknown: "未知",
     loadingState: "正在加载 Desktop 状态…",
+    restoringConnection: "正在恢复上次连接…",
+    confirmConnectionTitle: "确认服务连接",
+    confirmConnectionIdentityChanged: "上次使用的服务身份已变更。",
+    confirmConnectionEndpointChanged: "上次使用的服务配置已变更，请重新确认。",
+    confirmConnectionCredentialMissing:
+      "上次使用的仅本次会话凭据已失效，请重新提供凭据或选择其他服务。",
+    confirmConnectionUnverifiable:
+      "无法验证上次使用的服务身份，请确认后再连接。",
+    confirmConnectionSaved: "请确认要使用的已保存服务。",
+    confirmConnectionServiceLabel: "服务",
+    useThisConnection: "使用此服务",
+    connectingService: "正在连接…",
+    serviceUnreachableTitle: "服务暂时无法连接",
+    serviceUnreachableHint:
+      "暂时无法连接到上次使用的服务，服务恢复后可点击重试。",
+    connectionFailedTitle: "连接失败",
+    retryConnection: "重试",
+    retryingConnection: "正在重试…",
+    chooseServiceSpaceTitle: "请选择记忆空间",
+    chooseServiceSpaceHint: "在顶部选择此服务上可访问的记忆空间。",
+    spaceAccessChangedHint:
+      "上次使用的记忆空间已不可访问。当前服务已通过验证，请在顶部选择其他记忆空间。",
+    spacePickerUnavailableTitle: "无法选择记忆空间",
+    spacePickerUnavailableHint: "此连接未提供空间选择功能。",
+    selectScopeById: "按 ID 选择空间",
+    scopeIdLabel: "空间 ID",
+    scopeIdHelp: "请输入此服务上你有权访问的空间的完整 ID。",
+    selectScopeAction: "选择空间",
+    checkingScope: "正在核对空间…",
     stateUnavailable: "Desktop 状态尚不可用",
     stateFailed: "无法加载 Desktop 状态",
     retryState: "重新加载本机状态",
     retryRead: "重试读取",
+    interruptedConnection: "连接已中断。请重试以返回原空间。",
+    chooseSpace: "选择记忆空间",
+    chooseSpaceHint: "请使用顶部的空间选择器继续。",
     restartScopeSearch: "从第一页重新查找",
     operationPending: "操作正在进行，请稍候…",
     connectionsEmptyHint:
@@ -61,7 +95,7 @@ export const messages = {
     recoverCredentials:
       "请在连接页核对凭据和认证设置，再显式检查连接。不会自动降级为匿名访问。",
     recoverCompatibility:
-      "请在连接页核对受支持的 Server 与兼容配置，再显式检查。健康状态不代表兼容性。",
+      "请在连接页核对 Server 地址与协议兼容性，再显式检查。健康状态不代表兼容性。",
     recoverScope:
       "请使用全局 Scope 选择器选择精确目标；这不会修改 Agent 绑定。",
     recoverContext:
@@ -163,9 +197,7 @@ export const messages = {
     identityLabel: "身份",
     authLabel: "认证",
     currentScopeLabel: "当前范围",
-    compatibilityLabel: "兼容配置",
     noScopeSelected: "尚未选择",
-    noCompatibilitySelected: "未选择",
     compatibilityVerified: "已验证",
     authBearer: "Bearer",
     authAnonymous: "未认证本机",
@@ -232,6 +264,8 @@ export const messages = {
     scopeUpdatingHint:
       "Scope selection is still pending. Closing the dialog does not cancel a submitted selection. Memory editing, saving, searching, exact reads and further Scope changes pause until it finishes.",
     setUpLocally: "Set up locally",
+    registrationBlocked:
+      "Desktop cannot verify the last active configuration. Registration is blocked to preserve your model settings.",
     connectExisting: "Connect an existing Server",
     startPathsHint:
       "Read the local Server preparation guide, or connect an existing local or remote Server. Neither path installs anything or activates a connection automatically.",
@@ -246,7 +280,7 @@ export const messages = {
     prepareServerDocs:
       "Copy and open the documentation from Usage help below, then follow the guide to install, configure and run PowerContext Server outside Desktop.",
     prepareServerAddress:
-      "Confirm the actual Server address, authentication method and supported compatibility profile. An independently running Server can be connected without reinstalling it.",
+      "Confirm the actual Server address and authentication method. An independently running Server can be connected without reinstalling it.",
     prepareServerConnect:
       "When ready, connect the existing Server, save and explicitly activate its profile, then select an exact Scope. Desktop does not automatically connect or restore a Scope.",
     quickConnectFailed: "Connection failed",
@@ -259,10 +293,47 @@ export const messages = {
       "You can browse other pages. Memory editing, saving, searching, exact reads and Scope switching are unavailable until the connection operation finishes. Then verify the current connection and exact Scope.",
     unknown: "Unknown",
     loadingState: "Loading Desktop state…",
+    restoringConnection: "Restoring previous connection…",
+    confirmConnectionTitle: "Confirm service connection",
+    confirmConnectionIdentityChanged:
+      "The identity of your last service has changed.",
+    confirmConnectionEndpointChanged:
+      "The saved settings for your last service have changed.",
+    confirmConnectionCredentialMissing:
+      "The session-only credential for your last service expired when Desktop closed.",
+    confirmConnectionUnverifiable:
+      "The identity of your last service could not be verified.",
+    confirmConnectionSaved: "Confirm the saved service you want to use.",
+    confirmConnectionServiceLabel: "Service",
+    useThisConnection: "Use this connection",
+    connectingService: "Connecting…",
+    serviceUnreachableTitle: "Service temporarily unreachable",
+    serviceUnreachableHint:
+      "The last service is temporarily unreachable. Retry when it is available.",
+    connectionFailedTitle: "Connection failed",
+    retryConnection: "Retry",
+    retryingConnection: "Retrying…",
+    chooseServiceSpaceTitle: "Choose a memory space",
+    chooseServiceSpaceHint:
+      "Use the space picker above to choose a space on this service.",
+    spaceAccessChangedHint:
+      "Your last memory space is no longer accessible. This service is verified—choose another space from the top bar.",
+    spacePickerUnavailableTitle: "Space selection is unavailable",
+    spacePickerUnavailableHint:
+      "This connection does not offer a space picker.",
+    selectScopeById: "Select space by ID",
+    scopeIdLabel: "Space ID",
+    scopeIdHelp: "Enter the full ID of a space you can access on this service.",
+    selectScopeAction: "Select space",
+    checkingScope: "Checking space…",
     stateUnavailable: "Desktop state is unavailable",
     stateFailed: "Could not load Desktop state",
     retryState: "Reload local state",
     retryRead: "Retry read",
+    interruptedConnection:
+      "The connection was interrupted. Retry to return to your space.",
+    chooseSpace: "Choose a memory space",
+    chooseSpaceHint: "Use the space picker above to continue.",
     restartScopeSearch: "Search again from the first page",
     operationPending: "An operation is in progress. Please wait…",
     connectionsEmptyHint:
@@ -272,7 +343,7 @@ export const messages = {
     recoverCredentials:
       "Review credentials and authentication in Connections, then explicitly check the connection. There is no automatic anonymous downgrade.",
     recoverCompatibility:
-      "Review the supported Server and compatibility profile in Connections, then explicitly check it. Health does not establish compatibility.",
+      "Review the Server address and protocol compatibility in Services & Agents, then explicitly check it. Health does not establish compatibility.",
     recoverScope:
       "Choose an exact target with the global Scope selector. This does not change Agent bindings.",
     recoverContext:
@@ -381,9 +452,7 @@ export const messages = {
     identityLabel: "Identity",
     authLabel: "Authentication",
     currentScopeLabel: "Current scope",
-    compatibilityLabel: "Compatibility profile",
     noScopeSelected: "None selected",
-    noCompatibilitySelected: "Not selected",
     compatibilityVerified: "Verified",
     authBearer: "Bearer",
     authAnonymous: "Unauthenticated loopback",

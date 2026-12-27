@@ -74,11 +74,11 @@ including code stages. Code-specific diagnostic fields are included only for `co
 | `event`, `operation`, `unit`, `outcome` | Event name, declared application operation or stage, work unit, and result |
 | `request_id`, `trace_id`, `span_id` | Bound ingress request and current trace context, when available |
 | `receipt_id` | Opaque UUID for one successfully built, opt-in PreparedContext Receipt; join its event to the bound `request_id` without logging query or evidence text |
-| `worker_id`, `family`, `binding`, `request_generation`, `supervisor_group`, `supervisor_generation` | One worker attempt and its accepted work/fence; correlate child output with supervisor diagnostics |
+| `worker_id`, `family`, `binding`, `request_generation`, `supervisor_group` | One worker attempt and its accepted work; correlate child output with supervisor diagnostics. `worker_id` is also the claim that the attempt holds on the Scope's processing intent |
 | `duration_ms`, `error_code`, `error_category` | Duration in milliseconds, diagnostic code, and bounded operational error classification |
 | `read_started_monotonic`, `read_finished_monotonic` | Start and end of the awaited Dashboard processing read, in monotonic seconds on the emitting process's clock; correlate with pauses in the same clock domain, not calendar time or another host |
 | `stage`, `processing_stage`, `failure_reason`, `input_item_count`, `estimated_input_tokens`, `token_estimator_id`, `effective_budget`, `provider_request_id`, `finish_reason`, `failure_location`, `cause_exception_type` | Processing failure stage/reason and safe accounting fields; `stage` names the emitting boundary or domain location (Worker/supervisor stage, domain block name, or `worker` fallback), `processing_stage` the bounded domain stage. See [Processing failure diagnostics](../../development/processing-failures.md) |
-| `queue_wait_ms` | Processing observation boundary and nonnegative milliseconds from local queue admission to dispatch; an unavailable queue duration is omitted |
+| `queue_wait_ms` | Processing observation boundary and nonnegative milliseconds from the put of the Scope into the processing queue to its claim; an unavailable queue duration is omitted |
 | `last_error_code`, `last_error_stage`, `last_error_at` | Diagnostic code, stage and ISO-8601 UTC time of the most recent failed attempt before a policy block; omitted when there was no prior failure |
 | `last_error_worker_id`, `last_error_trace_id` | Worker and trace from the most recent failed attempt; use them to continue the log or trace investigation, but do not imply the trace was stored |
 | `transport`, `status_code` | Transport kind and observed HTTP response code on access events; code diagnostics can also carry their mapped status |
@@ -134,16 +134,23 @@ Worker control results can also be `cursor_conflict`,
 return does not by itself prove business completion. Forced process termination can prevent a child terminal event;
 the supervisor records interruption or failure instead.
 
-The supervisor emits `artifact_processing.queued` on local queue admission, `artifact_processing.dispatched`
-when it starts an attempt, and `artifact_processing.attempt.completed` when it finalizes that attempt.
+The supervisor emits `artifact_processing.queued` when it puts a Scope into the processing queue,
+`artifact_processing.dispatched` when it has claimed the Scope and starts an attempt, and
+`artifact_processing.attempt.completed` when it finalizes that attempt.
+The outcome `leadership_lost` means that the attempt no longer held its claim on the Scope when it tried to commit:
+another attempt owns the Scope, and this one changed nothing.
+If the failure report that ends a claim cannot be written, the supervisor emits
+`artifact_processing.claim_release_failed` at `WARNING`. The claim then stays until it expires, and the Scope is not
+tried again before that.
 An attempt that ends in a control conflict finalizes with outcome `conflict`; its `error_code` is `cursor_conflict` or
 `head_conflict`.
-`queue_wait_ms` uses a monotonic clock and excludes earlier policy waits and retry backoff before queue admission.
+`queue_wait_ms` is measured on the database clock, from the put to the claim, and excludes earlier policy waits and retry backoff before the put.
 On completion, `duration_ms` measures the supervisor attempt separately from queue time and child execution time.
 These are execution diagnostics, not counts of newly published Artifacts.
 
 `error_category` is absent when not applicable. Its vocabulary is `authentication`, `authorization`, `configuration`,
-`rate_limit`, `dependency`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+`rate_limit`, `dependency`, `unavailable`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+A database connection failure with code `storage_connection_unavailable` uses category `unavailable`.
 Server spans use the same vocabulary in `powercontext.error.category`; each boundary classifies its own observed result.
 Existing diagnostic codes remain available for more specific investigation.
 Supervisor worker and wait spans preserve the child's bounded failure category across the process boundary.
@@ -291,17 +298,30 @@ or an idle observation do not establish a zero error fraction. Overview's execut
 transport failures and is distinct from an HTTP 5xx fraction. An absent failure series is zero only when an observed,
 positive total execution rate supplies the denominator. Background-only processes have no REST traffic to classify.
 
-`powercontext_server_runtime_ready=1` means only that the Runtime can accept operations. It may still be `1` while the
-Server is `degraded`, so it does not prove that model capabilities are fully available. Combine it with the `status` from
-`/health/ready` and `powercontext capabilities`.
-
-`runtime_ready=1` may coexist with `degraded`: it means operations can be admitted, not that all models are available.
-Use `runtime_readiness_state` with dependency states and freshness, or request `powercontext ready` and
-`powercontext capabilities` to diagnose an unavailable database versus an optional model failure. A background-only
-process evaluates readiness at startup and every 30 seconds when metrics are enabled; `/metrics` itself never probes.
-Before a completed evaluation, or in an embedding application that does not evaluate readiness, `unobserved` is valid.
+`powercontext_server_runtime_ready=1` means the Runtime can accept operations. An authentication or access provider
+failure alone can leave this gauge at `1` while the Server returns HTTP 503. For the full Server status, use
+`powercontext_server_readiness_state`. For the Runtime's last dependency observations, use
+`powercontext_server_runtime_readiness_state` and the corresponding freshness metrics. The Runtime state is
+`unobserved` until the first evaluation.
 
 ### Processing metrics
+
+To alert on a degraded local Artifact Processing Supervisor, evaluate this expression for each `all` or `background` instance:
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+For each enabled processing family, also alert on `powercontext_server_artifact_processing_supervisor_alive == 0`.
+An unexpectedly stopped scheduler task can still report standby. On a standalone `background` instance, a degraded
+Supervisor sets `readiness_state{state="not_ready"}` to 1 and `runtime_ready` to 0.
+
+The dependency check covers family discovery failures, errors caught by the Supervisor loop, and workers whose exit cannot be confirmed.
+It retains the Supervisor observation when another dependency also fails. The per-family
+`powercontext_server_artifact_processing_degraded` gauge measures discovery failures. The overall Server status can
+also be `degraded` from an inference failure alone. With metrics enabled, a standalone `background` process evaluates
+readiness before opening its listener and every 30 seconds thereafter. Scrape that process's own `/metrics` endpoint
+(default port `8001`) to see its Supervisor. A scrape uses the latest evaluation.
 
 The following suffixes have the prefix `powercontext_server_artifact_processing_`. All per-Family series use `family`;
 additional labels are listed explicitly. Only registered, validated Family names are exported. No scope, worker,
@@ -314,7 +334,7 @@ request, trace, content, provider error text, or database URL is a metric label.
 | `supervisor_role` | Additional `state`: `leader`, `standby` |
 | `status` | Additional `state`: `disabled`, `leader`, `standby`, `degraded` |
 | `max_workers`, `available_workers`, `used_workers` | Configured capacity and current worker slots |
-| `ready`, `retry_wait`, `blocked_wait` | Local ready queue, retained waiting retries (including blocked entries), and retained blocked scopes |
+| `ready`, `retry_wait`, `blocked_wait` | Length of the processing queue, failed Scopes waiting for their retry backoff, and blocked Scopes waiting for a recheck, as the Leader's latest scan of the pending Scopes observed them; zero on a standby |
 | `unacknowledged_requests` | Pending Scope count from the latest durable pending snapshot, not the number of request generations or a scrape-time query |
 | `requested_snapshot_timestamp_seconds` | Database UTC time of that pending snapshot, in UNIX seconds; `0` before observation |
 | `pending_observation_failures_total` | Failed background pending observations, including timeouts; the previous pending Scope count and snapshot timestamp are retained |
@@ -395,6 +415,12 @@ traffic, schedules, and expected worker duration. Do not apply a 600-second prob
 - Scrape API and background targets separately. Do not add API and background backlog snapshots or leader and standby
   counts for the same deployment/Family. Select the current running leader for backlog/capacity dashboards; preserve
   deployment/group boundaries when combining Families. Counter rates are process-local and may need aggregation
+- With `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` or `redis`, standby processes run Workers too.
+  `used_workers`, `available_workers`, `completed_total`, `failed_total`, `timeouts_total`, the attempt histogram, and
+  `last_acknowledgement_timestamp_seconds` describe the scraped process. Add the counts of all background targets of
+  the deployment, take the latest acknowledgement time among them, and assess acknowledgement progress over all of
+  them, not on the Leader alone. `ready`, `retry_wait`, `blocked`, `blocked_wait`, `unacknowledged_requests`, and the
+  discovery values are still produced by the Leader only: read them from the target that reports `leader`
   across role transitions, but the same target must never be scraped twice into the same total
 - Alert on increasing pending-observation failures, collection failures, and dropped log records. OTLP SDK queue occupancy and exporter drop counts
   are unsupported here: their absence means unavailable telemetry, not zero pressure or zero loss. Inspect the
@@ -461,6 +487,113 @@ Provider and capability, then shows per-call duration, HTTP status or final mode
 trace. Exact-instance filtering requires `service_target` to match the Prometheus `instance`. Missing logs or traces
 remain an evidence gap; an ID alone does not establish sampling, export or retention as the cause.
 
+## Gateway telemetry [#gateway-telemetry]
+
+The Rust Gateway exports process-local OpenMetrics at `/gateway/metrics`, and at `/metrics` when running
+standalone. With Core forwarding over UDS, `/metrics` continues to use the Server's authentication and metrics
+handler. The [reference stack](reference-observability-stack.md) can scrape the Gateway under
+`job="powercontext-gateway"`.
+
+The `powercontext_gateway_` prefix identifies these metric families. The `route` label uses `chat_completions`
+or `responses`.
+
+- `calls_total` groups managed model calls by route, turn kind, execution terminal, and send outcome.
+  Turn kinds are `user_turn`, `tool_continuation`, `assistant_only`, and `empty`. The `outcome` label uses
+  `no_send` (no send attempted), `definitely_not_sent` (confirmed unsent), `possibly_sent` (possibly sent without
+  a complete response), `upstream_error` (response with HTTP status 400 or higher), or `response_received`
+  (other complete upstream responses). Invalid ingress and extraction requests are outside this counter.
+  `attempts_total` counts executor handoffs by route and attempt outcome.
+- `in_flight` covers model ingress through framework body observation when available. `admitted_in_flight` counts
+  the subset with a validated Core send admission. These process gauges do not establish delivery to the client.
+- `tokens_total` sums known and reconciled usage by completeness at call completion.
+  `tokens_missing_total` counts missing usage at that same boundary. For upstream activity, use
+  `attempt_tokens_total{direction}` for the token sum and
+  `attempt_token_observations_total{direction,observation}` for coverage. Both update for complete adapter responses
+  (`delivered` or `upstream_error`) and interrupted attempts with valid usage already received. Adapter responses can come from a non-HTTP
+  transport. Each direction (`input`, `output`, `cache_read`, `cache_write`) counts a response as
+  `known` when the provider reported that value, including an explicit zero. Other complete responses count
+  as `missing`.
+  Input includes cache reads when reported under the OpenAI contract. Cache writes can remain unknown.
+- `call_duration_ms`, `attempt_duration_ms`, `response_first_byte_ms`, `release_decision_ms`,
+  `release_authorized_ms`, `prepare_duration_ms`, and both `check_before_*_duration_ms` are histograms in
+  milliseconds. Their largest finite bucket is 180,000 ms. Response first byte measures from transport start
+  to the first nonempty HTTP body chunk or converted WebSocket event, which can carry protocol metadata. Release milestones are elapsed
+  from request-control creation.
+- `request_body_bytes` measures the final HTTP body or serialized WebSocket model message handed to the
+  transport per attempt. It excludes framing and headers. The [attempt record](gateway-evidence.md) distinguishes
+  a full message from a continuation and a local write from a received model event.
+  `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
+- `upstream_events_total` counts attempts numbered two or higher (`retry`), observed HTTP headers
+  (`http_response`), and blocked, withheld, expired or Core-rejected calls with zero attempts (`pre_send_block`).
+  At attempt observation, `upstream_http_responses_total{route,status_class}` counts attempts with observed
+  HTTP response headers. The classes are `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, and `other`.
+  `upstream_http_rate_limited_total{route}` counts HTTP 429 responses, a subset of `4xx`. An attempt can
+  report headers even when the response body is incomplete.
+  `cache_responses_total{population}` counts complete adapter responses (`complete`), responses with paired
+  known input and cache reads (`paired`), responses with any known cache read (`read_known`), and responses
+  with positive cache reads (`hit`). Independent SSE streams missing a protocol terminal remain outside these
+  populations and the provider cache populations. Their known token usage still counts.
+  `cache_reuse_tokens_total` sums input and cache-read tokens from the same paired responses by `direction`.
+  `delivery_events_total` counts observed local delivery milestones by `boundary`.
+- `protocol_responses_total{route,result}` records model completion separately from HTTP completion on independent routes.
+  `delivered_cache_responses_total{population}` counts completed, locally delivered model steps. Use `hit / read_known`
+  for request hit rate and `paired / complete` for usage coverage. For those paired samples,
+  `delivered_cache_tokens_total{direction}` reports `input`, `cache_read` and `uncached`. Divide the summed cache reads
+  by the summed inputs for the token-weighted share. A zero denominator means no data.
+- `provider_tokens_total{purpose,direction}` counts known attempt usage separately for `main`, `internal`, `recall_aux`
+  and `prefix_extract`. `provider_token_observations_total{purpose,direction,observation}` counts `known` and `missing`
+  observations for `input`, `output`, `cache_read` and `cache_write`, including interrupted attempts. Attempts proven
+  unsent are excluded. `provider_cache_responses_total{purpose,population}` and
+  `provider_cache_tokens_total{purpose,direction}` report complete adapter responses by purpose, including upstream
+  errors. They use the same populations and paired token directions as the delivery metrics. Pairing requires known
+  input and cache reads with reads no greater than input. Include ordinary extraction observed at Core when comparing
+  total task costs. Count each prefix call only once.
+- `capture_events_total{event}` reports `queued`, `started`, `retry`, `accepted`, `skipped`, `failed`,
+  `prefix_saved`, `prefix_found` and `prefix_missing`. Finding a handle proves only that the local entry was available.
+  Divide the increase in `capture_queue_wait_ms_total` by the increase in `started` for average queue delay in ms.
+- `context_disambiguation_enabled` reports effective process configuration (1 on, 0 off).
+  `main_call_duration_ms{route}` measures completed main pipeline duration in milliseconds, including tool continuations.
+  `recall_queries_total{route,path}` counts each eligible user turn once by initial path.
+  `rewritten_prepare_total{route,result}` counts recorded results for changed queries, including refreshes.
+  `recall_rewrite_total{route,result}` counts auxiliary recall decisions.
+  `recall_aux_calls_total{route,terminal}`, `recall_aux_attempts_total{route,status}`,
+  `recall_aux_cache_tokens_total{route,direction}` and `recall_aux_cache_responses_total{route,usage}`
+  count auxiliary calls, their transport attempts, paired cache tokens and cache usage coverage.
+  `recall_aux_duration_ms{route}` and `recall_aux_attempt_duration_ms{route}` record auxiliary pipeline and attempt duration in milliseconds.
+  `rewritten_context_bytes{route}` records reusable context size in UTF-8 bytes for changed queries.
+  On sampled traces, `recall_path`, `recall_rewrite`, `prepare_prepared`, `prepare_empty`, and `prepare_failed`
+  support search by observed path, decision and outcomes. `before_send_result`, `context_handoff` and
+  `model_send_outcome` describe gate and transport observations. The `phases_truncated` flag marks traces where the bounded phase buffer filled.
+- `prepare_total` counts preparation decisions as `hit_replay`, `prepared`, `skipped`, `failed`, or `empty`.
+  `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and declared blocks at send admission.
+  `context_refresh_total` counts recovery after a stale prepared-context binding.
+- `blocked_total` groups blocks and Core request-level rejections by `local`, `core_send`, or `core_release`.
+  `withheld_total` groups withholds
+  by retryability. `degraded_total`, `send_indeterminate_total`, `evidence_dropped_total`, and
+  `evidence_write_failed_total` count degraded calls, calls possibly sent without a complete response, stdout
+  evidence queue drops, and stdout evidence write failures respectively.
+- `otlp_enabled{signal}` is `1` when the signal exporter is active and `0` otherwise.
+  `otlp_queued_events{signal}` measures events waiting for export. `otlp_queue_dropped_total{signal}`
+  counts events rejected at queue admission. `otlp_exported_events_total{signal,result}` counts individual
+  events in export batches as `success` or `failed`. The `signal` is `logs` (records) or `traces` (spans).
+  A successful batch received HTTP 2xx from the receiver. The exporter does not inspect partial-success
+  response bodies. Check Loki or Tempo separately to verify records or spans are queryable.
+
+Set `PC_GATEWAY_OTLP=on` to enable OTLP/HTTP JSON traces and configure `OTEL_EXPORTER_OTLP_ENDPOINT` with the
+receiver base URL. For a full traces URL, set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Use
+`OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS` for export credentials.
+A valid version-00 `traceparent` supplies the parent and sampling flag. Calls without a valid parent start a
+Gateway trace when export is enabled. The `gateway.model_call` span uses the evidence `call_id` as an attribute.
+Child spans cover classification, enrichment, checks, upstream attempts, and framework delivery as observed.
+Export uses a bounded, best-effort queue. An exemplar identifies a sampled call whose trace may still be pending or
+may have been dropped. Metrics and spans exclude bodies, credentials, model names, raw URLs, and conversation IDs.
+Call identity appears in spans, and trace IDs appear in exemplars. These observations do not establish billing,
+token savings, or task success.
+
+Set `PC_GATEWAY_OTLP_LOGS=on` to send Gateway evidence logs to the same Collector. The reference stack stores
+these records in Loki with the service label `powercontext-gateway`. See [Gateway evidence](gateway-evidence.md)
+for the record format, trace navigation and delivery limits.
+
 ## Tracing
 
 Install the `tracing-otlp` extra, enable `POWERCONTEXT_SERVER_TRACING_ENABLED=true`, and configure an OTLP HTTP
@@ -495,10 +628,10 @@ this timestamp does not bypass or describe the age of an individual cached probe
 | `dependency_state{dependency,state}` | One-hot bounded results merged with detailed Runtime observations described above. Aggregate-only checks include runtime, supervisor, access and authentication providers; config echo such as `access_mode` stays absent. Detailed disabled/unobserved dependencies retain their explicit states |
 | `readiness_evaluated_timestamp_seconds` | Unix seconds of the latest aggregate evaluation, which may use cached probes |
 | `artifact_processing_supervisor_alive`, `artifact_processing_leader`, `artifact_processing_degraded` | Local supervisor task, held fence, and discovery health, by registered family. `artifact_processing_degraded` switches to `1` after 3 consecutive discovery failures and clears after 2 consecutive tick-spaced successes (or immediately after a successful pass that fills the family's discovery capacity). The first 2 failures still appear in `errors_total`, the `failure` outcome of `discovery_duration_seconds`, `observation.last_failure`, and `artifact_processing.failed` logs, but not in `artifact_processing_degraded` or `/health/ready` |
-| `artifact_processing_blocked` | Number of locally retained policy-blocked invocations; not worker failures |
+| `artifact_processing_blocked` | Number of policy-blocked Scopes that the Leader's latest scan found waiting for a recheck; not worker failures |
 | `artifact_processing_discovered_timestamp_seconds`, `artifact_processing_unacknowledged_observed_timestamp_seconds` | Unix time of the last successful discovery pass and last unacknowledged-count query, respectively; they are different observations |
 | `artifact_processing_last_success_timestamp_seconds` | Latest supervisor-verified acknowledgement, not merely child return |
-| `artifact_processing_oldest_observed_pending_timestamp_seconds` | Earliest local admission still retained in ready/running/retry state; zero means none observed |
+| `artifact_processing_oldest_observed_pending_timestamp_seconds` | Earliest time at which this Leader's scans first saw a request that is still pending; zero means none observed |
 | `artifact_processing_invocation_duration_seconds{family,outcome}` | Histogram of finalized invocation attempts including launch, execution and acknowledgement; each retry is another sample |
 | `model_usage_queue_depth`, `model_usage_queue_capacity` | Parent-process recorder queue and capacity in original records; excludes the in-flight batch (up to 32 records) and child queues |
 | `model_usage_dropped_records_total`, `model_usage_write_failures_total` | Original records dropped or whose writes failed/have indeterminate outcomes, including received child counters; a failed batch counts every original record, not one transaction; best-effort statistics, not billing |
@@ -508,7 +641,7 @@ this timestamp does not bypass or describe the age of an individual cached probe
 Processing timestamps use `0` for an observation that has never occurred. All counts, histograms and timestamps belong
 to the current process/supervisor lifetime and reset or disappear on restart/removal. The pending timestamp is a local
 lower bound on unfinished-work age, not the oldest durable Source or a complete database backlog: undiscovered work,
-retry-cache eviction and restart can remove its history. Combine it with backlog counts and observation freshness.
+the bound on retained first sightings, a restart and a change of Leader can remove its history. Combine it with backlog counts and observation freshness.
 A healthy idle worker need not have a recent success. Use pending work plus stalled progress/freshness as alert conditions;
 keep policy blocks separate from outages. Invocation outcomes are `success`, `failure`, `blocked`, `cancelled`, `conflict`
 and `timeout`; a slot retained for leadership cleanup is not counted again as a completed reap.
@@ -552,21 +685,40 @@ completion events with available event duration, queue wait, worker identity and
 its trace. Links and logs still require `service_target` to match the Prometheus `instance`. Missing logs or traces remain
 an evidence gap; an ID alone does not establish sampling, export or retention as the cause.
 
-Worker failure codes preserve `access_denied`, `access_identity_required` and `access_unavailable` across the child
-boundary. Denial is classified as `authorization`; missing identity as `authentication`; unavailable authorization as
-`dependency`. They carry no Principal, binding, exception message or credential. Generic failures remain
-`processing_failed`. Per-Scope retry diagnostics in the statistics API are local observations, not durable audit history;
+The worker passes these access and database error codes to the supervisor without a Principal, binding,
+exception message or credential. Unclassified failures use `processing_failed`.
+
+| `error_code` | `error_category` |
+| --- | --- |
+| `access_denied`, `database_access_denied` | `authorization` |
+| `access_identity_required` | `authentication` |
+| `access_unavailable`, `target_identity_unavailable` | `dependency` |
+| `storage_lock_contention` | `conflict` |
+| `storage_connection_unavailable` | `unavailable` |
+| `domain_validation_failed`, `projection_verification_failed` | `internal` |
+
+A failed or lost database connection is `unavailable`. An unavailable authorization service or an unverifiable
+database identity is a `dependency` failure.
+
+For the Memory family, `GET /v1/capabilities` reports the latest observed failure in
+`extraction.observation.last_failure`. Its `code` can be any of the six database error codes above.
+Use `stage` to distinguish worker execution, supervision, lease renewal and Scope discovery.
+A later success does not clear this historical observation.
+
+Per-Scope retry diagnostics in the statistics API are read from the Scope's processing intent, which keeps the latest
+failure only; they are not an audit history;
 see [Scope and business dashboards](reference-observability-stack.md#scope-and-business-dashboards).
 
 `last_error_worker_id` identifies the failed execution. Optional `last_error_trace_id` reuses that execution's existing
-trace ID when the tracing adapter exposes one. A retry retains these identities through policy blocks and resumed
-execution until verified acknowledgement; the next running worker does not replace them. Admission failures without
-an execution have neither identity.
-Restart and retry-cache eviction can remove them. A trace ID does not prove sampling or storage. These identities
+trace ID when the tracing adapter exposes one. They are stored with the failure on the Scope's processing intent, so
+they survive restarts and leadership changes and are retained through policy blocks and resumed execution until
+verified acknowledgement; the next running worker does not replace them, and a later failure does. A failure before a
+Worker was started carries the identity of its claim and may have no trace ID.
+A trace ID does not prove sampling or storage. These identities
 are available in the Scope statistics response and evidence links, never as metric labels.
 
 Processing labels use registered family names and bounded outcomes, never scope/worker/request identities. Scrapes read
-in-memory snapshots; local ready/retry/running observation work is bounded by scheduler limits rather than database size.
+in-memory snapshots; the queue, retry and running values are counts the Supervisor already holds, so a scrape does no work that grows with the database.
 Built-in spawned workers return two cumulative loss counters after recorder shutdown, on both success and failure.
 The owning supervisor adds each attempt's counters once, independently of acknowledgement and tracing configuration.
 Multiple recorders opened during one child invocation contribute to the same report. Scrapes do not recount reports.
@@ -580,7 +732,9 @@ missing sample must not be interpreted as zero failures. Do not sum process snap
 ### Worker execution traces and integration coverage
 
 With tracing enabled and `tracing-otlp` installed, Server-composed workers capture only W3C `traceparent`/`tracestate`
-when launched. Each child creates its own provider/resource, joins that supervisor execution, and instruments its real
+at each dispatch. With `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true` on Linux, a child keeps its provider and
+resource until retirement. Each assignment replaces the previous trace context, including when no parent is present.
+Spans can be exported in batches across assignments. Each execution joins its own supervisor trace and instruments its real
 family or Topic Memory model composition. Memory processing includes the existing commit stages; Topic Memory adds
 `topic_memory.prepare` and `topic_memory.commit`. Explicit Dream dispatch — including the Topic Memory dream branch —
 runs under the same child span and shares the same model instrumentation, so instrumented model spans appear for both. The child `artifact_processing.worker.execute` span describes a child
@@ -612,6 +766,8 @@ trace storage, log shipping and alert delivery are separate deployment capabilit
 `powercontext_server_retrieval_requests_total` and `powercontext_server_retrieval_duration_seconds` use only bounded operation/family/outcome labels. The histogram unit is seconds; log duration is milliseconds. They count application dispatch once across an MCP internal HTTP bridge. Entry authentication/validation rejections remain transport observations. Empty/nonempty cannot establish semantic relevance or host adoption. Cancellation is counted separately and still propagates. Metrics reset with the process and logs remain best-effort.
 
 ### Direct Artifact read observations
+
+`inference.budget.rejected` records one inference request rejected before dispatch: `operation` is the protected generation operation, `stage` is a Topic Memory stage (empty elsewhere), `budget_dimension` and `budget_phase` name the failing dimension and dispatch phase, `estimated_value`, `limit_value`, and `budget_unit` carry the bounded comparison, `estimator_id` and `estimator_version` name the estimator, and `outcome` is always `rejected`. The record carries no Prompt, message, evidence text, or Scope content, and one exception produces at most one record.
 
 `artifact.read.completed` observes dispatched `get_artifact` and `get_artifact_revision` operations after the conditional-read decision and response assembly. The `family` field is a supported Artifact read family or `other`. The string field `read_outcome` is `success` when content is returned, `not_modified` for HTTP 304, `failure`, or `cancelled`. A 304 keeps the ordinary `outcome` as `success`. Failures retain the mapped `error_code`, `status_code`, and bounded `error_category`. JSON and console output share the allowlist; the reference Collector retains `read_outcome` as a structured field, not an indexed label.
 

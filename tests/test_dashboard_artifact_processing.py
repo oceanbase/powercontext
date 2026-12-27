@@ -25,7 +25,8 @@ from starlette.middleware import Middleware
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.inference import InferenceTimeoutError
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
-from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, FailureReport
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BLOCKS_TABLE
 from powercontext.builtin.processing_status import ScopedProcessingStatusApplication
 from powercontext.builtin.runtime import CaptureSource
@@ -37,7 +38,6 @@ from powercontext.builtin.runtime.artifact_processing import (
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.sources.journal import SourceCursor
-from powercontext.builtin.statistics.models import ProcessingObservation
 from powercontext.client import PowerContextClient
 from powercontext.http import ArtifactProcessingStatusResponse, GetArtifactProcessingStatusRequest
 from powercontext.server.app import create_app
@@ -48,6 +48,7 @@ from powercontext.server.middleware import StaticBearerMiddleware
 from tests.builtin.runtime.test_processing_scheduler import _Launcher, _request, _wait
 from tests.builtin.test_processing_status import _run_record, _runtime, _topic_budget
 from tests.e2e.test_access_control_regressions import _grant, _resource, _scope, _server
+from tests.processing_claims import claim_intent
 from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_profile_handoff import _profile
@@ -448,7 +449,7 @@ def test_last_failed_attempt_is_scoped_and_clears_after_recovery(tmp_path):
                 bindings=(ArtifactProcessingBinding(binding, "memory", launcher),),
                 lease_mode="single-process",
                 retry_base_seconds=0.05,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
                 runtime.artifact_processing_supervisor = ArtifactProcessingSupervisors((supervisor,))
                 app = create_app(application=runtime)
@@ -485,7 +486,7 @@ def test_last_failed_attempt_is_scoped_and_clears_after_recovery(tmp_path):
     asyncio.run(scenario())
 
 
-def test_unavailable_local_observer_preserves_durable_status(tmp_path, monkeypatch):
+def test_failing_local_sample_keeps_the_scheduling_state_of_the_intent_row(tmp_path, monkeypatch):
     def unavailable(self, scope):
         raise RuntimeError
 
@@ -502,13 +503,68 @@ def test_unavailable_local_observer_preserves_durable_status(tmp_path, monkeypat
                 assert response.status_code == 200, response.text
                 status = response.json()
                 assert status["progress"]["pending_inputs"] and status["progress"]["source_head"] == 1
-                assert status["executor"] is None and status["availability"]["executor"] == "unavailable"
+                # The local sample only adds timing; the state itself is read from the row.
+                assert status["availability"]["executor"] == "available"
+                requested = status["invocation"]["requested_generation"] > status["invocation"]["handled_generation"]
+                assert status["executor"]["state"] == ("queued" if requested else "dirty")
+                assert status["executor"]["running_seconds"] is None
 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("age", [0, 60])
-def test_local_execution_observations_are_scoped_expiring_and_redacted(tmp_path, monkeypatch, age):
+@pytest.mark.parametrize(
+    ("code", "english", "chinese"),
+    [
+        ("storage_lock_contention", "Database lock contention", "数据库锁冲突"),
+        ("storage_connection_unavailable", "Database connection unavailable", "数据库连接不可用"),
+        ("database_access_denied", "Database access denied", "数据库访问被拒绝"),
+        ("target_identity_unavailable", "Database identity unavailable", "无法确认数据库身份"),
+        ("domain_validation_failed", "Domain validation failed", "领域数据校验失败"),
+        ("projection_verification_failed", "Projection verification failed", "投影校验失败"),
+    ],
+)
+def test_dashboard_displays_worker_database_failures(dashboard, monkeypatch, code, english, chinese):
+    scope = create_scope(dashboard, "Database failure")["scope_id"]
+    saved = dashboard.post(f"/v1/scopes/{scope}/sources", json={"content": "Pending input."})
+    assert saved.status_code == 201
+    application = dashboard.app.state.application
+    binding = FAMILY_BINDINGS["memory"]
+
+    async def fail_once():
+        # The failure is the report on the Scope's intent row, as the node that ran the attempt stores it.
+        intents = ArtifactProcessingIntentRepository()
+        async with application.primary_database.transaction() as connection:
+            await intents.request(connection, scope, binding)
+            await claim_intent(connection, scope, binding, "failed-worker")
+            await intents.release(
+                connection,
+                scope,
+                binding,
+                "failed-worker",
+                report=FailureReport(
+                    failures=1,
+                    failed_at=await database_utc_now(connection),
+                    request_generation=1,
+                    error_code=code,
+                    stage="worker",
+                ),
+            )
+
+    assert dashboard.portal is not None
+    dashboard.portal.call(fail_once)
+    monkeypatch.setattr(application, "artifact_processing_supervisor", ArtifactProcessingSupervisors(()))
+    for lang, label in [("en", english), ("zh", chinese)]:
+        for page, params in [
+            ("artifact-processing-status", {"family": "atomic-memory"}),
+            ("processing", {"record_type": "sources"}),
+        ]:
+            response = dashboard.get(f"/dashboard/{page}", params={"scope": scope, "lang": lang, **params})
+            assert response.status_code == 200, response.text
+            assert label in response.text
+
+
+@pytest.mark.parametrize("known_failure", [False, True])
+def test_executor_state_of_the_intent_row_is_scoped_and_redacted(tmp_path, known_failure):
     async def scenario():
         async with _runtime(tmp_path) as (runtime, scopes):
             intents = ArtifactProcessingIntentRepository()
@@ -516,27 +572,25 @@ def test_local_execution_observations_are_scoped_expiring_and_redacted(tmp_path,
             async with runtime.primary_database.transaction() as connection:
                 await intents.mark_dirty_many(connection, scopes[0], (binding,), increment=7)
                 await intents.request(connection, scopes[0], binding)
-
-            def observations(self, scope):
-                if scope != scopes[0]:
-                    return ()
-                return (
-                    ProcessingObservation(
-                        binding=FAMILY_BINDINGS["memory"],
-                        family="memory",
-                        state="running",
-                        reason="executing",
-                        scheduler_observed=True,
-                        observed_at=datetime.now(UTC) - timedelta(seconds=age),
+                # One attempt failed and reported; the next one holds the claim now.
+                await claim_intent(connection, scopes[0], binding, "private-worker")
+                await intents.release(
+                    connection,
+                    scopes[0],
+                    binding,
+                    "private-worker",
+                    report=FailureReport(
+                        failures=1,
+                        failed_at=await database_utc_now(connection) - timedelta(seconds=1),
+                        request_generation=1,
+                        error_code="model_timeout" if known_failure else "private-error",
+                        stage="private-stage",
                         worker_id="private-worker",
-                        last_error_code="private-error" if age == 0 else "model_timeout",
-                        last_error_at=datetime.now(UTC) - timedelta(seconds=age + 1),
-                        last_error_stage="private-stage",
-                        last_error_trace_id="private-trace",
+                        trace_id="private-trace",
                     ),
                 )
+                await claim_intent(connection, scopes[0], binding, "private-worker")
 
-            monkeypatch.setattr(ArtifactProcessingSupervisors, "observe_scope", observations)
             runtime.artifact_processing_supervisor = ArtifactProcessingSupervisors(())
             app = create_app(application=runtime)
             app.include_router(router, prefix="/dashboard")
@@ -557,14 +611,14 @@ def test_local_execution_observations_are_scoped_expiring_and_redacted(tmp_path,
                     "clean_generation",
                 }.isdisjoint(result["executor"])
                 assert result["executor"]["last_error_stage"] is None
-                assert result["executor"]["last_error_code"] == (None if age == 0 else "model_timeout")
+                assert result["executor"]["last_error_code"] == ("model_timeout" if known_failure else None)
                 sample = result["evidence"]["executor"]
                 assert datetime.fromisoformat(sample["observed_at"]) <= datetime.fromisoformat(sample["read_at"])
                 assert datetime.fromisoformat(sample["read_at"]) <= datetime.fromisoformat(result["queried_at"])
                 assert result["evidence"]["invocation"]["read_at"] == result["observed_at"]
                 assert result["evidence"]["executor"]["scope_id"] == scopes[0]
-                assert result["evidence"]["executor"]["durability"] == "process_local"
-                assert result["evidence"]["executor"]["freshness"] == ("fresh" if age == 0 else "stale")
+                # The state is computed from the row at every read, so it is never an old sample.
+                assert result["evidence"]["executor"]["freshness"] == "fresh"
                 assert all(
                     secret not in response.text
                     for secret in ["private-worker", "private-error", "private-stage", "private-trace"]
@@ -574,11 +628,13 @@ def test_local_execution_observations_are_scoped_expiring_and_redacted(tmp_path,
                     params={"scope": scopes[0], "family": "atomic-memory", "lang": "en"},
                 )
                 assert html.status_code == 200, html.text
-                assert ("was running when observed" if age == 0 else "Local observation is stale") in html.text
+                assert "was running when observed" in html.text
                 other = await client.get(
                     f"/v1/scopes/{scopes[1]}/processing-status", params={"family": "atomic-memory"}
                 )
-                assert other.json()["executor"] is None
+                # Nothing is registered for the other Scope: it is idle, and none of the first Scope's state leaks.
+                executor = other.json()["executor"]
+                assert (executor["state"], executor["last_error_code"]) == ("idle", None)
 
     asyncio.run(scenario())
 
@@ -782,26 +838,12 @@ def test_status_failure_is_isolated_from_saved_content(dashboard, monkeypatch, c
     assert "private timeout detail" not in caplog.text
 
 
-def test_unobserved_scheduler_reports_unknown_freshness(tmp_path, monkeypatch):
+def test_process_without_background_processing_reports_no_execution_state(tmp_path):
     async def scenario():
         async with _runtime(tmp_path) as (runtime, scopes):
-
-            def observations(self, scope):
-                if scope != scopes[0]:
-                    return ()
-                return (
-                    ProcessingObservation(
-                        binding=FAMILY_BINDINGS["memory"],
-                        family="memory",
-                        state="idle",
-                        reason="unobserved",
-                        scheduler_observed=False,
-                        observed_at=datetime.now(UTC),
-                    ),
-                )
-
-            monkeypatch.setattr(ArtifactProcessingSupervisors, "observe_scope", observations)
-            runtime.artifact_processing_supervisor = ArtifactProcessingSupervisors(())
+            async with runtime.primary_database.transaction() as connection:
+                await ArtifactProcessingIntentRepository().request(connection, scopes[0], FAMILY_BINDINGS["memory"])
+            runtime.artifact_processing_supervisor = None
             app = create_app(application=runtime)
             app.include_router(router, prefix="/dashboard")
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -809,14 +851,16 @@ def test_unobserved_scheduler_reports_unknown_freshness(tmp_path, monkeypatch):
                     f"/v1/scopes/{scopes[0]}/processing-status", params={"family": "atomic-memory"}
                 )
                 assert response.status_code == 200, response.text
-                assert response.json()["evidence"]["executor"]["freshness"] == "unknown"
+                result = response.json()
+                assert result["executor"] is None and "executor" not in result["evidence"]
+                assert result["availability"]["executor"] == "unavailable"
+                assert result["invocation"]["requested_generation"] == 1
                 html = await client.get(
                     "/dashboard/artifact-processing-status",
                     params={"scope": scopes[0], "family": "atomic-memory", "lang": "en"},
                 )
                 assert html.status_code == 200, html.text
                 assert "Current execution state is unavailable." in html.text
-                assert "Local observation is stale" not in html.text
 
     asyncio.run(scenario())
 

@@ -20,7 +20,6 @@ import asyncio
 import re
 from weakref import WeakKeyDictionary
 
-from pyobvector import VectorIndex
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -61,7 +60,6 @@ from powercontext.builtin.persistence.atomic_memory_index_schema import (
     atomic_memory_current_table,
 )
 from powercontext.builtin.persistence.oceanbase.fulltext_index import ensure_fulltext_index
-from powercontext.builtin.persistence.oceanbase.vector import OceanBaseVector
 from powercontext.builtin.persistence.schema import create_tables
 
 _FTS_INDEX_NAME = "ix_pc_atomic_memory_current_fts"
@@ -139,6 +137,19 @@ def oceanbase_atomic_memory_vector_sql(eligibility: str, /) -> str:
     )
 
 
+def _hybrid_search_sql(lexical: str, vector: str, /) -> str:
+    # Each channel keeps its own filtered Top-K. UNION ALL retains both
+    # observations for overlapping hits; the outer order restores each rank.
+    return (
+        f"SELECT 'text' AS channel, {_HIT_COLUMNS}, score, raw_score, score_metric, "  # noqa: S608
+        f"NULL AS distance, 0 AS invalid_vectors FROM ({lexical}) AS text_hits "
+        f"UNION ALL SELECT 'vector' AS channel, {_HIT_COLUMNS}, "
+        "NULL AS score, NULL AS raw_score, NULL AS score_metric, distance, invalid_vectors "
+        f"FROM ({vector}) AS vector_hits "
+        "ORDER BY channel, score DESC, distance, artifact_id"
+    )
+
+
 class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
     """Native same-row retrieval; complete enumeration always uses exact L2.
 
@@ -151,18 +162,20 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
     def __init__(self, profile: EmbeddingProfile | None = None, *, ef_search: int = 1000) -> None:
         if isinstance(ef_search, bool) or not 1 <= ef_search <= 1000:
             raise AtomicMemoryIndexError("vector-search", "Vector search breadth must be between 1 and 1000")
-        super().__init__(
-            atomic_memory_current_table(None if profile is None else OceanBaseVector(profile.dimension)), profile
-        )
+        if profile is None:
+            super().__init__(atomic_memory_current_table(), profile)
+            self._vector_index = None
+        else:
+            from pyobvector import VectorIndex
+
+            from powercontext.builtin.persistence.oceanbase.vector import OceanBaseVector
+
+            super().__init__(atomic_memory_current_table(OceanBaseVector(profile.dimension)), profile)
+            self._vector_index = VectorIndex(_VECTOR_INDEX_NAME, self.table.c.embedding, params="distance=l2,type=hnsw")
         self._ef_search = ef_search
         self._native_fts_support: WeakKeyDictionary[Pool, bool] = WeakKeyDictionary()
         self._native_long_fts_support: WeakKeyDictionary[Pool, bool] = WeakKeyDictionary()
         self._native_fts_locks: WeakKeyDictionary[Pool, asyncio.Lock] = WeakKeyDictionary()
-        self._vector_index = (
-            None
-            if profile is None
-            else VectorIndex(_VECTOR_INDEX_NAME, self.table.c.embedding, params="distance=l2,type=hnsw")
-        )
 
     async def initialize(self, connection: AsyncConnection, /) -> None:
         if connection.dialect.name != "mysql":
@@ -365,7 +378,7 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
         recovered = " OR ".join(recoverable) if recoverable else "0 = 1"
         statement = text(f"{common_tables}SELECT CASE WHEN {invalid} THEN -1 ELSE ({recovered}) END")
         if vector and profile is not None:
-            statement = statement.bindparams(bindparam("probe_vector", type_=OceanBaseVector(profile.dimension)))
+            statement = statement.bindparams(bindparam("probe_vector", type_=self.table.c.embedding.type))
         result = await connection.scalar(statement, parameters)
         if result == -1:
             raise AtomicMemoryIndexError(
@@ -436,7 +449,7 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
         statement = text(atomic_memory_related_hybrid_sql(lexical, vector) if lexical is not None else vector)
         profile = self.profile
         if profile is not None:
-            statement = statement.bindparams(bindparam("query_vector", type_=OceanBaseVector(profile.dimension)))
+            statement = statement.bindparams(bindparam("query_vector", type_=self.table.c.embedding.type))
         rows = (await connection.execute(statement, parameters)).mappings()
         if lexical is not None:
             return atomic_memory_hybrid_ranks(rows)
@@ -564,11 +577,8 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
         if connection.dialect.name != "mysql":
             raise AtomicMemoryIndexError("oceanbase", "OceanBase Atomic Memory requires an OceanBase tenant")
         eligibility, parameters = atomic_memory_filter_sql(request.filters, "mysql")
-        parameters["scope_id"] = scope_id
-        limit_sql = " LIMIT :result_limit"
-        parameters["result_limit"] = limit
-        fts: tuple[AtomicMemoryIndexHit, ...] = ()
-        vector: tuple[AtomicMemoryIndexHit, ...] = ()
+        parameters.update(scope_id=scope_id, result_limit=limit)
+        lexical = None
         if request.mode in {"fts", "hybrid"}:
             terms, required = fts_query_requirements(request.query, floor=request.admission)
             if terms and required <= len(terms):
@@ -583,42 +593,48 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
                     parameters["fts_required"] = required
                     score = "MATCH(searchable_text) AGAINST (:fts_query)"
                     admission = f"{score} > 0 AND ({coverage}) >= :fts_required"
-                rows = (
-                    await connection.execute(
-                        text(
-                            f"SELECT {_HIT_COLUMNS}, {score} AS score, "  # noqa: S608
-                            f"{score} AS raw_score, 'oceanbase_match' AS score_metric "
-                            "FROM pc_atomic_memory_current WHERE scope_id = :scope_id "
-                            f"AND ({eligibility}) AND {admission} "
-                            f"ORDER BY score DESC, artifact_id{limit_sql}"
-                        ),
-                        parameters,
-                    )
-                ).mappings()
-                fts = atomic_memory_channel_hits(rows)
-        if request.mode in {"vector", "hybrid"}:
-            query_vector = self._require_vectors(request)
-            profile = self.profile
-            if profile is None:
-                raise AtomicMemoryIndexError("embedding-profile", "Vector profile is unavailable")
-            parameters.update(
-                query_vector=query_vector,
-                profile=atomic_memory_profile_fingerprint(profile),
-                projection_format=ATOMIC_MEMORY_PROJECTION_FORMAT,
-                ef_search=self._ef_search,
-                max_distance=None,
-                min_semantic_similarity=(
-                    DEFAULT_ADMISSION_FLOOR if request.admission is None else request.admission
-                ).min_semantic_similarity,
-            )
-            statement = text(
-                oceanbase_atomic_memory_vector_sql(eligibility)
-                if limit <= 16384
-                else atomic_memory_vector_sql(eligibility, "mysql", bounded=True, threshold=False)
-            ).bindparams(bindparam("query_vector", type_=OceanBaseVector(profile.dimension)))
-            rows = (await connection.execute(statement, parameters)).mappings()
-            vector = atomic_memory_channel_hits(rows, vector=True)
-        return AtomicMemorySearchChannels(fts=fts, vector=vector)
+                lexical = (
+                    f"SELECT {_HIT_COLUMNS}, {score} AS score, "  # noqa: S608
+                    f"{score} AS raw_score, 'oceanbase_match' AS score_metric "
+                    "FROM pc_atomic_memory_current WHERE scope_id = :scope_id "
+                    f"AND ({eligibility}) AND {admission} "
+                    "ORDER BY score DESC, artifact_id LIMIT :result_limit"
+                )
+        if request.mode == "fts":
+            if lexical is None:
+                return AtomicMemorySearchChannels()
+            rows = (await connection.execute(text(lexical), parameters)).mappings()
+            return AtomicMemorySearchChannels(fts=atomic_memory_channel_hits(rows))
+
+        query_vector = self._require_vectors(request)
+        profile = self.profile
+        if profile is None:
+            raise AtomicMemoryIndexError("embedding-profile", "Vector profile is unavailable")
+        parameters.update(
+            query_vector=query_vector,
+            profile=atomic_memory_profile_fingerprint(profile),
+            projection_format=ATOMIC_MEMORY_PROJECTION_FORMAT,
+            ef_search=self._ef_search,
+            min_semantic_similarity=(
+                DEFAULT_ADMISSION_FLOOR if request.admission is None else request.admission
+            ).min_semantic_similarity,
+        )
+        vector = (
+            oceanbase_atomic_memory_vector_sql(eligibility)
+            if limit <= 16384
+            else atomic_memory_vector_sql(eligibility, "mysql", bounded=True, threshold=False)
+        )
+        statement = text(_hybrid_search_sql(lexical, vector) if lexical is not None else vector).bindparams(
+            bindparam("query_vector", type_=self.table.c.embedding.type)
+        )
+        rows = (await connection.execute(statement, parameters)).mappings()
+        if lexical is None:
+            return AtomicMemorySearchChannels(vector=atomic_memory_channel_hits(rows, vector=True))
+        hits = tuple(rows)
+        return AtomicMemorySearchChannels(
+            fts=atomic_memory_channel_hits(row for row in hits if row["channel"] == "text"),
+            vector=atomic_memory_channel_hits((row for row in hits if row["channel"] == "vector"), vector=True),
+        )
 
 
 __all__ = ["OceanBaseAtomicMemoryIndex"]

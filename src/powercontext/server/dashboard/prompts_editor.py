@@ -97,9 +97,13 @@ def validation_error(submission: Submission) -> str | None:
 def capability_error(submission: Submission, current: dict[str, Any]) -> str | None:
     """Refuse Custom writes whenever generation cannot use custom prompts. Returning to Auto stays allowed."""
 
-    if submission.mode != "custom" or current.get("status") == "supported":
+    if submission.mode != "custom":
         return None
-    return f"capability_{current.get('status', 'unsupported')}"
+    if current.get("status") != "supported":
+        return f"capability_{current.get('status', 'unsupported')}"
+    if current.get("mode") == "custom" and current.get("effective") is None:
+        return "system_prompt_entry_missing"
+    return None
 
 
 def stale_head(submission: Submission, current: dict[str, Any]) -> tuple[int, str] | None:

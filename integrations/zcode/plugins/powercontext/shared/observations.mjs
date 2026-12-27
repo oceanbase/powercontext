@@ -96,6 +96,8 @@ function validateRecord(record) {
     config: { server_url: endpoint, server_url_source: config.server_url_source, capture_prompts: config.capture_prompts,
       allow_insecure_http: config.allow_insecure_http === true, authorization_configured: config.authorization_configured,
       boundary_flush: config.boundary_flush === true,
+      // Records written before this field existed come from hooks that always prepared prompt-time context.
+      prompt_recall: config.prompt_recall !== false,
       hook_budget_ms: record.event === 'Stop' ? 1000 : HOOK_BUDGET_MS,
       request_timeout_ms: record.event === 'Stop' ? 800 : REQUEST_TIMEOUT_MS },
     stages,
@@ -173,6 +175,7 @@ export async function startObservation(input, settings, keys, dataDir = process.
     config: { server_url: serverOrigin(settings), server_url_source: settings.serverUrlSource,
       capture_prompts: settings.capturePrompts, authorization_configured: Boolean(settings.authorization),
       allow_insecure_http: settings.allowInsecureHttp, boundary_flush: settings.boundaryFlush === true,
+      prompt_recall: settings.promptRecall !== false,
       hook_budget_ms: (input.hookEventName ?? input.hook_event_name) === 'Stop' ? 1000 : HOOK_BUDGET_MS,
       request_timeout_ms: (input.hookEventName ?? input.hook_event_name) === 'Stop' ? 800 : REQUEST_TIMEOUT_MS },
     stages: Object.fromEntries(STAGES.map(stage => [stage, stageResult('not_observed')])),
@@ -196,6 +199,7 @@ export async function queryObservations(input, settings, dataDir, latest = false
     .every(name => record.identity[name] === identity[name]))?.record
   let mismatch = Boolean(match && (match.config.capture_prompts !== settings.capturePrompts ||
     match.config.boundary_flush !== (settings.boundaryFlush === true) ||
+    match.config.prompt_recall !== (settings.promptRecall !== false) ||
     match.config.authorization_configured !== Boolean(settings.authorization) ||
     settings.explicitScopeId && match.scope_id && match.scope_id !== settings.explicitScopeId))
   if (!match) {

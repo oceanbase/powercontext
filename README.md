@@ -50,7 +50,7 @@ Run it as a service through HTTP, MCP, Python, or Agent integrations, or embed C
 **Every model call in an agent loop re-sends the accumulated context.** So PowerContext optimizes the round trips and total cost of finishing the whole task: helping the agent find the right code, read the right lines, batch independent work, and run focused tests, with less repeated exploration and fewer unproductive attempts.
 
 - **Same 24 tasks, memory generation included:** **32.57% fewer tokens** and **15.42% lower estimated model cost**, with both groups solving the same 16 tasks. Solving alone uses 40.30% fewer tokens; the best task uses 63.49% fewer.
-- **Fewer round trips:** in a separate run on the same task IDs (OFF vs. MS), main-model requests fell from 708 to 539, **23.87% fewer**. That run uses a different configuration, so its numbers do not combine with the ones above.
+- **Fewer round trips:** In the 24-task token benchmark (OFF/MCS), primary model requests with a response at the gateway fell from 761 to 502 (**34.03% fewer**). In a separate run on the same tasks (OFF/MS), requests sent to the primary model fell from 708 to 539 (**23.87% fewer**).
 - **Memory generation reuses the cache:** generating memories costs tokens, and the 32.57% above includes them. In gateway mode, memory extraction can reuse the context prefix of solving requests, on a Codex subscription too; 97% of input to memory-generation calls with recorded cache fields hit the cache.
 
 This benchmark runs in **gateway mode**, with code retrieval, working guidance, and project memory enabled together:
@@ -76,6 +76,7 @@ Rules decide only what to keep and how to organize it. The output schema, tools 
 - **Task outcomes:** Claude Code, Codex, and OpenCode get per-turn guidance to record evidence at actual task completion or explicit interruption.
 - **Reviewed changes:** generated experiences and skills are recalled only after review; Dream revisions take effect after your approval; outdated memories can be retired while their history is kept.
 - **Clear boundaries:** Scopes isolate data and access; operational telemetry excludes prompts, content, and model responses.
+- **Model Gateway observability** provides model traffic metrics and sampled traces in the reference monitoring stack.
 
 [Review candidates →](https://powercontext.oceanbase.io/en/docs/workflows/review-candidates/) · [Scopes and access →](https://powercontext.oceanbase.io/en/docs/workflows/scopes-and-access/)
 
@@ -133,12 +134,12 @@ Install PowerContext on this machine by following https://powercontext.oceanbase
 <details>
 <summary><b>Install it yourself</b></summary>
 
-You need Python 3.11+, Git, and [uv](https://docs.astral.sh/uv/getting-started/installation/), plus the CLI of any Agent you want to connect. This setup pins **PowerContext 1.6.1** for macOS and Linux; Windows support is experimental. The [installation script](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script) can also provision Python and uv.
+You need Python 3.11+, Git, and [uv](https://docs.astral.sh/uv/getting-started/installation/), plus the CLI of any Agent you want to connect. This setup pins **PowerContext 1.6.4** for macOS and Linux; Windows support is experimental. The [installation script](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script) can also provision Python and uv.
 
 Choose **Basic memory** in the wizard to try explicit saves and recall without a separate Server model API. Automatic extraction requires **Full memory** with Generation and Embedding credentials. SQLite is a simple first storage choice.
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.1"
+uv tool install --force "powercontext[cli,server]==1.6.4"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language en --output .env
 powercontext config validate --env-file .env
@@ -163,7 +164,7 @@ Follow **`.env.next-steps.md`** to create and bind your Scope, using the real `s
 For Codex, install the matching integration:
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.1
+powercontext setup codex --env-file .env --ref powercontext-v1.6.4
 powercontext doctor codex
 ```
 
@@ -209,9 +210,12 @@ Already subscribed to Codex, Claude Code, GitHub Copilot, Grok, Gemini, Qwen Cod
   </tr>
   <tr>
     <td align="center" width="20%"><a href="https://github.com/oceanbase/powercontext/tree/master/integrations/workbuddy#readme"><img src="docs/assets/workbuddy.svg" height="48" alt="WorkBuddy" /><br />WorkBuddy</a></td>
+    <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/antigravity/"><img src="docs/assets/antigravity.png" height="48" alt="Antigravity" /><br />Antigravity</a></td>
     <td align="center" width="20%"><a href="https://github.com/oceanbase/powercontext/tree/master/integrations/bub#readme"><img src="docs/assets/bub.png" height="48" alt="Bub" /><br />Bub</a></td>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/pydantic-ai/"><img src="docs/assets/pydantic.png" height="48" alt="Pydantic AI" /><br />Pydantic AI</a></td>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/langchain/"><img src="docs/assets/langchain.png" height="48" alt="LangChain" /><br />LangChain</a></td>
+  </tr>
+  <tr>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/langgraph/"><img src="docs/assets/langgraph.png" height="48" alt="LangGraph" /><br />LangGraph</a></td>
   </tr>
 </table>
@@ -236,6 +240,9 @@ maintainer's approval.
 
 ## News
 
+- **2026-12-23 · [v1.6.4](https://powercontext.oceanbase.io/en/changelog/v1.6.4/)** — OceanBase deployments can distribute background work across processes. Gateway supports multiple API and subscription channels. Bind a workspace to a Scope to share project memories across supported agents. Desktop lets you edit or forget individual Atomic Memories. Hybrid search on OceanBase and seekDB makes fewer database round trips. Knowledge bases can import HTML. Existing managed databases require an offline migration.
+- **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/en/changelog/v1.6.3/)** — Under identical load test conditions, Memory processing throughput increased by **640%** in PowerContext v1.6.3 compared with v1.6.2. P95 latency dropped by **at least 96%** for both writes and recall. You can customize prompts for memory extraction and Profile generation per Scope and check request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive.
+- **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — Introduce PC-Mate, an independently deployed maintainer agent that connects GitHub and Feishu discussions to repository work and opens pull requests when explicitly enabled. Improve Gateway recall, Desktop usability, and memory processing reliability; default Server Docker images and Agent installation guidance to embedded seekDB.
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Improve Atomic Memory processing, improve Gateway conversation and integration reliability, and make processing status clearer.
 - **2026-11-23 · [v1.6.0](https://powercontext.oceanbase.io/en/changelog/v1.6.0/)** — Knowledge bases debut: import Markdown and images, search with hybrid retrieval, and manage revisioned chunks in the Dashboard. The Gateway reaches its stable release with prebuilt binaries, and memory extraction can reuse the prompt cache of the Agent's conversation.
 - **2026-11-16 · [v1.5.2](https://powercontext.oceanbase.io/en/changelog/v1.5.2/)** — Batched writes and query optimizations: maintainer measurements report about 190% higher write throughput and 171% higher query throughput than v1.5.1. The Dashboard now shows processing progress, failure diagnostics, and token usage.

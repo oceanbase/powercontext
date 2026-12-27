@@ -48,6 +48,8 @@ interface PluginConfig {
   maxBytes?: number;
   /** Prepare and inject context before each model step; turn off when a gateway does this. */
   promptRecall?: boolean;
+  /** The `llm-pi-ai` provider behind the gateway; while recall is off, its requests carry the Scope header. */
+  gatewayProvider?: string;
   capturePrompts?: boolean;
   flushOnCapture?: boolean;
   flushMaxCalls?: number;

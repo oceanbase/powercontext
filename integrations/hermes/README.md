@@ -42,6 +42,7 @@ Configuration can also be stored manually in `$HERMES_HOME/powercontext/config.j
   "base_url": "http://127.0.0.1:8000",
   "max_bytes": 8000,
   "timeout": 5,
+  "generation_timeout": 120,
   "prompt_recall": true,
   "capture_turns": true,
   "flush_on_session_end": true,
@@ -55,13 +56,14 @@ Environment variables override file values:
 | Variable | Purpose |
 | --- | --- |
 | `POWERCONTEXT_HERMES_CONFIG` | Path to a JSON config file (defaults to `$HERMES_HOME/powercontext/config.json`). |
-| `POWERCONTEXT_HERMES_BASE_URL` | PowerContext server URL |
+| `POWERCONTEXT_HERMES_BASE_URL` | PowerContext server URL. `POWERCONTEXT_HERMES_SERVER_URL` and `POWERCONTEXT_HERMES_ENDPOINT` are aliases, used in that order when it is unset. |
 | `POWERCONTEXT_HERMES_ALLOW_INSECURE_HTTP` | Explicit non-loopback HTTP consent; overrides common and saved consent, including `false`. |
 | `POWERCONTEXT_HERMES_AUTHORIZATION` | Complete authorization header, e.g. `Bearer <token>` |
 | `POWERCONTEXT_HERMES_TOKEN` | Token shorthand; used when `AUTHORIZATION` is absent |
 | `POWERCONTEXT_HERMES_SCOPE_ID` | Explicit server-owned Scope ID |
 | `POWERCONTEXT_HERMES_MAX_BYTES` | Maximum prepared context size, 512 to 32768 |
 | `POWERCONTEXT_HERMES_TIMEOUT` | HTTP request timeout in seconds |
+| `POWERCONTEXT_HERMES_GENERATION_TIMEOUT` | HTTP request timeout in seconds for operations that run a Server-side model, such as Experience and Skill generation; defaults to `120` |
 | `POWERCONTEXT_HERMES_PROMPT_RECALL` | Prepare and inject context for each prompt and offer `powercontext_prepare_context`; defaults to `true`. Set `false` when Hermes' model requests go through the PowerContext gateway, which then injects context itself. |
 | `POWERCONTEXT_HERMES_CAPTURE_TURNS` | Capture completed turns as PowerContext Sources |
 | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END` | Run memory extraction at session end |
@@ -75,7 +77,7 @@ The client accepts HTTPS and loopback HTTP by default. To configure a non-loopba
 powercontext setup hermes --server-url http://memory.example:8000 --allow-insecure-http
 ```
 
-Setup stores nonsecret settings under `hosts.hermes` in `~/.config/powercontext/clients.json` (`POWERCONTEXT_CLIENT_CONFIG_FILE` overrides the path). `POWERCONTEXT_HERMES_BASE_URL` overrides the native `base_url` configuration. When neither is set, the provider checks `POWERCONTEXT_CLIENT_SERVER_URL`, saved client settings, and then the loopback default.
+Setup stores nonsecret settings under `hosts.hermes` in `~/.config/powercontext/clients.json` (`POWERCONTEXT_CLIENT_CONFIG_FILE` overrides the path). `POWERCONTEXT_HERMES_BASE_URL` or one of its aliases overrides the native `base_url` configuration. When none of them is set, the provider checks `POWERCONTEXT_CLIENT_SERVER_URL`, saved client settings, and then the loopback default.
 
 `POWERCONTEXT_HERMES_ALLOW_INSECURE_HTTP` overrides `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP`, then saved consent. Native Hermes configuration can store `allow_insecure_http` with `base_url`; this pair takes precedence over shared saved settings. Saved consent belongs only to the matching endpoint after stripping trailing slashes and `/mcp`. Changing an endpoint through the setup wizard or a session override clears inherited consent. Invalid boolean values are rejected.
 

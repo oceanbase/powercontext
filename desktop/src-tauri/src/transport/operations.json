@@ -1,6 +1,18 @@
 {
-  "contractSha256": "179a2d669c75611c23b19401e5f9f65a387bbd9a73518d23622c2fcd1dd7bf24",
+  "contractSha256": "d65277a2bb553bef8b10fb4b6eff90cc8e544666fb0ce711a0d541a2c0ce33bb",
   "operations": {
+    "list_atomic_memories": {
+      "method": "POST",
+      "path": "/v1/atomic-memory/list"
+    },
+    "change_atomic_memory_lifecycle": {
+      "method": "POST",
+      "path": "/v1/atomic-memory/lifecycle"
+    },
+    "get_atomic_memory_state": {
+      "method": "GET",
+      "path": "/v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/state"
+    },
     "get_liveness": {
       "method": "GET",
       "path": "/health/live"
@@ -21,8 +33,16 @@
       "method": "GET",
       "path": "/v1/scopes"
     },
+    "create_scope": {
+      "method": "POST",
+      "path": "/v1/scopes"
+    },
     "get_scope": {
       "method": "GET",
+      "path": "/v1/scopes/{scope_id}"
+    },
+    "update_scope": {
+      "method": "PUT",
       "path": "/v1/scopes/{scope_id}"
     },
     "get_default_scope": {
@@ -40,6 +60,10 @@
     "get_stats": {
       "method": "POST",
       "path": "/v1/stats"
+    },
+    "replace_artifact": {
+      "method": "PUT",
+      "path": "/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}"
     },
     "get_artifact_revision": {
       "method": "GET",
@@ -75,6 +99,9 @@
       }
     },
     "operationFeatures": {
+      "list_atomic_memories": [],
+      "change_atomic_memory_lifecycle": [],
+      "get_atomic_memory_state": [],
       "get_liveness": [],
       "get_readiness": [],
       "get_server_info": [],
@@ -82,9 +109,11 @@
       "list_scopes": [
         "scope.selection"
       ],
+      "create_scope": [],
       "get_scope": [
         "scope.selection"
       ],
+      "update_scope": [],
       "get_default_scope": [
         "scope.selection"
       ],
@@ -95,6 +124,7 @@
         "memory.explicit"
       ],
       "get_stats": [],
+      "replace_artifact": [],
       "get_artifact_revision": [],
       "get_connection_identity": [
         "connection.identity"

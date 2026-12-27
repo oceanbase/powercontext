@@ -5,7 +5,8 @@ description: Artifact 后台调度的设计提案，定义全局与独立模式�
 
 - Proposal Name: `artifact_processing_supervisor`
 - Start Date: 2026-09-08
-- Status: Proposed
+- Status: Deprecated。已被 [RFC 3175：Artifact 后台处理的多节点消费](3175-distributed-artifact-processing.md)
+  取代，只有 RFC 3175 按章节明确引用的内容继续有效。
 - Amends: [Topic Memory](1417_topic_memory.md) 中的 Artifact Processing Supervisor 调度与恢复契约
 - Implementation baseline: [Topic Memory PR #1490](https://github.com/oceanbase/powercontext/pull/1490)
 - Related RFCs: [产品定义](0001_product_definition_and_vision.md)、[Core SDK](0002_core_sdk_product_model.md)、

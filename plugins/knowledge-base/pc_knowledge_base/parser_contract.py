@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, model_validator
+from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, TypeAdapter, model_validator
 
 from pc_knowledge_base.models import Model, canonical, identity
 
@@ -205,6 +205,21 @@ class ImageLocator(_ContractModel):
         )
 
 
+class MarkupLocator(_ContractModel):
+    """An extracted block identified by the node it was mapped from.
+
+    `block` and the source-specific details describe the whole chunk only while it maps to one
+    node; packing clears what no longer holds. `path` is replayable with the recorded profile.
+    """
+
+    kind: Literal["markup"] = "markup"
+    path: Annotated[str, Field(min_length=1, max_length=512)]
+    block: Literal["heading", "paragraph", "list", "table", "code", "quote"] | None = None
+    language: ShortName | None = None
+    rows: Index | None = None
+    columns: Index | None = None
+
+
 Locator = Annotated[
     LineLocator
     | CharacterLocator
@@ -214,9 +229,19 @@ Locator = Annotated[
     | SlideLocator
     | SheetLocator
     | RecordLocator
-    | ImageLocator,
+    | ImageLocator
+    | MarkupLocator,
     Field(discriminator="kind"),
 ]
+
+
+_LOCATOR = TypeAdapter(Locator)
+
+
+def parse_locator(value: object) -> Locator:
+    """Validate a stored locator payload against the discriminated union."""
+
+    return _LOCATOR.validate_python(value)
 
 
 def context_locator(locator: Locator) -> dict[str, object]:
@@ -232,6 +257,7 @@ def context_locator(locator: Locator) -> dict[str, object]:
         "sheet": {"sheet", "rows", "columns"},
         "records": {"rows", "columns"},
         "image": {"index", "confidence"},
+        "markup": {"block"},
     }
     result = locator.model_dump(mode="json", include={"kind", *fields[locator.kind]}, exclude_none=True)
     if isinstance(locator, (PageLocator, SlideLocator, ImageLocator)) and locator.region is not None:

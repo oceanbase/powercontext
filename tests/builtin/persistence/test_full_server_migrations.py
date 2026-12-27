@@ -73,22 +73,8 @@ def dump(path):
 def test_complete_upgrade_preserves_history_backup_and_repeated_apply(source):
     before = dump(source.database)
     plan = source.plan()
-    assert plan.source_revision == "s1300" and plan.target_revision == "v1_6_0"
-    assert plan.revisions == (
-        "s1400",
-        "s1401",
-        "s1402",
-        "v1_4_1_004",
-        "v1_4_1_005",
-        "v1_4_1_006",
-        "v1_5_0_001",
-        "v1_5_0_002",
-        "v1_5_0_003",
-        "v1_5_0_004",
-        "v1_5_0_005",
-        "v1_5_0_006",
-        "v1_6_0",
-    )
+    assert plan.source_revision == "s1300" and plan.target_revision == source.bundle.head
+    assert (plan.source_revision, *plan.revisions) == source.bundle.revisions
     assert dump(source.database) == before
     result = apply(source)
     assert result.readiness_scope == "server" and result.backup_state == "completed"
@@ -303,8 +289,13 @@ def test_partial_vector_maintenance_is_rejected_before_opening_database(tmp_path
             embedding_model="openai:fixture", embedding_profile_id="fixture", embedding_dimension=3
         ),
     )
-    with pytest.raises(MigrationError, match="unsupported_upgrade_configuration"):
-        deployment_runner(settings, bundle=bundle)
+    if bundle == "processing":
+        # The switch takes the configured profile. A missing database still gets no file or evidence.
+        with pytest.raises(MigrationError, match="migration_required"):
+            deployment_runner(settings, bundle=bundle).plan()
+    else:
+        with pytest.raises(MigrationError, match="unsupported_upgrade_configuration"):
+            deployment_runner(settings, bundle=bundle)
     assert list(tmp_path.iterdir()) == []
 
 

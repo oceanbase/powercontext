@@ -1,6 +1,7 @@
 {
   "title": "文档",
   "pages": [
+    "overview",
     "get-started",
     "integrations",
     "workflows",

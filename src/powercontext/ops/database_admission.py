@@ -75,7 +75,11 @@ def _copy(source: Path, destination: Path, expected: tuple[int, ...], deadline: 
     except FileNotFoundError as error:
         raise OpsError("database_changed_during_admission") from error
     with os.fdopen(descriptor, "rb") as input_file, destination.open("xb") as output:
-        if _identity(os.fstat(input_file.fileno())) != expected:
+        opened = _identity(os.fstat(input_file.fileno()))
+        # Windows can report different ctimes for the path and its open handle.
+        # Check each ctime against its own earlier observation.
+        path_matches_handle = opened[:-1] == expected[:-1] if os.name == "nt" else opened == expected
+        if not path_matches_handle:
             raise OpsError("database_changed_during_admission")
         remaining = expected[4]
         while remaining:
@@ -87,7 +91,7 @@ def _copy(source: Path, destination: Path, expected: tuple[int, ...], deadline: 
             checksum.update(block)
             output.write(block)
             remaining -= len(block)
-        if input_file.read(1) or _identity(os.fstat(input_file.fileno())) != expected:
+        if input_file.read(1) or _identity(os.fstat(input_file.fileno())) != opened:
             raise OpsError("database_changed_during_admission")
     return checksum.hexdigest()
 
@@ -290,6 +294,8 @@ def admit_database(  # noqa: C901 -- Preserve ordered fail-closed result classif
             return rejected("database_recovery_required")
         if reason in {"migration_required", "server_migration_unavailable"}:
             return rejected("database_migration_required")
+        if reason == "incompatible_processing_configuration":
+            return rejected("database_processing_migration_required")
         if reason in {
             "embedding_profile_mismatch",
             "unsupported_upgrade_configuration",
@@ -314,6 +320,7 @@ def require_admitted(database: DatabaseClassification) -> None:
     actionable = {
         "database_recovery_required",
         "database_migration_required",
+        "database_processing_migration_required",
         "database_configuration_mismatch",
         "database_snapshot_too_large",
         "database_snapshot_space_insufficient",

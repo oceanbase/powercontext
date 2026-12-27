@@ -533,6 +533,22 @@ def test_show_redacts_standard_credential_container_variables(tmp_path: Path) ->
     assert "PLAIN=value" in shown.output
 
 
+def test_show_redacts_the_redis_queue_url(tmp_path: Path) -> None:
+    environment = tmp_path / ".env"
+    environment.write_text(
+        "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=redis\n"
+        "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL=redis://:pw-7f3a9c@queue.internal:6379/0\n",
+        encoding="utf-8",
+    )
+
+    shown = CliRunner().invoke(config_cli.app, ["show", "--env-file", str(environment)])
+
+    assert shown.exit_code == 0
+    assert "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=redis" in shown.output
+    assert "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL=<redacted>" in shown.output
+    assert "pw-7f3a9c" not in shown.output
+
+
 def test_init_records_generated_credential_names_for_show_redaction(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

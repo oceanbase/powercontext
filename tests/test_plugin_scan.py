@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import shutil
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -28,6 +30,8 @@ from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES
 from powercontext.server import plugins as plugin_manager
 from powercontext.server.plugins import FAMILY_CONFLICT, PluginManager
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "source_plugins"
 
 PLUGIN = """
 from pathlib import Path
@@ -98,6 +102,104 @@ def test_a_directory_missing_from_one_scan_stays_loaded_and_a_freed_family_is_re
         assert loaded(manager, "beta")
 
     asyncio.run(scenario(tmp_path, steps))
+
+
+def test_a_removal_whose_binding_cannot_be_removed_is_retried_at_the_next_scan(tmp_path):
+    plugins = tmp_path / "plugins"
+    write(plugins / "epsilon", "scan-epsilon")
+
+    class Supervisor:
+        """Removing a binding fails while a Worker that cannot be stopped keeps a claim that cannot be revoked."""
+
+        def __init__(self):
+            self.removals = []
+            self.available = False
+
+        async def replace_binding(self, name, binding):
+            self.removals.append((name, binding))
+            if not self.available:
+                raise RuntimeError
+
+    async def steps(manager):
+        assert loaded(manager, "epsilon")
+        supervisor = Supervisor()
+        manager.dispatch = True
+        manager.supervisor = supervisor
+        shutil.rmtree(plugins / "epsilon")
+        await manager.scan()
+        await manager.scan()
+        # The plugin stays loaded, and its binding with it, until the removal succeeds.
+        assert loaded(manager, "epsilon")
+        assert supervisor.removals == [("plugin:epsilon", None)]
+        supervisor.available = True
+        await manager.scan()
+        assert "epsilon" not in manager.plugins
+        assert supervisor.removals == [("plugin:epsilon", None)] * 2
+
+    asyncio.run(scenario(tmp_path, steps))
+
+
+def test_a_plugin_whose_removal_failed_keeps_collecting_on_schedule(tmp_path, monkeypatch):
+    plugins = tmp_path / "plugins"
+    directory = plugins / "tickets"
+    shutil.copytree(EXAMPLES / "tickets", directory)
+    source = directory / "plugin.py"
+    source.write_text(source.read_text(encoding="utf-8").replace("Interval(seconds=10)", "Interval(seconds=0.05)"))
+    saved = tmp_path / "saved"
+    shutil.copytree(directory, saved)
+
+    class Supervisor:
+        """Removing a binding fails while a Worker that cannot be stopped keeps a claim that cannot be revoked."""
+
+        available = True
+
+        async def replace_binding(self, name, binding):
+            if not self.available:
+                raise RuntimeError
+
+        def wake(self, name=None):
+            pass
+
+    async def run():
+        requested = asyncio.Event()
+
+        async def request_collection(name, scope_id=None):
+            requested.set()
+
+        async def collected():
+            requested.clear()
+            async with asyncio.timeout(5):
+                await requested.wait()
+
+        async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
+            manager = PluginManager(
+                profile.database,
+                SQLiteConfig(),
+                None,
+                lambda: None,
+                lambda _: None,
+                plugins,
+                dispatch=True,
+                serve_requests=False,
+                snapshot_root=tmp_path / "versions",
+            )
+            supervisor = Supervisor()
+            manager.supervisor = cast(Any, supervisor)
+            monkeypatch.setattr(manager, "request_collection", request_collection)
+            async with manager:
+                assert loaded(manager, "tickets")
+                await collected()
+                supervisor.available = False
+                shutil.rmtree(directory)
+                await manager.scan()
+                await manager.scan()
+                assert loaded(manager, "tickets")
+                # The same version comes back before the removal succeeds; it keeps collecting on its schedule.
+                shutil.copytree(saved, directory)
+                await manager.scan()
+                await collected()
+
+    asyncio.run(run())
 
 
 def test_a_failed_version_is_checked_again_after_a_growing_wait(tmp_path, monkeypatch):

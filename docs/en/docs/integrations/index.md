@@ -45,6 +45,7 @@ The native Agent integrations use `official` for PowerContext project maintenanc
 | Agent Host | Stewardship | Integration | Availability |
 | --- | --- | --- | --- |
 | [Codex](codex.md) | `official` | Prompt Hook + MCP + Skill | `master_only` |
+| [Antigravity](antigravity.md) | `community` | Lifecycle Hooks + MCP + Skill | `master_only` |
 | [Claude Code](claude-code.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
 | [DeepSeek Harness](dsh.md) | `community` | HTTP plugin + pc_* + /pc | `master_only` |
 | [Hermes](hermes.md) | `community` | MemoryProvider + /pc | `master_only` |
@@ -88,6 +89,7 @@ when updating a plugin; this policy adds credential checks without changing capt
 
 | Host | Automatic input boundary | Disable capture |
 | --- | --- | --- |
+| Antigravity | `PreInvocation` `lastUserInput` text (unwrapped when `<USER_REQUEST>` is present) | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false` or setup `--no-capture-prompts` |
 | Claude Code | `UserPromptSubmit` text | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS=false` or setup `--no-capture-prompts` |
 | Codex | `UserPromptSubmit` text | `POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false` |
 | DSH | User text of the messages before each model step | `POWERCONTEXT_DSH_CAPTURE_PROMPTS=false` |

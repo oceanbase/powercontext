@@ -29,7 +29,7 @@ from typing import Annotated, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-from powercontext.builtin.inference.model_payload import parse_model_json
+from powercontext.builtin.inference.model_payload import ModelJsonDocument
 from powercontext.builtin.inference.privacy import (
     InferenceProtectionConfig,
     PrivacyCoverage,
@@ -139,6 +139,7 @@ class ContextCheckResult(_CheckModel):
     valid_until: datetime
     correlate_until: datetime | None = None
     binding: str | None = None
+    early_release: bool | None = None
     target_endpoint: str | None = None
     target_protocol: str | None = None
 
@@ -316,6 +317,7 @@ def _require_bound_markers(value: object, locations: Mapping[str, list[tuple[int
 
 async def _validate_prepared(
     request: CheckContextBeforeSend,
+    document: ModelJsonDocument,
     config: InferenceProtectionConfig,
     validate_reuse: Callable[[str], Awaitable[ValidatedContextReuse]],
 ) -> datetime | None:
@@ -323,7 +325,7 @@ async def _validate_prepared(
     if profile.require_prepared_contexts and not request.prepared_contexts:
         raise InvalidRuntimeRequestError("context-binding-required")
     try:
-        body = parse_model_json(request.payload.body.encode("utf-8"), max_depth=config.max_json_depth)
+        body = document.unique_object()
     except (ValueError, RecursionError):
         raise InvalidRuntimeRequestError("context-payload-invalid") from None
     previous: tuple[int, int, int] | None = None
@@ -382,7 +384,7 @@ async def _correlate(
 def _target_rejection(
     request: CheckContextRequest,
     config: InferenceProtectionConfig,
-    body: bytes,
+    document: ModelJsonDocument,
     *,
     resolve_target: bool,
 ) -> str | None:
@@ -392,7 +394,7 @@ def _target_rejection(
     if resolve_target and isinstance(request, CheckContextBeforeSend):
         # Target authority is mandatory even when privacy inspection is observational or disabled.
         try:
-            model = parse_model_json(body, max_depth=config.max_json_depth).get("model")
+            model = document.unique_object().get("model")
         except (ValueError, RecursionError):
             raise InvalidRuntimeRequestError("context-payload-invalid") from None
         if model != profile.model:
@@ -428,13 +430,18 @@ async def check_context(
     now = now.astimezone(UTC)
     body, upstream_body = _bounded_payload_bodies(request, config)
     upstream = request.upstream_payload if isinstance(request, CheckContextBeforeRelease) else None
-    if target_rejection := _target_rejection(request, config, body, resolve_target=resolve_target):
+    document = ModelJsonDocument(body, config.max_json_depth)
+    if target_rejection := _target_rejection(request, config, document, resolve_target=resolve_target):
         return _withheld(request, config, now, target_rejection)
     policy = PrivacyPolicy(config)
     # Match the existing transport: observation modes do not inspect responses.
     assessed = (
         policy.inspect_json(
-            body, phase=request.phase, target_profile=request.target_profile, headers=request.payload.headers
+            # Only send checks reuse the parse. Release it before upstream inspection and binding validation.
+            document if request.phase == "before_send" else body,
+            phase=request.phase,
+            target_profile=request.target_profile,
+            headers=request.payload.headers,
         )
         if policy.enforcing or request.phase == "before_send"
         else policy.decision(request.phase, "allow")
@@ -460,7 +467,7 @@ async def check_context(
     expiry: datetime | None = None
     try:
         if isinstance(request, CheckContextBeforeSend):
-            expiry = await _validate_prepared(request, config, validate_reuse)
+            expiry = await _validate_prepared(request, document, config, validate_reuse)
         else:
             await _correlate(
                 request,
@@ -510,6 +517,8 @@ async def check_context(
         valid_until=deadline,
         correlate_until=correlate_until,
         binding=binding,
+        # Only the mode that inspects no response may let the executor forward one before it is complete.
+        early_release=True if request.phase == "before_send" and config.mode == "disabled" else None,
         target_endpoint=target.endpoint if resolve_target and target is not None else None,
         target_protocol=target.protocol if resolve_target and target is not None else None,
     )

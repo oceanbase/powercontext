@@ -15,11 +15,25 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 
 import pytest
 
-from powercontext.builtin.artifacts.experience import ExperienceCandidateInput, ExperienceContent
-from powercontext.builtin.inference import InferenceUnavailableError
+from powercontext.builtin.artifacts.experience import (
+    ExperienceCandidateInput,
+    ExperienceContent,
+    ExperienceIncubationCandidate,
+    ExperienceIncubationInput,
+    ExperienceIncubationOutput,
+    LLMExperienceCandidatePipeline,
+)
+from powercontext.builtin.artifacts.experience.incubation import (
+    MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS,
+    MAX_EXPERIENCE_INCUBATION_SOURCES,
+)
+from powercontext.builtin.inference import GenerationResult, InferenceUnavailableError
+from powercontext.builtin.inference.budget import hard_limit_decision
+from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import (
@@ -271,5 +285,205 @@ def test_scheduled_incubation_requires_a_configured_pipeline(tmp_path) -> None:
                 ),
             ):
                 pass
+
+    asyncio.run(scenario())
+
+
+class _BudgetRejectingPipeline(_TaskOutcomePipeline):
+    """Rejects the window once with a budget decision, then behaves normally."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._rejected = False
+
+    async def incubate(self, sources, /):
+        if not self._rejected:
+            self._rejected = True
+            self.calls.append(sources)
+            raise InferenceBudgetExceededError(
+                hard_limit_decision(
+                    operation="experience.incubate",
+                    dimension="input_bytes",
+                    estimated_value=MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 1,
+                    limit_value=MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS,
+                    unit="characters",
+                )
+            )
+        return await super().incubate(sources)
+
+
+def test_incubation_budget_rejection_does_not_advance_the_cursor() -> None:
+    async def scenario() -> None:
+        pipeline = _BudgetRejectingPipeline()
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()),
+            experience_pipeline=pipeline,
+        ) as runtime:
+            scope = await _create_scope(runtime, "budget-experience")
+            await runtime.sources.for_scope(scope).capture(
+                CaptureSource(
+                    source_id="task-1",
+                    content="python test_config.py passed",
+                    metadata={"kind": "task-outcome"},
+                )
+            )
+
+            with pytest.raises(InferenceBudgetExceededError):
+                await runtime.experience.for_scope(scope).incubate()
+            empty = await runtime.review.for_scope(scope).list(ListCandidatesRequest(family="experience"))
+            assert not empty.candidates
+
+            retried = await runtime.experience.for_scope(scope).incubate()
+            inbox = await runtime.review.for_scope(scope).list(ListCandidatesRequest(family="experience"))
+
+            assert retried.previous_cursor == 0
+            assert retried.current_cursor == 1
+            assert retried.candidate_count == 1
+            assert len(inbox.candidates) == 1
+            assert [tuple(s.name for s in call) for call in pipeline.calls] == [("task-1",), ("task-1",)]
+
+    asyncio.run(scenario())
+
+
+class _LimitedGenerator:
+    """Writes one Experience per Task Outcome if the request fits, like a model with a small input window."""
+
+    def __init__(self, *, limit: int, requests_sent: int = 0) -> None:
+        self._limit = limit
+        self._requests_sent = requests_sent
+        self.answered: list[tuple[str, ...]] = []
+        self.rejected = 0
+
+    async def generate(self, value: ExperienceIncubationInput, /) -> GenerationResult[ExperienceIncubationOutput]:
+        size = sum(len(evidence.content) for evidence in value.evidence)
+        if size > self._limit:
+            self.rejected += 1
+            error = InferenceBudgetExceededError(
+                hard_limit_decision(
+                    operation="experience.incubate",
+                    dimension="context_tokens",
+                    estimated_value=size,
+                    limit_value=self._limit,
+                    unit="tokens",
+                )
+            )
+            error.requests_sent = self._requests_sent
+            raise error
+        self.answered.append(tuple(evidence.evidence_id.removeprefix("source:content/") for evidence in value.evidence))
+        return GenerationResult(
+            output=ExperienceIncubationOutput(
+                candidates=tuple(
+                    ExperienceIncubationCandidate(
+                        proposal=ExperienceContent(
+                            situation="A strict configuration fixture failed.",
+                            action="Set the configuration mode to strict.",
+                            outcome=evidence.evidence_id,
+                            lesson="Run the strict fixture after configuration changes.",
+                        ),
+                        evidence_ids=(evidence.evidence_id,),
+                    )
+                    for evidence in value.evidence
+                )
+            )
+        )
+
+
+async def _capture_outcomes(
+    runtime: BuiltinRuntime, scope: str, contents: Iterable[str], *, prefix: str = "task"
+) -> list[str]:
+    names = []
+    for index, content in enumerate(contents):
+        names.append(f"{prefix}-{index}")
+        await runtime.sources.for_scope(scope).capture(
+            CaptureSource(source_id=names[-1], content=content, metadata={"kind": "task-outcome"})
+        )
+    return names
+
+
+def test_incubation_works_through_a_backlog_that_exceeds_one_request() -> None:
+    async def scenario() -> None:
+        generator = _LimitedGenerator(limit=250)
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()),
+            experience_pipeline=LLMExperienceCandidatePipeline(generator),
+        ) as runtime:
+            scope = await _create_scope(runtime, "backlog-experience")
+            names = await _capture_outcomes(runtime, scope, ["x" * 100], prefix="early")
+            # A direct write takes a journal position, but is no input for the model.
+            await runtime.records.for_scope(scope).create_artifact(
+                "atomic-memory", ArtifactWrite(content={"kind": "working_note", "text": "Written directly"})
+            )
+            names += await _capture_outcomes(runtime, scope, ["x" * 100] * 6)
+
+            results = [await runtime.experience.for_scope(scope).incubate()]
+            while results[-1].current_cursor < results[-1].high_watermark:
+                results.append(await runtime.experience.for_scope(scope).incubate())
+            inbox = await runtime.review.for_scope(scope).list(ListCandidatesRequest(family="experience"))
+
+            assert generator.rejected > 0
+            assert [name for call in generator.answered for name in call] == names
+            assert [result.source_count for result in results] == [len(call) for call in generator.answered]
+            assert len(inbox.candidates) == len(names)
+
+    asyncio.run(scenario())
+
+
+def test_incubation_accepts_a_window_limit_above_the_request_limit() -> None:
+    async def scenario() -> None:
+        generator = _LimitedGenerator(limit=10_000)
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()),
+            experience_pipeline=LLMExperienceCandidatePipeline(generator),
+        ) as runtime:
+            scope = await _create_scope(runtime, "wide-window-experience")
+            names = await _capture_outcomes(runtime, scope, ["passed"] * (MAX_EXPERIENCE_INCUBATION_SOURCES + 5))
+
+            first = await runtime.experience.for_scope(scope).incubate(limit=200)
+            second = await runtime.experience.for_scope(scope).incubate(limit=200)
+
+            assert (first.source_count, second.source_count) == (MAX_EXPERIENCE_INCUBATION_SOURCES, 5)
+            assert [name for call in generator.answered for name in call] == names
+
+    asyncio.run(scenario())
+
+
+def test_incubation_handles_the_outcomes_before_one_that_never_fits() -> None:
+    async def scenario() -> None:
+        generator = _LimitedGenerator(limit=10_000)
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()),
+            experience_pipeline=LLMExperienceCandidatePipeline(generator),
+        ) as runtime:
+            scope = await _create_scope(runtime, "oversized-experience")
+            oversized = "x" * (MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 1)
+            names = await _capture_outcomes(runtime, scope, ["passed", "passed", "passed", oversized, "passed"])
+
+            cursor = 0
+            with pytest.raises(InferenceBudgetExceededError) as rejected:
+                while True:
+                    cursor = (await runtime.experience.for_scope(scope).incubate()).current_cursor
+
+            assert rejected.value.decision.dimension == "input_bytes"
+            assert cursor == 3
+            assert [name for call in generator.answered for name in call] == names[:3]
+
+    asyncio.run(scenario())
+
+
+def test_incubation_does_not_shrink_the_window_after_a_request_was_sent() -> None:
+    async def scenario() -> None:
+        generator = _LimitedGenerator(limit=250, requests_sent=1)
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()),
+            experience_pipeline=LLMExperienceCandidatePipeline(generator),
+        ) as runtime:
+            scope = await _create_scope(runtime, "sent-experience")
+            await _capture_outcomes(runtime, scope, ["x" * 100] * 3)
+
+            with pytest.raises(InferenceBudgetExceededError):
+                await runtime.experience.for_scope(scope).incubate()
+
+            assert generator.rejected == 1
+            assert generator.answered == []
 
     asyncio.run(scenario())
