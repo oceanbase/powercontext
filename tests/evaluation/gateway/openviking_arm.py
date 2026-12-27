@@ -13,17 +13,67 @@
 # limitations under the License.
 """Run a pinned OpenViking Gateway against a loopback memory fixture and Responses bridge."""
 
+import os
+import shutil
 import socket
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
 from importlib import import_module
+from pathlib import Path
+from unittest.mock import patch
 
 import uvicorn
 
+PIN = "a5b735a42162cab72f94c22707ffca692018f30f"
+
+
+def preflight():
+    git = shutil.which("git")
+    if not git:
+        raise FileNotFoundError("git")
+    root = Path(os.environ["OV"]).resolve(strict=True)
+    package = root / "openviking_gateway"
+    if (
+        not package.is_dir()
+        or subprocess.check_output([git, "-C", str(root), "rev-parse", "HEAD"], text=True).strip() != PIN
+    ):
+        message = "unexpected OpenViking checkout"
+        raise RuntimeError(message)
+    if subprocess.check_output([git, "-C", str(root), "status", "--porcelain", "--", "openviking_gateway"]):
+        message = "modified OpenViking package"
+        raise RuntimeError(message)
+    for name in ("app", "config", "kernel", "compaction"):
+        module = import_module(f"openviking_gateway.{name}")
+        if not module.__file__ or Path(module.__file__).resolve() != package / f"{name}.py":
+            message = "unexpected OpenViking import"
+            raise RuntimeError(message)
+
+
+def observe_cuts(compact, active_cut, report):
+    identities = {}
+
+    async def observed(kernel, request, *args, **kwargs):
+        before = active_cut(request)
+        result = await compact(kernel, request, *args, **kwargs)
+        after = active_cut(request)
+        failed = bool(request.metrics.get("compaction_failed"))
+        if after > before or failed:
+            # Keep the actual capture anchor local to this session.
+            anchor = request.capture_chain[after] if after >= 0 else None
+            ordinal = identities.setdefault(anchor, len(identities) + 1) if anchor is not None else None
+            report(cut=ordinal, failed=failed, applied=after > before)
+        return result
+
+    return observed
+
 
 @contextmanager
-def managed(directory, bridge, token, model, threshold):
+def managed(directory, bridge, token, model, threshold, report):
+    preflight()
+    kernel = import_module("openviking_gateway.kernel").MemoryKernel
+    active_cut = import_module("openviking_gateway.compaction").active_cut
     create_app = import_module("openviking_gateway.app").create_app
     config_type = import_module("openviking_gateway.config").GatewayConfig
     policy = {
@@ -52,7 +102,7 @@ def managed(directory, bridge, token, model, threshold):
         "default_profile": policy,
     })
     app = create_app(config, openviking_url=bridge)
-    with socket.socket() as sock:
+    with patch.object(kernel, "compact", observe_cuts(kernel.compact, active_cut, report)), socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
         th = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
@@ -60,7 +110,8 @@ def managed(directory, bridge, token, model, threshold):
         start = time.monotonic()
         while not server.started:
             if not th.is_alive() or time.monotonic() - start > 10:
-                raise RuntimeError("startup")
+                message = "startup"
+                raise RuntimeError(message)
             time.sleep(0.05)
         try:
             yield "http://127.0.0.1:" + str(sock.getsockname()[1])
