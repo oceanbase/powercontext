@@ -1861,6 +1861,60 @@ const OPERATIONS = {
 const OPERATION_IDS = Object.keys(OPERATIONS);
 
 //#endregion
+//#region src/request-construction.ts
+function queryString(payload) {
+	const params = new URLSearchParams();
+	for (const [key, value] of Object.entries(payload ?? {})) {
+		if (value === void 0 || value === null) continue;
+		for (const item of Array.isArray(value) ? value : [value]) params.append(key, String(item));
+	}
+	const encoded = params.toString();
+	return encoded ? `?${encoded}` : "";
+}
+function encodePathSegment(value) {
+	return encodeURIComponent(String(value)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+function headerPayloadKey(name) {
+	return name.toLowerCase().replaceAll("-", "_");
+}
+function prepareRequest(spec, payload) {
+	const remaining = { ...payload ?? {} };
+	let path = spec.path;
+	for (const name of spec.pathParameters) {
+		const value = remaining[name];
+		if (value === void 0 || value === null) throw new TypeError(`${spec.method} ${spec.path} requires ${name}`);
+		path = path.replace(`{${name}}`, encodePathSegment(value));
+		delete remaining[name];
+	}
+	const headers = {};
+	for (const name of spec.headerParams) {
+		const alias = headerPayloadKey(name);
+		const value = remaining[name] ?? remaining[alias];
+		delete remaining[name];
+		delete remaining[alias];
+		if (value !== void 0 && value !== null) headers[name] = String(value);
+	}
+	const queryPayload = {};
+	for (const name of spec.queryParams) {
+		const value = remaining[name];
+		delete remaining[name];
+		if (value !== void 0 && value !== null) queryPayload[name] = value;
+	}
+	return {
+		path,
+		query: queryString(queryPayload),
+		headers,
+		body: spec.location === "body" ? remaining : void 0
+	};
+}
+function hasStatus(statuses, status) {
+	return statuses.includes(status);
+}
+function isRedirect(status) {
+	return status >= 300 && status < 400;
+}
+
+//#endregion
 //#region src/transport.ts
 function optionalText(value) {
 	return typeof value === "string" ? value.trim() || void 0 : void 0;
@@ -2043,57 +2097,6 @@ async function readLimitedBody(response) {
 		offset += chunk.byteLength;
 	}
 	return body;
-}
-function queryString(payload) {
-	const params = new URLSearchParams();
-	for (const [key, value] of Object.entries(payload ?? {})) {
-		if (value === void 0 || value === null) continue;
-		for (const item of Array.isArray(value) ? value : [value]) params.append(key, String(item));
-	}
-	const encoded = params.toString();
-	return encoded ? `?${encoded}` : "";
-}
-function encodePathSegment(value) {
-	return encodeURIComponent(String(value)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-function headerPayloadKey(name) {
-	return name.toLowerCase().replaceAll("-", "_");
-}
-function prepareRequest(spec, payload) {
-	const remaining = { ...payload ?? {} };
-	let path = spec.path;
-	for (const name of spec.pathParameters) {
-		const value = remaining[name];
-		if (value === void 0 || value === null) throw new TypeError(`${spec.method} ${spec.path} requires ${name}`);
-		path = path.replace(`{${name}}`, encodePathSegment(value));
-		delete remaining[name];
-	}
-	const headers = {};
-	for (const name of spec.headerParams) {
-		const alias = headerPayloadKey(name);
-		const value = remaining[name] ?? remaining[alias];
-		delete remaining[name];
-		delete remaining[alias];
-		if (value !== void 0 && value !== null) headers[name] = String(value);
-	}
-	const queryPayload = {};
-	for (const name of spec.queryParams) {
-		const value = remaining[name];
-		delete remaining[name];
-		if (value !== void 0 && value !== null) queryPayload[name] = value;
-	}
-	return {
-		path,
-		query: queryString(queryPayload),
-		headers,
-		body: spec.location === "body" ? remaining : void 0
-	};
-}
-function hasStatus(statuses, status) {
-	return statuses.includes(status);
-}
-function isRedirect(status) {
-	return status >= 300 && status < 400;
 }
 var PowerContextClient = class {
 	fetchImpl;
