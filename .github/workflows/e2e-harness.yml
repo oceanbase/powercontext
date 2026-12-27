@@ -430,6 +430,8 @@ jobs:
             tests/e2e/test_scope_search_migration.py
 
       - name: Test background listener lifecycle without skips
+        env:
+          POWERCONTEXT_TEST_BOOTSTRAP_PRIVILEGES: "1"
         # Full Server DDL was still progressing at 277s in CI, before listener verification.
         # One 600s lifecycle, 180s collection and process termination grace fit within 15m.
         timeout-minutes: 15

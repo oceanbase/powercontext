@@ -15,15 +15,20 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from collections.abc import Iterator
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
+from pydantic import SecretStr
+from sqlalchemy.engine import make_url
 
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.runtime.config import RuntimeConfig
 from powercontext.server.settings import ServerSettings
-from tests.e2e.atomic_memory_migration_backend import migration_profile
+from tests.e2e.atomic_memory_migration_backend import MigrationBackend, migration_profile
 from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 
 
@@ -33,9 +38,37 @@ async def _database_objects(config: OceanBaseConfig) -> tuple[tuple[str, str], .
         return tuple(sorted((row[0], row[1]) for row in rows))
 
 
+@pytest.fixture
+def background_database_url(migration_backend: MigrationBackend) -> Iterator[SecretStr]:
+    config = migration_backend.config
+    assert isinstance(config, OceanBaseConfig)
+    if os.environ.get("POWERCONTEXT_TEST_BOOTSTRAP_PRIVILEGES") != "1":
+        yield config.url
+        return
+
+    # Only the disposable tenant opts into creating a separate Server account.
+    url = make_url(config.url.get_secret_value())
+    username = "pc_background_" + uuid4().hex[:12]
+    password = uuid4().hex
+    tenant = (url.username or "").partition("@")[2]
+    login = username + ("@" + tenant if tenant else "")
+
+    async def execute(sql: str, *parameters: str) -> None:
+        async with migration_profile(config) as profile, profile.database.transaction() as connection:
+            await connection.exec_driver_sql(sql, parameters)
+
+    asyncio.run(execute("CREATE USER %s@%s IDENTIFIED BY %s", username, "%", password))
+    try:
+        asyncio.run(execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON `{url.database}`.* TO %s@%s", username, "%"))
+        yield SecretStr(url.set(username=login, password=password).render_as_string(hide_password=False))
+    finally:
+        asyncio.run(execute("DROP USER %s@%s", username, "%"))
+
+
 @pytest.mark.parametrize("migration_backend", ["oceanbase"], indirect=True)
-def test_background_cli_serves_only_authorized_metrics_and_stops_cleanly(tmp_path, migration_backend):
-    import os
+def test_background_cli_serves_only_authorized_metrics_and_stops_cleanly(
+    tmp_path, migration_backend, background_database_url
+):
     import signal
     import socket
     import subprocess
@@ -51,7 +84,7 @@ def test_background_cli_serves_only_authorized_metrics_and_stops_cleanly(tmp_pat
     environment = {key: value for key, value in os.environ.items() if not key.startswith("POWERCONTEXT_SERVER_")}
     environment.update({
         "POWERCONTEXT_SERVER_DATABASE_KIND": "oceanbase",
-        "POWERCONTEXT_SERVER_DATABASE_URL": migration_backend.config.url.get_secret_value(),
+        "POWERCONTEXT_SERVER_DATABASE_URL": background_database_url.get_secret_value(),
         "POWERCONTEXT_SERVER_ACCESS_MODE": "enforced",
         "POWERCONTEXT_SERVER_AUTH_TOKEN": "background-fixture-token",
         "POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT": str(port),

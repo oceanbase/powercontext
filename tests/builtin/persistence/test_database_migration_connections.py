@@ -601,16 +601,16 @@ def test_oceanbase_non_user_tenant_remains_unsupported() -> None:
 
 
 @pytest.mark.parametrize("tenant_id", [1, 1001])
-def test_oceanbase_startup_rejects_system_and_meta_tenants(tenant_id: int) -> None:
-    connection = _fake_oceanbase_tenant_connection(
-        database="scratch",
-        tenant_id=tenant_id,
-        cluster_id=7,
-        tenant_created=datetime(2026, 1, 1, tzinfo=UTC),
-        tenant_type="SYS" if tenant_id == 1 else "META",
-    )
+def test_oceanbase_startup_rejects_system_and_meta_tenants(tmp_path, monkeypatch, tenant_id: int) -> None:
+    adapter = _statement_snapshot_adapter(tmp_path / "tenant.db", tenant_id=tenant_id)
+    monkeypatch.setattr(connections, "create_async_engine", lambda *_args, **_kwargs: adapter)
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+
+    def inspect_schema(_connection):
+        pytest.fail("Startup must reject system and meta tenants before inspecting the schema")
+
     with pytest.raises(MigrationError) as error:
-        connections._require_startup_target(connection)
+        asyncio.run(connections.inspect_oceanbase_startup(config, inspect_schema))
     assert error.value.code == "unsupported_target"
 
 
@@ -866,7 +866,7 @@ def test_seekdb_read_only_inspection_reports_selected_database_error(
     operation.assert_not_called()
 
 
-def _statement_snapshot_adapter(target):
+def _statement_snapshot_adapter(target, *, tenant_id=1002):
     engine = create_async_engine(f"sqlite+aiosqlite:///{target}")
 
     class NativeReadConnection:
@@ -899,7 +899,7 @@ def _statement_snapshot_adapter(target):
     @event.listens_for(engine.sync_engine, "connect")
     def database_name(connection, _record):
         connection.create_function("DATABASE", 0, lambda: "test")
-        connection.create_function("effective_tenant_id", 0, lambda: 1002)
+        connection.create_function("effective_tenant_id", 0, lambda: tenant_id)
 
     @event.listens_for(engine.sync_engine, "before_cursor_execute", retval=True)
     def ordinary_transaction(_connection, _cursor, statement, parameters, _context, _many):

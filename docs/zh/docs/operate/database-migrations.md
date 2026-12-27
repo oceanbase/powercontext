@@ -320,9 +320,16 @@ OceanBase 须预先存在 MySQL 模式的用户租户与业务库，迁移命令
 启动时先检查 MySQL 兼容模式、`DATABASE()` 和 `effective_tenant_id()`，再校验数据库结构与数据，不查询 `oceanbase.*` 系统视图。
 未初始化的数据库仍会返回 `migration_required`。
 
+启动时只能检测运行账号可见的触发器。缺少 `TRIGGER` 权限时，即使库中存在触发器，`SHOW TRIGGERS` 也可能返回空结果。
+要排查非预期触发器，请使用对业务库还拥有 `TRIGGER` 权限的维护账号执行 `powercontext server db-migrate verify`。
+
 `db-migrate` 的四个命令均要求维护账号可通过 `effective_tenant_id()`、`oceanbase.GV$OB_PARAMETERS` 和
 `oceanbase.DBA_OB_TENANTS` 读取租户 ID、集群 ID 和租户创建信息。权限不足或身份信息不完整时返回
 `target_identity_unavailable`，不会用代理主机名代替数据库身份。
+
+执行离线命令时，建议通过 `--env-file` 单独指定维护账号的配置文件。`processing-migrate`、`atomic-memory-migrate` 和
+`atomic-memory-rebuild-projection` 会校验相同的 OceanBase 身份信息。
+`access-ownership-migrate` 即使指定 `--action plan` 也会执行 `CREATE TABLE IF NOT EXISTS`，需要 `CREATE` 权限。
 
 领域迁移或校验遇到锁等待超时、死锁或 SQLite 锁冲突时，返回 `storage_lock_contention`。无法建立数据库连接或连接中断时，若驱动能够识别原因，返回 `storage_connection_unavailable`。登录或领域操作被拒绝时，返回 `database_access_denied`。如果 `apply` 因锁冲突或断线中止，请先检查迁移状态与恢复证据，再决定是否重新执行。
 
