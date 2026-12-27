@@ -28,11 +28,8 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import GenerationConflictError
 from powercontext.builtin.persistence.processing import lock_source_head
-from powercontext.builtin.persistence.supervision import (
-    ArtifactProcessingFence,
-    ArtifactProcessingLeaseRepository,
-    database_utc_now,
-)
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_WORK_BLOCKS_TABLE,
     TOPIC_MEMORY_WORK_BUDGETS_TABLE,
@@ -223,7 +220,7 @@ class TopicMemoryWorkBudget:
         source_after: int,
         source_through: int,
         cursor_generation: int | None,
-        fence: ArtifactProcessingFence,
+        claim_token: str,
     ) -> None:
         self.database = database
         self.scope_id = scope_id
@@ -231,7 +228,7 @@ class TopicMemoryWorkBudget:
         self.source_after = source_after
         self.source_through = source_through
         self.cursor_generation = cursor_generation
-        self.fence = fence
+        self.claim_token = claim_token
         self.attempt_id = str(uuid4())
 
     def _key(self):
@@ -243,7 +240,8 @@ class TopicMemoryWorkBudget:
         )
 
     async def _lock(self, connection: AsyncConnection) -> None:
-        await ArtifactProcessingLeaseRepository().lock_source_window(connection, self.fence, self.scope_id)
+        # Same lock order as publication. This also starts SQLite's write txn.
+        await lock_source_head(connection, self.scope_id)
         cursor = await SourceCursorRepository().load(connection, self.scope_id, self.binding_name, for_update=True)
         if (0 if cursor is None else cursor.cursor.sequence) != self.source_after or (
             None if cursor is None else cursor.generation
@@ -251,6 +249,11 @@ class TopicMemoryWorkBudget:
             raise GenerationConflictError(
                 self.binding_name, self.cursor_generation, None if cursor is None else cursor.generation
             )
+        # After the Source head and the Cursor, as content writes order them. Only the claim holder
+        # may spend or settle the budget of this window.
+        await ArtifactProcessingIntentRepository().require_claim(
+            connection, self.scope_id, self.binding_name, self.claim_token
+        )
 
     async def begin(self) -> None:
         table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
@@ -298,9 +301,10 @@ class TopicMemoryWorkBudget:
                         started_at=await database_utc_now(connection),
                         finished_at=None,
                         last_error_code=None,
-                        supervisor_group=self.fence.supervisor_group,
-                        supervisor_generation=self.fence.supervisor_generation,
-                        holder_id=self.fence.holder_id,
+                        # The attempt is alive while the intent row still carries this claim.
+                        supervisor_group=None,
+                        supervisor_generation=None,
+                        holder_id=self.claim_token,
                     )
                 )
         if reason:

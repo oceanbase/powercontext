@@ -29,7 +29,7 @@ OceanBase 社区协调和兜底责任单独列明，不赋予额外的技术决�
 | Gateway / 网关 | `module:gateway` | [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@NeverENG](https://github.com/NeverENG) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 | Core / 核心服务 | `module:core` | [@hidb4ai](https://github.com/hidb4ai), [@frf12](https://github.com/frf12), [@Fengzdadi](https://github.com/Fengzdadi), [@beatenevo](https://github.com/beatenevo) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 | Desktop / 桌面端 | `module:desktop` | [@PsiACE](https://github.com/PsiACE), [@knqiufan](https://github.com/knqiufan) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
-| CLI / 命令行 | `module:cli` | [@AsperforMias](https://github.com/AsperforMias) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| CLI / 命令行 | `module:cli` | [@Junkrat77](https://github.com/Junkrat77), [@AsperforMias](https://github.com/AsperforMias) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 | pc-mate / 社区机器人 | `module:pc-mate` | [@hidb4ai](https://github.com/hidb4ai), [@AlexStocks](https://github.com/AlexStocks) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 
 Name one owner to lead follow-up on each issue or PR; other owners support discussion, review and coverage.

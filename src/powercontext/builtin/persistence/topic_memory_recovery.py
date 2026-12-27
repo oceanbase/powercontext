@@ -29,7 +29,10 @@ from powercontext.builtin.artifacts.topic_memory.processing import (
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository, database_utc_now
+from powercontext.builtin.persistence.supervision import database_utc_now
+from powercontext.builtin.persistence.tables import (
+    ARTIFACT_PROCESSING_INTENTS_TABLE as INTENTS,
+)
 from powercontext.builtin.persistence.tables import (
     SOURCE_JOURNAL_HEADS_TABLE as HEADS,
 )
@@ -106,7 +109,7 @@ async def observe_topic_memory_block(
     """Record the first observation; an active final attempt may still publish.
 
     Only the dispatcher/failed Worker can attest that the Worker has stopped.
-    Status readers instead require a finished attempt or an obsolete lease.
+    Status readers instead require a finished attempt or one whose claim is gone.
     Legacy rows carry an observation timestamp, never an invented failure time.
     """
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name)
@@ -115,11 +118,6 @@ async def observe_topic_memory_block(
     if row is None or not exhausted_reason(row):
         return None
     observed_attempt = row
-    lease = None
-    if not worker_stopped and row["started_at"] is not None and row["finished_at"] is None:
-        # A current locking read avoids a stale expired lease in MySQL's
-        # repeatable-read snapshot. Match publication's lease -> head order.
-        lease = await ArtifactProcessingLeaseRepository().load(connection, row["supervisor_group"], for_update=True)
     # Serialize observation with capture, begin, publication and explicit retry.
     await lock_source_head(connection, scope_id)
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
@@ -159,13 +157,13 @@ async def observe_topic_memory_block(
             # A replacement attempt appeared while acquiring the locks. Its
             # owner was not inspected, so it must remain pending on this read.
             return None
-        now = await database_utc_now(connection)
-        if (
-            lease is not None
-            and lease.holder_id == row["holder_id"]
-            and lease.supervisor_generation == row["supervisor_generation"]
-            and (lease.lease_expires_at is None or lease.lease_expires_at > now)
-        ):
+        # The attempt is alive while the intent row carries its claim, expired or not: its holder can still
+        # publish until a successor replaces the token. A token that is gone never returns, so a plain read
+        # can only err towards leaving the attempt pending.
+        claim = await connection.scalar(
+            select(INTENTS.c.claim_token).where(INTENTS.c.scope_id == scope_id, INTENTS.c.binding_name == binding_name)
+        )
+        if claim is not None and claim == row["holder_id"]:
             return None
     now = await database_utc_now(connection)
     block_id = str(uuid4())
@@ -244,7 +242,9 @@ async def retry_topic_memory_block(
     pending = await ArtifactProcessingPendingRepository().request_flush(connection, scope_id, binding_name)
     if pending is None:
         raise TopicMemoryBlockConflictError
-    intent = await ArtifactProcessingIntentRepository().request(connection, scope_id, binding_name)
+    intents = ArtifactProcessingIntentRepository()
+    intent = await intents.request(connection, scope_id, binding_name)
+    await intents.lift_block(connection, scope_id, binding_name)
     await connection.execute(
         update(BLOCKS)
         .where(BLOCKS.c.block_id == block_id)

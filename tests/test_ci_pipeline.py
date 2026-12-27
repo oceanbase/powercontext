@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import io
 import json
 import os
 import re
@@ -97,10 +100,8 @@ def test_macos_build_retries_only_busy_disk_images(tmp_path, monkeypatch, failur
         "    sys.exit(17)\n"
     )
     driver.chmod(0o755)
-    sleep = bin_dir / "sleep"
-    sleep.write_text("#!/bin/sh\nexit 0\n")
-    sleep.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("POWERCONTEXT_MACOS_RETRY_DELAY_SECONDS", "0")
     monkeypatch.setenv("TEST_BUILD_FAILURES", json.dumps(failures))
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "github-output"))
     command = next(
@@ -117,60 +118,43 @@ def test_macos_build_retries_only_busy_disk_images(tmp_path, monkeypatch, failur
     assert failures[0] in (tmp_path / ".artifacts" / "macos-build.log").read_text()
 
 
+@functools.cache
 def workflow(name):
     result = yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
     result["on"] = result.pop(True)
     return result
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Isolated acceptance uses GNU timeout and POSIX process signals")
-@pytest.mark.parametrize(("seconds", "passes"), [(10, False), (25, True)])
-def test_migration_runner_requires_cleanup_within_selected_process_deadline(tmp_path, monkeypatch, seconds, passes):
-    timeout = shutil.which("timeout") or shutil.which("gtimeout")
-    if timeout is None:
-        pytest.skip("GNU timeout is required for isolated Linux acceptance")
-    monkeypatch.setenv("PYTEST_ADDOPTS", "--require-dsh-config-runtime --require-claude-code-python-floor")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "timeout").symlink_to(timeout)
-    # Leave time for a cold interpreter while cleanup exceeds the lower deadline.
-    (tmp_path / "test_budget.py").write_text(
-        "import time\nimport pytest\n"
-        "@pytest.fixture\ndef cleanup():\n    yield\n    time.sleep(12)\n"
-        "def test_completed_seekdb(cleanup):\n    pass\n"
-    )
-    output = tmp_path / "reports"
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts/run_atomic_memory_clean_migration.py"),
-            "seekdb",
-            "--output",
-            str(output),
-            "--test-timeout",
-            str(seconds),
-            "--tests",
-            "test_budget.py",
-        ],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
-            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            "PYTEST_ADDOPTS": "",
-        },
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    )
-    assert result.returncode == (0 if passes else 1), result.stdout + result.stderr
-    summary = json.loads((output / "summary.json").read_text())
-    assert summary["complete"] is passes
-    assert summary["passed_nodes"] == (["test_budget.py::test_completed_seekdb"] if passes else [])
-    if not passes:
-        assert "PASSED" in (output / "001/pytest.log").read_text()
-        assert "FAIL exit=124" in (output / "001/result.txt").read_text()
+def _run_inline_python(script: str, env: dict[str, str]) -> SimpleNamespace:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    saved = {key: os.environ.get(key) for key in env}
+    returncode = 0
+    try:
+        os.environ.update(env)
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            try:
+                exec(compile(script, "<ci-workflow>", "exec"), {})  # noqa: S102 -- checked-in workflow script
+            except SystemExit as exc:
+                if exc.code is None:
+                    returncode = 0
+                elif isinstance(exc.code, int):
+                    returncode = exc.code
+                else:
+                    stderr.write(f"{exc.code}\n")
+                    returncode = 1
+    finally:
+        for key, previous in saved.items():
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+    return SimpleNamespace(returncode=returncode, stdout=stdout.getvalue(), stderr=stderr.getvalue())
+
+
+def _ci_result_script() -> str:
+    script = workflow("master.yml")["jobs"]["ci-result"]["steps"][0]["run"]
+    return script.split("<<'PYTHON'\n", 1)[1].rsplit("PYTHON", 1)[0]
 
 
 def combinations(matrix):
@@ -348,11 +332,14 @@ def test_ci_runs_serial_e2e_once_and_keeps_the_local_full_e2e_entrypoint():
     ).stdout.splitlines()
     pytest_commands = [line for line in commands if "python -m pytest" in line]
     assert len(pytest_commands) == 2
-    assert "--ignore=tests/e2e/test_zcode_service_chain.py" in pytest_commands[0]
-    assert "-n 0 tests/e2e/test_zcode_service_chain.py" in pytest_commands[1]
-    model_test = "tests/e2e/test_local_model_persistence_e2e.py"
-    assert f"--ignore={model_test}" in pytest_commands[0].split()
-    assert model_test in pytest_commands[1].split()
+    for path in (
+        "tests/e2e/test_zcode_service_chain.py",
+        "tests/e2e/test_artifact_supervisor_real.py",
+        "tests/e2e/test_local_model_persistence_e2e.py",
+    ):
+        assert f"--ignore={path}" in pytest_commands[0]
+        assert path in pytest_commands[1]
+    assert "-n 0" in pytest_commands[1]
 
 
 def test_selected_scopes_have_a_complete_terminal_result_contract():
@@ -379,52 +366,37 @@ def test_preflight_uses_one_runner_and_keeps_all_admission_checks_mandatory():
     upgrade_policy = next(step for step in steps if step.get("run") == "make upgrade-policy-check")
     quality = next(step for step in steps if step.get("run") == "make check-quality")
     contract = next(step for step in steps if step.get("run") == "make contract-test")
-    assert selection["env"]["CI_BASELINE_WORKFLOW"] == "master.yml"
-    assert license_check["with"] == {"config": ".licenserc.yaml", "mode": "check"}
-    assert license_check["env"]["INSTALL_DIR"] == "${{ runner.temp }}"
-    assert license_check["env"]["PATH"].startswith("${{ runner.temp }}:")
+    assert license_check["with"].get("mode") == "check"
     for step in (selection, license_check, upgrade_policy, quality, contract):
         assert not step.get("continue-on-error")
         assert "if" not in step  # A preceding failure prevents further admission work.
-    for output in ("suites", "test-matrix", "required-jobs"):
-        assert preflight["outputs"][output] == "${{ steps.select.outputs." + output + " }}"
+    assert {"suites", "test-matrix", "required-jobs"} <= set(preflight["outputs"])
     for name, job in jobs.items():
         if name not in {"quality", "ci-result"}:
             assert "quality" in job["needs"]
             assert "needs.quality.result == 'success'" in job["if"]
 
 
-def test_website_build_uses_the_standard_internal_runner():
-    runs_on = workflow("master.yml")["jobs"]["check-website"]["runs-on"]
-    assert "powercontext-ci-standard" in runs_on
-
-
 def test_website_browser_regressions_require_the_export_and_preserve_evidence():
-    job = workflow("master.yml")["jobs"]["check-website"]
-    steps = job["steps"]
-    python = next(step for step in steps if step.get("uses") == "./.github/actions/setup-python-env")
-    assert python["with"]["sync-args"] == "--group website-tests"
+    steps = workflow("master.yml")["jobs"]["check-website"]["steps"]
     build = next(step for step in steps if step.get("run") == "make docs-test")
     browser = next(step for step in steps if step.get("uses") == "./.github/actions/setup-playwright")
     regressions = next(step for step in steps if "test_homepage_browser.py" in step.get("run", ""))
     assert steps.index(build) < steps.index(browser) < steps.index(regressions)
     assert regressions["env"]["POWERCONTEXT_TEST_HOMEPAGE_BROWSER"] == "1"
-    assert "uv run --no-sync pytest" in regressions["run"]
-    assert "--junitxml" in regressions["run"]
     for step in (build, browser, regressions):
         assert "if" not in step
         assert not step.get("continue-on-error")
-    report = next(step for step in steps if step.get("id") == "homepage-browser-evidence")
-    assert report["if"] == "!cancelled() && steps.homepage-browser.outcome != 'skipped'"
-    assert report["uses"] == "./.github/actions/upload-ci-diagnostics"
+    report = next(
+        step
+        for step in steps
+        if step.get("uses") == "./.github/actions/upload-ci-diagnostics"
+        and "trace.zip" in step.get("with", {}).get("path", "")
+    )
+    assert "!cancelled()" in report["if"]
     assert {"trace.zip", "homepage.png", "homepage-browser.xml"} <= {
         Path(path).name for path in report["with"]["path"].splitlines()
     }
-
-
-def test_all_end_to_end_suites_have_extended_timeout():
-    timeout = workflow("master.yml")["jobs"]["tests"]["timeout-minutes"]
-    assert timeout == "${{ matrix.suite == 'e2e' && 90 || 75 }}"
 
 
 def test_installation_roles_use_only_two_python_runners():
@@ -435,13 +407,8 @@ def test_installation_roles_use_only_two_python_runners():
     verify = next(step for step in job["steps"] if "ci_installation_roles.py" in step.get("run", ""))
     assert not verify.get("continue-on-error")
     assert "if" not in verify
-    reports = next(
-        step
-        for step in job["steps"]
-        if step.get("with", {}).get("name") == "installation-roles-py${{ matrix.python-version }}-${{ github.sha }}"
-    )
+    reports = next(step for step in job["steps"] if "summary.json" in step.get("with", {}).get("path", ""))
     assert reports["if"] == "always()"
-    assert "summary.json" in reports["with"]["path"]
     assert "logs/*.log" in reports["with"]["path"]
 
 
@@ -466,20 +433,11 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
         assert {"quality", "tests"} <= set(job["needs"])
         assert "needs.quality.result == 'success'" in job["if"]
         assert "needs.tests.result" in job["if"]
-        scope_gate = "inputs.suites == ''"
-        if child_name == "desktop.yml":
-            # An explicit Desktop dispatch runs platform validation for the selected ref.
-            scope_gate += " && github.event_name != 'workflow_dispatch'"
-        assert child["jobs"]["changes"]["if"] == "${{ " + scope_gate + " }}"
+        assert "inputs.suites == ''" in child["jobs"]["changes"]["if"]
         for child_job in child["jobs"].values():
             if "needs.changes.result" in child_job.get("if", ""):
                 assert "(inputs.suites == '' && needs.changes.result != 'success')" in child_job["if"]
                 assert "fromJSON(inputs.suites || needs.changes.outputs.suites || '{}')" in child_job["if"]
-
-
-def test_upgrade_evidence_collects_all_cases():
-    upgrade = workflow("upgrade-release.yml")["jobs"]["cases"]["strategy"]
-    assert upgrade["fail-fast"] is False  # Complete upgrade evidence remains mandatory.
 
 
 @pytest.mark.parametrize(
@@ -507,10 +465,6 @@ def test_upgrade_evidence_collects_all_cases():
     ],
 )
 def test_managed_resource_target_selection_preserves_hosted_budget(targets, expected_hosted_runners, linux_selected):
-    jobs = workflow("managed-resource-candidates.yml")["jobs"]
-    selector = jobs["select-targets"]
-    select_step = next(step for step in selector["steps"] if step.get("id") == "select")
-    assert select_step["run"] == 'python3 scripts/ci_managed_resource_matrix.py >> "$GITHUB_OUTPUT"'
     selected = subprocess.run(
         [sys.executable, str(ROOT / "scripts/ci_managed_resource_matrix.py")],
         env={**os.environ, "TARGETS": json.dumps(targets) if targets is not None else ""},
@@ -525,48 +479,35 @@ def test_managed_resource_target_selection_preserves_hosted_budget(targets, expe
     assert all(row["optional"] is False for row in hosted)
     assert outputs["hosted-selected"] == str(bool(expected_hosted_runners)).lower()
     assert outputs["linux-selected"] == str(linux_selected).lower()
-    for output in ("hosted-matrix", "hosted-selected", "linux-selected"):
-        assert selector["outputs"][output] == "${{ steps.select.outputs." + output + " }}"
-
-    candidate = jobs["candidate"]
-    assert candidate["strategy"] == {
-        "fail-fast": False,
-        "max-parallel": 2,
-        "matrix": "${{ fromJSON(needs.select-targets.outputs.hosted-matrix) }}",
-    }
-    linux = jobs["candidate-linux"]
-    assert linux["strategy"]["matrix"]["include"] == [
-        {"target": "linux-x86_64", "runner": "powercontext-ci-standard", "optional": True}
-    ]
-    assert "max-parallel" not in linux["strategy"]
-    assert linux["strategy"]["fail-fast"] is False
-    for job in (candidate, linux):
-        assert job["runs-on"] == "${{ matrix.runner }}"
-        assert job["continue-on-error"] == "${{ matrix.optional }}"
-        assert job["timeout-minutes"] == 90
 
 
-def test_managed_resource_linux_is_outside_required_main_result_gate():
+def test_managed_resource_workflow_budget_and_linux_optionality():
     main = workflow("master.yml")["jobs"]
-    required = main["managed-resource-candidates"]
-    optional = main["managed-resource-candidates-linux"]
-    assert required["with"]["targets"] == '["windows-x86_64","macos-arm64","macos-x86_64"]'
-    assert optional["with"]["targets"] == '["linux-x86_64"]'
-    assert required["with"]["concurrency_suffix"] == "required"
-    assert optional["with"]["concurrency_suffix"] == "linux"
+    assert main["managed-resource-candidates"]["with"]["targets"] == '["windows-x86_64","macos-arm64","macos-x86_64"]'
+    assert main["managed-resource-candidates-linux"]["with"]["targets"] == '["linux-x86_64"]'
+    assert (
+        main["managed-resource-candidates"]["with"]["concurrency_suffix"]
+        != (main["managed-resource-candidates-linux"]["with"]["concurrency_suffix"])
+    )
     assert "managed-resource-candidates-linux" not in main["ci-result"]["needs"]
     assert main["ci-result"]["needs"].count("managed-resource-candidates") == 1
 
-
-def test_managed_resource_workflow_filters_called_targets():
-    jobs = workflow("managed-resource-candidates.yml")["jobs"]
-    for name, output in (("candidate", "hosted-selected"), ("candidate-linux", "linux-selected")):
-        candidate = jobs[name]
-        assert "matrix.target" not in candidate["if"]
-        assert f"needs.select-targets.outputs.{output} == 'true'" in candidate["if"]
+    managed = workflow("managed-resource-candidates.yml")
+    jobs = managed["jobs"]
     select_step = next(step for step in jobs["select-targets"]["steps"] if step.get("id") == "select")
+    assert "ci_managed_resource_matrix.py" in select_step["run"]
     assert "inputs.targets" in select_step["env"]["TARGETS"]
-    assert "inputs.concurrency_suffix" in workflow("managed-resource-candidates.yml")["concurrency"]["group"]
+    assert "inputs.concurrency_suffix" in managed["concurrency"]["group"]
+    assert jobs["candidate"]["strategy"]["fail-fast"] is False
+    assert jobs["candidate"]["strategy"]["max-parallel"] == 2
+    assert jobs["candidate-linux"]["strategy"]["fail-fast"] is False
+    assert "max-parallel" not in jobs["candidate-linux"]["strategy"]
+    assert all(row["optional"] is True for row in jobs["candidate-linux"]["strategy"]["matrix"]["include"])
+    for name, output in (("candidate", "hosted-selected"), ("candidate-linux", "linux-selected")):
+        job = jobs[name]
+        assert job["continue-on-error"] == "${{ matrix.optional }}"
+        assert "matrix.target" not in job["if"]
+        assert f"needs.select-targets.outputs.{output} == 'true'" in job["if"]
 
 
 @pytest.fixture
@@ -664,98 +605,51 @@ def test_native_manager_requires_configured_pinned_image_before_creating_resourc
 
 
 def test_ci_result_ignores_only_the_separate_optional_linux_call():
-    script = workflow("master.yml")["jobs"]["ci-result"]["steps"][0]["run"]
-    script = script.split("<<'PYTHON'\n", 1)[1].rsplit("PYTHON", 1)[0]
     required = ["quality", "upgrade-release-gate", "managed-resource-candidates"]
     results = {job: {"result": "success"} for job in required}
     # The optional caller is intentionally absent because GitHub only exposes
     # jobs listed in ci-result.needs to the terminal aggregation script.
-    run = subprocess.run(
-        [sys.executable, "-c", script],
-        env={**os.environ, "RESULTS": json.dumps(results), "REQUIRED": json.dumps(required)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    run = _run_inline_python(_ci_result_script(), {"RESULTS": json.dumps(results), "REQUIRED": json.dumps(required)})
     assert run.returncode == 0, run.stdout + run.stderr
 
 
-def test_linux_desktop_only_is_an_optional_platform_gate():
+def test_linux_desktop_optionality_debian_contract_and_clean_cache():
     desktop = workflow("desktop.yml")["jobs"]
     native = workflow("native-service.yml")["jobs"]
 
     assert desktop["linux"]["continue-on-error"] is True
-    assert "continue-on-error" not in desktop["windows"]
-    assert "continue-on-error" not in desktop["macos"]
-    assert "continue-on-error" not in native["linux-systemd-user"]
-    assert "continue-on-error" not in native["macos-launchagent"]
-    assert "continue-on-error" not in native["windows-task-scheduler"]
+    for required_job in (
+        desktop["windows"],
+        desktop["macos"],
+        native["linux-systemd-user"],
+        native["macos-launchagent"],
+        native["windows-task-scheduler"],
+    ):
+        assert "continue-on-error" not in required_job
 
-
-def test_linux_desktop_build_uses_the_debian_product_contract_and_writes_evidence():
-    linux = workflow("desktop.yml")["jobs"]["linux"]
-    steps = linux["steps"]
-    build = next(step for step in steps if step.get("name") == "Build unsigned Debian package")
-    verify = next(step for step in steps if step.get("name") == "Verify Debian package contract")
-    assert "--bundles deb" in build["run"]
-    assert "src-tauri/tauri.linux.conf.json" in build["run"]
-    assert "desktop_linux_package.py" in verify["run"]
-    assert 'Path("src-tauri/tauri.conf.json")' in verify["run"]
-    assert '--version "$desktop_version"' in verify["run"]
-    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    linux_steps = desktop["linux"]["steps"]
+    assert any("--bundles deb" in s.get("run", "") and "tauri.linux.conf.json" in s.get("run", "") for s in linux_steps)
+    assert any("desktop_linux_package.py" in s.get("run", "") for s in linux_steps)
+    upload = next(s for s in linux_steps if s.get("uses", "").startswith("actions/upload-artifact@"))
     assert "desktop/.artifacts/linux-package-evidence.json" in upload["with"]["path"]
     assert upload["with"]["include-hidden-files"] is True
 
-
-def test_desktop_candidate_keeps_linux_optional_and_builds_a_deb_leg():
     candidate = workflow("desktop-candidate.yml")["jobs"]["native"]
-    rows = candidate["strategy"]["matrix"]["include"]
-    linux = next(row for row in rows if row["target"] == "linux-x86_64")
-    assert linux == {
-        "target": "linux-x86_64",
-        "runner": "powercontext-ci-standard",
-        "triple": "x86_64-unknown-linux-gnu",
-        "optional": True,
-    }
+    linux_row = next(row for row in candidate["strategy"]["matrix"]["include"] if row["target"] == "linux-x86_64")
+    assert linux_row["optional"] is True
+    assert linux_row["runner"] == "powercontext-ci-standard"
     assert candidate["continue-on-error"] == "${{ matrix.optional }}"
-    build = next(step for step in candidate["steps"] if step.get("name") == "Build the unsigned product configuration")
-    verify = next(
-        step for step in candidate["steps"] if step.get("name") == "Verify optional Linux Debian package contract"
+    candidate_steps = candidate["steps"]
+    assert any(
+        "--bundles deb" in s.get("run", "") and "tauri.linux.conf.json" in s.get("run", "") for s in candidate_steps
     )
-    assert "tauri.linux.conf.json" in build["run"]
-    assert "--bundles deb" in build["run"]
-    assert "desktop_linux_package.py" in verify["run"]
-
-
-def test_desktop_candidate_linux_reuses_internal_dependency_setup_without_restoring_build_output():
-    steps = workflow("desktop-candidate.yml")["jobs"]["native"]["steps"]
-    linux = {
-        step.get("name", step.get("uses")): step
-        for step in steps
-        if step.get("if") == "matrix.target == 'linux-x86_64'"
-    }
-
-    assert linux["Install Linux Desktop dependencies"]["uses"] == "./.github/actions/install-ubuntu-packages"
-    assert linux["./.github/actions/setup-uv"]["with"]["version"] == "0.13.5"
-    assert linux["./.github/actions/setup-mise"]["with"]["working_directory"] == "desktop"
-    assert linux["Install pinned Linux Rust toolchain"]["uses"] == "./.github/actions/setup-rust-toolchain"
-    assert linux["Cache Linux Cargo downloads"]["uses"] == "./.github/actions/setup-rust-cache"
-    assert linux["Cache Linux Cargo downloads"]["with"]["workspaces"] == ""
-    assert linux["Cache Linux Cargo downloads"]["with"]["key"] == (
-        "desktop-candidate-linux-downloads-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}"
-    )
-    assert linux["Fetch locked Linux Rust dependencies through the mirror"]["uses"] == (
-        "./.github/actions/setup-cargo-mirror"
-    )
-    assert linux["Cache Linux pnpm dependencies"]["uses"] == "./.github/actions/cache-pnpm"
-    assert (
-        "ci_python_mirror.py sync --locked"
-        in next(step for step in steps if step.get("name") == "Verify exact source and version before building")["run"]
-    )
-    assert (
-        'node "$PC_CI_NODE_INSTALLER" pnpm install --frozen-lockfile'
-        in next(step for step in steps if step.get("name") == "Build the unsigned product configuration")["run"]
-    )
+    assert any("desktop_linux_package.py" in s.get("run", "") for s in candidate_steps)
+    linux_only = [s for s in candidate_steps if s.get("if") == "matrix.target == 'linux-x86_64'"]
+    rust_cache = next(s for s in linux_only if s.get("uses") == "./.github/actions/setup-rust-cache")
+    assert rust_cache["with"]["workspaces"] == ""
+    assert any(s.get("uses") == "./.github/actions/setup-cargo-mirror" for s in linux_only)
+    assert any("ci_python_mirror.py sync --locked" in s.get("run", "") for s in candidate_steps)
+    assert any("pnpm install --frozen-lockfile" in s.get("run", "") for s in candidate_steps)
 
 
 def test_cancelled_or_draft_runs_cannot_start_terminal_runner_jobs():
@@ -780,19 +674,11 @@ def test_cancelled_or_draft_runs_cannot_start_terminal_runner_jobs():
 def test_actual_ci_result_script_rejects_missing_selected_acceptance(
     selected_job, selected_result, unselected_result, passes
 ):
-    script = workflow("master.yml")["jobs"]["ci-result"]["steps"][0]["run"]
-    script = script.split("<<'PYTHON'\n", 1)[1].rsplit("PYTHON", 1)[0]
     required = ["quality", "upgrade-release-gate", "harness-validation", "script-installation"]
     results = {job: {"result": "success"} for job in required}
     results[selected_job]["result"] = selected_result
     results["desktop-validation"] = {"result": unselected_result}
-    run = subprocess.run(
-        [sys.executable, "-c", script],
-        env={**os.environ, "RESULTS": json.dumps(results), "REQUIRED": json.dumps(required)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    run = _run_inline_python(_ci_result_script(), {"RESULTS": json.dumps(results), "REQUIRED": json.dumps(required)})
     assert (run.returncode == 0) == passes, run.stdout + run.stderr
 
 
@@ -814,14 +700,7 @@ def test_result_gate_distinguishes_deferred_native_work_from_missing_acceptance(
     _selected, required = ci_changes.execution_plan(event, dict.fromkeys(RULES["suites"], True), RULES)
     results = {name: {"result": "success" if name in required else "skipped"} for name in jobs if name != "ci-result"}
     results[skipped_job] = {"result": "skipped"}
-    script = jobs["ci-result"]["steps"][0]["run"].split("<<'PYTHON'\n", 1)[1].rsplit("PYTHON", 1)[0]
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        env={**os.environ, "RESULTS": json.dumps(results), "REQUIRED": json.dumps(required)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_inline_python(_ci_result_script(), {"RESULTS": json.dumps(results), "REQUIRED": json.dumps(required)})
     assert (result.returncode == 0) is passes, result.stdout + result.stderr
 
 

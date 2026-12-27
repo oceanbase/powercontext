@@ -218,7 +218,13 @@ def _storage(state: Wizard) -> None:
         path = (
             Path(ui.ask("SQLite file", "SQLite 文件位置", default=default_path, required=True)).expanduser().absolute()
         )
-        state.patch({f"{SERVER}DATABASE_URL": sqlite_url(path), f"{SERVER}DATABASE_PATH": None})
+        state.patch({
+            f"{SERVER}DATABASE_URL": sqlite_url(path),
+            f"{SERVER}DATABASE_PATH": None,
+            f"{SERVER}DATABASE_POOL_SIZE": None,
+            f"{SERVER}DATABASE_MAX_OVERFLOW": None,
+            f"{SERVER}DATABASE_POOL_TIMEOUT": None,
+        })
         summary = read_sqlite_summary(path)
         state.storage_summary = summary
         status = summary["status"]

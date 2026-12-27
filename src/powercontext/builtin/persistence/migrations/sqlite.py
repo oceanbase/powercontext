@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -164,6 +165,7 @@ class SQLiteMigrationRunner:
         self.evidence_path = directory.expanduser().resolve() / "maintenance.json"
         self._compatibility_steps: tuple[str, ...] = ()
         self.embedding_factory = embedding_factory
+        self.inspected_inode: tuple[int, int] | None = None
 
     def plan(
         self,
@@ -173,6 +175,7 @@ class SQLiteMigrationRunner:
         shared_database: bool = False,
     ) -> MigrationPlan:
         """Inspect without creating a database, parent, lock or external evidence."""
+        self.inspected_inode = None
         self.bundle.assert_unchanged()
         if self.bundle.readiness_scope == "server":
             from .connections import BackendIdentity
@@ -192,11 +195,16 @@ class SQLiteMigrationRunner:
                 service=service,
                 shared_database=shared_database,
             )
-        self._check_file()
+        inode = self._check_file()
         with self._connect(read_only=True) as connection:
-            return self._inspect(
+            # Only expose an identity observed across the open and the audit.
+            opened = self._check_file()
+            plan = self._inspect(
                 connection, backup_policy=backup_policy, service=service, shared_database=shared_database
             )
+            if plan.state == "ready" and inode == opened == self._check_file():
+                self.inspected_inode = inode
+            return plan
 
     def verify(self) -> MigrationResult:
         evidence = self._evidence()
@@ -343,9 +351,14 @@ class SQLiteMigrationRunner:
         if initial.backup_policy == "auto" and not initial.backup_available:
             raise MigrationError("backup_unsupported", "; ".join(initial.backup_reason))
 
-    def _check_file(self) -> None:
-        if not self.database.is_file() or self.database.stat().st_nlink != 1:
+    def _check_file(self) -> tuple[int, int]:
+        try:
+            info = self.database.stat()
+        except FileNotFoundError as error:
+            raise MigrationError("unsupported_target", "The SQLite database file disappeared.") from error
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise MigrationError("unsupported_target", "Use a regular SQLite file without hard-link aliases.")
+        return info.st_dev, info.st_ino
 
     @contextmanager
     def _connect(self, *, read_only: bool, snapshot: Path | None = None) -> Iterator[Connection]:

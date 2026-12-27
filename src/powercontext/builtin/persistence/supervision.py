@@ -29,7 +29,6 @@ from powercontext.builtin.persistence.errors import (
     ArtifactProcessingLeadershipLostError,
     InvalidRepositoryArgumentError,
 )
-from powercontext.builtin.persistence.processing import lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_BINDING_STATES_TABLE,
@@ -248,17 +247,6 @@ class ArtifactProcessingLeaseRepository:
             supervisor_generation=fence.supervisor_generation,
             lease_expires_at=expires_at,
         )
-
-    async def lock_source_window(
-        self, connection: AsyncConnection, fence: ArtifactProcessingFence, scope_id: str, /
-    ) -> None:
-        """Lock lease then journal in one transaction, before any intent or cursor.
-
-        A publisher waiting on a lease must leave the journal free for the
-        lease holder. Callers still validate the term before committing.
-        """
-        await self.require_fence(connection, fence)
-        await lock_source_head(connection, scope_id)
 
     async def require_fence(
         self,

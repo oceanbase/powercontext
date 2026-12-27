@@ -309,9 +309,11 @@ def setup_transport_updates(settings: SetupTransport, *, dsh_target: DshTarget |
         entry = config["hosts"].setdefault(settings.host, {})
         if not isinstance(entry, dict):
             raise ValueError  # noqa: TRY301, TRY004 - normalize invalid persisted configuration.
-        entry.update(server_url=settings.server_url, allow_insecure_http=settings.allow_insecure_http)
         if dsh_target is not None:
-            entry.update(profile=dsh_target.profile, dsh_command=dsh_target.command)
+            from powercontext.cli.dsh_runtime import record_dsh_target
+
+            record_dsh_target(entry, dsh_target)  # Reads the saved record before the endpoint below changes it.
+        entry.update(server_url=settings.server_url, allow_insecure_http=settings.allow_insecure_http)
         updates: dict[Path, bytes] = {path: (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode()}
     except (OSError, ValueError) as error:
         raise SetupError(f"Could not save PowerContext Client settings at {path}") from error  # noqa: TRY003
@@ -332,9 +334,23 @@ def remove_connection(host: str) -> list[str]:
         config: Any = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": 1, "hosts": {}}
         if not isinstance(config, dict) or config.get("version") != 1 or not isinstance(config.get("hosts"), dict):
             raise ValueError  # noqa: TRY301 - normalize invalid persisted configuration.
+        entry = config["hosts"].get(host)
+        remaining = None
+        label = f"{path} hosts.{host}"
+        if host == "dsh" and isinstance(entry, dict):
+            from powercontext.cli.dsh_runtime import dsh_home, forget_dsh_home
+
+            # Each DSH home has its own record; the shared endpoint stays while another home keeps one.
+            remaining = forget_dsh_home(entry)
+            if remaining is not None:
+                label = f"{label} record for DSH home {dsh_home()}"
     except (OSError, ValueError) as error:
         raise SetupError(f"Could not update PowerContext Client settings at {path}") from error  # noqa: TRY003
-    saved = config["hosts"].pop(host, None) is not None
+    if remaining is None:
+        saved = config["hosts"].pop(host, None) is not None
+    else:
+        saved = remaining != entry
+        config["hosts"][host] = remaining
     removed: list[str] = []
     try:
         credential = credential_path(host)
@@ -349,5 +365,5 @@ def remove_connection(host: str) -> list[str]:
             write_bytes(path, (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode())
         except OSError as error:
             raise SetupError(f"Could not update PowerContext Client settings at {path}") from error  # noqa: TRY003
-        removed.append(f"{path} hosts.{host}")
+        removed.append(label)
     return removed

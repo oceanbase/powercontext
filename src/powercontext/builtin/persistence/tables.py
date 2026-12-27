@@ -621,6 +621,12 @@ ARTIFACT_PROCESSING_INTENTS_TABLE = Table(
     # Markers mirror the counters so discovery reads an index range instead of comparing two columns per row.
     Column("is_requested", Boolean, nullable=False, server_default="0"),
     Column("is_dirty", Boolean, nullable=False, server_default="0"),
+    # The claim names the one invocation allowed to commit for this row; database time decides its expiry.
+    Column("claim_token", String(36), nullable=True),
+    Column("claim_expires_at", DateTime(timezone=False).with_variant(DATETIME(fsp=6), "mysql"), nullable=True),
+    # Canonical JSON of the last failure or block. The generation advances on every assignment, also a clear.
+    Column("last_report", _canonical_payload_type(), nullable=True),
+    Column("report_generation", BigInteger, nullable=False, server_default="0"),
     CheckConstraint("pending_sequence > 0", name="ck_pc_processing_intent_sequence"),
     CheckConstraint(
         "clean_generation >= 0 AND clean_generation <= dirty_generation",
@@ -634,6 +640,18 @@ ARTIFACT_PROCESSING_INTENTS_TABLE = Table(
     Index("ix_pc_processing_intent_binding_sequence", "binding_name", "pending_sequence"),
     Index("ix_pc_processing_intent_requested", "binding_name", "is_requested", "pending_sequence"),
     Index("ix_pc_processing_intent_dirty", "binding_name", "is_dirty", "pending_sequence"),
+)
+
+# Messages of the database-table processing queue. A message may be lost or repeated: the intent row
+# decides what runs. Every deployment has the table, whichever queue it selects.
+ARTIFACT_PROCESSING_QUEUE_TABLE = Table(
+    "pc_artifact_processing_queue",
+    SHARED_METADATA,
+    Column("binding_name", identity_string(MAX_BINDING_NAME_LENGTH), primary_key=True),
+    Column("scope_id", identity_string(MAX_SCOPE_ID_LENGTH), primary_key=True),
+    Column("put_at", DateTime(timezone=False).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
+    Column("report_generation", BigInteger, nullable=False),
+    Index("ix_pc_processing_queue_put", "binding_name", "put_at"),
 )
 
 TOPIC_MEMORY_PROCESSING_TARGETS_TABLE = Table(
@@ -1166,6 +1184,7 @@ SHARED_TABLES = (
     ARTIFACT_PROCESSING_AUTO_WAVE_TARGETS_TABLE,
     ARTIFACT_PROCESSING_SEQUENCES_TABLE,
     ARTIFACT_PROCESSING_INTENTS_TABLE,
+    ARTIFACT_PROCESSING_QUEUE_TABLE,
     TOPIC_MEMORY_PROCESSING_TARGETS_TABLE,
     ARTIFACT_PROCESSING_SCHEMA_TABLE,
     ARTIFACT_PROCESSING_MIGRATION_RECEIPTS_TABLE,

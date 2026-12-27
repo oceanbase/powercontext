@@ -16,7 +16,7 @@ openapi: 3.0.3
 info:
   title: PowerContext API
   description: Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.
-  version: 1.6.3
+  version: 1.6.4
 x-powercontext-feature-contracts:
   connection.identity: {major: 1, minor: 0}
   access.principal: {major: 1, minor: 0}
@@ -3037,8 +3037,8 @@ paths:
       - processing
       summary: Inspect existing artifact processing evidence
       description: Read bounded existing progress, safe blocks and Dream outcomes for one Scope and family without invoking
-        models, readiness probes, processing, retries or business-state writes. Requires Scope read access. Local observations
-        are not remote worker coverage.
+        models, readiness probes, processing, retries or business-state writes. Requires Scope read access. The executor
+        state is read from the Scope's processing intent and is reported only by a process that runs background processing.
       operationId: get_artifact_processing_status
       x-powercontext-access:
         resolver: path_scope_read_access
@@ -6585,6 +6585,17 @@ components:
           minimum: 1
           maximum: 100
           default: 20
+        min_similarity:
+          type: number
+          minimum: 0
+          maximum: 1
+          nullable: true
+          description: >-
+            Minimum cosine similarity for vector matches. Set mode to vector or hybrid to
+            apply it. The default text mode ignores it. In vector and hybrid modes, omit it
+            or pass null to use the default (0.3). With approximate vector search, coverage
+            depends on the candidates found by the index. Text matching, the final limit,
+            and any configured reranker still apply.
     AtomicMemorySearchHit:
       type: object
       additionalProperties: false
@@ -6597,7 +6608,9 @@ components:
           $ref: '#/components/schemas/AtomicMemoryRecord'
         score:
           type: number
-          description: Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights.
+          description: >-
+            Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector
+            weights. When reranked is true, this is the value before the reranker reordered the hits.
         matched_by:
           type: array
           items:
@@ -6605,6 +6618,51 @@ components:
             enum:
             - text
             - vector
+        scores:
+          $ref: '#/components/schemas/AtomicMemoryChannelScores'
+    AtomicMemoryChannelScores:
+      type: object
+      additionalProperties: false
+      description: The values measured for each channel of one hit. Only the channels in matched_by are present.
+      properties:
+        text:
+          $ref: '#/components/schemas/AtomicMemoryTextScore'
+        vector:
+          $ref: '#/components/schemas/AtomicMemoryVectorScore'
+    AtomicMemoryTextScore:
+      type: object
+      additionalProperties: false
+      required:
+      - relevance
+      - raw
+      - metric
+      properties:
+        relevance:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: The lexical score normalized to 0 to 1, where higher is a stronger match.
+        raw:
+          type: number
+          description: The score as the lexical backend reported it. Its range depends on the backend.
+        metric:
+          type: string
+          description: The lexical backend that produced raw.
+    AtomicMemoryVectorScore:
+      type: object
+      additionalProperties: false
+      required:
+      - similarity
+      - distance
+      properties:
+        similarity:
+          type: number
+          minimum: -1
+          maximum: 1
+          description: Cosine similarity between the query and the memory vectors. Higher is a stronger match.
+        distance:
+          type: number
+          description: The Euclidean distance between the unit vectors, as the index reported it.
     SearchAtomicMemoryResponse:
       type: object
       additionalProperties: false
@@ -6614,10 +6672,22 @@ components:
       properties:
         mode:
           $ref: '#/components/schemas/AtomicMemorySearchMode'
+        fusion:
+          $ref: '#/components/schemas/AtomicMemorySearchFusion'
+        reranked:
+          type: boolean
+          description: >-
+            True when a reranker decided the order of hits. score is the RRF value of each hit
+            before that step, so it does not follow the order.
         hits:
           type: array
           items:
             $ref: '#/components/schemas/AtomicMemorySearchHit'
+    AtomicMemorySearchFusion:
+      type: string
+      enum:
+      - rrf
+      description: How the text and vector channels are combined into score.
     MergeAtomicMemoryRequest:
       type: object
       additionalProperties: false
@@ -9093,7 +9163,7 @@ components:
         last_error_code:
           type: string
           nullable: true
-          description: Known failure category from the last observed failed attempt for this Scope and binding.
+          description: Known failure category of the failure report stored on this Scope and binding's processing intent.
         last_error_stage:
           type: string
           nullable: true
@@ -9102,7 +9172,7 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: Time of that failed attempt in the current local retry cycle.
+          description: Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds.
     ArtifactProcessingBlock:
       type: object
       additionalProperties: false
@@ -9305,7 +9375,7 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/ArtifactProcessingEvidence'
-      description: Passive evidence for one Scope and family. Consumption, invocation acknowledgement, local execution, blocks
+      description: Passive evidence for one Scope and family. Consumption, invocation acknowledgement, execution, blocks
         and historical Dream outcomes are independent. Idle does not prove publication. Missing execution observations do not
         prove stopped work.
     ArtifactProcessingSummaryState:
@@ -9355,7 +9425,7 @@ components:
     ProcessingObservation:
       type: object
       additionalProperties: false
-      description: Durable invocation counters plus an optional local scheduler sample. Acknowledgement is not artifact creation. Missing local coverage does not imply stopped work.
+      description: Durable invocation counters plus the scheduling state read from the Scope's processing intent, which only a process that runs background processing reports. Acknowledgement is not artifact creation. A missing scheduling state does not imply stopped work.
       required: [binding, state, observed_at]
       properties:
         binding:
@@ -9394,7 +9464,7 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: Local lower bound, not the durable age of all pending work.
+          description: When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work.
         running_seconds:
           type: number
           minimum: 0
@@ -9421,7 +9491,7 @@ components:
         last_error_code:
           type: string
           nullable: true
-          description: Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message.
+          description: Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message.
         last_error_stage:
           type: string
           nullable: true
@@ -9430,15 +9500,15 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: UTC time the local supervisor observed this failure, not the child event time or a durable history.
+          description: UTC database time at which the failure was reported, not the child event time or a durable history.
         last_error_worker_id:
           type: string
           nullable: true
-          description: Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label.
+          description: Existing execution identity of the invocation that reported the failure. Not a metric label.
         last_error_trace_id:
           type: string
           nullable: true
-          description: Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation.
+          description: Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report.
     BootstrapDeliveryReading:
       type: object
       additionalProperties: false
@@ -9540,7 +9610,7 @@ components:
         include_processing:
           type: boolean
           default: false
-          description: Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
+          description: Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history.
     WorkClaimBasis:
       description: >-
         Use declared for inspected conversation or repository facts, even when the user calls progress verified.
