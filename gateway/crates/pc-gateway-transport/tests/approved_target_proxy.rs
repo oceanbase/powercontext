@@ -86,6 +86,7 @@ fn proxy_probe_child() {
             _ => ReqwestTransport::new(Duration::from_secs(2)),
         };
         let send = AdmittedSend {
+            live: None,
             binding: "approved-binding".into(),
             payload: bytes::Bytes::from_static(br#"{"model":"approved","messages":[]}"#),
             target_url: "http://approved-model.invalid/v1/chat/completions".into(),

@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import json
 import math
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
-from sqlalchemy import Table, bindparam, delete, func, inspect, or_, select, text, update
+from sqlalchemy import Table, and_, bindparam, delete, func, inspect, or_, select, text, tuple_, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -32,7 +33,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.artifacts import ArtifactRef, ChannelScore
 from powercontext.artifacts.fusion import FusionCandidate, FusionChannel, RrfParameters, fuse_rrf
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
-from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_json, normalize_query
+from powercontext.builtin.artifacts.memory.canonical import (
+    canonical_embedding,
+    canonical_json,
+    canonical_model_json,
+    normalize_query,
+)
 from powercontext.builtin.artifacts.search import (
     DEFAULT_ADMISSION_FLOOR,
     AdmissionFloor,
@@ -43,7 +49,7 @@ from powercontext.builtin.artifacts.search import (
     fts_required_matches,
     lexical_search_score,
 )
-from powercontext.builtin.inference import EmbeddingModel
+from powercontext.builtin.inference import EmbeddingModel, InvalidInferenceOutputError, embed_unique
 from powercontext.builtin.persistence.atomic_memory_evidence import (
     AtomicMemoryEvidenceAnnotation,
     AtomicMemoryEvidenceRepository,
@@ -265,6 +271,10 @@ class AtomicMemoryIndex(Protocol):
         self, connection: AsyncConnection, annotation: AtomicMemoryEvidenceAnnotation, /
     ) -> None: ...
 
+    async def read_evidence_projections(
+        self, connection: AsyncConnection, scope_id: str, references: Sequence[ArtifactRef], /
+    ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]: ...
+
     async def read_evidence_projection(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /
     ) -> AtomicMemoryEvidenceAnnotation | None: ...
@@ -343,33 +353,49 @@ class AtomicMemoryProjectionPublisher:
             raise AtomicMemoryIndexError("embedding-input", "Prepared vector does not match the embedding input")
 
     async def prepare(self, content: BaseModel) -> PreparedAtomicMemoryProjection:
+        (prepared,) = await self.prepare_many((content,))
+        return prepared
+
+    async def prepare_many(self, contents: Sequence[BaseModel]) -> tuple[PreparedAtomicMemoryProjection, ...]:
+        projections = tuple(self._prepare_content(content) for content in contents)
+        profile = self.index.capabilities.embedding_profile
+        if profile is None or not projections:
+            return projections
+        model = self._embedding_model
+        if model is None or model.profile != profile:
+            raise AtomicMemoryIndexError("embedding-profile", "Atomic Memory embedding model does not match index")
+        inputs = tuple(atomic_memory_embedding_input(item.kind, item.text) for item in projections)
+        try:
+            result = await embed_unique(model, inputs)
+        except InvalidInferenceOutputError as error:
+            raise AtomicMemoryIndexError(
+                "embedding-result", "Embedding model did not return one vector per input"
+            ) from error
+        fingerprint = atomic_memory_profile_fingerprint(profile)
+        return tuple(
+            replace(
+                item,
+                embedding=canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization),
+                embedding_profile=profile.model_copy(deep=True),
+                profile_fingerprint=fingerprint,
+                embedding_input_hash=atomic_memory_embedding_input_hash(item.kind, item.text),
+            )
+            for item, vector in zip(projections, result.vectors, strict=True)
+        )
+
+    @staticmethod
+    def _prepare_content(content: BaseModel) -> PreparedAtomicMemoryProjection:
         payload = content.model_dump(mode="json", by_alias=True)
         kind, body = payload.get("kind"), payload.get("text")
         if not isinstance(kind, str) or not isinstance(body, str) or not kind.strip() or not body.strip():
             raise AtomicMemoryIndexError("content", "Atomic Memory requires nonempty kind and text")
         input_text = atomic_memory_embedding_input(kind, body)
-        profile = self.index.capabilities.embedding_profile
-        vector = None
-        if profile is not None:
-            model = self._embedding_model
-            if model is None or model.profile != profile:
-                raise AtomicMemoryIndexError("embedding-profile", "Atomic Memory embedding model does not match index")
-            result = await model.embed((input_text,))
-            if len(result.vectors) != 1:
-                raise AtomicMemoryIndexError("embedding-result", "Embedding model did not return one vector per input")
-            vector = canonical_embedding(
-                result.vectors[0], dimension=profile.dimension, normalization=profile.normalization
-            )
         return PreparedAtomicMemoryProjection(
             kind=kind,
             text=body,
             description=payload.get("description"),
             searchable_text=analyze_text(input_text),
             content_hash=sha256(canonical_json(payload)).hexdigest(),
-            embedding=vector,
-            embedding_profile=None if profile is None else profile.model_copy(deep=True),
-            profile_fingerprint=None if profile is None else atomic_memory_profile_fingerprint(profile),
-            embedding_input_hash=None if vector is None else atomic_memory_embedding_input_hash(kind, body),
         )
 
     async def capture_evidence_many(self, connection: AsyncConnection, scope_id: str, records: Sequence[Any]) -> None:
@@ -403,7 +429,7 @@ class AtomicMemoryProjectionPublisher:
     ) -> None:
         """Publish active revisions with their current tags in the caller's transaction."""
         tags = await load_atomic_memory_tags_many(
-            connection, scope_id, tuple(record.artifact.artifact_id for record, _ in records)
+            connection, scope_id, tuple(record.artifact.artifact_id for record, _ in records), for_update=True
         )
         await self.index.replace_many(
             connection,
@@ -419,7 +445,7 @@ class AtomicMemoryProjectionPublisher:
         artifact = record.artifact
         if record.state.state != "active":
             raise AtomicMemoryIndexError("state", "Bulk projection requires active Atomic Memory")
-        content_hash = sha256(canonical_json(artifact.content.model_dump(mode="json", by_alias=True))).hexdigest()
+        content_hash = sha256(canonical_model_json(artifact.content)).hexdigest()
         if content_hash != prepared.content_hash:
             raise AtomicMemoryIndexError("prepared-content", "Prepared projection does not match the committed content")
         self.validate_prepared(prepared)
@@ -434,31 +460,73 @@ class AtomicMemoryProjectionPublisher:
         await self.index.delete(connection, scope_id, artifact_id)
 
 
-async def load_atomic_memory_tags(connection: AsyncConnection, scope_id: str, artifact_id: str) -> tuple[str, ...]:
-    return (await load_atomic_memory_tags_many(connection, scope_id, (artifact_id,)))[artifact_id]
+def _atomic_tag_query():
+    tags = ARTIFACT_TAGS_TABLE.c
+    return (
+        select(tags.scope_id, tags.artifact_id, tags.tag_key)
+        .where(tags.family == "atomic-memory", tags.target_type == "artifact", tags.target_id == tags.artifact_id)
+        .order_by(tags.scope_id, tags.artifact_id, tags.tag_key)
+    )
+
+
+def _tag_ids_in_scope(scope_id: str, artifact_ids: Sequence[str]):
+    columns = ARTIFACT_TAGS_TABLE.c
+    return and_(columns.scope_id == scope_id, columns.artifact_id.in_(artifact_ids))
+
+
+async def load_verification_tags(
+    connection: AsyncConnection, identities: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Read one bounded verification page across Scopes, including untagged identities."""
+    tags: dict[tuple[str, str], list[str]] = {key: [] for key in identities}
+    if not tags:
+        return {}
+    by_scope: dict[str, list[str]] = defaultdict(list)
+    for scope_id, artifact_id in tags:
+        by_scope[scope_id].append(artifact_id)
+
+    if connection.dialect.name == "sqlite":
+        # Tuple IN can scan every tag in a Scope on each page.
+        predicate = or_(*(_tag_ids_in_scope(scope, ids) for scope, ids in by_scope.items()))
+    else:
+        # Only the first and last Scopes can straddle ordered verification pages.
+        # Bound their scans explicitly. Expanding one OR per Scope can exhaust
+        # seekdb's query memory on a page containing 1,000 distinct Scopes.
+        columns = ARTIFACT_TAGS_TABLE.c
+        first, last = min(by_scope), max(by_scope)
+        ranges = [
+            and_(columns.scope_id == scope, columns.artifact_id.between(min(ids), max(ids)))
+            for scope, ids in by_scope.items()
+            if scope in (first, last)
+        ]
+        if len(by_scope) > 2:
+            ranges.append(and_(columns.scope_id > first, columns.scope_id < last))
+        # Exclude gaps, including inactive heads inside the page.
+        predicate = and_(or_(*ranges), tuple_(columns.scope_id, columns.artifact_id).in_(list(tags)))
+    for scope_id, artifact_id, tag_key in await connection.execute(_atomic_tag_query().where(predicate)):
+        tags[scope_id, artifact_id].append(tag_key)
+    return {key: tuple(values) for key, values in tags.items()}
+
+
+async def load_atomic_memory_tags(
+    connection: AsyncConnection, scope_id: str, artifact_id: str, *, for_update: bool = False
+) -> tuple[str, ...]:
+    tags = await load_atomic_memory_tags_many(connection, scope_id, (artifact_id,), for_update=for_update)
+    return tags[artifact_id]
 
 
 async def load_atomic_memory_tags_many(
-    connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str]
+    connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str], *, for_update: bool = False
 ) -> dict[str, tuple[str, ...]]:
     tags: dict[str, list[str]] = {identity: [] for identity in artifact_ids}
     identities = tuple(tags)
     for offset in range(0, len(identities), SELECTION_BATCH_SIZE):
-        rows = (
-            await connection.execute(
-                select(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
-                .where(
-                    ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
-                    ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
-                    ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
-                    ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
-                    ARTIFACT_TAGS_TABLE.c.target_id == ARTIFACT_TAGS_TABLE.c.artifact_id,
-                )
-                .order_by(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
-                .with_for_update()
-            )
-        ).mappings()
-        for row in rows:
+        statement = _atomic_tag_query().where(
+            _tag_ids_in_scope(scope_id, identities[offset : offset + SELECTION_BATCH_SIZE])
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        for row in (await connection.execute(statement)).mappings():
             tags[row["artifact_id"]].append(str(row["tag_key"]))
     return {identity: tuple(values) for identity, values in tags.items()}
 
@@ -976,6 +1044,11 @@ class RelationalAtomicMemoryIndex:
         self, connection: AsyncConnection, annotation: AtomicMemoryEvidenceAnnotation, /
     ) -> None:
         await self._evidence.replace_projection(connection, annotation)
+
+    async def read_evidence_projections(
+        self, connection: AsyncConnection, scope_id: str, references: Sequence[ArtifactRef], /
+    ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]:
+        return await self._evidence.read_projections(connection, scope_id, references)
 
     async def read_evidence_projection(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /

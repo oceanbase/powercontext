@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { tool } from '@opencode-ai/plugin'
 import { PowerContextPlugin } from '../src/index.ts'
 
 const ENV_KEYS = [
@@ -30,6 +31,8 @@ const ENV_KEYS = [
   'POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER',
   'POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS',
   'POWERCONTEXT_OPENCODE_FLUSH_ON_CAPTURE',
+  'POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS',
+  'POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS',
   'POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH',
   'POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_NONCE',
   'OPENCODE_CONFIG_DIR',
@@ -70,6 +73,23 @@ function bindingResponse(url: string, body: any): Response | undefined {
   return undefined
 }
 
+function controlRequestTimeouts() {
+  const deadlines: Array<{ timeoutMs: number; controller: AbortController }> = []
+  const schedule = vi.spyOn(AbortSignal, 'timeout').mockImplementation((timeoutMs) => {
+    const controller = new AbortController()
+    deadlines.push({ timeoutMs, controller })
+    return controller.signal
+  })
+  return {
+    schedule,
+    expireThrough(timeoutMs: number) {
+      for (const deadline of deadlines) {
+        if (deadline.timeoutMs <= timeoutMs) deadline.controller.abort()
+      }
+    },
+  }
+}
+
 async function modelHeaders(hooks: any, providerID: string, sessionID = 'session-1') {
   const output = { headers: {} as Record<string, string> }
   await hooks['chat.headers']?.(
@@ -81,6 +101,8 @@ async function modelHeaders(hooks: any, providerID: string, sessionID = 'session
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
   for (const key of ENV_KEYS) delete process.env[key]
 })
 
@@ -522,6 +544,113 @@ describe('PowerContextPlugin', () => {
         scope_id: 'project:test',
       } },
     ])
+  })
+
+  it('publishes strict generation references and preserves optional Source locators', async () => {
+    const hooks = await PowerContextPlugin(pluginInput())
+    for (const name of ['pc_experience_generate', 'pc_skill_generate'] as const) {
+      const definition = hooks.tool?.[name]!
+      const parameters = tool.schema.object(definition.args)
+      const schema = tool.schema.toJSONSchema(parameters, { io: 'input' }) as any
+      const valid = name === 'pc_experience_generate'
+        ? { source_refs: [{ name: 'content', source_id: 'turn-1', locator: { kind: 'sequence', sequence: 1 } }], artifact_refs: [] }
+        : { origin: 'source', source_refs: [{ name: 'content', source_id: 'turn-1' }], artifact_refs: [] }
+
+      expect(parameters.safeParse(valid).success).toBe(true)
+      expect(parameters.safeParse({ ...valid, target: { family: 'skill', artifact_id: 'one', revision: 1, kind: 'extra' } }).success).toBe(false)
+      expect(parameters.safeParse({ ...valid, artifact_refs: [{ family: 'skill', artifact_id: 'one', revision: 1, kind: 'extra' }] }).success).toBe(false)
+      expect(schema.properties.target.additionalProperties).toBe(false)
+      expect(schema.properties.artifact_refs.items.additionalProperties).toBe(false)
+      expect(schema.properties.source_refs.items.additionalProperties).toBe(false)
+      expect(schema.properties.source_refs.items.properties).toHaveProperty('locator')
+    }
+  })
+
+  it('uses the generation deadline for model-backed generation and Handoff Draft preparation', async () => {
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    process.env.POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS = '50'
+    process.env.POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS = '1000'
+    const timeouts = controlRequestTimeouts()
+    const pending = new Map<string, (response: Response) => void>()
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const binding = bindingResponse(url, init.body ? JSON.parse(String(init.body)) : undefined)
+      if (binding) return binding
+      return new Promise<Response>((resolve, reject) => {
+        pending.set(new URL(url).pathname, resolve)
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const hooks = await PowerContextPlugin(pluginInput())
+    const context = {
+      sessionID: 'session-1', messageID: 'msg-1', agent: 'build', directory: '/tmp/project', worktree: '/tmp/project',
+      abort: new AbortController().signal, metadata: vi.fn(), ask: vi.fn(async () => undefined),
+    }
+    const ordinary = hooks.tool?.pc_search?.execute({ query: 'timeout' }, context)
+    const generation = hooks.tool?.pc_experience_generate?.execute({
+      source_refs: [{ name: 'content', source_id: 'turn-1', locator: { kind: 'sequence', sequence: 1 } }],
+      artifact_refs: [],
+    }, context)
+
+    await vi.waitFor(() => {
+      expect(pending.has('/v1/memory/search')).toBe(true)
+      expect(pending.has('/v1/experience/generate')).toBe(true)
+    })
+    timeouts.expireThrough(50)
+    expect(JSON.parse(String(await ordinary))).toMatchObject({ ok: false, code: 'unavailable' })
+    pending.get('/v1/experience/generate')!(Response.json({ ok: true }))
+    expect(JSON.parse(String(await generation))).toMatchObject({ ok: true })
+    const generatedRequest = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/v1/experience/generate'))![1]
+    expect(JSON.parse(String(generatedRequest.body))).toMatchObject({
+      source_refs: [{ name: 'content', source_id: 'turn-1', locator: { kind: 'sequence', sequence: 1 } }],
+    })
+    const prepared = hooks.tool?.pc_handoff_prepare?.execute({
+      objective: 'Continue the work.', evidence: [{ kind: 'source', source_ref: { name: 'content', source_id: 'turn-1' } }],
+    }, context)
+    await vi.waitFor(() => expect(pending.has('/v1/handoff/prepare')).toBe(true))
+    timeouts.expireThrough(50)
+    pending.get('/v1/handoff/prepare')!(Response.json({ ok: true }))
+    expect(JSON.parse(String(await prepared))).toMatchObject({ ok: true })
+  })
+
+  it('marks timed-out generation and Handoff activation as unknown write outcomes', async () => {
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    process.env.POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS = '100'
+    process.env.POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS = '1000'
+    const timeouts = controlRequestTimeouts()
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const binding = bindingResponse(url, init.body ? JSON.parse(String(init.body)) : undefined)
+      if (binding) return binding
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const hooks = await PowerContextPlugin(pluginInput())
+    const context = {
+      sessionID: 'session-1', messageID: 'msg-1', agent: 'build', directory: '/tmp/project', worktree: '/tmp/project',
+      abort: new AbortController().signal, metadata: vi.fn(), ask: vi.fn(async () => undefined),
+    }
+    const generation = hooks.tool?.pc_skill_generate?.execute({
+      origin: 'source', source_refs: [{ name: 'content', source_id: 'turn-1' }], artifact_refs: [],
+    }, context)
+    const generationRequests = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/v1/skill/generate'))
+    await vi.waitFor(() => expect(generationRequests()).toHaveLength(1))
+    expect(timeouts.schedule).toHaveBeenLastCalledWith(1000)
+    timeouts.expireThrough(1000)
+    expect(JSON.parse(String(await generation))).toMatchObject({ ok: false, code: 'unknown_write_outcome' })
+    expect(JSON.parse(String(await generation)).message).toContain('pc_review_list')
+    expect(generationRequests()).toHaveLength(1)
+    const activation = hooks.tool?.pc_handoff_activate?.execute({
+      boundary_source: { name: 'content', source_id: 'turn-1' }, objective: 'Continue the work.',
+    }, context)
+    const activationRequests = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/v1/handoff/activate'))
+    await vi.waitFor(() => expect(activationRequests()).toHaveLength(1))
+    expect(timeouts.schedule).toHaveBeenLastCalledWith(1000)
+    timeouts.expireThrough(1000)
+    expect(JSON.parse(String(await activation))).toMatchObject({ ok: false, code: 'unknown_write_outcome' })
+    expect(JSON.parse(String(await activation)).message).toContain('Do not retry activation')
+    expect(activationRequests()).toHaveLength(1)
   })
 
   it('does not send secret-shaped prompts', async () => {

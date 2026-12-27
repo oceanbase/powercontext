@@ -41,6 +41,7 @@ pub struct PowerContextClient {
     endpoint: String,
     scope_id: String,
     token: String,
+    health_endpoint: String,
     remember_endpoint: String,
     memory_search_endpoint: String,
     memory_scope_id: String,
@@ -82,6 +83,7 @@ impl PowerContextClient {
             endpoint,
             scope_id: settings.powercontext.scope_id.clone(),
             token,
+            health_endpoint: format!("{base}/health/ready"),
             remember_endpoint: format!("{base}/v1/memory/remember"),
             memory_search_endpoint: format!("{base}/v1/memory/search"),
             memory_scope_id,
@@ -122,6 +124,73 @@ impl PowerContextClient {
             status: parsed.status,
             content: parsed.content.filter(|content| !content.trim().is_empty()),
         })
+    }
+
+    /// Check that the Server is reachable and accepts this installation's credentials.
+    ///
+    /// `/health/ready` is public, so a successful readiness response says nothing about the
+    /// credential. A one-result Memory search then performs the same authenticated Scope read the
+    /// real calls need. This is a probe, not a model call: `doctor` must stay read-only and cheap.
+    pub async fn probe(&self) -> Result<()> {
+        let response = self
+            .client
+            .get(&self.health_endpoint)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .with_context(|| format!("GET {}", self.health_endpoint))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!(
+                "PowerContext readiness returned {}; check baseUrl and Server health",
+                status.as_u16()
+            );
+        }
+        self.probe_scope(&self.token, &self.scope_id, "powercontext.tokenEnv")
+            .await?;
+        if self.memory_token != self.token || self.memory_scope_id != self.scope_id {
+            self.probe_scope(
+                &self.memory_token,
+                &self.memory_scope_id,
+                "powercontext.memoryTokenEnv",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn probe_scope(&self, token: &str, scope_id: &str, setting: &str) -> Result<()> {
+        let response = self
+            .client
+            .post(&self.memory_search_endpoint)
+            .bearer_auth(token)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::to_vec(&serde_json::json!({
+                    "scope_id": scope_id,
+                    "query": "probe",
+                    "limit": 1,
+                    "mode": "fts",
+                }))
+                .context("serialize the PowerContext probe request")?,
+            )
+            .send()
+            .await
+            .with_context(|| format!("POST {}", self.memory_search_endpoint))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            bail!(
+                "PowerContext refused the credential for scope {scope_id} ({}); check {setting}",
+                status.as_u16()
+            );
+        }
+        bail!(
+            "PowerContext probe for scope {scope_id} returned {}; check baseUrl, scopeId and Server health",
+            status.as_u16()
+        );
     }
 
     fn request_body(&self, query: &str) -> serde_json::Value {
@@ -464,5 +533,72 @@ mod tests {
         assert!(text.len() <= MEMORY_TEXT_MAX_BYTES);
         assert_eq!(text.chars().count(), 2730);
         std::env::remove_var("PC_MATE_TEST_MEMORY_BYTES");
+    }
+
+    fn client_at(base_url: &str, token_env: &str) -> PowerContextClient {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var(token_env, "test-token");
+        let settings = Settings {
+            checkout: dir.path().to_path_buf(),
+            powercontext: crate::config::PowerContextConfig {
+                enabled: true,
+                base_url: base_url.to_string(),
+                scope_id: "scope".to_string(),
+                token_env: token_env.to_string(),
+                ..crate::config::PowerContextConfig::default()
+            },
+            ..Settings::default()
+        };
+        PowerContextClient::from_settings(&settings).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_probe_names_an_unreachable_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let client = client_at(&format!("http://{address}"), "PC_MATE_TEST_PROBE_DOWN");
+        let error = client.probe().await.unwrap_err().to_string();
+        assert!(
+            error.contains("/health/ready"),
+            "the error names the probe URL: {error}"
+        );
+        std::env::remove_var("PC_MATE_TEST_PROBE_DOWN");
+    }
+
+    #[tokio::test]
+    async fn a_probe_names_a_refused_credential() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for (index, response) in [
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 2048];
+                let read = socket.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                if index == 0 {
+                    assert!(request.starts_with("GET /health/ready "), "{request}");
+                } else {
+                    assert!(request.starts_with("POST /v1/memory/search "), "{request}");
+                }
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let client = client_at(&format!("http://{address}"), "PC_MATE_TEST_PROBE_AUTH");
+        let error = client.probe().await.unwrap_err().to_string();
+        assert!(
+            error.contains("refused the credential") && error.contains("401"),
+            "the error names authentication: {error}"
+        );
+        server.await.unwrap();
+        std::env::remove_var("PC_MATE_TEST_PROBE_AUTH");
     }
 }

@@ -106,6 +106,7 @@ pub fn create(
         report: None,
         reply: None,
         followup_at: None,
+        followups: 0,
         pull_request: None,
     };
     let delegation = new_delegation(&mut work_item);

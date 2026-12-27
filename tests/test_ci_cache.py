@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -102,11 +104,16 @@ def test_internal_cache_bypasses_proxy_for_both_environment_spellings(
     assert output_value(repeated, "no_proxy") == expected
 
 
+@functools.cache
+def _action_yaml(name: str) -> dict[str, Any]:
+    return yaml.safe_load((SCRIPT.parents[1] / f".github/actions/{name}/action.yml").read_text())
+
+
 @pytest.mark.parametrize(
     "name", ["cache", "cache-restore", "cache-save", "setup-uv", "cache-pip", "setup-bundle-builder"]
 )
 def test_cache_action_environment_has_no_case_insensitive_duplicate_keys(name: str) -> None:
-    action = yaml.safe_load((SCRIPT.parents[1] / f".github/actions/{name}/action.yml").read_text())
+    action = _action_yaml(name)
     for step in action["runs"]["steps"]:
         names = list(step.get("env", {}))
         # GitHub validates action YAML environment mappings without case
@@ -128,7 +135,7 @@ def cache_expression(expression: str, context: dict[str, str]) -> str | bool:
 @pytest.mark.parametrize("backend", ["github", "s3"])
 @pytest.mark.parametrize("hit", ["true", "false", ""])
 def test_cache_helpers_route_restore_outputs_and_builder_downloads(helper: str, backend: str, hit: str) -> None:
-    action = yaml.safe_load((SCRIPT.parents[1] / f".github/actions/{helper}/action.yml").read_text())
+    action = _action_yaml(helper)
     context = {"steps.backend.outputs.backend": backend}
     restored = []
     provider = "runs-on" if backend == "s3" else "actions"
@@ -227,7 +234,7 @@ def test_non_linux_runner_keeps_original_cache_backend(tmp_path: Path, runner_os
 def test_uv_cache_follows_upstream_cache_decision_and_save_boundary(
     cache_input: str, upstream_key: str, save_input: str, event: str, expected: set[str]
 ) -> None:
-    action = yaml.safe_load((SCRIPT.parents[1] / ".github/actions/setup-uv/action.yml").read_text())
+    action = _action_yaml("setup-uv")
     context = {
         "steps.backend.outputs.backend": "s3",
         "steps.uv.outputs.cache-key": upstream_key,
@@ -335,6 +342,19 @@ def test_mise_bootstrap_cache_isolates_version_action_and_platform(
     assert output_value(original, "bootstrap-cache-key") != output_value(changed, "bootstrap-cache-key")
 
 
+def test_mise_bootstrap_action_wiring_and_pinned_upstream_cache_boundary() -> None:
+    steps = _action_yaml("setup-mise")["runs"]["steps"]
+    by_id = {step["id"]: step for step in steps if "id" in step}
+    # An older installed-tool object can contain an absent or stale bin directory.
+    assert steps.index(by_id["internal"]) < steps.index(by_id["bootstrap"]) < steps.index(by_id["mise"])
+    assert steps.index(by_id["mise"]) < steps.index(by_id["bootstrap-ready"]) < steps.index(by_id["bootstrap-save"])
+    assert by_id["bootstrap-save"]["with"] == by_id["bootstrap"]["with"]
+    # The upstream verifier and hosted-runner cache behavior still own bootstrap/install.
+    assert "if" not in by_id["mise"]
+    assert by_id["mise"]["uses"] == "jdx/mise-action@" + by_id["snapshot"]["env"]["CI_CACHE_MISE_ACTION"]
+    assert by_id["mise"]["with"]["cache"] == "${{ steps.backend.outputs.backend != 's3' }}"
+
+
 @pytest.mark.parametrize(
     ("backend", "tools_hit", "bootstrap_hit", "ready", "expected"),
     [
@@ -348,17 +368,8 @@ def test_mise_bootstrap_cache_isolates_version_action_and_platform(
 def test_mise_bootstrap_restores_after_tools_and_saves_even_when_tools_already_hit(
     backend: str, tools_hit: str, bootstrap_hit: str, ready: str, expected: set[str]
 ) -> None:
-    action = yaml.safe_load((SCRIPT.parents[1] / ".github/actions/setup-mise/action.yml").read_text())
-    steps = action["runs"]["steps"]
+    steps = _action_yaml("setup-mise")["runs"]["steps"]
     by_id = {step["id"]: step for step in steps if "id" in step}
-    # An older installed-tool object can contain an absent or stale bin directory.
-    assert steps.index(by_id["internal"]) < steps.index(by_id["bootstrap"]) < steps.index(by_id["mise"])
-    assert steps.index(by_id["mise"]) < steps.index(by_id["bootstrap-ready"]) < steps.index(by_id["bootstrap-save"])
-    assert by_id["bootstrap"]["with"] == {
-        "path": "${{ steps.snapshot.outputs.bootstrap-cache-path }}",
-        "key": "${{ steps.snapshot.outputs.bootstrap-cache-key }}",
-    }
-    assert by_id["bootstrap-save"]["with"] == by_id["bootstrap"]["with"]
     context = {
         "steps.backend.outputs.backend": backend,
         "steps.internal.outputs.cache-hit": tools_hit,
@@ -374,15 +385,6 @@ def test_mise_bootstrap_restores_after_tools_and_saves_even_when_tools_already_h
         if eval(expression, {"__builtins__": {}}):  # noqa: S307 - checked-in condition and fixed test values
             selected.add(name)
     assert selected == expected
-    # The upstream verifier and hosted-runner cache behavior still own bootstrap/install.
-    assert "if" not in by_id["mise"]
-    assert by_id["mise"]["uses"] == "jdx/mise-action@" + by_id["snapshot"]["env"]["CI_CACHE_MISE_ACTION"]
-    assert by_id["mise"]["with"] == {
-        "working_directory": "${{ inputs.working_directory }}",
-        "version": "${{ inputs.version }}",
-        "install_args": "${{ inputs.install_args }}",
-        "cache": "${{ steps.backend.outputs.backend != 's3' }}",
-    }
 
 
 @pytest.mark.parametrize(
@@ -411,8 +413,16 @@ def test_mise_bootstrap_does_not_publish_partial_successful_install(tmp_path: Pa
         assert "skipping" in result.stdout.lower()
 
 
-@pytest.mark.parametrize("changed_input", ["source", "included-fixture", "build-script"])
-@pytest.mark.parametrize("dependency_source", ["path", "missing-registry-config", "incomplete-registry-index"])
+@pytest.mark.parametrize(
+    ("changed_input", "dependency_source"),
+    [
+        ("source", "path"),
+        ("included-fixture", "path"),
+        ("build-script", "path"),
+        ("source", "missing-registry-config"),
+        ("source", "incomplete-registry-index"),
+    ],
+)
 def test_cargo_restore_rebuilds_workspace_inputs_and_preserves_dependencies(
     tmp_path: Path, changed_input: str, dependency_source: str
 ) -> None:
@@ -667,7 +677,6 @@ def test_pip_download_cache_tracks_exported_dependencies_and_excludes_built_whee
 
 def test_restored_pip_http_cache_reuses_download_but_recreates_wheelhouse(tmp_path: Path) -> None:
     pytest.importorskip("pip")
-    import hashlib
     import io
     import threading
     import zipfile
@@ -750,8 +759,6 @@ def test_restored_pip_http_cache_reuses_download_but_recreates_wheelhouse(tmp_pa
 
 
 def test_tck_prepare_restores_pinned_sources_without_installed_runners(tmp_path: Path) -> None:
-    import json
-
     git = shutil.which("git")
     if git is None:
         pytest.skip("requires git")

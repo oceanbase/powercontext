@@ -16,13 +16,14 @@
 
 import type { ClientSuccess } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
-import { MEMORY_PROTOCOL_RECOVERY, memoryProtocolCheck } from './memory-compatibility.ts'
+import { memoryProtocolCheck, memoryProtocolRecovery } from './memory-compatibility.ts'
 import { publicErrorCode } from './diagnostics.ts'
 import { authenticationRejection, bodyFailureDetails, type BodyFailureDetails, InvalidResponseError,
   RESPONSE_ISSUES, ResponseReadError, ServerResponseError, TransportError } from './errors.ts'
 import type { PluginRuntime } from './invoke.ts'
 import { OPERATIONS, type OperationId } from './operations.generated.ts'
 import { PREPARED_CONTEXT_SCHEMA, validatePreparedContext } from './prepared-context.ts'
+import { sessionCwd, workspaceBindingKeys } from './scope.ts'
 
 export interface DoctorCheck extends BodyFailureDetails {
   state: 'ok' | 'failed' | 'degraded' | 'skipped'
@@ -36,6 +37,7 @@ export interface DoctorCheck extends BodyFailureDetails {
   dependencies?: Record<string, string>
   operations?: string[]
   tools?: string[]
+  matched_key?: string
 }
 
 const CORE_OPERATIONS: OperationId[] = [
@@ -132,7 +134,7 @@ export function operationFailure(operation: string, error: unknown): DoctorCheck
     else if (error.statusCode === 403) result = check(operation, 'authorization_failed', 'The authenticated principal is not allowed to perform this operation.',
       'Check the principal permissions for this operation and selected Scope on the running Server.')
     else if (error.statusCode === 422 && code === 'legacy_memory_operation_unsupported') result = check(operation, code,
-      'The request uses the unsupported legacy Memory collection protocol.', MEMORY_PROTOCOL_RECOVERY)
+      'The request uses the unsupported legacy Memory collection protocol.', memoryProtocolRecovery('dsh'))
     else if (error.statusCode === 404 && error.code === undefined) result = check(operation, 'required_route_missing', 'The required operation returned HTTP 404 without a domain error code.',
       'Check this operation in the Server API and proxy route table, the plugin base-path setting, and the installed Server/plugin refs. A 404 alone cannot identify which configuration is wrong.')
     else if (error.statusCode === 404 && code === 'scope_not_found') result = check(operation, code, 'The Server could not find the requested Scope.',
@@ -244,7 +246,7 @@ function routes(response: ClientSuccess, flush: boolean): DoctorCheck {
   const body = response.value
   if (response.status !== 200 || !record(body) || typeof body.openapi !== 'string' || !body.openapi.startsWith('3.')
     || !record(body.paths)) invalid(operation, response, 'openapi')
-  const memory = memoryProtocolCheck(body['x-powercontext-feature-contracts'], 'openapi')
+  const memory = memoryProtocolCheck(body['x-powercontext-feature-contracts'], 'openapi', 'dsh')
   if (!memory.ok) return { ...check(operation, memory.code, memory.message, memory.recovery),
     http_status: response.status, ...requestId(response.requestId) }
   const required = [...CORE_OPERATIONS, ...flush ? ['flush_memory' as const] : []]
@@ -289,7 +291,7 @@ function nativeMcpCatalog(catalog: unknown, scope?: unknown): DoctorCheck {
   const powerContextTools = mcpTools.filter(name => name.startsWith('mcp__powercontext__'))
   if (powerContextTools.some(name => ['mcp__powercontext__revise_memory_entry', 'mcp__powercontext__retire_memory_entry'].includes(name))) {
     return check(operation, 'legacy_memory_operation_unsupported',
-      'The running tool catalog still exposes legacy Memory collection mutations.', MEMORY_PROTOCOL_RECOVERY)
+      'The running tool catalog still exposes legacy Memory collection mutations.', memoryProtocolRecovery('dsh'))
   }
   if (powerContextTools.length) {
     return { ...check(operation, 'native_mcp_tools_visible',
@@ -361,9 +363,11 @@ export async function diagnoseServer(
   let scopeId: string | undefined
   checks.scope = await probe('resolve_scope_binding', async () => {
     scopeId = await runtime.resolveScope(cwd, signal)
-    return scopeId ? check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok')
-      : check('resolve_scope_binding', 'unscoped', 'Scope resolution returned no usable Scope.',
+    if (!scopeId) {
+      return check('resolve_scope_binding', 'unscoped', 'Scope resolution returned no usable Scope.',
         'Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.')
+    }
+    return check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok')
   })
   checks.prepare = scopeId ? await probe('prepare_context', async () => {
     const response = await runtime.client.request('prepare_context', {
@@ -382,6 +386,45 @@ export async function diagnoseServer(
         : 'The prepare route returned valid context; Doctor discarded the content without injecting it.')
   }) : check('prepare_context', 'scope_unavailable', 'Not checked because the current Scope could not be resolved.',
     'Resolve the Scope check first.', 'skipped')
+  if (scopeId && checks.scope.state === 'ok' && !signal?.aborted) {
+    if (runtime.config.scopeId) {
+      checks.scope.matched_key = 'explicit'
+    } else {
+      const workspace = sessionCwd(cwd)
+      if (workspace) {
+        const keySignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(1500)]) : AbortSignal.timeout(1500)
+        let keyProbeFailed = false
+        for (const candidate of await workspaceBindingKeys(workspace)) {
+          if (keySignal.aborted) {
+            keyProbeFailed = true
+            break
+          }
+          try {
+            const single = await runtime.client.request('resolve_scope_binding', {
+              explicit_scope_id: undefined,
+              allow_default: false,
+              binding_keys: [candidate],
+            }, keySignal)
+            const singleScope = record(single.value) && typeof single.value.scope_id === 'string'
+              ? single.value.scope_id.trim() : ''
+            if (singleScope) {
+              checks.scope.matched_key = `${candidate.integration}:${candidate.kind}:${candidate.external_id}`
+              break
+            }
+          } catch (error) {
+            if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === 'scope_not_found') {
+              continue
+            }
+            keyProbeFailed = true
+            break
+          }
+        }
+        if (!keyProbeFailed && !checks.scope.matched_key) {
+          checks.scope.matched_key = 'default'
+        }
+      }
+    }
+  }
   checks.mcp_catalog = nativeMcpCatalog(toolCatalog, toolScope)
   return {
     ok: Object.entries(checks).every(([name, value]) => (name === 'mcp_catalog' && value.code !== 'legacy_memory_operation_unsupported') || value.state === 'ok'),

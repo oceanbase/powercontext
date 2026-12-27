@@ -21,7 +21,11 @@ import type {
   FoundationInfo,
   WriteOutcome,
   AtomicMemoryDetail,
+  AtomicMemoryEditOutcome,
+  AtomicMemoryStateResponse,
   ArtifactReference,
+  AtomicMemoryState,
+  ListAtomicMemoryResponse,
   MemorySearchResponse,
   RuntimeFact,
   RuntimeCapabilities,
@@ -65,10 +69,49 @@ export const desktopApi = {
     invoke<string>("preview_session_diagnostics"),
   remember: (generation: number, text: string) =>
     invoke<WriteOutcome>("remember_memory", { generation, text }),
+  listMemories: (
+    generation: number,
+    lifecycle: AtomicMemoryState | null,
+    cursor: string | null,
+  ) =>
+    invoke<ListAtomicMemoryResponse>("list_atomic_memories", {
+      generation,
+      lifecycle,
+      cursor,
+    }),
   search: (generation: number, query: string) =>
     invoke<MemorySearchResponse>("search_memory", { generation, query }),
   atomicEntry: (generation: number, artifact: ArtifactReference) =>
     invoke<AtomicMemoryDetail>("atomic_memory_entry", { generation, artifact }),
+  atomicMemoryState: (generation: number, artifactId: string) =>
+    invoke<AtomicMemoryStateResponse>("atomic_memory_state", {
+      generation,
+      artifactId,
+    }),
+  replaceAtomicMemory: (
+    generation: number,
+    artifact: ArtifactReference,
+    kind: string,
+    text: string,
+    description?: string,
+  ) =>
+    invoke<AtomicMemoryEditOutcome>("replace_atomic_memory", {
+      generation,
+      artifact,
+      kind,
+      text,
+      description,
+    }),
+  forgetAtomicMemory: (
+    generation: number,
+    artifact: ArtifactReference,
+    stateVersion: number,
+  ) =>
+    invoke<WriteOutcome>("forget_atomic_memory", {
+      generation,
+      artifact,
+      stateVersion,
+    }),
   cancelMemory: (generation: number) =>
     invoke<void>("cancel_memory_reads", { generation }),
   state: () => invoke<DesktopState>("desktop_state"),
@@ -78,8 +121,11 @@ export const desktopApi = {
     invoke<DesktopState>("remove_profile", { id, revision }),
   check: (id: string, activate: boolean) =>
     invoke<DesktopState>("check_connection", { id, activate }),
-  retryConnection: (generation: number) =>
-    invoke<DesktopState>("retry_connection", { generation }),
+  retryConnection: (generation: number, recheckActive = false) =>
+    invoke<DesktopState>(
+      "retry_connection",
+      recheckActive ? { generation, recheckActive } : { generation },
+    ),
   probeReadiness: (id: string, revision: number) =>
     invoke<DesktopState>("probe_readiness", { id, revision }),
   disconnect: () => invoke<DesktopState>("disconnect"),

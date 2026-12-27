@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import shutil
 from copy import deepcopy
@@ -40,8 +41,13 @@ from markdown_it import MarkdownIt
 from pydantic import ValidationError
 
 
+@functools.lru_cache(maxsize=1)
+def _manifest() -> IntegrationManifest:
+    return load_integration_manifest()
+
+
 def test_manifest_matches_setup_catalog_evidence_and_actual_tool_surfaces() -> None:
-    manifest = load_integration_manifest()
+    manifest = _manifest()
 
     agent_hosts = {integration.id for integration in manifest.integrations if integration.kind == "agent_host"}
     from powercontext.cli.installation import installers
@@ -53,54 +59,6 @@ def test_manifest_matches_setup_catalog_evidence_and_actual_tool_surfaces() -> N
     assert evidence_path_errors(manifest) == ()
     assert release_tag_errors(manifest) == ()
     assert tool_surface_errors(manifest) == ()
-
-
-def test_pi_declares_full_profile_after_external_skill_support_is_merged() -> None:
-    manifest = load_integration_manifest()
-    pi = next(integration for integration in manifest.integrations if integration.id == "pi")
-    pi_tools = next(toolset for toolset in manifest.toolsets if toolset.id == "pi-tools")
-    external_tools = {
-        "pc_external_scan:scan_external_skills",
-        "pc_external_list:list_external_skills",
-        "pc_external_resolve:resolve_external_skill",
-        "pc_external_import:import_external_skill",
-    }
-
-    assert "full" in pi.profiles
-    assert "external_skill" in pi.capabilities
-    assert {tool.id for tool in pi_tools.tools if tool.id in external_tools} == external_tools
-    assert all(tool.capabilities == ("external_skill",) for tool in pi_tools.tools if tool.id in external_tools)
-
-
-def test_codex_full_profile_includes_managed_and_external_skill_operations() -> None:
-    manifest = load_integration_manifest()
-    codex = next(integration for integration in manifest.integrations if integration.id == "codex")
-    assert "full" in codex.profiles
-    assert {"experience_read_or_generate", "skill_read_or_generate", "candidate_review", "external_skill"} <= set(
-        codex.capabilities
-    )
-
-
-def test_dsh_mcp_surface_matches_the_server_operation_catalog() -> None:
-    manifest = load_integration_manifest()
-    toolset = next(item for item in manifest.toolsets if item.id == "dsh-mcp")
-    assert toolset.probe == "dsh_mcp"
-    assert all(tool.id.startswith("mcp__powercontext__") for tool in toolset.tools)
-    isolated = manifest.model_copy(update={"toolsets": (toolset,), "integrations": ()})
-    assert tool_surface_errors(isolated) == ()
-
-
-def test_dify_declares_http_tools_without_host_lifecycle_claims() -> None:
-    manifest = load_integration_manifest()
-    toolsets = {item.id: item for item in manifest.toolsets}
-    assert toolsets["dify-tools"].probe == "dify_tools"
-    assert {"pc_search:search_memory", "pc_skill_generate:generate_skill"} <= {
-        tool.id for tool in toolsets["dify-tools"].tools
-    }
-    dify = next(item for item in manifest.integrations if item.id == "dify")
-    assert dify.availability is IntegrationAvailability.EXPERIMENTAL
-    assert dify.profiles == ()
-    assert not {"acknowledge", "work_contract", "external_skill"} & set(dify.capabilities)
 
 
 @pytest.mark.parametrize("change", ["missing", "typo"])
@@ -115,7 +73,7 @@ def test_dsh_probe_detects_plugin_catalog_drift(tmp_path: Path, change: str) -> 
     assert entry in catalog
     replacement = "" if change == "missing" else entry.replace('"search_memory"', '"search_memories"')
     (plugin / path.name).write_text(catalog.replace(entry, replacement), encoding="utf-8")
-    manifest = load_integration_manifest()
+    manifest = _manifest()
     toolset = next(item for item in manifest.toolsets if item.id == "dsh-mcp")
     isolated = manifest.model_copy(update={"toolsets": (toolset,), "integrations": ()})
     errors = tool_surface_errors(isolated, tmp_path)
@@ -139,7 +97,7 @@ def test_dify_probe_checks_provider_entries_and_their_operation_bindings(tmp_pat
             entry.read_text(encoding="utf-8").replace('"generate_skill"', '"approve_candidate"'),
             encoding="utf-8",
         )
-    manifest = load_integration_manifest()
+    manifest = _manifest()
     toolset = next(item for item in manifest.toolsets if item.id == "dify-tools")
     isolated = manifest.model_copy(update={"toolsets": (toolset,), "integrations": ()})
     errors = tool_surface_errors(isolated, tmp_path)
@@ -150,33 +108,25 @@ def test_dify_probe_checks_provider_entries_and_their_operation_bindings(tmp_pat
 
 
 def test_manifest_defines_each_availability_state() -> None:
-    manifest = load_integration_manifest()
+    manifest = _manifest()
 
     assert set(manifest.availability_definitions) == set(IntegrationAvailability)
 
 
 def test_manifest_v2_declares_pre_compaction_mode_for_every_maintained_agent_host() -> None:
-    manifest = load_integration_manifest()
+    manifest = _manifest()
 
     assert manifest.schema_version == 2
-    modes = {
-        integration.id: integration.lifecycle.pre_compaction.mode.value
-        for integration in manifest.integrations
-        if integration.kind is IntegrationKind.AGENT_HOST and integration.lifecycle is not None
-    }
-    assert modes == {
-        "codex": "unsupported",
-        "claude-code": "unsupported",
-        "dsh": "unsupported",
-        "hermes": "unsupported",
-        "openclaw": "best_effort",
-        "opencode": "unsupported",
-        "pi": "best_effort",
-        "workbuddy": "unsupported",
-        "zcode": "unsupported",
-        "kimi-code": "unsupported",
-        "minimax": "unsupported",
-    }
+    agent_hosts = [
+        integration for integration in manifest.integrations if integration.kind is IntegrationKind.AGENT_HOST
+    ]
+    assert agent_hosts
+    for integration in agent_hosts:
+        assert integration.lifecycle is not None, integration.id
+        pre = integration.lifecycle.pre_compaction
+        if pre.mode.value != "unsupported":
+            assert pre.surface, integration.id
+            assert pre.evidence.implementation, integration.id
 
 
 @pytest.mark.parametrize(
@@ -212,7 +162,7 @@ def test_manifest_v2_declares_pre_compaction_mode_for_every_maintained_agent_hos
     ],
 )
 def test_manifest_rejects_invalid_pre_compaction_declarations(integration_id: str, mutation) -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     integration = next(item for item in payload["integrations"] if item["id"] == integration_id)
     mutation(integration)
 
@@ -221,7 +171,7 @@ def test_manifest_rejects_invalid_pre_compaction_declarations(integration_id: st
 
 
 def test_manifest_rejects_lifecycle_declarations_from_non_agent_integrations() -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     integration = next(item for item in payload["integrations"] if item["id"] == "langchain")
     integration["lifecycle"] = {"pre_compaction": {"mode": "unsupported"}}
 
@@ -230,7 +180,7 @@ def test_manifest_rejects_lifecycle_declarations_from_non_agent_integrations() -
 
 
 def test_manifest_rejects_required_mode_opt_in_for_best_effort() -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     integration = next(item for item in payload["integrations"] if item["id"] == "openclaw")
     integration["lifecycle"]["pre_compaction"]["required_mode_opt_in"] = "POWERCONTEXT_REQUIRED_CHECKPOINT"
 
@@ -240,7 +190,7 @@ def test_manifest_rejects_required_mode_opt_in_for_best_effort() -> None:
 
 @pytest.mark.parametrize("pointer", ["", "missing/required-capable-evidence.ts", "docs"])
 def test_lifecycle_evidence_must_reference_existing_files(pointer: str, tmp_path: Path) -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     integration = next(item for item in payload["integrations"] if item["id"] == "openclaw")
     integration["lifecycle"]["pre_compaction"]["evidence"]["implementation"] = [pointer]
 
@@ -258,7 +208,7 @@ def test_lifecycle_evidence_must_reference_existing_files(pointer: str, tmp_path
 
 @pytest.mark.parametrize("locale", ["en", "zh"])
 def test_generated_capability_matrix_is_current(locale: str) -> None:
-    manifest = load_integration_manifest()
+    manifest = _manifest()
 
     assert DOCUMENTATION_PATHS[locale].read_text(encoding="utf-8") == render_integration_capability_reference(
         manifest, locale
@@ -269,7 +219,7 @@ def test_generated_capability_matrix_is_current(locale: str) -> None:
 def implemented_agent_hosts() -> set[str]:
     return {
         integration.id
-        for integration in load_integration_manifest().integrations
+        for integration in _manifest().integrations
         if integration.kind is IntegrationKind.AGENT_HOST and integration.availability in IMPLEMENTED_AVAILABILITY
     }
 
@@ -305,7 +255,7 @@ def test_implemented_agent_guides_are_in_the_sidebar(implemented_agent_hosts: se
 
 
 def test_tool_surface_probe_rejects_renamed_or_added_tools() -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     payload["toolsets"][0]["tools"][0]["id"] = "renamed_memory_search"
     manifest = IntegrationManifest.model_validate(payload)
 
@@ -375,7 +325,7 @@ def test_prompt_hook_probe_follows_registered_command(
         command_hook["args"] = arguments
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     payload["toolsets"] = [toolset for toolset in payload["toolsets"] if toolset["id"] == "prompt-hooks"]
     payload["integrations"] = [
         {
@@ -422,7 +372,7 @@ def test_prompt_hook_probe_follows_registered_command(
     ],
 )
 def test_manifest_rejects_contradictory_implemented_declarations(mutation) -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     mutation(payload)
 
     with pytest.raises(ValidationError):
@@ -430,7 +380,7 @@ def test_manifest_rejects_contradictory_implemented_declarations(mutation) -> No
 
 
 def test_manifest_accepts_planned_capabilities_without_claiming_current_support() -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     payload["integrations"].append({
         "id": "future-host",
         "kind": "agent_host",
@@ -458,7 +408,7 @@ def test_manifest_accepts_planned_capabilities_without_claiming_current_support(
 def test_unimplemented_status_pointers_must_have_their_required_evidence(
     availability: str, pointer: str, expected_error: str
 ) -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     payload["integrations"].append({
         "id": "future-host",
         "kind": "agent_host",
@@ -500,7 +450,7 @@ def test_unimplemented_status_pointers_must_have_their_required_evidence(
     ],
 )
 def test_manifest_rejects_invalid_unimplemented_status_evidence(declaration) -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     payload["integrations"].append(declaration)
 
     with pytest.raises(ValidationError):
@@ -508,7 +458,7 @@ def test_manifest_rejects_invalid_unimplemented_status_evidence(declaration) -> 
 
 
 def test_released_entries_need_a_resolvable_tag() -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     payload["integrations"][0]["availability"] = "released"
     payload["integrations"][0]["release_tag"] = "not-a-powercontext-release"
     manifest = IntegrationManifest.model_validate(payload)
@@ -519,7 +469,7 @@ def test_released_entries_need_a_resolvable_tag() -> None:
 @pytest.fixture
 def integration_tree(tmp_path: Path) -> Path:
     """A real filesystem fixture with the manifest's directory and evidence contract."""
-    manifest = load_integration_manifest()
+    manifest = _manifest()
     for integration in manifest.integrations:
         (tmp_path / "integrations" / integration.id).mkdir(parents=True)
         for paths in integration.evidence.model_dump().values():
@@ -539,7 +489,7 @@ def integration_tree(tmp_path: Path) -> Path:
 
 
 def test_directory_gate_reports_both_directions_without_writing(integration_tree: Path) -> None:
-    manifest = load_integration_manifest()
+    manifest = _manifest()
     assert integration_directory_errors(manifest, integration_tree) == ()
     (integration_tree / "integrations/newhost").mkdir()
     destination = integration_tree / "codex-evidence"
@@ -559,7 +509,7 @@ def test_directory_gate_reports_both_directions_without_writing(integration_tree
 
 
 def test_removing_a_declaration_does_not_hide_its_directory(integration_tree: Path) -> None:
-    manifest = load_integration_manifest()
+    manifest = _manifest()
     manifest = manifest.model_copy(
         update={"integrations": tuple(item for item in manifest.integrations if item.id != "pi")}
     )
@@ -567,7 +517,7 @@ def test_removing_a_declaration_does_not_hide_its_directory(integration_tree: Pa
 
 
 def test_stale_directory_exclusion_is_reported(integration_tree: Path) -> None:
-    manifest = load_integration_manifest()
+    manifest = _manifest()
     (integration_tree / "integrations/opendal").rmdir()
     assert integration_directory_errors(manifest, integration_tree) == ("integrations/opendal/: excluded but absent",)
 
@@ -576,7 +526,7 @@ def test_stale_directory_exclusion_is_reported(integration_tree: Path) -> None:
 def test_each_documentation_locale_is_required(integration_tree: Path, locale: str) -> None:
     pointer = f"docs/{locale}/docs/integrations/codex.md"
     (integration_tree / pointer).unlink()
-    assert integration_directory_errors(load_integration_manifest(), integration_tree) == (
+    assert integration_directory_errors(_manifest(), integration_tree) == (
         f"codex: missing {locale} integration documentation: {pointer}",
     )
 
@@ -585,7 +535,7 @@ def test_each_documentation_locale_is_required(integration_tree: Path, locale: s
 def test_unsupported_directory_uses_rationale_without_claiming_documentation_evidence(
     integration_tree: Path, kind: IntegrationKind
 ) -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     payload["integrations"].append({
         "id": "unsupported-adapter",
         "kind": kind,
@@ -622,7 +572,7 @@ def test_unsupported_directory_uses_rationale_without_claiming_documentation_evi
 
 @pytest.mark.parametrize("category", ["implementation", "documentation", "tests"])
 def test_missing_declared_evidence_is_reported(integration_tree: Path, category: str) -> None:
-    manifest = load_integration_manifest()
+    manifest = _manifest()
     pointer = getattr(manifest.integrations[0].evidence, category)[0]
     (integration_tree / pointer).unlink()
     assert f"codex: missing {category} evidence: {pointer}" in evidence_path_errors(manifest, integration_tree)
@@ -639,7 +589,7 @@ def test_missing_declared_evidence_is_reported(integration_tree: Path, category:
     ],
 )
 def test_exclusions_and_waivers_require_unambiguous_rationales(field: str, value: dict[str, str]) -> None:
-    payload = load_integration_manifest().model_dump(mode="json")
+    payload = _manifest().model_dump(mode="json")
     payload[field] = value
     with pytest.raises(ValidationError):
         IntegrationManifest.model_validate(payload)

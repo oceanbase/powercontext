@@ -72,7 +72,6 @@ const state: DesktopState = {
       endpoint: "http://127.0.0.1:8000",
       authentication: "unauthenticated_loopback",
       caPem: null,
-      compatibility: null,
       credentialState: "not_required",
     },
   ],
@@ -83,7 +82,6 @@ const state: DesktopState = {
     scope: null,
     report,
   },
-  compatibilityProfiles: [],
   pendingCredentialCleanup: 0,
   lastWrite: null,
 };

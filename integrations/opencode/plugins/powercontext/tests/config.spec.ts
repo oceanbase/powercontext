@@ -31,6 +31,13 @@ describe('resolveConfig', () => {
     expect(config.promptRecall).toBe(true)
     expect(config.capturePrompts).toBe(true)
     expect(config.maxBytes).toBe(8000)
+    expect(config.generationTimeoutMs).toBe(60_000)
+  })
+
+  it('bounds the generation timeout', () => {
+    expect(resolveConfig({ POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS: '120000' }).generationTimeoutMs)
+      .toBe(120_000)
+    expect(() => resolveConfig({ POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS: '999' })).toThrow(/between 1000 and 300000/)
   })
 
   it('turns prompt recall off independently of prompt capture', () => {

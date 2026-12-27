@@ -433,10 +433,10 @@ def test_statistics_outage_does_not_block_topic_memory_writes(tmp_path, monkeypa
 def test_usage_lock_wait_does_not_expire_successful_topic_embedding(tmp_path, monkeypatch, operation):
     """A competing writer must not fail the write nor spend the embedding deadline.
 
-    Usage is best-effort, and this holds SQLite's write lock for as long as the
-    recorder is willing to wait, so that one record may legitimately be dropped.
-    What must hold is that the business write still succeeds with exactly one
-    model call, and that the recorder keeps accounting once the contender is gone.
+    This holds SQLite's write lock during each recorder attempt that writes while
+    the request runs. What must hold is that the business write still succeeds with
+    exactly one model call, and that the recorder keeps accounting once the
+    contender is gone.
     """
 
     class CountedEmbeddings(UsageEmbeddings):
@@ -460,7 +460,18 @@ def test_usage_lock_wait_does_not_expire_successful_topic_embedding(tmp_path, mo
             finally:
                 await locker.rollback()
 
-    with TestClient(_app(tmp_path, embedding, embedding_timeout=0.1, busy_timeout_ms=300)) as client:
+    # The embedding deadline and busy timeout stay short because they are under test.
+    # The recorder's budgets are not: a slow runner must still record usage and
+    # drain it before the final count.
+    app = _app(
+        tmp_path,
+        embedding,
+        embedding_timeout=0.1,
+        busy_timeout_ms=300,
+        model_usage_write_timeout_seconds=20.0,
+        model_usage_flush_timeout_seconds=30.0,
+    )
+    with TestClient(app) as client:
         source, target = _scope(client, "usage-lock-source"), _scope(client, "usage-lock-target")
         initial = None
         if operation != "create":
@@ -703,7 +714,7 @@ def test_cancelling_a_statistics_read_during_a_stalled_usage_write_leaves_the_ru
         settled = asyncio.Event()
         original_record = StatisticsRepository.record
         flushing = asyncio.Event()
-        original_flush = RelationalScopedStatistics.flush_model_usage
+        original_flush = RelationalScopedStatistics.flush_accounting
         record_write_budget = 30.0
 
         async def observed_flush(statistics):
@@ -743,7 +754,7 @@ def test_cancelling_a_statistics_read_during_a_stalled_usage_write_leaves_the_ru
             payload = {"family": "topic-memory", "content": _content("cancelled")}
             with monkeypatch.context() as injected:
                 injected.setattr(StatisticsRepository, "record", stalled_record)
-                injected.setattr(RelationalScopedStatistics, "flush_model_usage", observed_flush)
+                injected.setattr(RelationalScopedStatistics, "flush_accounting", observed_flush)
                 stats_payload = {"selection": {"mode": "exact", "scope_ids": [scope]}}
                 pending = None
                 try:

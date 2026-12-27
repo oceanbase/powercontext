@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -23,11 +22,11 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
 
 import pytest
 
-from tests.git_worktree_support import ScopeBindings, check_worktree_fallback, make_git_layout
+from tests.lifecycle_support import BIND
+from tests.lifecycle_support import lifecycle_server as lifecycle_server
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_ROOT = REPOSITORY_ROOT / "integrations" / "claude-code" / "plugins" / "powercontext"
@@ -154,86 +153,28 @@ def test_mcp_headers_helper_command_runs_from_a_plugin_root_with_spaces(tmp_path
     assert json.loads(result.stdout) == {"Authorization": "Bearer saved-token"}
 
 
-def test_scope_resolver_and_workspace_binding_use_the_server(
-    scope_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    requests: list[tuple[str, dict[str, object], str]] = []
-
-    def request(path, payload, *, host, settings, deadline, method="POST"):
-        requests.append((path, payload, method))
-        return {"scope_id": "scp_00000000000000000000000000"}
-
-    monkeypatch.setattr(scope_binding_client, "_request_json", request)
-    settings = scope_module.ClaudeCodePluginSettings(scope_id="scp_00000000000000000000000000").scope_binding_settings()
-
-    resolved = scope_binding_client.resolve_scope_id(
-        scope_module.CLAUDE_CODE,
-        str(tmp_path),
-        session_id="session-1",
-        settings=settings,
-        deadline=float("inf"),
-    )
-    bound = scope_binding_client.bind_scope(
-        scope_module.CLAUDE_CODE,
-        str(tmp_path),
-        resolved,
-        settings=settings,
-        deadline=float("inf"),
-    )
-
-    assert bound == resolved
-    assert requests[0][0] == "/v1/scope-bindings/resolve"
-    assert requests[0][1]["explicit_scope_id"] == resolved
-    binding_keys = cast(list[dict[str, Any]], requests[0][1]["binding_keys"])
-    assert [key["kind"] for key in binding_keys] == ["session", "workspace"]
-    assert binding_keys[0]["external_id"] == "session-1"
-    assert binding_keys[1]["external_id"] != str(tmp_path)
-    assert requests[1][0] == "/v1/scope-bindings"
-    assert requests[1][2] == "PUT"
-
-
-def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_own(
-    scope_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    layout = make_git_layout(tmp_path, monkeypatch)
-    bindings = ScopeBindings()
-
-    def request(path, payload, *, host, settings, deadline, method="POST"):
-        if path == "/v1/scope-bindings/resolve":
-            return {"scope_id": bindings.resolve(payload["binding_keys"])}
-        if path == "/v1/scope-bindings":
-            bindings.set(payload["key"], payload["scope_id"])
-            return {"scope_id": payload["scope_id"]}
-        return {"cleared": bindings.clear(payload["key"])}
-
-    monkeypatch.setattr(scope_binding_client, "_request_json", request)
+def test_explicit_scope_and_session_use_claude_workspace_keys(
+    scope_module, scope_binding_client, lifecycle_server, tmp_path
+):
+    settings = scope_module.ClaudeCodePluginSettings(
+        server_url=lifecycle_server.url, scope_id="scope:test"
+    ).scope_binding_settings()
     host = scope_module.CLAUDE_CODE
-    options = {"settings": scope_module.ClaudeCodePluginSettings().scope_binding_settings(), "deadline": float("inf")}
-
-    check_worktree_fallback(
-        checkout=layout.checkout,
-        worktree=layout.worktree_sub,
-        bare_worktree=layout.bare_worktree,
-        resolve=lambda cwd: scope_binding_client.resolve_scope_id(host, str(cwd), session_id=None, **options),
-        bind=lambda cwd, scope_id: scope_binding_client.bind_scope(host, str(cwd), scope_id, **options),
-        clear=lambda cwd: scope_binding_client.clear_scope_binding(host, str(cwd), **options),
+    scope = scope_binding_client.resolve_scope_id(
+        host, str(tmp_path), session_id="session-1", settings=settings, deadline=float("inf")
     )
-    # The first workspace key is still the hash of the resolved Git top level, so existing bindings keep matching.
-    keys = scope_binding_client.binding_keys(host, str(layout.worktree_sub), session_id="session-a")
-    assert [key["external_id"] for key in keys] == [
-        "session-a",
-        hashlib.sha256(os.fsencode(layout.worktree)).hexdigest(),
-        hashlib.sha256(os.fsencode(layout.checkout)).hexdigest(),
-    ]
-    assert scope_binding_client.binding_keys(host, str(layout.checkout_sub), session_id=None) == [
-        {"integration": host.integration, "kind": "workspace", "external_id": keys[2]["external_id"]}
-    ]
+    assert (
+        scope_binding_client.bind_scope(host, str(tmp_path), scope, settings=settings, deadline=float("inf"))
+        == "scope:test"
+    )
+    request, binding = lifecycle_server.requests
+    assert request.body["explicit_scope_id"] == "scope:test"
+    session, shared, legacy = request.body["binding_keys"]
+    assert session == {"integration": "claude-code", "kind": "session", "external_id": "session-1"}
+    assert shared["integration"] == "shared"
+    assert legacy == dict(shared, integration="claude-code")
+    assert shared["external_id"] != str(tmp_path)
+    assert (binding.method, binding.path, binding.body) == ("PUT", BIND, {"key": shared, "scope_id": "scope:test"})
 
 
 @pytest.mark.parametrize(
@@ -259,6 +200,10 @@ def test_environment_override_controls_prompt_capture(
     monkeypatch.setenv("POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS", "false")
 
     assert settings_module.ClaudeCodePluginSettings.from_environment().capture_prompts is False
+
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_PROMPT_RECALL", "false")
+    monkeypatch.setenv("POWERCONTEXT_CLAUDE_PROMPT_RECALL", "true")
+    assert settings_module.ClaudeCodePluginSettings.from_environment().prompt_recall is True
 
 
 def test_saved_plugin_http_option_only_authorizes_its_own_endpoint(settings_module, monkeypatch, tmp_path):

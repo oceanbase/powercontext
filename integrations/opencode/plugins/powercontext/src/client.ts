@@ -20,14 +20,16 @@ import {
   PLUGIN_USER_AGENT,
   REQUEST_ID_HEADER,
   ServerResponseError,
+  RequestTimeoutError,
   UnavailableError,
   UnknownOperationError,
 } from './errors.ts'
 import { OPERATIONS, type OperationId, type OperationSpec } from './operations.generated.ts'
+import { hasStatus, isRedirect, prepareRequest, type FetchFn, type PreparedRequest } from './request-construction.ts'
 import { normalizeServerUrl } from './transport.ts'
 
 export type JsonObject = Record<string, unknown>
-export type FetchFn = (input: string, init: RequestInit) => Promise<Response>
+export type { FetchFn } from './request-construction.ts'
 export type ClientSuccess = { kind: 'json'; value: unknown; status: number; requestId: string | undefined; etag?: string }
 
 export interface ClientOptions {
@@ -109,76 +111,6 @@ async function readLimitedBody(response: Response): Promise<Uint8Array> {
   return body
 }
 
-function queryString(payload: JsonObject | undefined): string {
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(payload ?? {})) {
-    if (value === undefined || value === null) continue
-    for (const item of Array.isArray(value) ? value : [value]) params.append(key, String(item))
-  }
-  const encoded = params.toString()
-  return encoded ? `?${encoded}` : ''
-}
-
-interface PreparedRequest {
-  path: string
-  query: string
-  headers: Record<string, string>
-  body: JsonObject | undefined
-}
-
-function encodePathSegment(value: unknown): string {
-  return encodeURIComponent(String(value)).replace(/[!'()*]/g, (character) => (
-    `%${character.charCodeAt(0).toString(16).toUpperCase()}`
-  ))
-}
-
-function headerPayloadKey(name: string): string {
-  return name.toLowerCase().replaceAll('-', '_')
-}
-
-function prepareRequest(spec: OperationSpec, payload: JsonObject | undefined): PreparedRequest {
-  const remaining = { ...(payload ?? {}) }
-  let path = spec.path as string
-  for (const name of spec.pathParameters as readonly string[]) {
-    const value = remaining[name]
-    if (value === undefined || value === null) {
-      throw new TypeError(`${spec.method} ${spec.path} requires ${name}`)
-    }
-    path = path.replace(`{${name}}`, encodePathSegment(value))
-    delete remaining[name]
-  }
-
-  const headers: Record<string, string> = {}
-  for (const name of spec.headerParams as readonly string[]) {
-    const alias = headerPayloadKey(name)
-    const value = remaining[name] ?? remaining[alias]
-    delete remaining[name]
-    delete remaining[alias]
-    if (value !== undefined && value !== null) headers[name] = String(value)
-  }
-
-  const queryPayload: JsonObject = {}
-  for (const name of spec.queryParams as readonly string[]) {
-    const value = remaining[name]
-    delete remaining[name]
-    if (value !== undefined && value !== null) queryPayload[name] = value
-  }
-  return {
-    path,
-    query: queryString(queryPayload),
-    headers,
-    body: spec.location === 'body' ? remaining : undefined,
-  }
-}
-
-function hasStatus(statuses: readonly number[], status: number): boolean {
-  return statuses.includes(status)
-}
-
-function isRedirect(status: number): boolean {
-  return status >= 300 && status < 400
-}
-
 export class PowerContextClient {
   private readonly fetchImpl: FetchFn
 
@@ -191,8 +123,10 @@ export class PowerContextClient {
     if (!(id in OPERATIONS)) throw new UnknownOperationError(id)
     const spec = OPERATIONS[id as OperationId]
     const prepared = prepareRequest(spec, payload)
+    const timeoutSignal = createTimeoutSignal(this.options.requestTimeoutMs)
+    const requestSignal = signal ? combineSignals([timeoutSignal, signal]) : timeoutSignal
     try {
-      const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, signal))
+      const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, requestSignal))
       const success = (response.status >= 200 && response.status < 300)
         || hasStatus(spec.successStatuses as readonly number[], response.status)
       if (isRedirect(response.status) && !success) throw new InvalidResponseError(spec.path)
@@ -223,6 +157,9 @@ export class PowerContextClient {
       if (error instanceof ServerResponseError || error instanceof InvalidResponseError || error instanceof UnknownOperationError) {
         throw error
       }
+      if (timeoutSignal.aborted && requestSignal.reason === timeoutSignal.reason) {
+        throw new RequestTimeoutError(prepared.path, error)
+      }
       throw new UnavailableError(prepared.path, error)
     }
   }
@@ -239,9 +176,7 @@ export class PowerContextClient {
       ...request.headers,
     }
     if (this.options.authorization) headers.Authorization = this.options.authorization
-    const signals = [createTimeoutSignal(this.options.requestTimeoutMs)]
-    if (signal) signals.push(signal)
-    const init: RequestInit = { method: spec.method, headers, redirect: 'manual', signal: combineSignals(signals) }
+    const init: RequestInit = { method: spec.method, headers, redirect: 'manual', signal }
     if (spec.location === 'body') {
       headers['Content-Type'] = 'application/json'
       init.body = JSON.stringify(request.body ?? {})

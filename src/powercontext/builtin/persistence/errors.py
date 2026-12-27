@@ -120,6 +120,16 @@ class ArtifactProcessingLeadershipLostError(RepositoryError):
         )
 
 
+class ArtifactProcessingClaimLostError(RepositoryError):
+    """Raised when a processing transaction no longer holds the claim on its intent."""
+
+    def __init__(self, binding_name: str, scope_id: str, claim_token: str) -> None:
+        self.binding_name = binding_name
+        self.scope_id = scope_id
+        self.claim_token = claim_token
+        super().__init__(f"artifact processing claim {claim_token!r} lost for {binding_name!r} in Scope {scope_id!r}")
+
+
 class ArtifactProcessingWaveIncompleteError(RepositoryError):
     """Raised when an automatic wave completion is not covered by its Cursor."""
 

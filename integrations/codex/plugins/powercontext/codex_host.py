@@ -29,4 +29,5 @@ CODEX = HostProfile(
         directory_variable="POWERCONTEXT_BOOTSTRAP_STATE_DIR",
         plugin_data_variable="PLUGIN_DATA",
     ),
+    legacy_workspace_binding=True,
 )

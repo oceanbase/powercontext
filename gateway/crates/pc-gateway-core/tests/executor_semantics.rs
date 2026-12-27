@@ -19,7 +19,9 @@ use pc_gateway_core::{
     LifecycleStopReason, ManagedCall, ManagedOutcome, ModelSendState, RequestControl,
     TurnCounterSnapshot,
 };
-use pc_gateway_evidence::{BufferedEvidenceSink, NoopEvidenceSink};
+use pc_gateway_evidence::{
+    BufferedEvidenceSink, CallEvidence, EvidenceSink, NoopEvidenceSink, PrepareResult,
+};
 use pc_gateway_protocol::{
     CanonicalMessage, CanonicalRequest, OutputLimits, RenderedPayload, Role, WireRenderer,
 };
@@ -253,6 +255,7 @@ fn raw_response() -> SendOutcome {
 
 fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> ContextCheckResult {
     ContextCheckResult {
+        early_release: false,
         schema: pc_gateway_types::CONTEXT_CHECK_SCHEMA.into(),
         phase,
         decision,
@@ -274,6 +277,7 @@ fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> Conte
 
 fn call() -> ManagedCall {
     ManagedCall {
+        live: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: "project:test".into(),
         target_profile: "openai:test".into(),
@@ -1955,6 +1959,7 @@ async fn expired_send_verdict_never_sends() {
     // reviewer 探针：valid_until 已过期 → 不发送（P1-4）。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             valid_until: "2000-01-01T00:00:00Z".into(), // 已过期
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2023,6 +2028,7 @@ async fn release_expired_after_capture_withholds() {
         vec![
             Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
             Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: "2000-01-01T00:00:00Z".into(), // release 过期
                 ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
             }),
@@ -2054,6 +2060,7 @@ async fn empty_valid_until_never_sends() {
     // parse_rfc3339_ms("") → None → unwrap_or(0) → now >= 0 → AdmissionExpired。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             valid_until: "".into(), // 空字符串 = Core 侧字段缺失或被中间层改写
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2081,6 +2088,7 @@ async fn malformed_valid_until_never_sends() {
     for bad in ["2026-10-28 09:55:06+00:00", "not-a-date", "@@@"] {
         let (executor, renderer, transport, _gate) = harness(
             vec![Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: bad.into(),
                 ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
             })],
@@ -2120,6 +2128,7 @@ async fn capture_duration_expires_deadline_withholds_release() {
             // 我们模拟：valid_until = now（恰好等于 now，check 时 now >= deadline 为 false，
             // capture 后 now >= deadline 为 true——由于时间流逝）。
             Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: chrono_now_rfc3339_plus_ms(0), // 立即过期
                 ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
             }),
@@ -2311,6 +2320,7 @@ async fn allow_with_incomplete_coverage_pauses() {
     // Without an explicit non-enforcing configuration, incomplete coverage pauses.
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             coverage: pc_gateway_types::ContextCheckCoverage {
                 profile: "text-and-tools.v1".into(),
                 complete: false, // ← 不完整覆盖
@@ -2340,6 +2350,7 @@ async fn allow_without_binding_pauses() {
     // allow 但 binding 为空 → 畸形 → 必须暂停（不得用 missing-binding 替代）。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             binding: None, // ← 缺失许可凭证
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2393,6 +2404,7 @@ async fn allow_with_wrong_schema_pauses() {
     // schema 不是 powercontext.context-check.v1 → 畸形对端。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             schema: "evil-schema-v99".into(),
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2421,6 +2433,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
         vec![
             Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
             Ok(ContextCheckResult {
+                early_release: false,
                 coverage: pc_gateway_types::ContextCheckCoverage {
                     profile: "text-and-tools.v1".into(),
                     complete: false,
@@ -2451,7 +2464,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
 async fn core_rejection_never_sends() {
     // Core 明确拒绝时没有准入，不得发送。
     let (executor, renderer, transport, _gate) = harness(
-        vec![Err(GateError::GateRejected(403))],
+        vec![Err(GateError::GateRejected(403.into()))],
         vec![raw_response()],
         2,
     );
@@ -3003,6 +3016,46 @@ async fn evidence_records_the_turn_kind_for_chat_and_responses_requests() {
         .map(|call| call.prepare_skipped)
         .collect();
     assert_eq!(skipped, vec![false, true, true, true, true]);
+}
+
+#[tokio::test]
+async fn cold_tool_continuation_records_one_prepare_skip() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct PrepareEvidence {
+        calls: BufferedEvidenceSink,
+        skipped: AtomicUsize,
+    }
+
+    impl EvidenceSink for PrepareEvidence {
+        fn record_call(&self, call: &CallEvidence) {
+            self.calls.record_call(call);
+        }
+
+        fn record_prepare(&self, result: PrepareResult) {
+            if matches!(result, PrepareResult::Skipped) {
+                self.skipped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let (executor, renderer, _transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    let evidence = PrepareEvidence::default();
+    let mut continuation = tool_loop_call("hello", 1, false);
+    continuation.conversation_id = Some("cold-tool-turn".into());
+    executor
+        .run(
+            request_control(),
+            continuation,
+            &RendererRef(renderer.clone()),
+            &evidence,
+        )
+        .await;
+
+    assert!(gate.prepare_queries.lock().unwrap().is_empty());
+    assert!(evidence.calls.calls()[0].prepare_skipped);
+    assert_eq!(evidence.skipped.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -3644,6 +3697,7 @@ fn allow_runs_with_fresh_release_bindings(n: usize) -> Vec<Result<ContextCheckRe
             [
                 Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
                 Ok(ContextCheckResult {
+                    early_release: false,
                     binding: Some(format!("release-{i}")),
                     ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
                 }),
@@ -3846,7 +3900,7 @@ async fn a_capture_conflict_is_recorded_without_blocking_release() {
     let (executor, renderer, _transport, gate) =
         harness(allow_runs(1), vec![chat_final_response("done again")], 2);
     // Core 对同一 Source ID 的不同内容返回 409 source_conflict。
-    *gate.capture_error.lock().unwrap() = Some(GateError::GateRejected(409));
+    *gate.capture_error.lock().unwrap() = Some(GateError::GateRejected(409.into()));
     let evidence = BufferedEvidenceSink::new();
     let mut c = tool_loop_call("fix the bug", 1, false);
     c.inject_context = false;
@@ -4570,6 +4624,7 @@ async fn rendered_capacity_includes_prepared_context_and_replay() {
             .run(
                 control,
                 ManagedCall {
+                    live: None,
                     degrade_policy: pc_gateway_core::DegradePolicy::Pause,
                     inject_context: true,
                     conversation_id: Some("capacity-test".into()),
@@ -5324,7 +5379,7 @@ async fn degraded_send_carries_no_injected_memory() {
 async fn gate_rejected_does_not_degrade() {
     // P2：Core 可达但返回 401/403/422（明确拒绝）→ 不降级（不是"不可达"）。
     let (executor, renderer, transport, _gate) = harness(
-        vec![Err(GateError::GateRejected(403))],
+        vec![Err(GateError::GateRejected(403.into()))],
         vec![raw_response()],
         2,
     );
@@ -5365,4 +5420,571 @@ async fn a_degraded_delivery_is_never_captured() {
     assert!(matches!(outcome, ManagedOutcome::Degraded { .. }));
     assert_eq!(transport.sends.lock().unwrap().len(), 1);
     assert!(gate.captured.lock().unwrap().is_empty());
+}
+
+fn independent_memory(text: &str) -> Result<PrepareContextResult, GateError> {
+    Ok(PrepareContextResult::Plain(PreparedContext {
+        schema: pc_gateway_types::PREPARED_CONTEXT_SCHEMA.into(),
+        status: "ready".into(),
+        content: Some(text.into()),
+        content_bytes: text.len() as u64,
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn independent_tool_turn_keeps_the_same_prefix_until_terminal_and_never_checks() {
+    let mut responses = (0..19)
+        .map(|_| chat_tool_call_response())
+        .collect::<Vec<_>>();
+    responses.extend([chat_final_response("done"), chat_final_response("new")]);
+    let (executor, renderer, transport, gate) = harness(vec![], responses, 2);
+    let executor = executor.with_independent(true).with_core_enforcement(false);
+    gate.prepare_queue.lock().unwrap().extend([
+        independent_memory("snapshot A"),
+        independent_memory("snapshot B"),
+    ]);
+    let r = RendererRef(renderer);
+    for i in 0..20 {
+        let mut request = tool_loop_call("make the change", i, false);
+        request.sediment = true;
+        request.capture_prefix = true;
+        let outcome = executor
+            .run(
+                RequestControl::without_deadline(None),
+                request,
+                &r,
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(
+            outcome,
+            ManagedOutcome::Released { binding: None, .. }
+        ));
+        tokio::time::advance(std::time::Duration::from_secs(310)).await;
+    }
+    executor.drain_captures().await;
+    assert_eq!(gate.capture_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    let handle = gate.captured_metadata.lock().unwrap()[0]["prefix_handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let prefix = executor.prefix(&handle, "project:test").unwrap();
+    assert_eq!(prefix.request_body, transport.sends.lock().unwrap()[19]);
+    assert!(!gate.captured.lock().unwrap()[0].1.contains("snapshot A"));
+    assert!(executor.prefix(&handle, "another-scope").is_none());
+    let request = tool_loop_call("make the change", 0, false);
+    executor
+        .run(
+            RequestControl::without_deadline(None),
+            request,
+            &r,
+            &NoopEvidenceSink,
+        )
+        .await;
+    let sent = transport.sends.lock().unwrap();
+    for (ix, payload) in sent.iter().enumerate() {
+        let body: serde_json::Value = serde_json::from_slice(payload).unwrap();
+        let name = if ix == 20 { "B" } else { "A" };
+        assert_eq!(
+            body["messages"][0]["content"],
+            format!("snapshot {name}\n\nmake the change")
+        );
+    }
+    assert!(gate.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn independent_concurrent_prepare_is_shared() {
+    let (executor, renderer, _, gate) = harness(
+        vec![],
+        vec![chat_tool_call_response(), chat_tool_call_response()],
+        1,
+    );
+    let executor = executor.with_independent(true).with_core_enforcement(false);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = || {
+        executor.run(
+            RequestControl::without_deadline(None),
+            tool_loop_call("hello", 0, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let wait = async {
+        tokio::task::yield_now().await;
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+        hold.notify_one();
+    };
+    let (a, b, _) = tokio::join!(run(), run(), wait);
+    assert!(
+        matches!(a, ManagedOutcome::Released { .. })
+            && matches!(b, ManagedOutcome::Released { .. })
+    );
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn independent_capture_retries_only_the_same_source_and_handle_after_unknown_write() {
+    let (executor, renderer, transport, gate) =
+        harness(vec![], vec![chat_final_response("answer")], 1);
+    let executor = executor.with_independent(true).with_core_enforcement(false);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *gate.capture_hold.lock().unwrap() = Some(hold.clone());
+    *gate.capture_error.lock().unwrap() = Some(GateError::GateUnavailable("lost ack".into()));
+    let mut request = tool_loop_call("hello", 0, false);
+    request.sediment = true;
+    request.capture_prefix = true;
+    let r = RendererRef(renderer);
+    let result = executor
+        .run(
+            RequestControl::without_deadline(None),
+            request,
+            &r,
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(result, ManagedOutcome::Released { .. }));
+    *gate.capture_hold.lock().unwrap() = None;
+    hold.notify_one();
+    executor.drain_captures().await;
+    let captured = gate.captured.lock().unwrap();
+    let metadata = gate.captured_metadata.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(captured[0], captured[1]);
+    assert_eq!(metadata[0], metadata[1]);
+    assert!(metadata[0].get("prefix_handle").is_some());
+    assert_eq!(executor.capture_stats().accepted, 1);
+    assert_eq!(transport.sends.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn independent_does_not_retry_invalid_certificates_or_override_required_checks() {
+    for reason in [
+        pc_gateway_transport::NotSentReason::TlsUntrusted,
+        pc_gateway_transport::NotSentReason::TlsHostname,
+    ] {
+        let (executor, renderer, transport, _) =
+            harness(vec![], vec![SendOutcome::NotSent(reason)], 3);
+        let result = executor
+            .with_core_enforcement(false)
+            .with_independent(true)
+            .run(
+                request_control(),
+                call(),
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(result, ManagedOutcome::NotSent { attempts: 1 }));
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+    }
+    for required in [false, true] {
+        let (executor, renderer, transport, gate) = harness(
+            vec![Ok(result(
+                CheckPhase::BeforeSend,
+                CheckDecision::Block,
+                &[],
+            ))],
+            vec![],
+            1,
+        );
+        let executor = executor
+            .with_independent(true)
+            .with_target_binding(required)
+            .with_core_enforcement(!required);
+        let outcome = executor
+            .run(
+                request_control(),
+                call(),
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Blocked { .. }));
+        assert_eq!(gate.seen.lock().unwrap().len(), 1);
+        assert!(transport.sends.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn independent_capture_preserves_turn_order_without_blocking_other_scopes() {
+    let (executor, renderer, _, gate) = harness(
+        vec![],
+        vec![
+            chat_final_response("one"),
+            chat_final_response("two"),
+            chat_final_response("three"),
+        ],
+        1,
+    );
+    let executor = executor.with_independent(true).with_core_enforcement(false);
+    let r = RendererRef(renderer);
+    let submit = |scope: &str, prompt: &str| {
+        let mut request = tool_loop_call(prompt, 0, false);
+        request.scope_id = scope.to_owned();
+        request.sediment = true;
+        request.inject_context = false;
+        executor.run(
+            RequestControl::without_deadline(None),
+            request,
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *gate.capture_hold.lock().unwrap() = Some(hold.clone());
+    let wait_for = |n| {
+        let gate = &gate;
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while gate.capture_requests.load(Ordering::SeqCst) < n {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    assert!(matches!(
+        submit("first", "alpha").await,
+        ManagedOutcome::Released { .. }
+    ));
+    wait_for(1).await;
+    *gate.capture_hold.lock().unwrap() = None;
+    assert!(matches!(
+        submit("first", "beta").await,
+        ManagedOutcome::Released { .. }
+    ));
+    assert!(matches!(
+        submit("second", "gamma").await,
+        ManagedOutcome::Released { .. }
+    ));
+    wait_for(2).await;
+    assert!(gate.captured.lock().unwrap()[1].1.contains("gamma"));
+    hold.notify_one();
+    executor.drain_captures().await;
+    assert!(gate.captured.lock().unwrap()[2].1.contains("beta"));
+    assert_eq!(executor.capture_stats().accepted, 3);
+}
+
+#[tokio::test]
+async fn independent_buffered_chat_delivers_the_stream_and_captures_one_turn() {
+    use axum::{http::header::CONTENT_TYPE, routing::post};
+    use pc_gateway_protocol::{GatewayRenderer, SubscriptionRenderer};
+    use pc_gateway_transport::{GatewayTransport, ReqwestTransport};
+
+    const SSE: &str = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"buffered answer\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(|| async { ([(CONTENT_TYPE, "text/event-stream")], SSE) }),
+        );
+        axum::serve(listener, app).await.unwrap()
+    });
+    let (_, _, _, gate) = harness(vec![], vec![], 1);
+    let transport = GatewayTransport::new(
+        ReqwestTransport::new(std::time::Duration::from_secs(5)).with_proxy(None),
+    )
+    .with_independent(true);
+    let executor = Executor::new(
+        FakeGateRef(gate.clone()),
+        transport,
+        NonZeroU32::new(1).unwrap(),
+    )
+    .with_independent(true)
+    .with_core_enforcement(false);
+    let renderer = SubscriptionRenderer {
+        inner: GatewayRenderer::Chat(Default::default()),
+        subscription: None,
+    };
+    let mut request = call();
+    request.target_url = format!("http://{address}/v1/chat/completions");
+    request.headers.clear();
+    request.sediment = true;
+    request.request.stream = true;
+    let result = executor
+        .run(request_control(), request, &renderer, &NoopEvidenceSink)
+        .await;
+    let ManagedOutcome::Released {
+        status,
+        body,
+        content_type,
+        ..
+    } = result
+    else {
+        panic!("buffered stream was not released: {result:?}");
+    };
+    assert_eq!(status, 200);
+    assert_eq!(content_type, "text/event-stream");
+    assert_eq!(body.as_ref(), SSE.as_bytes());
+    executor.drain_captures().await;
+    assert_eq!(gate.capture_requests.load(Ordering::SeqCst), 1);
+    let captured = gate.captured.lock().unwrap();
+    assert!(captured[0].1.contains("buffered answer"));
+    assert!(!captured[0].1.contains("[DONE]"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_independent_terminal_sibling_keeps_the_snapshot_for_a_tool_continuation() {
+    // The terminal branch may finish either before or after the tool branch.
+    for slow_tool in [false, true] {
+        let mut responses = vec![chat_tool_call_response(), chat_final_response("sibling")];
+        if !slow_tool {
+            responses.reverse();
+        }
+        responses.extend([chat_final_response("done"), chat_final_response("new")]);
+        let (executor, renderer, transport, gate) = harness(vec![], responses, 1);
+        let executor = executor.with_independent(true).with_core_enforcement(false);
+        gate.prepare_queue.lock().unwrap().extend([
+            independent_memory("first snapshot"),
+            independent_memory("fresh snapshot"),
+        ]);
+        let hold = Arc::new(tokio::sync::Notify::new());
+        transport
+            .send_holds
+            .lock()
+            .unwrap()
+            .push_back(Some(hold.clone()));
+        let renderer = RendererRef(renderer);
+        let run = |step| {
+            executor.run(
+                RequestControl::without_deadline(None),
+                tool_loop_call("question", step, false),
+                &renderer,
+                &NoopEvidenceSink,
+            )
+        };
+        let sibling = async {
+            let response = run(0).await;
+            hold.notify_one();
+            response
+        };
+        let (a, b) = tokio::join!(biased; run(0), sibling);
+        for response in [a, b, run(1).await, run(0).await] {
+            assert!(matches!(response, ManagedOutcome::Released { .. }));
+        }
+        let sent = transport.sends.lock().unwrap();
+        for (index, payload) in sent.iter().enumerate() {
+            let body: serde_json::Value = serde_json::from_slice(payload).unwrap();
+            let expected = if index == 3 {
+                "fresh snapshot"
+            } else {
+                "first snapshot"
+            };
+            assert_eq!(
+                body["messages"][0]["content"],
+                format!("{expected}\n\nquestion")
+            );
+        }
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_commit() {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::time::Duration;
+    use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
+
+    for lost_ack in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // A bound, non-listening TCP socket can time out on macOS. Close
+        // the listener for the refusal case and keep it for the lost ACK.
+        let listener = lost_ack.then_some(listener);
+        let core = pc_gateway_core::HttpGateClient::with_token(format!("http://{address}"), None);
+        let (_, renderer, transport, _) = harness(vec![], vec![chat_final_response("answer")], 1);
+        let executor = Executor::new(core, TransportRef(transport), NonZeroU32::MIN)
+            .with_independent(true)
+            .with_core_enforcement(false);
+        let mut turn = tool_loop_call(&"x".repeat(1500), 0, false);
+        turn.inject_context = false;
+        turn.sediment = true;
+        let outcome = executor
+            .run(
+                request_control(),
+                turn,
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+
+        let listener = timeout(Duration::from_secs(3), async {
+            if let Some(listener) = listener {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                // Core received bytes, then the connection closed without a response.
+                stream.read_u8().await.unwrap();
+                listener
+            } else {
+                // Wait for the first round of connection refusals before accepting.
+                while executor.capture_stats().retry == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                TcpListener::bind(address).await.unwrap()
+            }
+        })
+        .await
+        .unwrap();
+
+        let batches = Arc::new(Mutex::new(Vec::new()));
+        let seen = batches.clone();
+        let app = Router::new()
+            .route(
+                "/v1/source-limits",
+                get(|| async { Json(serde_json::json!({"source_content_max_chars":512})) }),
+            )
+            .route(
+                "/v1/sources/content/batch",
+                post(
+                    move |Json(batch): Json<CaptureContentSourcesRequest>| async move {
+                        let oversized = batch
+                            .sources
+                            .iter()
+                            .any(|source| source.content.chars().count() > 512);
+                        seen.lock().unwrap().push(batch.sources.len());
+                        (
+                            if oversized {
+                                StatusCode::UNPROCESSABLE_ENTITY
+                            } else {
+                                StatusCode::ACCEPTED
+                            },
+                            Json(serde_json::json!({})),
+                        )
+                    },
+                ),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        timeout(Duration::from_secs(4), executor.drain_captures())
+            .await
+            .unwrap();
+        server.abort();
+        let batches = batches.lock().unwrap();
+        if lost_ack {
+            assert_eq!(*batches, [1]);
+            assert_eq!(executor.capture_stats().failed, 1);
+        } else {
+            assert!(matches!(batches.as_slice(), [1, parts] if *parts > 1));
+            assert_eq!(executor.capture_stats().accepted, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn independent_capture_retries_only_limit_discovery_and_preserves_order() {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::time::Duration;
+    use tokio::{
+        sync::{mpsc, Notify},
+        time::timeout,
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let resume = Arc::new(Notify::new());
+    let retry = resume.clone();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let calls = lookups.clone();
+    let limits = get(move || async move {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({})));
+        }
+        retry.notified().await;
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({"source_content_max_chars":512})),
+        )
+    });
+    let capture = post(
+        move |Json(batch): Json<CaptureContentSourcesRequest>| async move {
+            let status = if batch
+                .sources
+                .iter()
+                .any(|s| s.content.chars().count() > 512)
+            {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::ACCEPTED
+            };
+            tx.send(batch.sources).unwrap();
+            (status, Json(serde_json::json!({})))
+        },
+    );
+    let app = Router::new()
+        .route("/v1/source-limits", limits)
+        .route("/v1/sources/content/batch", capture);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core = pc_gateway_core::HttpGateClient::with_token(
+        format!("http://{}", listener.local_addr().unwrap()),
+        None,
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let responses = (0..3).map(|_| chat_final_response("answer")).collect();
+    let (_, renderer, transport, _) = harness(vec![], responses, 1);
+    let executor = Executor::new(core, TransportRef(transport.clone()), NonZeroU32::MIN)
+        .with_independent(true)
+        .with_core_enforcement(false);
+    let renderer = RendererRef(renderer);
+    let run = |id: &str, text: &str| {
+        let mut turn = tool_loop_call(text, 0, false);
+        turn.conversation_id = Some(id.to_owned());
+        turn.inject_context = false;
+        turn.sediment = true;
+        turn.capture_prefix = true;
+        executor.run(request_control(), turn, &renderer, &NoopEvidenceSink)
+    };
+
+    timeout(Duration::from_secs(5), async {
+        assert!(matches!(
+            run("a", &"x".repeat(1500)).await,
+            ManagedOutcome::Released { .. }
+        ));
+        let rejected = rx.recv().await.unwrap();
+        assert_eq!(rejected.len(), 1);
+        for (id, text) in [("a", "next"), ("b", "other")] {
+            assert!(matches!(
+                run(id, text).await,
+                ManagedOutcome::Released { .. }
+            ));
+        }
+        assert!(rx.recv().await.unwrap()[0].content.contains("other"));
+        resume.notify_one();
+        executor.drain_captures().await;
+        let split = rx.recv().await.unwrap();
+        assert!(split.len() > 1 && split.iter().all(|s| s.content.chars().count() <= 512));
+        let prefix = &rejected[0].metadata.as_ref().unwrap()["prefix_handle"];
+        assert!(prefix.is_string());
+        assert_eq!(
+            split.last().unwrap().metadata.as_ref().unwrap()["prefix_handle"],
+            *prefix
+        );
+        assert!(rx.recv().await.unwrap()[0].content.contains("next"));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(executor.capture_stats().accepted, 3);
+        assert_eq!(lookups.load(Ordering::SeqCst), 2);
+        assert_eq!(transport.sends.lock().unwrap().len(), 3);
+    })
+    .await
+    .unwrap();
+    server.abort();
 }

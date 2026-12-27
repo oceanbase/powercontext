@@ -14,7 +14,7 @@ cover_alt: 模块化插件连接会话工作台与独立的项目上下文档案
 # 给 DeepSeek Harness 写一个 PowerContext 插件
 
 2026 年 8 月 13 日，DeepSeek 开源了 developer preview 阶段的
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。它最有意思的设计之一，是建立在
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。它的核心设计之一，是建立在
 [Cordis](https://github.com/cordiverse/cordis) 之上的插件系统：模型、工具、会话、沙箱、存储、循环、调度和 UI
 都可以作为插件组合，而不必修改 Harness 核心。
 
@@ -27,7 +27,7 @@ DeepSeek Harness 只需要一个薄适配层，把 Cordis 的生命周期、工�
 
 ## DeepSeek Harness 与 Cordis
 
-启动 DeepSeek Harness Web UI 的最短命令是：
+用一条命令就能启动 DeepSeek Harness Web UI：
 
 ```bash
 npx @deepseek-ai/dsh web
@@ -47,7 +47,7 @@ pnpm dsh web
 
 *截图保留产品原始界面与示例会话。*
 
-Cordis 把 Harness 反过来组织：能力不是固化在主程序里的模块，而是配置树上的可组合插件。插件注册的工具、命令、
+Cordis 采用反转控制的方式组织 Harness：所有能力都作为配置树上的插件按需组合，不再固化在主程序里。插件注册的工具、命令、
 事件和服务都是可回收的 effect；移除插件时，对应能力也会从运行时消失。
 
 <figure class="fig" id="fig-cordis-plugin-tree">
@@ -147,7 +147,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
 认证信息不要写进 patch。`--dump-config` 会输出合并后的完整配置树，密钥应通过环境变量传入。
 
-## 四层能力暴露
+## 分四层开放能力
 
 PowerContext 的公开 API 不应该全部变成模型工具，否则工具表会被大量低频操作淹没。插件使用四层接口覆盖完整能力：
 
@@ -203,7 +203,7 @@ Source 采集不等于 Memory 提取。显式写入 Memory 不需要 generation 
 </div>
 </figure>
 
-召回和采集采用 fail-open：Server 停止或请求超时不会中断正常对话。项目隔离则优先使用工作区规范化后的 Git remote，
+召回和采集默认自动降级放行：即使 Server 停止或请求超时，也不会中断正常对话。项目隔离则优先使用工作区规范化后的 Git remote，
 没有 remote 时使用工作区路径；也可以通过 `POWERCONTEXT_DSH_SCOPE_ID` 设置稳定 scope。
 
 ## 安装和验证
@@ -275,9 +275,9 @@ dsh web
 | `baseUrl` | `POWERCONTEXT_DSH_BASE_URL` | `http://127.0.0.1:8000` | Server 根 URL |
 | `authorization` | `POWERCONTEXT_DSH_AUTHORIZATION` | 空 | 完整 `Bearer <token>` |
 | `scopeId` | `POWERCONTEXT_DSH_SCOPE_ID` | 自动推导 | 覆盖项目 scope |
-| `timeoutMs` | — | `4000` | 自动召回与采集的共享预算 |
-| `requestTimeoutMs` | — | `1000` | 单次 HTTP 请求超时 |
-| `maxBytes` | — | `8000` | 准备上下文的大小预算 |
+| `timeoutMs` | 无 | `4000` | 自动召回与采集的共享预算 |
+| `requestTimeoutMs` | 无 | `1000` | 单次 HTTP 请求超时 |
+| `maxBytes` | 无 | `8000` | 准备上下文的大小预算 |
 | `capturePrompts` | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | 是否采集用户输入 |
 | `flushOnCapture` | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | 是否在采集后立即 flush |
 
@@ -288,12 +288,10 @@ export POWERCONTEXT_DSH_CAPTURE_PROMPTS=false
 dsh web
 ```
 
-不要在提示词、Memory、patch 或可由 `--dump-config` 输出的配置中保存凭据。
-
 ## 结语
 
 DeepSeek Harness 解决模型如何在环境中行动，PowerContext 解决项目上下文如何跨会话、跨 Agent 延续，Cordis 则让两者
-以可安装、可替换、可卸载的方式组合。记忆系统与编码 Agent 因此可以独立升级，不必合并成一个巨石运行时。
+以可安装、可替换、可卸载的方式组合。记忆系统与编码 Agent 因此可以各自演进、独立升级，无需耦合在同一个进程里。
 
 相关项目：
 

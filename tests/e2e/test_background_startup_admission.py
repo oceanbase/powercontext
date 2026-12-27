@@ -98,7 +98,7 @@ def test_managed_storage_remains_usable_by_background_runner_and_api(tmp_path, m
             assert 'powercontext_server_readiness_state{state="ready"} 1.0' in metrics.text
         stopped.set()
 
-    monkeypatch.setattr(cli, "serve_background_metrics", serve)
+    monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", serve)
     # SQLite supports the all role. Invoke the runner with a real local runtime
     # to check its admitted lifecycle; the native OB test covers split-role CLI.
     asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))

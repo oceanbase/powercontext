@@ -179,6 +179,98 @@ impl FeishuSource {
         Ok(id)
     }
 
+    /// Acknowledge a group mention without waiting for the model or sending a new message.
+    pub async fn acknowledge_mention(&self, message_id: &str) -> Result<()> {
+        let args = vec![
+            "api".into(),
+            "POST".into(),
+            format!("/open-apis/im/v1/messages/{message_id}/reactions"),
+            "--as".into(),
+            "bot".into(),
+            "--data".into(),
+            "-".into(),
+        ];
+        let body = serde_json::json!({"reaction_type": {"emoji_type": "MeMeMe"}}).to_string();
+        let output = run_command(
+            &self.config.cli,
+            &args,
+            &self.checkout,
+            Some(&self.env),
+            Some(&body),
+            Duration::from_secs(10),
+        )
+        .await
+        .context("send Feishu mention reaction")?;
+        if !output.success() {
+            anyhow::bail!("Feishu mention reaction failed");
+        }
+        Ok(())
+    }
+
+    /// Download an image belonging to a particular Feishu message into a private scratch directory.
+    pub(crate) async fn download_message_image(
+        &self,
+        message_id: &str,
+        image_key: &str,
+        directory: &std::path::Path,
+        index: usize,
+    ) -> Result<std::path::PathBuf> {
+        const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+        let name = format!("incoming-{index}.png");
+        let args = vec![
+            "im".into(),
+            "+messages-resources-download".into(),
+            "--message-id".into(),
+            message_id.into(),
+            "--file-key".into(),
+            image_key.into(),
+            "--type".into(),
+            "image".into(),
+            "--as".into(),
+            "bot".into(),
+            "--output".into(),
+            name.clone(),
+        ];
+        let output = run_command(
+            &self.config.cli,
+            &args,
+            directory,
+            Some(&self.env),
+            None,
+            Duration::from_secs(30),
+        )
+        .await
+        .context("download Feishu image")?;
+        if !output.success() {
+            anyhow::bail!("Feishu image download failed");
+        }
+        let path = directory.join(name);
+        let metadata = tokio::fs::metadata(&path).await?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_IMAGE_BYTES {
+            anyhow::bail!("Feishu image has an unsupported size");
+        }
+        use tokio::io::AsyncReadExt;
+        let mut file = tokio::fs::File::open(&path).await?;
+        let mut header = [0; 12];
+        let count = file.read(&mut header).await?;
+        let bytes = &header[..count];
+        let extension = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            "jpg"
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            "gif"
+        } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+            "webp"
+        } else {
+            anyhow::bail!("Feishu image has an unsupported format");
+        };
+        drop(file);
+        let final_path = directory.join(format!("image-{index}.{extension}"));
+        tokio::fs::rename(path, &final_path).await?;
+        Ok(final_path)
+    }
+
     /// Send an approval request to the configured maintainer chat. This is not a GitHub write and
     /// does not require the GitHub approval it is asking for.
     pub async fn send_to_chat(&self, chat_id: &str, text: &str) -> Result<Option<String>> {
@@ -237,45 +329,36 @@ impl Drop for FeishuEventStream {
 /// The payload itself must never be an argv value: a leading `@path` would be expanded by the CLI
 /// into a file read. Use the generic API with `--data -` so the body arrives on stdin; the shortcut
 /// flags such as `--markdown -` are not stdin markers and would publish the literal dash.
-fn reply_args(direct: bool, _actor: &str, message_id: &str, _key: &str) -> Vec<String> {
-    if direct {
-        vec![
-            "api".into(),
-            "POST".into(),
-            "/open-apis/im/v1/messages".into(),
-            "--as".into(),
-            "bot".into(),
-            "--params".into(),
-            "{\"receive_id_type\":\"open_id\"}".into(),
-            "--data".into(),
-            "-".into(),
-        ]
-    } else {
-        vec![
-            "api".into(),
-            "POST".into(),
-            format!("/open-apis/im/v1/messages/{message_id}/reply"),
-            "--as".into(),
-            "bot".into(),
-            "--data".into(),
-            "-".into(),
-        ]
-    }
+fn reply_args(_direct: bool, _actor: &str, message_id: &str, _key: &str) -> Vec<String> {
+    // Replying to the original message works in a group and in a direct chat, and it needs no
+    // `receive_id`. A direct reply used to be addressed with the trigger's actor, which is empty
+    // when the queued message has no work item, so the send was rejected and retried for ever.
+    vec![
+        "api".into(),
+        "POST".into(),
+        format!("/open-apis/im/v1/messages/{message_id}/reply"),
+        "--as".into(),
+        "bot".into(),
+        "--data".into(),
+        "-".into(),
+    ]
 }
 
 fn reply_body(direct: bool, actor: &str, text: &str, key: &str) -> String {
-    let content = serde_json::json!({
-        "zh_cn": {"content": [[{"tag": "md", "text": protect_identifiers(text)}]]}
-    })
-    .to_string();
-    let mut body = serde_json::json!({
+    let markdown = serde_json::json!({"tag": "md", "text": protect_identifiers(text)});
+    let actor = actor.trim();
+    let paragraphs = if !direct && !actor.is_empty() && !actor.eq_ignore_ascii_case("all") {
+        // Feishu requires a Markdown node to occupy its own paragraph.
+        serde_json::json!([[{"tag": "at", "user_id": actor}], [markdown]])
+    } else {
+        serde_json::json!([[markdown]])
+    };
+    let content = serde_json::json!({"zh_cn": {"content": paragraphs}}).to_string();
+    let body = serde_json::json!({
         "msg_type": "post",
         "content": content,
         "uuid": format!("pc-mate-{key}"),
     });
-    if direct {
-        body["receive_id"] = serde_json::json!(actor);
-    }
     // Group responses must land in the chat timeline. Feishu's reply_in_thread=true hides the
     // response in a side thread, which users experience as "the bot did not answer".
     body.to_string()
@@ -427,7 +510,16 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
     if !config.app_id.is_empty() && sender_id.eq_ignore_ascii_case(&config.app_id) {
         return None;
     }
+    let chat_id = message.get("chat_id").and_then(Value::as_str)?;
+    let chat_type = message
+        .get("chat_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let direct = chat_type.eq_ignore_ascii_case("p2p");
+    let open_group = chat_type.eq_ignore_ascii_case("group")
+        && (config.all_group_members || config.is_task_chat(chat_id));
     if !config.allowed.is_empty()
+        && !open_group
         && !config
             .allowed
             .iter()
@@ -436,19 +528,14 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         return None;
     }
 
-    let chat_id = message.get("chat_id").and_then(Value::as_str)?;
-    let chat_type = message
-        .get("chat_type")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let direct = chat_type.eq_ignore_ascii_case("p2p");
     let approval_chat = !config.approval_chat.trim().is_empty()
         && chat_id.eq_ignore_ascii_case(config.approval_chat.trim());
     if !direct {
-        if !config
-            .chats
-            .iter()
-            .any(|chat| chat.chat_id.eq_ignore_ascii_case(chat_id))
+        if !open_group
+            && !config
+                .chats
+                .iter()
+                .any(|chat| chat.chat_id.eq_ignore_ascii_case(chat_id))
             && !approval_chat
         {
             return None;
@@ -459,7 +546,8 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
     if message
         .get("message_type")
         .and_then(Value::as_str)
-        .map(|kind| kind != "text")
+        // lark-cli renders rich-text posts to plain text, including messages in topic groups.
+        .map(|kind| !matches!(kind, "text" | "post" | "image"))
         .unwrap_or(false)
     {
         return None;
@@ -470,6 +558,11 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         .or_else(|| event.get("message_id"))
         .and_then(Value::as_str)?;
     let raw = extract_text(message.get("content").or_else(|| event.get("content")));
+    if message.get("message_type").and_then(Value::as_str) == Some("image")
+        && !crate::feishu_images::has_image_marker(&raw)
+    {
+        return None;
+    }
     let mentions = message
         .get("mentions")
         .or_else(|| event.get("mentions"))
@@ -496,9 +589,25 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         None
     };
     let addressed_by_display_name = bot_identity && display_mention.is_some();
-    // RFC 2919 L92 excludes full group ingestion. There is no switch to widen this: an unaddressed
-    // message in a group is not a trigger, and the only ways in are a mention or a direct message.
-    if !direct && !mentioned && !addressed_by_display_name && !approval_chat {
+    let root_id = message
+        .get("root_id")
+        .or_else(|| event.get("root_id"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && !direct)
+        .map(str::to_string);
+    let topic_id = message
+        .get("thread_id")
+        .or_else(|| event.get("thread_id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && !direct)
+        .map(str::to_string)
+        // Some callbacks omit the native topic id on replies. The root is still stable; the app
+        // admits it only when the bot was previously addressed on that conversation.
+        .or_else(|| root_id.as_ref().map(|root| format!("root:{root}")));
+    // The application checks that this topic was activated before storing or processing an
+    // unaddressed candidate. Other group messages never enter the pipeline.
+    let topic_candidate = config.topic_followups && topic_id.is_some() && !approval_chat;
+    if !direct && !mentioned && !addressed_by_display_name && !approval_chat && !topic_candidate {
         return None;
     }
 
@@ -572,7 +681,11 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
                     })
                     .unwrap_or(false)
             });
-        if !mentioned && !addressed_by_mention_name && !addressed_by_display_name && !approval_chat
+        if !mentioned
+            && !addressed_by_mention_name
+            && !addressed_by_display_name
+            && !approval_chat
+            && !topic_candidate
         {
             return None;
         }
@@ -597,13 +710,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         .or_else(|| event.get("message_app_link"))
         .and_then(Value::as_str)
         .map(str::to_string);
-    let root_id = message
-        .get("root_id")
-        .or_else(|| event.get("root_id"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    Some(InboundEvent::feishu(
+    let mut trigger = InboundEvent::feishu(
         chat_id,
         message_id,
         &sender_id,
@@ -614,7 +721,27 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         url,
         root_id,
         Some(command.trim().to_string()).filter(|command| !command.is_empty()),
-    ))
+    );
+    trigger.meta["feishu_group"] = Value::Bool(chat_type.eq_ignore_ascii_case("group"));
+    if config.topic_followups {
+        if let Some(topic_id) = topic_id {
+            // Explicit requests and implicit conversation never share an active work item. In
+            // particular, another participant's reply cannot steer an authorized coding task.
+            let route = if trigger.addressed {
+                "request"
+            } else {
+                "followup"
+            };
+            let root = trigger.channel.thread_id.as_deref().unwrap_or(message_id);
+            trigger.channel.conversation_id = Some(format!("{chat_id}#{root}#{sender_id}#{route}"));
+            trigger.channel.topic_id = Some(topic_id);
+            trigger.threads = vec![crate::kernel::entities::ConversationRef::for_channel(
+                &trigger.channel,
+            )];
+            trigger.meta["topic_followup"] = Value::Bool(!trigger.addressed);
+        }
+    }
+    Some(trigger)
 }
 
 /// Whether this mention names the bot itself.
@@ -706,11 +833,29 @@ fn extract_text(content: Option<&Value>) -> String {
             }
             text.clone()
         }
-        Value::Object(map) => map
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                return text.to_string();
+            }
+            if let Some(key) = map.get("image_key").and_then(Value::as_str) {
+                return format!("![Image]({key})");
+            }
+            if let Some(content) = map.get("content") {
+                return extract_text(Some(content));
+            }
+            for locale in ["zh_cn", "en_us", "ja_jp"] {
+                if let Some(content) = map.get(locale) {
+                    return extract_text(Some(content));
+                }
+            }
+            String::new()
+        }
+        Value::Array(values) => values
+            .iter()
+            .map(|value| extract_text(Some(value)))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
         _ => String::new(),
     }
 }
@@ -746,6 +891,108 @@ mod tests {
         let trigger = parse_event(&event, &config).unwrap();
         assert_eq!(trigger.command_text(), "hello");
         assert!(trigger.addressed);
+    }
+
+    #[test]
+    fn a_flattened_topic_post_requires_a_bot_mention() {
+        let mut config = config();
+        config.all_group_members = true;
+        config.allowed = vec!["ou_maintainer".into()];
+        config.bot_name = "PC-Mate".into();
+        let mut event = serde_json::json!({
+            "type": "im.message.receive_v1",
+            "message_id": "om_topic",
+            "sender_id": "ou_member",
+            "sender_type": "user",
+            "chat_id": "oc_topic",
+            "chat_type": "group",
+            "message_type": "post",
+            "thread_id": "omt_topic",
+            "content": "@PC-Mate how do I deploy PowerContext?",
+            "mentions": [{"id": "ou_bot", "name": "PC-Mate"}]
+        });
+
+        let trigger = parse_event(&event, &config).expect("the topic mention is received");
+        assert!(trigger.addressed);
+        assert_eq!(trigger.command_text(), "how do I deploy PowerContext?");
+
+        event["mentions"][0]["id"] = serde_json::json!("ou_other");
+        assert!(parse_event(&event, &config).is_none());
+
+        event["mentions"] = serde_json::json!([]);
+        event["content"] = serde_json::json!("a topic without a mention");
+        assert!(parse_event(&event, &config).is_none());
+
+        event["message_type"] = serde_json::json!("image");
+        event["content"] = serde_json::json!("@PC-Mate image");
+        assert!(parse_event(&event, &config).is_none());
+    }
+
+    #[test]
+    fn rich_posts_and_topic_image_followups_keep_their_message_images() {
+        let mut config = config();
+        config.all_group_members = true;
+        config.topic_followups = true;
+        let mut event = serde_json::json!({
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "chat_id": "oc_topic", "chat_type": "group", "message_type": "post",
+            "thread_id": "omt_topic", "mentions": [{"id": "ou_bot", "name": "PC-Mate"}],
+            "content": {"content": [[{"tag": "text", "text": "Please review"},
+                {"tag": "img", "image_key": "img_root"}]]}
+        });
+        let root = parse_event(&event, &config).expect("post is admitted");
+        assert!(root.text.contains("Please review"));
+        assert!(root.text.contains("![Image](img_root)"));
+        assert_eq!(crate::feishu_images::event_images(&root).len(), 1);
+
+        event["message_id"] = serde_json::json!("om_reply");
+        event["root_id"] = serde_json::json!("om_root");
+        event["message_type"] = serde_json::json!("image");
+        event["mentions"] = serde_json::json!([]);
+        event["content"] = serde_json::json!("{\"image_key\":\"img_followup\"}");
+        let followup = parse_event(&event, &config).expect("topic image is a followup candidate");
+        assert_eq!(followup.text, "![Image](img_followup)");
+        assert_eq!(followup.meta["topic_followup"], true);
+        assert_eq!(crate::feishu_images::event_images(&followup).len(), 1);
+
+        event["thread_id"] = serde_json::Value::Null;
+        event["root_id"] = serde_json::Value::Null;
+        assert!(parse_event(&event, &config).is_none());
+    }
+
+    #[test]
+    fn enabled_topic_followups_are_separate_from_addressed_requests() {
+        let mut config = config();
+        config.all_group_members = true;
+        config.topic_followups = true;
+        config.bot_name = "PC-Mate".into();
+        let mut event = serde_json::json!({
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "chat_id": "oc_topic", "chat_type": "group", "message_type": "post",
+            "thread_id": "omt_topic", "content": "@PC-Mate how does it work?",
+            "mentions": [{"id": "ou_bot", "name": "PC-Mate"}]
+        });
+        let request = parse_event(&event, &config).unwrap();
+        assert!(request.addressed);
+        assert_eq!(request.channel.topic_id.as_deref(), Some("omt_topic"));
+        event["message_id"] = serde_json::json!("om_reply");
+        event["root_id"] = serde_json::json!("om_root");
+        event["content"] = serde_json::json!("And how about TLS? 🙂");
+        event["mentions"] = serde_json::json!([]);
+        let followup = parse_event(&event, &config).unwrap();
+        assert!(!followup.addressed);
+        assert_ne!(request.thread(), followup.thread());
+        assert_eq!(followup.channel.thread_id.as_deref(), Some("om_root"));
+        assert_eq!(followup.meta["topic_followup"], true);
+        event["thread_id"] = serde_json::Value::Null;
+        let without_native_id = parse_event(&event, &config).unwrap();
+        assert_eq!(without_native_id.thread(), followup.thread());
+        assert_eq!(
+            without_native_id.channel.topic_id.as_deref(),
+            Some("root:om_root")
+        );
+        event["root_id"] = serde_json::Value::Null;
+        assert!(parse_event(&event, &config).is_none());
     }
 
     #[test]
@@ -840,6 +1087,69 @@ mod tests {
             }
         });
         assert!(parse_event(&event, &config()).is_none());
+    }
+
+    #[test]
+    fn all_group_members_admits_mentions_without_enabling_direct_messages() {
+        let mut config = config();
+        config.allowed = vec!["ou_maintainer".into()];
+        config.direct_messages = false;
+        let mut event = serde_json::json!({
+            "message_id": "om_question", "sender_id": "ou_member", "sender_type": "user",
+            "chat_id": "oc_another_group", "chat_type": "group", "message_type": "text",
+            "content": "@PC-Mate how does this work?", "mentions": [{"id": "ou_bot"}]
+        });
+        assert!(parse_event(&event, &config).is_none());
+
+        config.all_group_members = true;
+        let trigger = parse_event(&event, &config).expect("a group member may address the bot");
+        assert_eq!(trigger.actor, "ou_member");
+        assert!(trigger.addressed);
+
+        config.bot_name = "PC-Mate".into();
+        event["mentions"] = serde_json::Value::Null;
+        assert!(
+            parse_event(&event, &config).is_some(),
+            "flattened events can identify the bot by its display name"
+        );
+        event["content"] = serde_json::json!("plain update");
+        event["mentions"] = serde_json::json!([]);
+        assert!(
+            parse_event(&event, &config).is_none(),
+            "a group remark is not a request"
+        );
+        event["chat_type"] = serde_json::json!("p2p");
+        assert!(
+            parse_event(&event, &config).is_none(),
+            "direct messages remain disabled"
+        );
+        event["chat_type"] = serde_json::json!("group");
+        event["sender_type"] = serde_json::json!("bot");
+        assert!(
+            parse_event(&event, &config).is_none(),
+            "bot messages remain ignored"
+        );
+    }
+
+    #[test]
+    fn a_task_group_accepts_members_without_opening_other_chats_or_direct_messages() {
+        let mut config = config();
+        config.allowed = vec!["ou_maintainer".into()];
+        config.direct_messages = false;
+        config.task_chats = vec!["oc_selected".into()];
+        let mut event = serde_json::json!({
+            "message_id": "om_request", "sender_id": "ou_member", "sender_type": "user",
+            "chat_id": "oc_selected", "chat_type": "group", "message_type": "text",
+            "content": "@PC-Mate fix this", "mentions": [{"id": "ou_bot"}]
+        });
+        let trigger = parse_event(&event, &config).expect("selected group member is admitted");
+        assert!(trigger.addressed);
+        assert_eq!(trigger.meta["feishu_group"], true);
+        event["chat_id"] = serde_json::json!("oc_other");
+        assert!(parse_event(&event, &config).is_none());
+        event["chat_id"] = serde_json::json!("oc_selected");
+        event["chat_type"] = serde_json::json!("p2p");
+        assert!(parse_event(&event, &config).is_none());
     }
 
     #[test]
@@ -1027,6 +1337,35 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["msg_type"], "post");
         assert!(parsed["reply_in_thread"].is_null());
+
+        // A direct reply needs no `receive_id`: it answers the original message, which works
+        // even when the queued reply has no work item and therefore no actor.
+        let direct = reply_args(true, "", "om_direct", "key");
+        assert!(direct
+            .iter()
+            .any(|arg| arg == "/open-apis/im/v1/messages/om_direct/reply"));
+        let direct_body = reply_body(true, "", "hello", "key");
+        let parsed: serde_json::Value = serde_json::from_str(&direct_body).unwrap();
+        assert!(parsed.get("receive_id").is_none());
+    }
+
+    #[test]
+    fn group_replies_mention_the_recipient_without_combining_nodes_with_markdown() {
+        let body: Value =
+            serde_json::from_str(&reply_body(false, "ou_alice", "hello **world**", "key")).unwrap();
+        let content: Value = serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["zh_cn"]["content"][0][0]["tag"], "at");
+        assert_eq!(content["zh_cn"]["content"][0][0]["user_id"], "ou_alice");
+        assert_eq!(content["zh_cn"]["content"][1][0]["tag"], "md");
+        assert_eq!(content["zh_cn"]["content"][1][0]["text"], "hello **world**");
+
+        for (direct, actor) in [(true, "ou_alice"), (false, ""), (false, "all")] {
+            let body: Value =
+                serde_json::from_str(&reply_body(direct, actor, "hello", "key")).unwrap();
+            let content: Value = serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
+            assert_eq!(content["zh_cn"]["content"][0][0]["tag"], "md");
+            assert_eq!(content["zh_cn"]["content"].as_array().unwrap().len(), 1);
+        }
     }
 
     #[test]

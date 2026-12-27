@@ -83,5 +83,5 @@ test('published roles match formal appointments, with PMC and Maintainer taking 
   assert.equal(getContributor('AlexStocks')?.summary.role, 'PMC');
   assert.equal(getContributor('PsiACE')?.summary.role, 'Maintainer');
   assert.equal(getContributor('beatenevo')?.summary.role, 'Active Committer');
-  assert.equal(getContributor('AsperforMias')?.summary.role, 'Contributor');
+  assert.equal(getContributor('jackie-cqz')?.summary.role, 'Contributor');
 });

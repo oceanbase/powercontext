@@ -5,6 +5,8 @@ description: 持续运行 Server，查找部署、监控与恢复步骤。
 
 # 部署与运维
 
+本组文档面向 SRE、平台工程师与自托管运维人员，覆盖 PowerContext Server 与 Gateway 的部署、配置、数据库迁移、可观测性及故障恢复。
+
 按当前运维任务选择入口：
 
 | 任务 | 指南 |
@@ -18,5 +20,4 @@ description: 持续运行 Server，查找部署、监控与恢复步骤。
 | 诊断失败并恢复服务或数据 | [诊断与恢复](troubleshoot.md) |
 | 查找默认值和环境变量 | [配置](configuration.md) |
 
-原生个人服务在 Linux 使用 systemd，在 macOS 使用 LaunchAgent，在 Windows 使用 Task Scheduler。
-Windows 支持为 `experimental`，安装时需遵循相应服务和环境文件要求。
+原生个人服务在 Linux 使用 `systemd`，在 macOS 使用 `LaunchAgent`，在 Windows 使用 `Task Scheduler`。Windows 支持目前处于 `experimental` 阶段，安装时需遵循对应的服务与环境文件要求。

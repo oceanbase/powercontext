@@ -53,9 +53,12 @@ constructor values, host environment, common `POWERCONTEXT_CLIENT_SERVER_URL` /
 Saved consent applies only to its saved Server URL and is not reused when the URL changes.
 
 The plugin never derives a Scope ID from the current directory, Git metadata, or a workspace path. It asks the Server
-to resolve the configured explicit Scope first, then an opaque stable binding key derived from Bub's workspace identity,
-then, in a linked Git worktree, the key of the same directory in the main checkout, and finally the Server default. A
-checkout's binding therefore also covers its linked worktrees until a worktree has a binding of its own. Only the real Scope returned by the Server is cached and used for recall, capture, and
+to resolve the configured explicit Scope first, then the cross-host `shared` workspace key of the checkout's Git root
+ahead of Bub's legacy directory key, then, in a linked Git worktree, the `shared` and legacy keys of the main checkout,
+and finally the Server default. Binding a checkout in any host or through `powercontext scope binding set --cwd`
+therefore applies to Bub as well, and a checkout's binding covers its linked worktrees until a worktree has a binding of
+its own. Clearing a checkout binding from the CLI or any host removes `shared` for every host (hosts that still have
+older per-host bindings return to them); re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`. Only the real Scope returned by the Server is cached and used for recall, capture, and
 tools.
 
 The recall query is the user's text, trimmed, with recognized credentials, such as `api_key=…` assignments, Bearer
@@ -86,7 +89,7 @@ using the command above. On an older core, configuring assembly raises an explic
 When Bub sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
 model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the gateway returns HTTP 503 `gate_paused`. The plugin adds such a block before each model call, so turn recall off.
+the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The plugin adds such a block before each model call, so turn recall off.
 Leave event capture off as well, because the gateway captures the turns instead. Keep the defaults where Bub calls its
 model directly, because the gateway does not carry that traffic.
 

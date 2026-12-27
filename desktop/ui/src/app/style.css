@@ -98,6 +98,7 @@
   --success-text: var(--pc-color-success);
   --info: var(--pc-color-info);
   --info-bg: var(--pc-color-info-surface);
+  --warning: var(--pc-color-warning);
   --destructive: var(--pc-color-destructive);
   --destructive-bg: var(--pc-color-destructive-surface);
   --destructive-text: var(--pc-color-action-foreground);
@@ -135,6 +136,7 @@
   --success-text: var(--pc-color-dark-success-foreground);
   --info: var(--pc-color-dark-info);
   --info-bg: var(--pc-color-dark-info-surface);
+  --warning: #f5b841;
   --destructive: var(--pc-color-dark-destructive);
   --destructive-bg: color-mix(
     in srgb,
@@ -169,6 +171,7 @@
     --success-text: var(--pc-color-dark-success-foreground);
     --info: var(--pc-color-dark-info);
     --info-bg: var(--pc-color-dark-info-surface);
+    --warning: #f5b841;
     --destructive: var(--pc-color-dark-destructive);
     --destructive-bg: color-mix(
       in srgb,
@@ -1040,9 +1043,94 @@ main {
 .service-agent-workspace {
   display: grid;
   width: 100%;
-  max-width: var(--pc-layout-content-narrow-max-width);
-  gap: var(--pc-space-10);
+  max-width: var(--pc-layout-content-max-width);
+  gap: var(--pc-space-5);
   margin-inline: auto;
+}
+.service-agent-workspace > *,
+.agent-connections > * {
+  min-width: 0;
+}
+.agent-connections :is(h2, h3),
+.agent-card p,
+.service-strip :is(h2, p) {
+  margin: 0;
+}
+.agent-connections {
+  container-type: inline-size;
+  display: grid;
+  gap: var(--pc-space-3);
+  min-width: 0;
+}
+.agent-connections h2 {
+  font-size: var(--pc-text-xl);
+  font-weight: var(--pc-weight-section-title);
+}
+.agent-card-grid,
+.agent-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pc-space-4);
+}
+.agent-picker {
+  gap: calc(var(--pc-space-5) / 2);
+}
+.agent-picker img {
+  border-radius: var(--pc-radius-sm);
+  background: var(--pc-color-canvas);
+}
+.agent-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pc-space-5);
+  padding: var(--pc-space-5);
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--pc-radius-lg);
+  font-size: var(--pc-text-lg);
+}
+.agent-card h3 {
+  font-size: var(--pc-text-lg);
+  font-weight: var(--pc-weight-component-title);
+}
+.agent-card p,
+.agent-picker-hint {
+  font-size: var(--pc-text-base);
+  color: var(--muted);
+}
+.agent-card header p {
+  font-size: var(--pc-text-md);
+}
+.agent-card [role="status"] + p {
+  margin-top: var(--pc-space-2);
+}
+.agent-picker-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--pc-space-3);
+  margin-top: var(--pc-space-2);
+  background: var(--sidebar);
+  border-radius: var(--pc-radius-lg);
+  padding: var(--pc-space-4);
+}
+.agent-picker-hint svg {
+  flex-shrink: 0;
+}
+@container (max-width: 620px) {
+  .agent-card-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .agent-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (min-width: 1100px) {
+  .service-agent-workspace {
+    padding: var(--pc-space-3) var(--pc-space-6);
+  }
 }
 .service-agent-heading {
   display: flex;
@@ -1052,32 +1140,52 @@ main {
 }
 .service-agent-heading h1 {
   margin: 0;
-  font-size: var(--pc-text-xl);
+  font-size: var(--pc-text-2xl);
 }
 .service-accordion {
   display: grid;
-  gap: var(--pc-space-10);
+  gap: var(--pc-space-3);
 }
 .service-connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--pc-space-3);
   overflow: visible;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
-.service-accordion-header {
-  width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+.service-strip {
+  display: flex;
   align-items: center;
-  gap: var(--pc-space-2);
-  margin-bottom: var(--pc-space-2);
-  padding: 0;
-  text-align: left;
+  flex-wrap: wrap;
+  gap: var(--pc-space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--pc-radius-lg);
+  padding: var(--pc-space-4) var(--pc-space-5);
+  background: var(--surface);
+}
+.service-strip h2 {
+  font-weight: var(--pc-weight-component-title);
+  overflow-wrap: anywhere;
+  margin-bottom: var(--pc-space-1);
+}
+.service-mark {
+  width: var(--pc-space-12);
+  height: var(--pc-space-12);
+  padding: var(--pc-space-3);
+  background: var(--sidebar);
+  border-radius: var(--pc-radius-md);
 }
 .service-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--pc-space-2);
+}
+.service-accordion-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
 }
 .confirmation-dialog-content {
   min-height: 72px;
@@ -1092,24 +1200,6 @@ main {
 .confirmation-dialog-content .confirmation-primary-message {
   color: var(--text);
   font-size: var(--pc-text-base);
-}
-.service-header-copy {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-.service-header-title-row {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--pc-space-2);
-  line-height: var(--pc-leading-component-title);
-}
-.service-header-title-row > strong {
-  flex: 0 0 auto;
-}
-.service-header-copy strong {
-  font-size: var(--pc-text-component-title);
 }
 .service-status-indicator {
   display: inline-flex;
@@ -1130,47 +1220,16 @@ main {
   background: var(--destructive);
 }
 .service-metadata-card {
-  padding: var(--pc-space-4) var(--pc-space-6);
-  border: 1px solid var(--border);
-  border-radius: var(--pc-radius-lg);
-  background: var(--surface);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pc-space-1) var(--pc-space-4);
+  font-size: var(--pc-text-md);
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
-.service-metadata-card dl {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  margin: 0;
-}
-.service-metadata-card dl > div {
-  display: grid;
-  grid-template-columns: 128px minmax(0, 1fr);
-  align-items: center;
-  min-width: 0;
-  gap: var(--pc-space-4);
-  padding: var(--pc-space-3) 0;
+.service-metadata-card > div {
+  padding: 0;
   border: 0;
-}
-.service-metadata-card dl > div:first-child {
-  padding-top: 0;
-}
-.service-metadata-card dl > div:last-child {
-  padding-bottom: 0;
-}
-.service-metadata-card dl > div + div {
-  border-top: 1px solid var(--border);
-}
-.service-metadata-card dt {
-  color: var(--text-tertiary);
-  font-size: var(--pc-text-caption);
-}
-.service-metadata-card dd {
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: var(--pc-text-base);
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .service-accordion-panel {
   display: grid;
@@ -1188,9 +1247,6 @@ main {
 .local-service-cards {
   display: grid;
   gap: var(--pc-space-4);
-}
-.remote-service-item > .service-metadata-card {
-  margin-bottom: var(--pc-space-4);
 }
 .local-agent-panel {
   gap: var(--pc-space-6);
@@ -1215,6 +1271,8 @@ main {
 .local-model-settings {
   display: grid;
   gap: var(--pc-space-4);
+}
+.local-setting-row + .local-model-settings {
   padding-top: var(--pc-space-5);
   border-top: 1px solid var(--border);
 }
@@ -1310,6 +1368,15 @@ main {
 .model-connectivity-success svg {
   width: 16px;
   height: 16px;
+}
+.model-field-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--pc-text-caption);
+  line-height: 1.5;
+}
+.model-staging-alert {
+  gap: var(--pc-space-1);
 }
 .model-name-combobox {
   position: relative;
@@ -1680,6 +1747,62 @@ main {
   font-weight: var(--pc-weight-caption);
   line-height: var(--pc-leading-caption);
 }
+.startup-confirmation-home {
+  justify-items: center;
+  gap: var(--pc-space-6);
+}
+.startup-confirmation-hero {
+  gap: var(--pc-space-2);
+}
+.startup-confirmation-hero p {
+  text-wrap: balance;
+}
+.startup-confirmation-title {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pc-space-2);
+  margin: 0;
+  font-size: var(--pc-text-page-title);
+  font-weight: var(--pc-weight-page-title);
+  line-height: var(--pc-leading-page-title);
+  color: var(--text);
+}
+.startup-confirmation-icon {
+  width: var(--pc-controls-icon-lg);
+  height: var(--pc-controls-icon-lg);
+  flex: none;
+  color: var(--warning);
+  stroke-width: var(--pc-controls-icon-stroke);
+}
+.startup-confirmation-field {
+  display: grid;
+  gap: var(--pc-space-2);
+  width: min(100%, 360px);
+  text-align: left;
+}
+.startup-confirmation-field > label {
+  font-size: var(--pc-text-label);
+  font-weight: var(--pc-weight-label);
+  line-height: var(--pc-leading-label);
+  color: var(--text);
+}
+.startup-confirmation-select {
+  width: 100%;
+  height: var(--pc-controls-height-default);
+  min-height: var(--pc-controls-height-default);
+}
+.startup-confirmation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pc-space-3);
+}
+.startup-confirmation-actions > button {
+  min-width: 132px;
+  height: var(--pc-controls-height-default);
+}
 dl > div {
   display: flex;
   justify-content: space-between;
@@ -1850,10 +1973,16 @@ dd {
   white-space: nowrap;
 }
 .memory-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--pc-z-index-sticky);
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--pc-space-12);
+  gap: var(--pc-space-2);
+  padding-block: var(--pc-space-2);
+  margin-block: calc(-1 * var(--pc-space-2));
+  background: var(--background);
 }
 .memory-toolbar-controls {
   display: flex;
@@ -1873,6 +2002,7 @@ dd {
 }
 .memory-workspace-content {
   position: relative;
+  z-index: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -1904,6 +2034,13 @@ dd {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
+}
+.memory-list-page {
+  display: grid;
+  justify-items: start;
+  gap: var(--pc-space-2);
+  padding: var(--pc-space-3) var(--pc-space-4);
+  border-top: 1px solid var(--border);
 }
 .memory-list ul {
   list-style: none;
@@ -2192,7 +2329,7 @@ dd {
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
-.memory-detail-body[data-preview-details="true"] {
+.memory-detail-body[data-detail-properties="true"] {
   --memory-detail-columns: minmax(0, 1fr) minmax(240px, 300px);
 }
 .memory-workspace-content[data-detail-expanded="true"] .memory-detail-main,

@@ -29,6 +29,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -37,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::short_hash;
 use crate::runtime_state::{atomic_write, read_json};
-use crate::util::{run_command, slug, truncate_chars};
+use crate::util::{git_environment, run_command, slug, truncate_chars};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -62,6 +63,9 @@ pub struct CommitOutcome {
     pub head: String,
     pub changed_files: Vec<String>,
     pub diffstat: String,
+    /// The case's saved patch. It is left in place when a run produced no change, so a re-check
+    /// never erases the patch an earlier round saved; it may not exist when the case never
+    /// produced a change.
     pub patch: PathBuf,
 }
 
@@ -205,9 +209,44 @@ where
         ],
     )
     .await?;
+    struct RemoveSnapshot {
+        checkout: PathBuf,
+        path: String,
+        armed: bool,
+    }
+    impl Drop for RemoveSnapshot {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            // `inspect` may have panicked. The review worktree is controller-owned and holds no
+            // user work, so an unconditional forced removal is the safe unwind path.
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.checkout)
+                .args(["worktree", "remove", "--force", &self.path])
+                .output();
+        }
+    }
+    let mut guard = RemoveSnapshot {
+        checkout: checkout.to_path_buf(),
+        path: path.clone(),
+        armed: true,
+    };
     let result = inspect(directory).await;
-    git_checked(checkout, &["worktree".into(), "remove".into(), path]).await?;
-    result
+    let removal = git_checked(
+        checkout,
+        &["worktree".into(), "remove".into(), "--force".into(), path],
+    )
+    .await;
+    if removal.is_ok() {
+        guard.armed = false;
+    }
+    match (result, removal) {
+        (Ok(value), Ok(_)) => Ok(value),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+    }
 }
 
 /// Create or reuse the case's worktree.
@@ -256,13 +295,43 @@ pub async fn prepare(
         bail!("branch {branch} is checked out in another worktree; refusing to reuse it");
     }
     let base = if reuse_branch {
-        branch_tip(checkout, &branch).await?
+        let tip = branch_tip(checkout, &branch).await?;
+        // A pull request branch can gain commits in the checkout's absence. `ls-remote` names the
+        // new head, but the object only exists locally after an explicit fetch.
+        match remote_head(checkout, remote, &branch).await? {
+            Some(head) if head != tip => {
+                fetch_branch(checkout, remote, &branch, None).await?;
+                if is_ancestor(checkout, &tip, &head, None).await? {
+                    // The remote contains every local commit, so moving the branch forward loses
+                    // nothing and the round starts from the head the review was written against.
+                    git_checked(
+                        checkout,
+                        &[
+                            "branch".to_string(),
+                            "-f".to_string(),
+                            branch.clone(),
+                            head.clone(),
+                        ],
+                    )
+                    .await?;
+                    head
+                } else {
+                    tip
+                }
+            }
+            _ => tip,
+        }
     } else {
         // A branch this installation pushed before belongs to the same work_item: a re-check of that
         // work_item continues from what it pushed, so the next push is a fast-forward and not a
         // second history of the same work.
         match remote_head(checkout, remote, &branch).await? {
-            Some(head) => head,
+            Some(head) => {
+                // `worktree add` resolves the commit locally; a head that only exists on the
+                // remote needs the objects fetched first.
+                fetch_branch(checkout, remote, &branch, None).await?;
+                head
+            }
             None => resolve_base(checkout, base_branch).await?,
         }
     };
@@ -315,10 +384,12 @@ pub async fn prepare(
 /// The controller commits, not the agent: the same input produces the same commit boundary, and a
 /// run that exits unsuccessfully still leaves an inspectable commit instead of a dirty directory.
 pub async fn commit_all(
+    checkout: &Path,
     record: &mut WorktreeRecord,
     state_dir: &Path,
     message: &str,
 ) -> Result<CommitOutcome> {
+    verify_worktree(checkout, &record.directory)?;
     let status = git_checked(
         &record.directory,
         &[
@@ -330,21 +401,63 @@ pub async fn commit_all(
     .await?;
     let mut committed = false;
     if !status.trim().is_empty() {
-        git_checked(&record.directory, &["add".to_string(), "-A".to_string()]).await?;
-        git_checked(
+        // `.pc-mate/` holds controller bookkeeping such as `outcome.json`; it is evidence for the
+        // supervisor, not part of the change under review.
+        let staged_bookkeeping = git_checked(
             &record.directory,
             &[
-                "-c".to_string(),
-                "user.name=pc-mate".to_string(),
-                "-c".to_string(),
-                "user.email=pc-mate@localhost".to_string(),
-                "commit".to_string(),
-                "-m".to_string(),
-                single_line(message),
+                "diff".into(),
+                "--cached".into(),
+                "--name-only".into(),
+                "--".into(),
+                ".pc-mate".into(),
             ],
         )
         .await?;
-        committed = true;
+        if !staged_bookkeeping.trim().is_empty() {
+            anyhow::bail!("refusing to commit staged controller bookkeeping in .pc-mate");
+        }
+        // Git can report an ignored directory named by a literal exclusion as an add error even
+        // while staging the other files. Glob character classes avoid naming the ignored path
+        // literally and exclude both the directory and a file with that name.
+        git_checked(
+            &record.directory,
+            &[
+                "add".to_string(),
+                "-A".to_string(),
+                "--".to_string(),
+                ".".to_string(),
+                ":(exclude,glob).pc-mat[e]".to_string(),
+                ":(exclude,glob).pc-mat[e]/**".to_string(),
+            ],
+        )
+        .await?;
+        let staged = git_checked(
+            &record.directory,
+            &[
+                "diff".to_string(),
+                "--cached".to_string(),
+                "--name-only".to_string(),
+            ],
+        )
+        .await?;
+        if !staged.trim().is_empty() {
+            git_checked(
+                &record.directory,
+                &[
+                    "-c".to_string(),
+                    "user.name=pc-mate".to_string(),
+                    "-c".to_string(),
+                    "user.email=pc-mate@localhost".to_string(),
+                    "commit".to_string(),
+                    "--no-verify".to_string(),
+                    "-m".to_string(),
+                    single_line(message),
+                ],
+            )
+            .await?;
+            committed = true;
+        }
     }
 
     let head = git_checked(
@@ -359,6 +472,8 @@ pub async fn commit_all(
         &record.directory,
         &[
             "diff".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
             "--name-status".to_string(),
             range.clone(),
         ],
@@ -366,18 +481,34 @@ pub async fn commit_all(
     .await?;
     let diffstat = git_checked(
         &record.directory,
-        &["diff".to_string(), "--stat".to_string(), range.clone()],
+        &[
+            "diff".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
+            "--stat".to_string(),
+            range.clone(),
+        ],
     )
     .await?;
-    let patch = git_checked(
+    let patch = git_bytes(
         &record.directory,
-        &["diff".to_string(), "--binary".to_string(), range.clone()],
+        &[
+            "diff".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
+            "--binary".to_string(),
+            range.clone(),
+        ],
     )
     .await?;
 
     let patch_file = patch_path(state_dir, &record.case_id);
-    atomic_write(&patch_file, patch.as_bytes())
-        .with_context(|| format!("write {}", patch_file.display()))?;
+    // A re-check that changed nothing must not erase the patch an earlier round saved: the file
+    // records what the case changed, not the latest run's (possibly empty) diff.
+    if patch.iter().any(|byte| !byte.is_ascii_whitespace()) {
+        atomic_write(&patch_file, &patch)
+            .with_context(|| format!("write {}", patch_file.display()))?;
+    }
 
     let mut changed_files = Vec::new();
     for line in changed.lines() {
@@ -485,7 +616,7 @@ pub async fn cleanup(
         // There is no directory left to hold uncommitted work.
         None
     } else {
-        save_uncommitted(&record, state_dir).await?
+        save_uncommitted(checkout, &record, state_dir).await?
     };
     let pushed = if options.push {
         push_branch(
@@ -517,15 +648,20 @@ pub async fn cleanup(
 
     let mut deleted_branch = false;
     if options.delete_branch {
-        git_checked(
-            checkout,
-            &[
-                "branch".to_string(),
-                "-D".to_string(),
-                record.branch.clone(),
-            ],
-        )
-        .await?;
+        // A branch that is already gone is not a failure: the worktree was removed after the
+        // branch was deleted, and the cleanup that runs after a restart must not report the
+        // second deletion as an error.
+        if branch_exists(checkout, &record.branch).await? {
+            git_checked(
+                checkout,
+                &[
+                    "branch".to_string(),
+                    "-D".to_string(),
+                    record.branch.clone(),
+                ],
+            )
+            .await?;
+        }
         deleted_branch = true;
     }
 
@@ -541,7 +677,12 @@ pub async fn cleanup(
     })
 }
 
-async fn save_uncommitted(record: &WorktreeRecord, state_dir: &Path) -> Result<Option<PathBuf>> {
+async fn save_uncommitted(
+    checkout: &Path,
+    record: &WorktreeRecord,
+    state_dir: &Path,
+) -> Result<Option<PathBuf>> {
+    verify_worktree(checkout, &record.directory)?;
     let status = git_checked(
         &record.directory,
         &[
@@ -560,6 +701,8 @@ async fn save_uncommitted(record: &WorktreeRecord, state_dir: &Path) -> Result<O
         &[
             "diff".to_string(),
             "--cached".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
             "--binary".to_string(),
         ],
     )
@@ -707,18 +850,219 @@ async fn remote_head(checkout: &Path, remote: &str, branch: &str) -> Result<Opti
         .map(str::to_string))
 }
 
-async fn git_checked(cwd: &Path, args: &[String]) -> Result<String> {
-    let output = run_command("git", args, cwd, None, None, GIT_TIMEOUT)
-        .await
-        .with_context(|| format!("run git {} in {}", args.join(" "), cwd.display()))?;
+/// Download one remote branch without writing the shared `FETCH_HEAD`.
+///
+/// Concurrent workers prepare different branches in the same checkout; a shared `FETCH_HEAD`
+/// would let one worker read the other's fetch.
+async fn fetch_branch(
+    checkout: &Path,
+    remote: &str,
+    branch: &str,
+    env: Option<&BTreeMap<OsString, OsString>>,
+) -> Result<()> {
+    git_checked_with_env(
+        checkout,
+        env,
+        &[
+            "fetch".to_string(),
+            "--quiet".to_string(),
+            "--no-tags".to_string(),
+            "--no-recurse-submodules".to_string(),
+            "--no-write-fetch-head".to_string(),
+            "--refmap=".to_string(),
+            "--".to_string(),
+            remote.to_string(),
+            format!("refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .with_context(|| format!("fetch {remote} refs/heads/{branch}"))?;
+    Ok(())
+}
+
+/// Whether `ancestor` is reachable from `descendant`.
+async fn is_ancestor(
+    checkout: &Path,
+    ancestor: &str,
+    descendant: &str,
+    env: Option<&BTreeMap<OsString, OsString>>,
+) -> Result<bool> {
+    let output = run_command(
+        "git",
+        &[
+            "merge-base".to_string(),
+            "--is-ancestor".to_string(),
+            ancestor.to_string(),
+            descendant.to_string(),
+        ],
+        checkout,
+        env,
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .context("compare the local and remote branch")?;
+    if output.timed_out {
+        bail!("git merge-base --is-ancestor timed out");
+    }
+    Ok(output.success())
+}
+
+async fn git_checked(cwd: &Path, command: &[String]) -> Result<String> {
+    let mut args = git_hardening_args();
+    args.extend(command.iter().cloned());
+    let output = run_command(
+        "git",
+        &args,
+        cwd,
+        Some(&git_environment(None)),
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .with_context(|| format!("run git {} in {}", command.join(" "), cwd.display()))?;
     if !output.success() {
         bail!(
             "git {} failed: {}",
-            args.join(" "),
+            command.join(" "),
             truncate_chars(output.combined().trim(), 1000)
         );
     }
     Ok(output.stdout)
+}
+
+/// Run git and keep its stdout as bytes, so a binary patch survives unchanged.
+async fn git_bytes(cwd: &Path, command: &[String]) -> Result<Vec<u8>> {
+    let mut args = git_hardening_args();
+    args.extend(command.iter().cloned());
+    let output = tokio::process::Command::new("git")
+        .args(&args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(git_environment(None))
+        .output()
+        .await
+        .with_context(|| format!("run git {} in {}", command.join(" "), cwd.display()))?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            command.join(" "),
+            truncate_chars(&String::from_utf8_lossy(&output.stderr), 1000)
+        );
+    }
+    Ok(output.stdout)
+}
+
+/// A controller-owned directory with no hooks.
+fn empty_hooks_dir() -> &'static Path {
+    static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+    DIRECTORY.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!(
+            "pc-mate-git-hooks-{}-{}",
+            std::process::id(),
+            Utc::now()
+                .timestamp_nanos_opt()
+                .unwrap_or_default()
+                .unsigned_abs()
+        ));
+        let _ = std::fs::create_dir(&path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
+        }
+        path
+    })
+}
+
+/// Configuration every controller-side git call gets.
+///
+/// A worktree is writable by the agent, so repository settings reachable from it must not be able
+/// to name a program for `status`, `commit` or `diff` to start.
+fn git_hardening_args() -> Vec<String> {
+    [
+        "-c".to_string(),
+        "core.fsmonitor=false".to_string(),
+        "-c".to_string(),
+        format!("core.hooksPath={}", empty_hooks_dir().display()),
+        "-c".to_string(),
+        "commit.gpgsign=false".to_string(),
+        "-c".to_string(),
+        "tag.gpgsign=false".to_string(),
+        "-c".to_string(),
+        "core.pager=cat".to_string(),
+    ]
+    .to_vec()
+}
+
+/// Refuse to run git in a worktree whose `.git` file was redirected.
+///
+/// The file must resolve to this checkout's `worktrees` directory, carry a name derived from the
+/// worktree directory, and point back at the `.git` file the controller wrote.
+fn verify_worktree(checkout: &Path, directory: &Path) -> Result<()> {
+    let dotgit = directory.join(".git");
+    let metadata =
+        std::fs::symlink_metadata(&dotgit).with_context(|| format!("read {}", dotgit.display()))?;
+    anyhow::ensure!(
+        metadata.file_type().is_file(),
+        "{} is not a regular gitfile",
+        dotgit.display()
+    );
+    let text =
+        std::fs::read_to_string(&dotgit).with_context(|| format!("read {}", dotgit.display()))?;
+    let target = text
+        .strip_prefix("gitdir:")
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+        .with_context(|| format!("{} has no gitdir", dotgit.display()))?;
+    let target = Path::new(target);
+    let target = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        directory.join(target)
+    };
+    let target = std::fs::canonicalize(&target)
+        .with_context(|| format!("resolve the gitdir of {}", directory.display()))?;
+
+    let worktrees = std::fs::canonicalize(checkout.join(".git").join("worktrees"))
+        .with_context(|| format!("resolve {}/.git/worktrees", checkout.display()))?;
+    anyhow::ensure!(
+        target.parent() == Some(worktrees.as_path()),
+        "{} points outside this checkout's worktrees",
+        dotgit.display()
+    );
+
+    let name = directory
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .context("the worktree has no directory name")?;
+    let recorded = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .context("the worktree gitdir has no name")?;
+    let suffix = recorded
+        .strip_prefix(&name)
+        .with_context(|| format!("{recorded} is not a gitdir of {name}"))?;
+    anyhow::ensure!(
+        suffix.chars().all(|ch| ch.is_ascii_digit()),
+        "{recorded} is not a gitdir of {name}"
+    );
+
+    let back = std::fs::read_to_string(target.join("gitdir"))
+        .with_context(|| format!("read {}/gitdir", target.display()))?;
+    let back = Path::new(back.trim());
+    let back = if back.is_absolute() {
+        back.to_path_buf()
+    } else {
+        target.join(back)
+    };
+    anyhow::ensure!(
+        std::fs::canonicalize(&back).ok() == std::fs::canonicalize(&dotgit).ok(),
+        "{} does not point back at {}",
+        target.display(),
+        dotgit.display()
+    );
+    Ok(())
 }
 
 /// Push the branch when the remote does not already have its commits.
@@ -751,8 +1095,11 @@ pub async fn push_branch(
         GIT_TIMEOUT,
     )
     .await
-    .map(|output| output.success())
-    .unwrap_or(false);
+    .context("check the git remote")?;
+    if has_remote.timed_out {
+        bail!("git remote get-url {remote} timed out");
+    }
+    let has_remote = has_remote.success();
     if !has_remote {
         return Ok(false);
     }
@@ -770,8 +1117,11 @@ pub async fn push_branch(
         GIT_TIMEOUT,
     )
     .await
-    .map(|output| output.success())
-    .unwrap_or(false);
+    .context("check the local branch")?;
+    if exists.timed_out {
+        bail!("git rev-parse {branch} timed out");
+    }
+    let exists = exists.success();
     if !exists {
         return Ok(false);
     }
@@ -795,7 +1145,7 @@ pub async fn push_branch(
     }
 
     // The agent may have pushed its branch itself; a remote that already contains it needs no push.
-    let remote_head = run_command(
+    let remote_output = run_command(
         "git",
         &[
             "ls-remote".to_string(),
@@ -809,45 +1159,20 @@ pub async fn push_branch(
         GIT_TIMEOUT,
     )
     .await
-    .map(|output| output.stdout)
-    .unwrap_or_default();
-    if !remote_head.trim().is_empty() {
-        let fetched = run_command(
-            "git",
-            &[
-                "fetch".to_string(),
-                "--quiet".to_string(),
-                remote.to_string(),
-                branch.to_string(),
-            ],
-            checkout,
-            env,
-            None,
-            GIT_TIMEOUT,
-        )
-        .await
-        .map(|output| output.success())
-        .unwrap_or(false);
-        if fetched {
-            let ancestor = run_command(
-                "git",
-                &[
-                    "merge-base".to_string(),
-                    "--is-ancestor".to_string(),
-                    format!("refs/heads/{branch}"),
-                    "FETCH_HEAD".to_string(),
-                ],
-                checkout,
-                env,
-                None,
-                GIT_TIMEOUT,
-            )
-            .await
-            .map(|output| output.success())
-            .unwrap_or(false);
-            if ancestor {
-                return Ok(false);
-            }
+    .context("read the remote branch before pushing")?;
+    if remote_output.timed_out {
+        bail!("git ls-remote timed out");
+    }
+    let remote_head = remote_output
+        .stdout
+        .split_whitespace()
+        .next()
+        .filter(|sha| !sha.is_empty())
+        .map(str::to_string);
+    if let Some(head) = remote_head {
+        fetch_branch(checkout, remote, branch, env).await?;
+        if is_ancestor(checkout, &format!("refs/heads/{branch}"), &head, env).await? {
+            return Ok(false);
         }
     }
 
@@ -864,22 +1189,13 @@ pub async fn push_branch(
     Ok(true)
 }
 
-/// The environment a push runs with: the controller's own environment, plus the agent's
-/// allowlisted variables.
+/// The environment a push runs with: the minimal git environment, plus the agent's allowlisted
+/// variables.
 ///
-/// The controller's environment is what makes git work at all — a cleared environment has no
-/// PATH and no home on some systems. The agent's variables carry the credentials a private
-/// remote asks for, and where the two disagree the agent's value wins.
+/// The agent's variables carry the credentials a private remote asks for. The controller's other
+/// secrets stay out even here.
 fn push_environment(extra: Option<&BTreeMap<OsString, OsString>>) -> BTreeMap<OsString, OsString> {
-    let mut merged: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
-    if let Some(extra) = extra {
-        merged.extend(
-            extra
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
-    }
-    merged
+    git_environment(extra)
 }
 
 async fn count_commits(
@@ -887,12 +1203,31 @@ async fn count_commits(
     env: Option<&BTreeMap<OsString, OsString>>,
     args: &[String],
 ) -> Result<u64> {
-    let mut full = vec!["rev-list".to_string(), "--count".to_string()];
+    let mut full = git_hardening_args();
+    full.extend(["rev-list".to_string(), "--count".to_string()]);
     full.extend_from_slice(args);
-    let output = run_command("git", &full, checkout, env, None, GIT_TIMEOUT)
-        .await
-        .with_context(|| format!("run git {}", full.join(" ")))?;
-    Ok(output.stdout.trim().parse::<u64>().unwrap_or(0))
+    let output = run_command(
+        "git",
+        &full,
+        checkout,
+        Some(&git_environment(env)),
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .with_context(|| format!("run git {}", full.join(" ")))?;
+    if !output.success() {
+        bail!(
+            "git {} failed: {}",
+            full.join(" "),
+            crate::util::format_error(&output)
+        );
+    }
+    output
+        .stdout
+        .trim()
+        .parse::<u64>()
+        .with_context(|| format!("parse the output of git {}", full.join(" ")))
 }
 
 async fn git_checked_with_env(
@@ -900,9 +1235,18 @@ async fn git_checked_with_env(
     env: Option<&BTreeMap<OsString, OsString>>,
     args: &[String],
 ) -> Result<String> {
-    let output = run_command("git", args, cwd, env, None, GIT_TIMEOUT)
-        .await
-        .with_context(|| format!("run git {} in {}", args.join(" "), cwd.display()))?;
+    let mut full = git_hardening_args();
+    full.extend(args.iter().cloned());
+    let output = run_command(
+        "git",
+        &full,
+        cwd,
+        Some(&git_environment(env)),
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .with_context(|| format!("run git {} in {}", args.join(" "), cwd.display()))?;
     if !output.success() {
         bail!(
             "git {} failed: {}",
@@ -972,6 +1316,10 @@ mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
+        // The bytes a test writes are the bytes the worktree must hand back. A global
+        // `core.autocrlf` would rewrite them on checkout and make the assertions depend on the
+        // machine the test runs on.
+        run_git(&repo, &["config", "core.autocrlf", "false"]);
         std::fs::write(repo.join("README.md"), "seed\n").unwrap();
         run_git(&repo, &["add", "-A"]);
         run_git(
@@ -1055,6 +1403,319 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_review_snapshot_is_removed_when_inspection_panics() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let head = git_checked(&repo, &["rev-parse".into(), "HEAD".into()])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        let state = temp.path().join("state");
+        let task_repo = repo.clone();
+        let task_state = state.clone();
+        let task = tokio::spawn(async move {
+            inspect_commit(
+                &task_repo,
+                &task_state,
+                "CASE-panic",
+                ("origin", "main"),
+                &head,
+                |_cwd| async move {
+                    panic!("inspection failed");
+                    #[allow(unreachable_code)]
+                    Ok::<(), anyhow::Error>(())
+                },
+            )
+            .await
+        });
+        assert!(
+            task.await.is_err(),
+            "the inspection task should have panicked"
+        );
+        assert!(
+            std::fs::read_dir(state.join("review"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "a panicking inspection must not leave a review snapshot"
+        );
+        let registered = git_checked(
+            &repo,
+            &["worktree".into(), "list".into(), "--porcelain".into()],
+        )
+        .await
+        .unwrap();
+        assert!(
+            !registered.contains("CASE-panic"),
+            "review worktree registration survived: {registered}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_starts_from_a_remote_head_the_checkout_does_not_have() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        run_git(temp.path(), &["init", "--bare", "--quiet", "remote.git"]);
+        run_git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                temp.path().join("remote.git").to_str().unwrap(),
+            ],
+        );
+        run_git(
+            &repo,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+        );
+        let publisher = temp.path().join("publisher");
+        run_git(
+            temp.path(),
+            &["clone", "--quiet", "remote.git", "publisher"],
+        );
+        let branch = branch_name("pc-mate/", "Remote start", "CASE-remote");
+        run_git(&publisher, &["checkout", "--quiet", "-b", &branch]);
+        std::fs::write(publisher.join("remote.txt"), "from the remote\n").unwrap();
+        run_git(&publisher, &["add", "-A"]);
+        run_git(
+            &publisher,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "advance the pull request branch",
+            ],
+        );
+        let head = git_checked(&publisher, &["rev-parse".into(), "HEAD".into()])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        run_git(&publisher, &["push", "--quiet", "origin", &branch]);
+        assert!(
+            git_checked(&repo, &["cat-file".into(), "-t".into(), head.clone()])
+                .await
+                .is_err(),
+            "the checkout does not have the remote head"
+        );
+
+        let state = temp.path().join("state");
+        let record = prepare(
+            &repo,
+            &state,
+            "CASE-remote",
+            "Remote start",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .expect("the worktree is prepared from the fetched head");
+        assert_eq!(record.base, head);
+        assert_eq!(
+            std::fs::read_to_string(record.directory.join("remote.txt")).unwrap(),
+            "from the remote\n"
+        );
+        assert!(
+            !repo.join(".git").join("FETCH_HEAD").exists(),
+            "a parallel prepare must not read another worker's FETCH_HEAD"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_moves_a_reused_branch_to_the_newer_remote_head() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let remote = temp.path().join("remote.git");
+        run_git(temp.path(), &["init", "--bare", "--quiet", "remote.git"]);
+        run_git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-align",
+            "Align branch",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join("first.txt"), "first\n").unwrap();
+        commit_all(&repo, &mut record, &state, "pc-mate: first round")
+            .await
+            .unwrap();
+        assert!(
+            push_branch(&repo, "origin", &record.branch, &record.base, None)
+                .await
+                .unwrap()
+        );
+
+        let publisher = temp.path().join("publisher");
+        run_git(
+            temp.path(),
+            &["clone", "--quiet", "remote.git", "publisher"],
+        );
+        run_git(&publisher, &["checkout", "--quiet", &record.branch]);
+        std::fs::write(publisher.join("second.txt"), "second\n").unwrap();
+        run_git(&publisher, &["add", "-A"]);
+        run_git(
+            &publisher,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "a person pushes to the pull request",
+            ],
+        );
+        let advanced = git_checked(&publisher, &["rev-parse".into(), "HEAD".into()])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        run_git(&publisher, &["push", "--quiet", "origin", &record.branch]);
+
+        // A failed round keeps its branch but not its worktree.
+        remove(&repo, &state, "CASE-align", false).await.unwrap();
+        let prepared = prepare(
+            &repo,
+            &state,
+            "CASE-align",
+            "Align branch",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.base, advanced, "the round starts from the PR head");
+        assert_eq!(
+            std::fs::read_to_string(prepared.directory.join("second.txt")).unwrap(),
+            "second\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirected_gitfile_is_refused_before_commit() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-gitfile",
+            "Redirected gitfile",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join("change.txt"), "change\n").unwrap();
+        std::fs::write(
+            record.directory.join(".git"),
+            format!("gitdir: {}\n", repo.join(".git").display()),
+        )
+        .unwrap();
+
+        let error = commit_all(&repo, &mut record, &state, "pc-mate: redirected")
+            .await
+            .expect_err("a redirected gitfile is not a worktree of this checkout");
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("worktrees") || error.contains("gitfile"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repository_config_cannot_start_a_program_during_commit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let marker = temp.path().join("marker");
+        let script = |path: &Path| {
+            std::fs::write(
+                path,
+                format!("#!/bin/sh\nprintf x >> '{}'\nexit 0\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let hooks = temp.path().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for name in [
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+        ] {
+            script(&hooks.join(name));
+        }
+        let fsmonitor = temp.path().join("fsmonitor.sh");
+        let external = temp.path().join("external-diff.sh");
+        script(&fsmonitor);
+        script(&external);
+        run_git(
+            &repo,
+            &["config", "core.fsmonitor", fsmonitor.to_str().unwrap()],
+        );
+        run_git(
+            &repo,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        run_git(
+            &repo,
+            &["config", "diff.external", external.to_str().unwrap()],
+        );
+
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-config",
+            "Configured programs",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join("change.txt"), "change\n").unwrap();
+        commit_all(&repo, &mut record, &state, "pc-mate: configured programs")
+            .await
+            .expect("the controller commits with its own configuration");
+        assert!(
+            !marker.exists(),
+            "status, commit and diff must not run an agent-named program"
+        );
+    }
+
+    #[tokio::test]
     async fn two_cases_get_distinct_worktrees_and_the_shared_checkout_stays_clean() {
         if !git_available() {
             return;
@@ -1122,7 +1783,7 @@ mod tests {
         .unwrap();
 
         std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
-        let outcome = commit_all(&mut record, &state, "pc-mate: fix startup")
+        let outcome = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
             .await
             .unwrap();
 
@@ -1139,6 +1800,181 @@ mod tests {
         // The checkout never received the agent's file.
         assert!(!repo.join("src.txt").exists());
         assert_eq!(stripped_status(&repo), "");
+    }
+
+    #[tokio::test]
+    async fn controller_bookkeeping_is_never_committed() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+
+        let bookkeeping = record.directory.join(".pc-mate");
+        std::fs::create_dir_all(&bookkeeping).unwrap();
+        std::fs::write(bookkeeping.join("outcome.json"), "{\"outcome\":\"done\"}\n").unwrap();
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        let outcome = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+        assert!(outcome.committed);
+        let names = git_checked(
+            &record.directory,
+            &[
+                "show".into(),
+                "--name-only".into(),
+                "--pretty=format:".into(),
+                "HEAD".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(
+            !names.contains(".pc-mate"),
+            "controller bookkeeping reached the commit: {names}"
+        );
+        assert!(bookkeeping.join("outcome.json").is_file());
+
+        // Bookkeeping alone leaves the tree dirty but is not a change worth a commit.
+        std::fs::write(
+            bookkeeping.join("outcome.json"),
+            "{\"outcome\":\"again\"}\n",
+        )
+        .unwrap();
+        let again = commit_all(&repo, &mut record, &state, "pc-mate: check again")
+            .await
+            .unwrap();
+        assert!(!again.committed);
+        assert_eq!(again.head, outcome.head);
+    }
+
+    #[tokio::test]
+    async fn ignored_controller_bookkeeping_does_not_block_a_commit() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-ignored",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join(".gitignore"), ".pc-mate/\n").unwrap();
+        let bookkeeping = record.directory.join(".pc-mate");
+        std::fs::create_dir_all(&bookkeeping).unwrap();
+        std::fs::write(bookkeeping.join("outcome.json"), "{}\n").unwrap();
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+
+        let outcome = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+        assert!(outcome.committed);
+        assert!(outcome
+            .changed_files
+            .iter()
+            .any(|name| name.contains("src.txt")));
+        assert!(outcome
+            .changed_files
+            .iter()
+            .all(|name| !name.contains(".pc-mate")));
+        assert!(bookkeeping.join("outcome.json").is_file());
+    }
+
+    #[tokio::test]
+    async fn staged_controller_bookkeeping_cannot_enter_a_commit() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-staged-bookkeeping",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        let bookkeeping = record.directory.join(".pc-mate");
+        std::fs::create_dir_all(&bookkeeping).unwrap();
+        std::fs::write(bookkeeping.join("outcome.json"), "{}\n").unwrap();
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        run_git(&record.directory, &["add", "--", ".pc-mate/outcome.json"]);
+
+        let error = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("staged controller bookkeeping"));
+        assert_eq!(
+            git_checked(&record.directory, &["rev-parse".into(), "HEAD".into()])
+                .await
+                .unwrap()
+                .trim(),
+            record.base
+        );
+        assert!(bookkeeping.join("outcome.json").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_run_that_changes_nothing_keeps_the_patch_an_earlier_round_saved() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        let first = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+        assert!(first.committed);
+        let saved = std::fs::read_to_string(&first.patch).unwrap();
+        assert!(saved.contains("src.txt"));
+
+        // The scheduled re-check ran and left the tree as it was.
+        let again = commit_all(&repo, &mut record, &state, "pc-mate: check again")
+            .await
+            .unwrap();
+        assert!(!again.committed);
+        assert_eq!(again.head, first.head);
+        assert!(
+            std::fs::read_to_string(&again.patch)
+                .unwrap()
+                .contains("src.txt"),
+            "an empty diff must not overwrite the saved patch"
+        );
     }
 
     #[tokio::test]
@@ -1170,6 +2006,100 @@ mod tests {
             .contains("draft.txt"));
         assert!(!record.directory.exists());
         assert!(!outcome.deleted_branch, "the branch is kept by default");
+    }
+
+    #[tokio::test]
+    async fn cleanup_of_a_branch_that_is_already_gone_succeeds() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let record = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+
+        // The worktree and its branch are both gone before the cleanup runs: a restart that
+        // cleans up a case whose branch was already deleted must not report the second
+        // deletion as a failure.
+        git_checked(
+            &repo,
+            &[
+                "worktree".to_string(),
+                "remove".to_string(),
+                "--force".to_string(),
+                record.directory.to_string_lossy().into_owned(),
+            ],
+        )
+        .await
+        .unwrap();
+        git_checked(
+            &repo,
+            &[
+                "branch".to_string(),
+                "-D".to_string(),
+                record.branch.clone(),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let outcome = remove(&repo, &state, "CASE-aaa", true).await.unwrap();
+        assert!(outcome.deleted_branch);
+        assert!(!record.directory.exists());
+    }
+
+    #[tokio::test]
+    async fn a_git_failure_in_the_push_check_is_not_read_as_nothing_to_push() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let remote = temp.path().join("remote.git");
+        run_git(temp.path(), &["init", "--bare", "--quiet", "remote.git"]);
+        run_git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-push",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+
+        // An unresolvable base makes `rev-list base..branch` fail. That must be an error, not a
+        // zero that lets the cleanup delete the only copy.
+        let failure = push_branch(&repo, "origin", &record.branch, "no-such-base", None).await;
+        assert!(failure.is_err(), "a git failure must propagate");
+        assert!(
+            branch_exists(&repo, &record.branch).await.unwrap(),
+            "the branch is still there"
+        );
+        assert!(
+            count_commits(&repo, None, &["no-such-ref".to_string()])
+                .await
+                .is_err(),
+            "a failed rev-list is not zero commits"
+        );
     }
 
     #[tokio::test]

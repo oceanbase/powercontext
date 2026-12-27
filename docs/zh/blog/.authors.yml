@@ -61,3 +61,16 @@ authors:
     avatar: assets/blog/authors/knqiufan.jpg
     socials:
       github: knqiufan
+  xnlemon:
+    name: XnLemon
+    description: PowerContext OpenClaw / Claude Code 集成作者
+    avatar: assets/blog/authors/xnlemon.jpg
+    socials:
+      github: XnLemon
+      x: Xn__Lemon
+  jasondeng1997:
+    name: Jason Deng
+    description: PowerContext 贡献者，Apache Dubbo Committer
+    avatar: assets/blog/authors/jasondeng1997.jpg
+    socials:
+      github: jasondeng1997

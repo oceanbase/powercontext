@@ -40,7 +40,7 @@ try {
   if (result.issues.length) process.exitCode = 1
 } catch (error) {
   const code = ['runtime_data_unavailable', 'runtime_capacity_exceeded', 'session_required', 'session_conflict', 'invalid_session',
-    'invalid_server_url', 'invalid_arguments'].includes(error.message) ? error.message : 'runtime_state_unavailable'
+    'invalid_settings', 'invalid_server_url', 'invalid_arguments'].includes(error.message) ? error.message : 'runtime_state_unavailable'
   console.log(JSON.stringify({ schema: 'powercontext.zcode.runtime-status.v1', status: 'failed', code }))
   process.exitCode = 1
 }

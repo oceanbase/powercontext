@@ -836,6 +836,9 @@ pub struct WorkItem {
     /// When the work_item should look at itself again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followup_at: Option<DateTime<Utc>>,
+    /// How many self-scheduled re-checks this work_item has asked for.
+    #[serde(default)]
+    pub followups: u32,
     /// The pull request this work_item opened, when it opened one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<PullRequestState>,
@@ -929,6 +932,28 @@ impl WorkItem {
     pub fn touch(&mut self, state: WorkItemState) {
         self.state = state;
         self.updated_at = Utc::now();
+    }
+
+    /// The state an operator reads, derived from what actually happened rather than from the
+    /// write-through field older records may still carry.
+    pub fn lifecycle_state(&self) -> WorkItemState {
+        if self.ended.is_some() {
+            return WorkItemState::Ended;
+        }
+        match self.latest_report().map(|report| report.state) {
+            Some(RunState::Failed) => WorkItemState::Failed,
+            Some(RunState::Ready)
+                if self
+                    .delegations
+                    .iter()
+                    .any(|delegation| delegation.stage == Some(DelegationStage::Implement)) =>
+            {
+                WorkItemState::Implemented
+            }
+            Some(RunState::Ready) => WorkItemState::Proposed,
+            Some(RunState::Dropped) => WorkItemState::Ended,
+            _ => WorkItemState::Triaged,
+        }
     }
 }
 

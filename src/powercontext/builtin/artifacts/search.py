@@ -21,6 +21,7 @@ import math
 import re
 import sys
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
@@ -302,7 +303,7 @@ class AdmissionCounts:
 def analyze_text(value: str) -> str:
     """Analyze document words without filtering stopwords or losing word frequency."""
 
-    return " ".join(term for term, _start, _end in analyze_text_with_spans(value))
+    return " ".join(_encode_term(word) for word in lexical_terms(value))
 
 
 def lexical_query_words(value: str) -> tuple[str, ...]:
@@ -310,18 +311,18 @@ def lexical_query_words(value: str) -> tuple[str, ...]:
     content: list[str] = []
     for index, part in enumerate(_QUOTED_QUERY_TEXT.split(unicodedata.normalize("NFC", value).casefold())):
         if index % 2:
-            content.extend(word for word, _start, _end in lexical_terms_with_spans(part[1:-1]))
+            content.extend(lexical_terms(part[1:-1]))
         else:
             sentences = re.split(r"(?<=[.!?])\s+|\n+", part)
             content.extend(
                 word
                 for sentence in sentences
                 if not _is_execution_sentence(sentence)
-                for word, _start, _end in lexical_terms_with_spans(sentence)
+                for word in lexical_terms(sentence)
                 if word not in _query_stopwords()
             )
     if not content and _is_execution_sentence(" ".join(value.casefold().split())):
-        content = [word for word, _start, _end in lexical_terms_with_spans(value) if word not in _query_stopwords()]
+        content = [word for word in lexical_terms(value) if word not in _query_stopwords()]
     return tuple(content)
 
 
@@ -339,6 +340,17 @@ def _is_execution_sentence(value: str) -> bool:
             actions = re.split(r",\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+", sentence[len(prefix) :])
             return all(_EXECUTION_ACTION.fullmatch(action) is not None for action in actions)
     return False
+
+
+def lexical_terms(value: str) -> Iterator[str]:
+    """Segment normalized text without computing word offsets."""
+
+    normalized = unicodedata.normalize("NFC", value).casefold()
+    for run in _LEXICAL_RUN.finditer(normalized):
+        if run[1] is not None:
+            yield from _tokenizer().cut(run[0], HMM=False)
+        else:
+            yield from (word[0].replace("’", "'") for word in _WORD.finditer(run[0]))  # noqa: RUF001
 
 
 def lexical_terms_with_spans(value: str) -> tuple[tuple[str, int, int], ...]:
@@ -419,7 +431,13 @@ def admits_fts_text(query: str, text: str, /, *, floor: AdmissionFloor | None = 
 
 def admits_fts_projection(query: str, projection: str, /, *, floor: AdmissionFloor | None = None) -> bool:
     """Apply admission to already analyzed words without treating them as raw text."""
-    query_terms, required_matches = fts_query_requirements(query, floor=floor)
+    return matches_fts_requirements(projection, fts_query_requirements(query, floor=floor))
+
+
+def matches_fts_requirements(projection: str, requirements: tuple[tuple[str, ...], int], /) -> bool:
+    """Check analyzed words against the requirements of an already analyzed query."""
+
+    query_terms, required_matches = requirements
     return bool(query_terms) and len(set(query_terms).intersection(projection.split())) >= required_matches
 
 

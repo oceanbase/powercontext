@@ -134,7 +134,7 @@ class TopicMemoryRepository:
         if configure_retrieval_shape and not validate_only:
             await self._ensure_retrieval_shape(connection, allow_empty_change=True)
         else:
-            await self._check_retrieval_shape(connection)
+            await self.check_retrieval_shape(connection)
         if not validate_only:
             await self.index.initialize(connection)
 
@@ -239,7 +239,7 @@ class TopicMemoryRepository:
         await self.index.validate_current(connection)
 
         if not configure_retrieval_shape:
-            await self._check_retrieval_shape(connection)
+            await self.check_retrieval_shape(connection)
 
     async def publish_create(
         self,
@@ -384,7 +384,7 @@ class TopicMemoryRepository:
             raise InvalidRepositoryArgumentError("artifact_ref", "must reference topic-memory")
         if not refs:
             return ()
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         topics = await self.artifacts.get_many(connection, scope_id, refs)
         publications, active = TOPIC_MEMORY_REVISION_PUBLICATIONS_TABLE, TOPIC_MEMORY_ACTIVE_TOPICS_TABLE
         keys = tuple(dict.fromkeys((ref.artifact_id, ref.revision) for ref in refs))
@@ -432,7 +432,7 @@ class TopicMemoryRepository:
                     current_artifact=current,
                 )
             )
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         return tuple(result)
 
     async def browse_current(
@@ -450,7 +450,7 @@ class TopicMemoryRepository:
         # Public readers cap pages at 100; one extra row determines whether a cursor is needed.
         if not 1 <= limit <= 101:
             raise InvalidRepositoryArgumentError("limit", "must be between 1 and 101")
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         statement = (
             select(
                 TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id,
@@ -520,7 +520,7 @@ class TopicMemoryRepository:
                 ).limit(limit)
             )
         ).mappings()
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         return tuple(
             TopicMemoryCurrentItem(
                 artifact_ref=ArtifactRef(
@@ -581,7 +581,7 @@ class TopicMemoryRepository:
                 )
             query_terms = tuple(sorted(set(analyze_fts_query(query).split())))
         query_vector = self._canonical_query_vector(used_mode, query_vector)
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         if not query_terms and used_mode == "fts":
             return TopicMemorySearchResult(mode=used_mode)
         request = TopicMemorySearchRequest(
@@ -814,7 +814,9 @@ class TopicMemoryRepository:
                 f"database requires {stored_label}; runtime configured {configured_label}",
             )
 
-    async def _check_retrieval_shape(self, connection: AsyncConnection) -> None:
+    async def check_retrieval_shape(self, connection: AsyncConnection) -> None:
+        """Verify the configured retrieval shape against its stored singleton."""
+
         # Reads must neither initialize/reconfigure the store nor take its write
         # lock. Search holds a snapshot; other reads check again after hydration
         # because legacy SQLite SELECT need not begin one. A published Topic

@@ -76,6 +76,7 @@ def test_existing_intent_counters_need_no_timestamp_backfill(tmp_path):
                     pending_sequence=1,
                     requested_generation=3,
                     handled_generation=1,
+                    is_requested=True,
                 )
             )
         async with (
@@ -141,6 +142,7 @@ def test_pending_count_covers_large_backlog_and_isolates_bindings():
                         "scope_id": str(i),
                         "pending_sequence": i + 1,
                         "requested_generation": 100,
+                        "is_requested": True,
                     }
                     for i in range(2000)
                 ],
@@ -151,7 +153,11 @@ def test_pending_count_covers_large_backlog_and_isolates_bindings():
             await intents.mark_dirty(connection, "0", BINDING)
             await connection.execute(
                 insert(INTENTS).values(
-                    binding_name="other-binding", scope_id="other", pending_sequence=2001, requested_generation=1
+                    binding_name="other-binding",
+                    scope_id="other",
+                    pending_sequence=2001,
+                    requested_generation=1,
+                    is_requested=True,
                 )
             )
             first_page = await intents.scan(connection, BINDING, limit=10, requested_only=True)

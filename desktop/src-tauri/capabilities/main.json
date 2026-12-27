@@ -18,6 +18,84 @@
         },
         {
           "url": "https://github.com/oceanbase/powercontext/issues"
+        },
+        {
+          "url": "https://github.com/openai/codex"
+        },
+        {
+          "url": "https://github.com/MiniMax-AI/minimax-code"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/claude-code.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/codex.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/dsh.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/hermes.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/index.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/kimi-code.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/minimax.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/openclaw.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/opencode.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/pi.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/workbuddy.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/zcode.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/claude-code.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/codex.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/dsh.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/hermes.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/index.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/kimi-code.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/minimax.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/openclaw.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/opencode.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/pi.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/workbuddy.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/docs/zh/docs/integrations/zcode.md"
         }
       ]
     },
@@ -31,8 +109,12 @@
     "allow-notify-connection-lost",
     "allow-connect-local-server",
     "allow-remember-memory",
+    "allow-list-atomic-memories",
     "allow-search-memory",
     "allow-atomic-memory-entry",
+    "allow-atomic-memory-state",
+    "allow-replace-atomic-memory",
+    "allow-forget-atomic-memory",
     "allow-cancel-memory-reads",
     "allow-observe-runtime-liveness",
     "allow-observe-runtime-capabilities",
@@ -63,6 +145,10 @@
     "allow-ops-operation-status",
     "allow-ops-cancel",
     "allow-ops-resume",
+    "allow-ops-local-model-status",
+    "allow-ops-check-local-model",
+    "allow-ops-save-local-model-config",
+    "allow-ops-check-agent-model-config",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

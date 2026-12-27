@@ -16,10 +16,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import Text, and_, cast, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -33,10 +34,10 @@ from powercontext.builtin.dream.models import DreamCandidateRef, DreamOperation,
 from powercontext.builtin.persistence.codec import load_model, stored_bytes
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.errors import InvalidStoredColumnError, InvalidStoredPayloadError
-from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository, database_utc_now
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import (
+    ARTIFACT_PROCESSING_INTENTS_TABLE,
     DREAM_RUNS_TABLE,
     SOURCE_JOURNAL_HEADS_TABLE,
     TOPIC_MEMORY_PROCESSING_TARGETS_TABLE,
@@ -45,7 +46,7 @@ from powercontext.builtin.persistence.tables import (
 from powercontext.builtin.persistence.topic_memory_budget import exhausted_reason, load_topic_memory_work_budget
 from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, classify_block_code, classify_dream_code
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
-from powercontext.builtin.runtime.processing_observation import project_processing_observation
+from powercontext.builtin.runtime.processing_observation import project_processing_observation, schedule_observation
 from powercontext.builtin.scope.errors import ScopeNotFoundError
 from powercontext.builtin.scope.repository import ScopeRepository
 from powercontext.builtin.sources import validate_scope_id
@@ -183,6 +184,45 @@ def _local_observations(
         return ()
 
 
+async def _intent_row(connection: AsyncConnection, scope_id: str, binding: str) -> Mapping[Any, Any] | None:
+    table = ARTIFACT_PROCESSING_INTENTS_TABLE
+    statement = select(table).where(table.c.scope_id == scope_id, table.c.binding_name == binding)
+    return (await connection.execute(statement)).mappings().one_or_none()
+
+
+async def _executor(
+    connection: AsyncConnection,
+    row: Mapping[Any, Any] | None,
+    binding: str,
+    family: str,
+    supervisors: ArtifactProcessingSupervisors | None,
+) -> ProcessingObservation | None:
+    """Project the scheduling state of an intent row read in the caller's snapshot.
+
+    A process without background processing reports durable progress only.
+    """
+
+    if supervisors is None:
+        return None
+    if row is None:
+        # Nothing was ever registered for this Scope and binding.
+        return ProcessingObservation(
+            binding=binding,
+            family=family,
+            state="idle",
+            reason="idle",
+            observed_at=datetime.now(UTC),
+            scheduler_observed=True,
+        )
+    return schedule_observation(
+        row,
+        family,
+        await database_utc_now(connection),
+        datetime.now(UTC),
+        _local_observations(supervisors, row["scope_id"]),
+    )
+
+
 class ProcessingStatusInspector:
     async def source_consumption(
         self,
@@ -212,20 +252,9 @@ class ProcessingStatusInspector:
         binding = FAMILY_BINDINGS[processing_family]
         observed_at = datetime.now(UTC)
         progress = await self._source_progress(connection, scope_id, binding)
-        intent = await ArtifactProcessingIntentRepository().load(connection, scope_id, binding)
+        intent = await _intent_row(connection, scope_id, binding)
         policy = await ProfilePolicyRepository().get(connection, scope_id) if processing_family == "profile" else None
-        sampled_at = datetime.now(UTC)
-        executor = next(
-            (
-                row
-                for row in _local_observations(supervisors, scope_id)
-                if row.binding == binding
-                and row.family == processing_family
-                and row.scheduler_observed
-                and sampled_at - timedelta(seconds=5) <= row.observed_at <= datetime.now(UTC)
-            ),
-            None,
-        )
+        executor = await _executor(connection, intent, binding, processing_family, supervisors)
         return SourceConsumptionStatus(
             scope_id=scope_id,
             family="atomic-memory" if processing_family == "memory" else processing_family,
@@ -234,7 +263,7 @@ class ProcessingStatusInspector:
             progress=progress,
             invocation=None
             if intent is None
-            else project_processing_observation(intent.model_dump(), processing_family, observed_at),
+            else project_processing_observation(intent, processing_family, observed_at),
             configured=configured,
             profile_policy=policy,
             executor=executor,
@@ -248,7 +277,6 @@ class ProcessingStatusInspector:
         /,
         *,
         supervisors: ArtifactProcessingSupervisors | None = None,
-        lease_time_floor: datetime | None = None,
         include_dream: bool = True,
     ) -> ArtifactProcessingStatus:
         scope_id = validate_scope_id(scope_id)
@@ -271,13 +299,11 @@ class ProcessingStatusInspector:
                 False,
                 unavailable_reason="family_not_supported",
             )
-        intent = await ArtifactProcessingIntentRepository().load(connection, scope_id, binding)
-        invocation = (
-            None if intent is None else project_processing_observation(intent.model_dump(), processing_family, now)
-        )
+        intent = await _intent_row(connection, scope_id, binding)
+        invocation = None if intent is None else project_processing_observation(intent, processing_family, now)
         progress = await self._source_progress(connection, scope_id, binding) if source_family else None
         block = (
-            await self._topic_block(connection, scope_id, binding, progress, lease_time_floor)
+            await self._topic_block(connection, scope_id, binding, progress, intent)
             if processing_family == "topic-memory" and progress is not None
             else None
         )
@@ -289,14 +315,7 @@ class ProcessingStatusInspector:
                 runs, pending = await self._dream_status(connection, scope_id, processing_family)
             except (SQLAlchemyError, InvalidStoredColumnError, InvalidStoredPayloadError):
                 unavailable = "dream_query_failed"
-        executor = next(
-            (
-                row
-                for row in _local_observations(supervisors, scope_id)
-                if row.binding == binding and row.family == processing_family
-            ),
-            None,
-        )
+        executor = await _executor(connection, intent, binding, processing_family, supervisors)
         has_work = (
             (progress is not None and (progress.pending_inputs or progress.target_source_through is not None))
             or (invocation is not None and invocation.state in {"pending", "dirty"})
@@ -348,7 +367,7 @@ class ProcessingStatusInspector:
         scope_id: str,
         binding: str,
         progress: ProcessingStatusProgress,
-        lease_time_floor: datetime | None,
+        intent: Mapping[Any, Any] | None,
     ) -> ProcessingStatusBlock | None:
         after = progress.source_cursor
         through = progress.source_head if progress.target_source_through is None else progress.target_source_through
@@ -389,20 +408,10 @@ class ProcessingStatusInspector:
                 last_error_code=row["last_error_code"],
             )
         if budget["started_at"] is not None and budget["finished_at"] is None:
-            group = budget["supervisor_group"]
-            if group is None:
-                return None
-            lease = await ArtifactProcessingLeaseRepository().load(connection, group)
-            if (
-                lease is not None
-                and lease.holder_id == budget["holder_id"]
-                and lease.supervisor_generation == budget["supervisor_generation"]
-                and (
-                    lease.lease_expires_at is None
-                    or lease_time_floor is None
-                    or lease.lease_expires_at > lease_time_floor
-                )
-            ):
+            # The attempt is alive while the intent row carries its claim, expired or not: its holder can
+            # still publish until a successor replaces the token.
+            claim = None if intent is None else intent["claim_token"]
+            if claim is not None and claim == budget["holder_id"]:
                 return None
         return ProcessingStatusBlock(
             error_code=reason,
@@ -536,30 +545,26 @@ class ScopedProcessingStatusApplication:
         Source-only consumers exclude Dream work and history. Embedded callers
         without a request context retain responsibility for their own authorization.
         """
-        async with self._runtime._operation():
-            lease_time_floor = None
-            if family == "topic-memory":
-                # A snapshot's old lease must not be compared with a later clock after a concurrent renewal.
-                async with self._runtime.primary_database.transaction() as connection:
-                    lease_time_floor = await database_utc_now(connection)
-            async with self._runtime.primary_database.transaction(consistent_snapshot=True) as connection:
-                if context is not None:
-                    if context.access is not None:
-                        await context.access.require_scope_read(
-                            context.principal, self.scope_id, connection=connection, context=context.audit
-                        )
-                    elif not context.trusted_local:
-                        from powercontext.builtin.authz import AccessDeniedError
+        async with (
+            self._runtime._operation(),
+            self._runtime.primary_database.transaction(consistent_snapshot=True) as connection,
+        ):
+            if context is not None:
+                if context.access is not None:
+                    await context.access.require_scope_read(
+                        context.principal, self.scope_id, connection=connection, context=context.audit
+                    )
+                elif not context.trusted_local:
+                    from powercontext.builtin.authz import AccessDeniedError
 
-                        raise AccessDeniedError
-                return await ProcessingStatusInspector().status(
-                    connection,
-                    self.scope_id,
-                    family,
-                    supervisors=self._runtime.artifact_processing_supervisor,
-                    lease_time_floor=lease_time_floor,
-                    include_dream=include_dream,
-                )
+                    raise AccessDeniedError
+            return await ProcessingStatusInspector().status(
+                connection,
+                self.scope_id,
+                family,
+                supervisors=self._runtime.artifact_processing_supervisor,
+                include_dream=include_dream,
+            )
 
 
 class ProcessingStatusApplication:

@@ -1,0 +1,113 @@
+{
+  "description": "Sanitized Antigravity host payloads recorded from two surfaces: Antigravity Desktop 2.38.0 on macOS (file:// workspacePaths URIs, <USER_REQUEST>-wrapped lastUserInput, and transcript.jsonl) and agy 1.5.25 CLI on macOS (plain cwd and workspacePaths, unwrapped lastUserInput, hookEventName, and transcript_full.jsonl).",
+  "surfaces": {
+    "desktop": "Antigravity Desktop 2.38.0 (macOS)",
+    "cli": "agy 1.5.25 CLI (macOS)"
+  },
+  "SessionStart": {
+    "conversationId": "11111111-2222-3333-4444-555555555555",
+    "workspacePaths": [
+      "$WORKSPACE_URI"
+    ]
+  },
+  "PreInvocationInitial": {
+    "conversationId": "11111111-2222-3333-4444-555555555555",
+    "invocationNum": 0,
+    "initialNumSteps": 1,
+    "lastUserInput": "<USER_REQUEST>\nWhich service owns the retry budget?\n</USER_REQUEST>",
+    "workspacePaths": [
+      "$WORKSPACE_URI"
+    ],
+    "transcriptPath": "$TRANSCRIPT_PATH"
+  },
+  "PreInvocationToolLoop": {
+    "conversationId": "11111111-2222-3333-4444-555555555555",
+    "invocationNum": 1,
+    "initialNumSteps": 4,
+    "lastUserInput": "<USER_REQUEST>\nWhich service owns the retry budget?\n</USER_REQUEST>",
+    "workspacePaths": [
+      "$WORKSPACE_URI"
+    ],
+    "transcriptPath": "$TRANSCRIPT_PATH"
+  },
+  "PreToolUseLazySearch": {
+    "conversationId": "11111111-2222-3333-4444-555555555555",
+    "workspacePaths": [
+      "$WORKSPACE_URI"
+    ],
+    "toolCall": {
+      "name": "call_mcp_tool",
+      "args": {
+        "ServerName": "powercontext_powercontext",
+        "ToolName": "search_memory",
+        "Arguments": {
+          "mode": "hybrid",
+          "query": "retry budget owner",
+          "scope_id": "placeholder"
+        }
+      }
+    }
+  },
+  "CliSessionStart": {
+    "conversationId": "22222222-3333-4444-5555-666666666666",
+    "cwd": "$WORKSPACE_PATH",
+    "workspacePaths": [
+      "$WORKSPACE_PATH"
+    ],
+    "transcriptPath": "$CLI_TRANSCRIPT_FULL_PATH",
+    "artifactDirectoryPath": "$ARTIFACT_DIR",
+    "modelName": "auto",
+    "lastUserInput": "",
+    "hookEventName": "SessionStart"
+  },
+  "CliPreInvocationInitial": {
+    "conversationId": "22222222-3333-4444-5555-666666666666",
+    "cwd": "$WORKSPACE_PATH",
+    "workspacePaths": [
+      "$WORKSPACE_PATH"
+    ],
+    "transcriptPath": "$CLI_TRANSCRIPT_FULL_PATH",
+    "artifactDirectoryPath": "$ARTIFACT_DIR",
+    "modelName": "auto",
+    "lastUserInput": "Which service owns the retry budget?",
+    "hookEventName": "PreInvocation",
+    "invocationNum": 0,
+    "initialNumSteps": 1
+  },
+  "CliPreInvocationToolLoop": {
+    "conversationId": "22222222-3333-4444-5555-666666666666",
+    "cwd": "$WORKSPACE_PATH",
+    "workspacePaths": [
+      "$WORKSPACE_PATH"
+    ],
+    "transcriptPath": "$CLI_TRANSCRIPT_FULL_PATH",
+    "artifactDirectoryPath": "$ARTIFACT_DIR",
+    "modelName": "auto",
+    "lastUserInput": "Which service owns the retry budget?",
+    "hookEventName": "PreInvocation",
+    "invocationNum": 1,
+    "initialNumSteps": 3
+  },
+  "CliPreToolUseEagerSearch": {
+    "conversationId": "22222222-3333-4444-5555-666666666666",
+    "cwd": "$WORKSPACE_PATH",
+    "workspacePaths": [
+      "$WORKSPACE_PATH"
+    ],
+    "transcriptPath": "$CLI_TRANSCRIPT_FULL_PATH",
+    "artifactDirectoryPath": "$ARTIFACT_DIR",
+    "modelName": "auto",
+    "lastUserInput": "Which service owns the retry budget?",
+    "hookEventName": "PreToolUse",
+    "stepIdx": 2,
+    "toolCall": {
+      "id": "toolu_cli_01",
+      "name": "mcp_powercontext_powercontext_search_memory",
+      "args": {
+        "mode": "hybrid",
+        "query": "retry budget owner",
+        "scope_id": "placeholder"
+      }
+    }
+  }
+}

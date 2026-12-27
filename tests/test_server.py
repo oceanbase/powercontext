@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shlex
+import sys
 import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -40,6 +41,7 @@ from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.authz import AccessControlService
 from powercontext.builtin.inference import EmbeddingResult, InferenceConfigurationError, InferenceUsage
 from powercontext.builtin.inference.errors import InvalidInferenceOutputError
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyMode
 from powercontext.builtin.inference.pydantic_ai import PydanticAIConfigurationError
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
@@ -51,6 +53,7 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
 )
 from powercontext.builtin.runtime import (
+    BuiltinConfigurationError,
     InferenceConfig,
     MemoryExtractionProfile,
     RuntimeConfig,
@@ -453,6 +456,8 @@ def test_server_settings_select_oceanbase(monkeypatch) -> None:
 
     assert isinstance(settings.database, OceanBaseConfig)
     assert settings.database.url.get_secret_value() == url
+    assert (settings.database.pool_size, settings.database.max_overflow) == (32, 0)
+    assert settings.database.pool_timeout == 30
 
 
 def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
@@ -465,7 +470,47 @@ def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
     assert isinstance(settings.database, SeekDBConfig)
     assert settings.database.path == data_dir / "seekdb"
     assert settings.database.database == "powercontext"
+    assert (settings.database.pool_size, settings.database.max_overflow) == (32, 0)
+    assert settings.database.pool_timeout == 30
     assert not data_dir.exists()
+
+
+@pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
+def test_server_database_pool_limits(monkeypatch, kind) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
+    if kind == "oceanbase":
+        monkeypatch.setenv(
+            "POWERCONTEXT_SERVER_DATABASE_URL", "mysql+aoceanbase://root@localhost:2881/db?charset=utf8mb4"
+        )
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_POOL_SIZE", "5")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW", "10")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT", "0.25")
+    database = ServerSettings().database
+    assert isinstance(database, (OceanBaseConfig, SeekDBConfig))
+    assert (database.pool_size, database.max_overflow) == (5, 10)
+    assert database.pool_timeout == 0.25
+
+
+@pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("pool_size", "0"),
+        ("max_overflow", "-1"),
+        ("pool_timeout", "0"),
+        ("pool_timeout", "inf"),
+        ("pool_timeout", "nan"),
+    ],
+)
+def test_server_rejects_unbounded_database_pools(monkeypatch, kind, field, value) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
+    if kind == "oceanbase":
+        monkeypatch.setenv(
+            "POWERCONTEXT_SERVER_DATABASE_URL", "mysql+aoceanbase://root@localhost:2881/db?charset=utf8mb4"
+        )
+    monkeypatch.setenv(f"POWERCONTEXT_SERVER_DATABASE_{field.upper()}", value)
+    with pytest.raises(ValidationError, match=field):
+        ServerSettings()
 
 
 @pytest.mark.parametrize("configured_path", ["", "   "])
@@ -567,6 +612,28 @@ def test_supervisor_uses_primary_database_without_scheduler_sidecar(tmp_path, mo
         assert not (data_dir / "scheduler.db").exists()
 
 
+def test_a_server_without_built_in_processing_names_the_missing_redis_extra_at_startup(tmp_path, monkeypatch) -> None:
+    # Only plugins would process here, and a plugin opens the first Supervisor when it is activated.
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "powercontext-data"))
+    # As in an installation without powercontext[redis].
+    for name in ["redis", *(name for name in sys.modules if name.startswith("redis."))]:
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "powercontext.builtin.runtime.processing_redis_queue", raising=False)
+    app = create_server_app(
+        settings=ServerSettings(
+            runtime=RuntimeConfig(
+                artifact_processing_families=(),
+                artifact_processing_queue="redis",
+                artifact_processing_queue_redis_url=SecretStr("redis://queue.test"),
+            ),
+            mcp=McpConfig(enabled=False),
+        ),
+    )
+
+    with pytest.raises(BuiltinConfigurationError, match=r"powercontext\[redis\]"), TestClient(app):
+        pass
+
+
 def test_server_app_ignores_deprecated_scheduler_path(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "powercontext-data"))
     sidecar = tmp_path / "scheduler.db"
@@ -660,6 +727,22 @@ def test_scalar_reference_embeds_the_canonical_openapi_contract() -> None:
     assert client.get("/scalar").status_code == 404
 
 
+@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
+def test_gateway_independence_requires_explicitly_disabled_checks(mode: PrivacyMode) -> None:
+    settings = ServerSettings(
+        database=SQLiteConfig(),
+        mcp=McpConfig(enabled=False),
+        inference=InferenceConfig(protection=InferenceProtectionConfig(mode=mode)),
+    )
+    with TestClient(create_server_app(settings=settings)) as client:
+        response = client.get("/v1/capabilities")
+        assert response.status_code == 200
+        protection = Capabilities.model_validate(response.json()).context_protection
+        assert protection is not None
+        assert "powercontext.context-check.v1" in protection.check_versions
+        assert ("powercontext.gateway-independent.v1" in protection.check_versions) == (mode == "disabled")
+
+
 def test_server_factory_optionally_requires_bearer_authentication() -> None:
     app = create_server_app(
         settings=ServerSettings(
@@ -692,6 +775,7 @@ def test_server_factory_optionally_requires_bearer_authentication() -> None:
     }
     assert invalid.status_code == 401
     assert accepted.status_code == 200
+    assert "powercontext.gateway-independent.v1" not in accepted.json()["context_protection"]["check_versions"]
     assert protected_server_info.status_code == 401
     assert accepted_server_info.status_code == 200
     assert protected_metrics.status_code == 401
