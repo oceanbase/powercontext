@@ -142,7 +142,6 @@ async def _unconsumed(contexts, scope):
 def test_profile_cron_skips_ineligible_prefix_across_fires_and_later_consumes_original_sources(tmp_path, monkeypatch):
     clock = _Clock()
     monkeypatch.setattr(processing, "database_utc_now", clock.read)
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
 
     async def scenario():
         config = _config(tmp_path)
@@ -164,7 +163,11 @@ def test_profile_cron_skips_ineligible_prefix_across_fires_and_later_consumes_or
             # Use the production registration, including its qualification hook.
             binding = replace(_artifact_processing_bindings(config, contexts, ())[0], launcher=launcher)
             supervisor = ArtifactProcessingSupervisor(
-                database=profile.database, bindings=(binding,), lease_mode="single-process", intents=observed
+                database=profile.database,
+                bindings=(binding,),
+                lease_mode="single-process",
+                intents=observed,
+                discovery_page_size=2,
             )
             await supervisor._acquire()
             state = supervisor._families[BINDING]
@@ -259,7 +262,6 @@ def test_explicit_profile_request_without_enabled_policy_is_acknowledged_and_rem
 def test_enforced_cron_qualifies_before_authorization_but_keeps_explicit_and_enabled_denials(tmp_path, monkeypatch):
     clock = _Clock()
     monkeypatch.setattr(processing, "database_utc_now", clock.read)
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
 
     async def scenario():
         config = _config(tmp_path)
@@ -300,6 +302,7 @@ def test_enforced_cron_qualifies_before_authorization_but_keeps_explicit_and_ena
                     intents=observed,
                     retry_base_seconds=3600,
                     retry_cap_seconds=3600,
+                    discovery_page_size=2,
                 )
                 await supervisor._acquire()
                 state = supervisor._families[BINDING]

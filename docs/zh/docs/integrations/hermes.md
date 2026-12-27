@@ -74,7 +74,7 @@ hermes powercontext search "Python package manager"
 | 变量 | 用途 |
 | --- | --- |
 | `POWERCONTEXT_HERMES_CONFIG` | 配置文件路径；默认为 `$HERMES_HOME/powercontext/config.json` |
-| `POWERCONTEXT_HERMES_BASE_URL` | PowerContext Server URL |
+| `POWERCONTEXT_HERMES_BASE_URL` | PowerContext Server URL。未设置时依次读取别名 `POWERCONTEXT_HERMES_SERVER_URL` 和 `POWERCONTEXT_HERMES_ENDPOINT` |
 | `POWERCONTEXT_HERMES_ALLOW_INSECURE_HTTP` | 显式允许非环回明文 HTTP；默认为 `false` |
 | `POWERCONTEXT_HERMES_AUTHORIZATION` | 完整 authorization header，例如 `Bearer <token>` |
 | `POWERCONTEXT_HERMES_TOKEN` | 未设置 `AUTHORIZATION` 时使用的裸 token 简写 |
