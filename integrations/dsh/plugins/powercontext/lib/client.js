@@ -1497,6 +1497,14 @@ var HandoffHttp = class {
 		if (result?.preflightId !== preflightId || result.source?.sessionId !== sessionId) throw new HandoffHttpError("binding_mismatch", 409);
 		return result;
 	}
+	async manual(preflight, signal) {
+		const result = await this.json(`preflights/${encodeURIComponent(preflight.preflightId)}/manual`, {
+			sessionId: preflight.source.sessionId,
+			expectedRevision: preflight.revision
+		}, signal);
+		if (result?.preflightId !== preflight.preflightId || result.targetId !== preflight.targetId || !sameSource(result.source, preflight.source) || result.state === "ready" || result.state === "needs_install_consent" || result.state === "manual_ready" && result.binding?.deliveryMode !== "manual") throw new HandoffHttpError("binding_mismatch", 409);
+		return result;
+	}
 	decision(preflight, consent, signal) {
 		return this.json(`preflights/${encodeURIComponent(preflight.preflightId)}/install`, {
 			sessionId: preflight.source.sessionId,
@@ -1561,10 +1569,18 @@ var HandoffHttp = class {
 			...retryOf ? { retryOf } : {}
 		}, signal);
 	}
+	async receiverPrompt(deliveryId, sessionId, locale, signal) {
+		const result = await this.json(`deliveries/${encodeURIComponent(deliveryId)}/prompt?sessionId=${encodeURIComponent(sessionId)}&locale=${locale}`, void 0, signal);
+		if (result?.deliveryId !== deliveryId || typeof result.prompt !== "string" || !result.prompt.trim()) throw new HandoffHttpError("binding_mismatch", 409);
+		return result.prompt;
+	}
 	exportUrl(deliveryId, sessionId) {
 		return `/powercontext/deliveries/${encodeURIComponent(deliveryId)}/export?sessionId=${encodeURIComponent(sessionId)}`;
 	}
 };
+function sameSource(actual, expected) {
+	return actual?.sessionId === expected.sessionId && actual.messageId === expected.messageId && actual.throughSeq === expected.throughSeq && actual.cwd === expected.cwd && actual.workspaceObservedAt === expected.workspaceObservedAt;
+}
 function workInput(objective, state, next, omissions, disposition, locale = "en") {
 	return {
 		schema: "powercontext.current-work-handoff.v1",
@@ -1609,7 +1625,7 @@ const copy = {
 		installationMissing: "未检测到安装",
 		installationUnknown: "无法确定安装状态",
 		installationUnsupported: "当前平台不支持检查",
-		unqualified: "当前版本尚未通过交接验证。可以检查安装状态；交接准备和启动暂不可用。",
+		unqualified: "此目标暂不支持自动打开。",
 		preflight: "预检与安装",
 		preparation: "准备",
 		launch: "启动",
@@ -1686,7 +1702,7 @@ const copy = {
 		installationMissing: "Installation not detected",
 		installationUnknown: "Installation status unknown",
 		installationUnsupported: "Installation check is not supported on this platform",
-		unqualified: "This version has not yet been validated for handoff. You can check installation; preparation and launch are unavailable.",
+		unqualified: "Automatic opening is unavailable for this target.",
 		preflight: "Preflight and installation",
 		preparation: "Preparation",
 		launch: "Launch",
@@ -1785,6 +1801,28 @@ function status(value, locale) {
 }
 const flowCopy = {
 	zh: {
+		openingFailed: "未能打开目标。可以手动交接或重试打开。",
+		manualTitle: "手动交接",
+		prepareManual: "准备手动交接",
+		manualPrepared: "交接包已准备好",
+		redetect: "重新检测版本",
+		manualMismatch: "目标版本或来源环境与预检不一致，请核对工作目录并重新检测。",
+		versionReason: "此版本的自动打开和草稿预填尚未通过验证。",
+		detectReason: "目前只能检测安装情况，无法自动打开或预填草稿。",
+		notice: "仅在 DSH 端准备交接包，不会自动启动应用、安装插件或发送消息。请在接收端核对工作目录、PowerContext Server 和 Scope。",
+		folder: "来源目录",
+		start: "在目标应用新建会话。",
+		startCode: "在 Claude Desktop 的 Code 中新建本地会话。",
+		steps: "确认工作目录、PowerContext Server 和 Scope 与来源一致，再粘贴提示词，核对后发送。",
+		exportHelp: "请原样保留带引号的原始路径，让它单独占一行。导出的交接包仅供查看。发送后请刷新接收确认。",
+		prompt: "接收提示词",
+		copyPrompt: "复制提示词",
+		copying: "正在复制…",
+		copied: "提示词已复制",
+		copyFallback: "请选中提示词并手动复制。",
+		promptError: "无法读取提示词，请重试。",
+		retryPrompt: "重新读取提示词",
+		loadingPrompt: "正在读取提示词…",
 		checking: "检查目标环境",
 		installing: "安装 PowerContext",
 		preparing: "整理当前工作",
@@ -1803,6 +1841,28 @@ const flowCopy = {
 		optional: "补充下一步和未验证项"
 	},
 	en: {
+		openingFailed: "Could not open the target. Hand off manually or retry opening.",
+		manualTitle: "Manual handoff",
+		prepareManual: "Prepare for manual handoff",
+		manualPrepared: "Handoff package ready",
+		redetect: "Detect version again",
+		manualMismatch: "The target version or source environment no longer matches. Check the folder and detect the version again.",
+		versionReason: "Automatic opening and draft prefill have not been verified for this version.",
+		detectReason: "Only installation detection is supported. Automatic opening and draft prefill are unavailable.",
+		notice: "DSH will only prepare the package. It won’t launch an app, install a plugin or send a message. Check the receiving workspace, PowerContext Server and Scope.",
+		folder: "Source folder",
+		start: "Start a new session in the target.",
+		startCode: "Start a new local Code session in Claude Desktop.",
+		steps: "Match the folder, PowerContext Server and Scope to the source, then paste, review and send the prompt.",
+		exportHelp: "Keep the original quoted path unchanged on its own line. The exported package is for inspection only. Refresh the receipt after sending.",
+		prompt: "Receiver prompt",
+		copyPrompt: "Copy prompt",
+		copying: "Copying…",
+		copied: "Prompt copied",
+		copyFallback: "Select the prompt and copy it manually.",
+		promptError: "Could not load the prompt. Please retry.",
+		retryPrompt: "Retry loading prompt",
+		loadingPrompt: "Loading prompt…",
 		checking: "Checking target",
 		installing: "Installing PowerContext",
 		preparing: "Preparing handoff",
@@ -1821,6 +1881,98 @@ const flowCopy = {
 		optional: "Add next steps and gaps"
 	}
 };
+function ReceiverPrompt({ api, delivery, locale, resolved }) {
+	const f = flowCopy[locale];
+	const { deliveryId, source, binding } = delivery;
+	const [prompt, setPrompt] = (0, react.useState)();
+	const [retry, setRetry] = (0, react.useState)(0);
+	const [feedback, setFeedback] = (0, react.useState)();
+	const field = (0, react.useRef)(null);
+	(0, react.useEffect)(() => {
+		const controller = new AbortController();
+		api.receiverPrompt(deliveryId, source.sessionId, locale === "zh" ? "zh-CN" : "en", controller.signal).then((value) => {
+			if (!controller.signal.aborted) setPrompt(value);
+		}, () => {
+			if (!controller.signal.aborted) setPrompt("");
+		});
+		return () => controller.abort();
+	}, [
+		api,
+		deliveryId,
+		source.sessionId,
+		locale,
+		retry
+	]);
+	const copyPrompt = async () => {
+		if (!prompt || feedback === "copying") return;
+		setFeedback("copying");
+		try {
+			await navigator.clipboard.writeText(prompt);
+			setFeedback("copied");
+		} catch {
+			setFeedback("copyFallback");
+			field.current?.focus();
+			field.current?.select();
+		}
+	};
+	return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+		className: "pc-handoff-fields",
+		children: [
+			/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", { children: [
+				f.folder,
+				": ",
+				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("code", { children: source.cwd })
+			] }), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", { children: ["Scope: ", /* @__PURE__ */ (0, react_jsx_runtime.jsx)("code", { children: binding.scopeId })] })] }),
+			!resolved && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", { children: [
+				binding.targetId === "claude-desktop" ? f.startCode : f.start,
+				locale === "en" ? " " : "",
+				f.steps
+			] }),
+			prompt ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", { children: [f.prompt, /* @__PURE__ */ (0, react_jsx_runtime.jsx)("textarea", {
+				ref: field,
+				readOnly: true,
+				rows: 3,
+				value: prompt
+			})] }) : prompt === "" ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+				role: "alert",
+				children: f.promptError
+			}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+				role: "status",
+				children: f.loadingPrompt
+			}),
+			/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: "pc-handoff-actions",
+				children: [
+					prompt && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+						type: "button",
+						className: "pc-handoff-emphasis",
+						disabled: feedback === "copying",
+						onClick: () => void copyPrompt(),
+						children: f.copyPrompt
+					}),
+					prompt === "" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => {
+							setPrompt(void 0);
+							setRetry((count) => count + 1);
+						},
+						children: f.retryPrompt
+					}),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("a", {
+						href: api.exportUrl(deliveryId, source.sessionId),
+						download: true,
+						children: copy[locale].export
+					})
+				]
+			}),
+			feedback && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+				role: "status",
+				children: f[feedback]
+			}),
+			!resolved && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: f.exportHelp })
+		]
+	});
+}
 function historyTime(value, locale) {
 	const time = new Date(value);
 	return Number.isFinite(time.getTime()) ? new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", {
@@ -1872,6 +2024,8 @@ function HandoffActionInstance(props) {
 	const latest = props.useChat((snapshot) => {
 		const turn = snapshot.timeline.turnOrder.at(-1);
 		if (turn === void 0) return false;
+		const { turns } = snapshot.timeline;
+		if (typeof turns?.get === "function" && turns.get(turn)?.end?.data.reason.kind !== "completed") return false;
 		return snapshot.locations.getTurn(turn).some((key) => {
 			const node = snapshot.nodes.get(key);
 			return node?.kind === "turn-tail" && node.data.closing?.finalNode?.messageId === props.messageId;
@@ -1922,6 +2076,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 	const [preflight, setPreflight] = (0, react.useState)();
 	const [delivery, setDelivery] = (0, react.useState)();
 	const source = delivery?.delivery.source ?? replySource;
+	const manualDelivery = delivery?.delivery.binding.deliveryMode === "manual";
 	const [attempt, setAttempt] = (0, react.useState)();
 	const [receipt, setReceipt] = (0, react.useState)();
 	const [receiptRead, setReceiptRead] = (0, react.useState)();
@@ -2064,7 +2219,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 		}
 	};
 	(0, react.useEffect)(() => {
-		if (!active || view !== "flow" || !delivery || !attempt || !["opened", "unknown"].includes(attempt.state) || !ports?.readReceipt) return;
+		if (!active || view !== "flow" || !delivery || manualDelivery || !attempt || !["opened", "unknown"].includes(attempt.state) || !ports?.readReceipt) return;
 		let stopped = false;
 		let timer;
 		const start = Date.parse(attempt.createdAt);
@@ -2108,6 +2263,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 	}, [
 		active,
 		view,
+		manualDelivery,
 		delivery?.delivery.deliveryId,
 		attempt?.launchAttemptId,
 		attempt?.state,
@@ -2119,8 +2275,8 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 	const acceptDelivery = (value, fromHistory = false, expected = source) => {
 		const actual = value.delivery.source;
 		const bound = value.preflight?.source;
-		if (bound && (bound.sessionId !== actual.sessionId || bound.messageId !== actual.messageId || bound.throughSeq !== actual.throughSeq || bound.cwd !== actual.cwd || bound.workspaceObservedAt !== actual.workspaceObservedAt || value.preflight?.preflightId !== value.delivery.binding.preflightId || value.preflight?.targetId !== value.delivery.binding.targetId)) throw new Error("binding_mismatch");
-		if (actual.sessionId !== sessionId || !fromHistory && (!expected || actual.messageId !== expected.messageId || actual.throughSeq !== expected.throughSeq || actual.cwd !== expected.cwd || actual.workspaceObservedAt !== expected.workspaceObservedAt)) throw new Error("binding_mismatch");
+		if (bound && (!sameSource(bound, actual) || value.preflight?.preflightId !== value.delivery.binding.preflightId || value.preflight?.targetId !== value.delivery.binding.targetId)) throw new Error("binding_mismatch");
+		if (actual.sessionId !== sessionId || !fromHistory && (!expected || !sameSource(actual, expected))) throw new Error("binding_mismatch");
 		const lastAttempt = value.launchAttempts.at(-1);
 		const pendingLaunch = pendingLaunches.current.get(value.delivery.deliveryId);
 		if (pendingLaunch && lastAttempt && lastAttempt.launchAttemptId !== pendingLaunch.baseline) pendingLaunches.current.delete(value.delivery.deliveryId);
@@ -2139,7 +2295,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 		}
 		setDelivery(value);
 		setPreflight(value.preflight ?? void 0);
-		setAttempt(value.launchAttempts.at(-1));
+		setAttempt(value.delivery.binding.deliveryMode === "manual" ? void 0 : lastAttempt);
 	};
 	const preparationKey = (preflightId, predecessor, kind) => JSON.stringify([
 		preflightId,
@@ -2150,11 +2306,14 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 	const pendingManual = manualKey ? pendingPreparations.current.get(manualKey) : void 0;
 	const pendingInput = pendingManual?.input;
 	const requestLocale = () => readLocale();
-	const canHandoff = (targetId) => targets.some((item) => item.targetId === targetId && item.availability === "requires_preflight");
+	const canLaunch = (targetId) => targets.some((item) => item.targetId === targetId && item.availability === "requires_preflight");
+	const canPreflight = (targetId) => canLaunch(targetId) || targets.some((item) => item.targetId === targetId && item.manualDelivery === true);
+	const canPrepare = (checked) => checked.state === "manual_ready" ? checked.binding?.deliveryMode === "manual" && canPreflight(checked.targetId) : checked.state === "ready" && checked.binding?.deliveryMode !== "manual" && canLaunch(checked.targetId);
 	const boundTarget = targets.find((item) => item.targetId === (delivery?.delivery.binding.targetId ?? preflight?.targetId));
 	const launchDelivery = async (value, signal) => {
 		signal.throwIfAborted();
 		const item = value.delivery;
+		if (item.binding.deliveryMode === "manual" || !canLaunch(item.binding.targetId)) return;
 		const baseline = value.launchAttempts.at(-1)?.launchAttemptId ?? null;
 		const pending$1 = pendingLaunches.current.get(item.deliveryId) ?? {
 			requestId: id(),
@@ -2168,8 +2327,14 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 		setAttempt(result);
 		setTimedOut(false);
 	};
+	const acceptPreparation = (result, checked, expected = source) => {
+		const { binding } = result.delivery;
+		if (binding.preflightId !== checked.preflightId || binding.targetId !== checked.targetId || binding.deliveryMode === "manual" !== (checked.state === "manual_ready")) throw new Error("binding_mismatch");
+		acceptDelivery(result, false, expected);
+	};
 	const prepareDelivery = async (verified, signal, autoOpen, allowOriginal = false, expected = source) => {
-		if (!mounted.current || !latestReply.current && !allowOriginal || verified.state !== "ready") return;
+		if (!mounted.current || !latestReply.current && !allowOriginal || !canPrepare(verified) || autoOpen && verified.state !== "ready") return;
+		if (!expected || !sameSource(verified.source, expected)) throw new Error("binding_mismatch");
 		signal.throwIfAborted();
 		setPhase("preparing");
 		const key = preparationKey(verified.preflightId, null, "automatic");
@@ -2181,8 +2346,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 		};
 		pendingPreparations.current.set(key, pending$1);
 		const result = await api.prepare(pending$1.preflight, pending$1.requestId, void 0, void 0, signal, pending$1.locale);
-		if (result.delivery.binding.preflightId !== verified.preflightId || result.delivery.binding.targetId !== verified.targetId) throw new Error("binding_mismatch");
-		acceptDelivery(result, false, expected);
+		acceptPreparation(result, verified, expected);
 		pendingPreparations.current.delete(key);
 		if (autoOpen && !interrupted && mounted.current && (latestReply.current || allowOriginal) && !signal.aborted && result.delivery.preparationState === "prepared" && !result.delivery.expired && result.launchAttempts.length === 0 && !pendingLaunches.current.has(result.delivery.deliveryId)) await launchDelivery(result, signal);
 	};
@@ -2205,12 +2369,19 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 		setNext("");
 		setOmissions("");
 	};
+	const preflightState = preflight?.state;
+	const deliveryState = delivery?.delivery.preparationState;
+	const manualReason = preflight?.nextAction === "version_not_verified" ? f.versionReason : preflight?.nextAction === "manual_only" ? f.detectReason : void 0;
+	const offerManual = preflightState === "needs_user_action" && !!manualReason && preflight?.agent === "present" && !!preflight.detectedVersion;
+	const manualStep = !!manualReason || preflightState === "manual_ready";
+	const manualMismatch = manualStep && error === "binding_mismatch";
+	const failedManualCheck = preflight?.nextAction === "run_preflight_again" && !!preflight.detectedVersion;
+	const canRedetect = !delivery && (offerManual || failedManualCheck || manualMismatch);
 	const startPreflight = (targetId) => {
-		if (!replySource || !latest || !canHandoff(targetId) || lock.current) return;
-		const shownTarget = delivery?.delivery.binding.targetId ?? preflight?.targetId;
-		const belongsToReply = source?.messageId === messageId && source.throughSeq === replySource.throughSeq && source.cwd === replySource.cwd && source.workspaceObservedAt === replySource.workspaceObservedAt;
+		if (!replySource || !latest || !canPreflight(targetId) || lock.current) return;
+		const sameSelection = (delivery?.delivery.binding.targetId ?? preflight?.targetId) === targetId && source && sameSource(source, replySource);
 		setView("flow");
-		if (shownTarget === targetId && belongsToReply) return;
+		if (sameSelection && !canRedetect) return;
 		clearFlow();
 		setTarget(targetId);
 		run(async (signal) => {
@@ -2222,10 +2393,10 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 			};
 			pending.preflights.set(targetId, requested);
 			const checked = await api.preflight(requested.source, targetId, requested.requestId, signal);
-			if (checked.targetId !== targetId || checked.source.sessionId !== sessionId || checked.source.messageId !== messageId || checked.source.throughSeq !== replySource.throughSeq || checked.source.cwd !== replySource.cwd || checked.source.workspaceObservedAt !== replySource.workspaceObservedAt) throw new Error("binding_mismatch");
+			if (checked.targetId !== targetId || !sameSource(checked.source, replySource)) throw new Error("binding_mismatch");
 			setPreflight(checked);
 			pending.preflights.delete(targetId);
-			if (!saved) await prepareDelivery(checked, signal, true, false, replySource);
+			if (!saved && !sameSelection) await prepareDelivery(checked, signal, true, false, replySource);
 		});
 	};
 	const returnToTargets = () => {
@@ -2237,17 +2408,19 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 		onClose();
 		trigger.current?.focus({ preventScroll: true });
 	};
-	const errorMessage = error === "outcome_unknown" || error === "idempotency_conflict" ? f.uncertain : error === "stale_preflight" || error === "binding_mismatch" ? f.source : error === "payload_invalid" ? f.invalidInput : f.unavailable;
+	const errorMessage = error === "outcome_unknown" || error === "idempotency_conflict" ? f.uncertain : manualMismatch ? f.manualMismatch : error === "stale_preflight" || error === "binding_mismatch" ? f.source : error === "payload_invalid" ? f.invalidInput : f.unavailable;
 	const sourceAllowed = latest && source?.messageId === messageId || confirmedOriginal || recoveredFromHistory;
 	const targetName = nativeTargets.find((item) => item.id === (delivery?.delivery.binding.targetId ?? preflight?.targetId ?? target))?.name;
 	const busyLabel = view === "flow" ? f[phase] : t.processing;
-	const preflightState = preflight?.state;
-	const deliveryState = delivery?.delivery.preparationState;
+	const packageReady = deliveryState === "prepared" && !delivery?.delivery.expired;
+	const launchFallback = attempt?.state === "failed" || attempt?.state === "unknown" || !attempt && delivery && (!canLaunch(delivery.delivery.binding.targetId) || pendingLaunches.current.has(delivery.delivery.deliveryId));
+	const showPrompt = packageReady && (manualDelivery || launchFallback);
 	const receiptLabel = receipt ? status(receipt.state, locale) : status("awaiting", locale);
 	const receiptConfirmed = receipt?.state === "accepted";
 	const receiptResolved = receipt !== void 0 && receipt.state !== "awaiting";
 	const canRetryOpened = recoveredFromHistory && receiptRead !== void 0 && !receiptResolved;
 	const preparationStatus = delivery?.delivery.expired ? locale === "zh" ? "交接包已过期" : "The handoff package expired" : deliveryState === "needs_input" ? f.missing : deliveryState === "unknown" || delivery?.delivery.error?.code === "outcome_unknown" ? f.uncertain : deliveryState === "failed" ? f.unavailable : status(deliveryState, locale);
+	const deliveryStatus = receiptConfirmed ? f.received : manualDelivery && packageReady ? f.manualPrepared : attempt?.state === "opened" ? f.waiting : attempt?.state === "unknown" ? f.uncertain : attempt?.state === "failed" && packageReady ? f.openingFailed : preparationStatus;
 	return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(__deepseek_ai_dsh_client_ui_primitives.Menu, {
 		open: active,
 		onClose: closeMenu,
@@ -2299,13 +2472,13 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 			}),
 			nativeTargets.map((item) => {
 				const targetInfo = targets.find((candidate) => candidate.targetId === item.id);
-				const available = !!replySource && latest && !busy && targetInfo?.availability === "requires_preflight";
+				const available = !!replySource && latest && !busy && canPreflight(item.id);
 				const reason = !replySource || !targetList ? boundaryFailed || targetsFailed ? t.notAvailable : t.loading : !latest ? t.boundary : busy ? t.processing : targetInfo?.diagnostics === "available" ? t.unqualifiedShort : t.notAvailable;
-				return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(__deepseek_ai_dsh_client_ui_primitives.MenuItemButton, {
+				return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(__deepseek_ai_dsh_client_ui_primitives.MenuItemButton, {
 					disabled: !available,
 					disabledReason: reason,
 					onSelect: () => startPreflight(item.id),
-					children: item.name
+					children: [item.name, targetInfo?.manualDelivery && !canLaunch(item.id) ? ` · ${f.manualTitle}` : ""]
 				}, item.id);
 			}),
 			/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
@@ -2413,7 +2586,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 								}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 									className: "pc-sr-only",
 									children: t.checkingInstallation
-								})] }) : result?.state === "present" ? `${t.installationPresent}: ${result.version}` : result?.state === "unqualified" ? `${t.installationPresent}: ${result.version} · ${t.unqualifiedShort}` : result?.state === "missing" ? t.installationMissing : result?.state === "unsupported" ? t.installationUnsupported : result?.state === "unknown" ? t.installationUnknown : result?.state === "error" ? t.checkFailed : t.checkUnavailable
+								})] }) : result?.state === "present" ? `${t.installationPresent}: ${result.version}${info?.manualDelivery ? " · " + f.manualTitle : ""}` : result?.state === "unqualified" ? `${t.installationPresent}: ${result.version} · ${t.unqualifiedShort}` : result?.state === "missing" ? t.installationMissing : result?.state === "unsupported" ? t.installationUnsupported : result?.state === "unknown" ? t.installationUnknown : result?.state === "error" ? t.checkFailed : t.checkUnavailable
 							})]
 						})
 					}, item.id);
@@ -2424,7 +2597,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 						className: "pc-handoff-notice",
 						children: f.source
 					}),
-					boundTarget && boundTarget.availability !== "requires_preflight" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+					boundTarget && !canPreflight(boundTarget.targetId) && !manualDelivery && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
 						className: "pc-handoff-notice",
 						children: t.unqualified
 					}),
@@ -2432,7 +2605,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 						className: "pc-handoff-actions",
 						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 							type: "button",
-							disabled: !canHandoff(target) || !latest,
+							disabled: !canPreflight(target) || !latest,
 							onClick: () => startPreflight(target),
 							children: t.check
 						})
@@ -2445,9 +2618,21 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 									className: "pc-handoff-stage-icon",
 									children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(__deepseek_ai_dsh_client_ui_primitives.IconCheckCircleOutlineRegular, {})
-								}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: t.preflight }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: preflightState === "unknown" ? f.uncertain : preflightState === "needs_install_consent" ? status(preflight.nextAction ?? "install_integration", locale) : status(preflight.nextAction || preflightState, locale) })] })]
+								}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", { children: [
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: manualStep ? f.manualTitle : t.preflight }),
+									manualStep && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", { children: [
+										t.installationPresent,
+										": ",
+										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: preflight.detectedVersion ?? preflight.binding?.targetVersion })
+									] }),
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: failedManualCheck && preflight.code === "binding_mismatch" ? f.manualMismatch : manualStep ? manualReason ?? f.notice : preflightState === "unknown" ? f.uncertain : preflightState === "needs_install_consent" ? status(preflight.nextAction ?? "install_integration", locale) : status(preflight.nextAction || preflightState, locale) })
+								] })]
 							}),
-							preflightState === "needs_user_action" && preflight.targetId === "claude-code-cli" && preflight.integration === "disabled" && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", { children: [
+							manualReason && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+								className: "pc-handoff-notice",
+								children: f.notice
+							}),
+							!manualStep && preflightState === "needs_user_action" && preflight.targetId === "claude-code-cli" && preflight.integration === "disabled" && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", { children: [
 								t.enableClaude,
 								" ",
 								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("code", { children: "claude plugin enable powercontext@powercontext --scope user" })
@@ -2455,6 +2640,23 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 								className: "pc-handoff-actions",
 								children: [
+									(offerManual || preflightState === "manual_ready") && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "pc-handoff-emphasis",
+										disabled: !sourceAllowed || !canPreflight(preflight.targetId),
+										onClick: () => void run(async (signal) => {
+											setPhase("checking");
+											const checked = preflight.state === "manual_ready" ? preflight : await api.manual(preflight, signal);
+											setPreflight(checked);
+											if (checked.state === "manual_ready") await prepareDelivery(checked, signal, false, confirmedOriginal);
+										}),
+										children: f.prepareManual
+									}),
+									canRedetect && latest && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => startPreflight(preflight.targetId),
+										children: f.redetect
+									}),
 									preflightState === "needs_install_consent" && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 										className: "pc-handoff-emphasis",
 										disabled: !sourceAllowed,
@@ -2480,7 +2682,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 										}),
 										children: t.original
 									}),
-									preflightState === "needs_user_action" && preflight.nextAction !== "reselect_source" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+									!manualStep && preflightState === "needs_user_action" && preflight.nextAction !== "reselect_source" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 										disabled: !sourceAllowed,
 										onClick: () => void run(async (signal) => {
 											setPhase("checking");
@@ -2507,7 +2709,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 									}),
 									preflightState === "ready" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 										className: "pc-handoff-emphasis",
-										disabled: !canHandoff(preflight.targetId) || !sourceAllowed,
+										disabled: !canPrepare(preflight) || !sourceAllowed,
 										onClick: () => void run((signal) => prepareDelivery(preflight, signal, false, confirmedOriginal)),
 										children: t.prepare
 									})
@@ -2523,8 +2725,14 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 									className: "pc-handoff-stage-icon",
 									children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(__deepseek_ai_dsh_client_ui_primitives.IconShareOutlineRegular, {})
-								}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: attempt?.state === "opened" ? status("opened", locale) : t.preparation }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: attempt?.state === "opened" ? receiptConfirmed ? f.received : f.waiting : attempt?.state === "unknown" ? f.uncertain : attempt?.state === "failed" ? f.unavailable : preparationStatus })] })]
+								}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: manualDelivery ? f.manualTitle : attempt?.state === "opened" ? status("opened", locale) : t.preparation }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: deliveryStatus })] })]
 							}),
+							showPrompt && active && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(ReceiverPrompt, {
+								api,
+								delivery: delivery.delivery,
+								locale,
+								resolved: receiptResolved
+							}, JSON.stringify([delivery.delivery.deliveryId, locale])),
 							deliveryState === "needs_input" && !manual && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 								className: "pc-handoff-actions",
 								children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
@@ -2587,7 +2795,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 										className: "pc-handoff-actions",
 										children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 											className: "pc-handoff-emphasis",
-											disabled: busy || !canHandoff(delivery.delivery.binding.targetId) || !sourceAllowed || !preflight || !pendingInput && (!disposition || !objective.trim() || !state.trim()),
+											disabled: busy || !sourceAllowed || !preflight || !canPrepare(preflight) || !pendingInput && (!disposition || !objective.trim() || !state.trim()),
 											onClick: () => void run(async (signal) => {
 												if (preflight && manualKey && (pendingInput || disposition)) {
 													setPhase("preparing");
@@ -2600,7 +2808,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 													};
 													pendingPreparations.current.set(manualKey, pending$1);
 													try {
-														acceptDelivery(await api.prepare(pending$1.preflight, pending$1.requestId, pending$1.input, delivery.delivery.deliveryId, signal, pending$1.locale));
+														acceptPreparation(await api.prepare(pending$1.preflight, pending$1.requestId, pending$1.input, delivery.delivery.deliveryId, signal, pending$1.locale), pending$1.preflight);
 													} catch (error$1) {
 														if (error$1 instanceof HandoffHttpError && error$1.status === 400 && error$1.message === "payload_invalid" && pending$1.input) {
 															pendingPreparations.current.delete(manualKey);
@@ -2623,8 +2831,8 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 								className: "pc-handoff-actions",
 								children: [
-									delivery.delivery.recoveryActions.includes("create_new_version") && deliveryState !== "needs_input" && preflight?.state === "ready" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-										disabled: busy || !canHandoff(delivery.delivery.binding.targetId) || !sourceAllowed,
+									delivery.delivery.recoveryActions.includes("create_new_version") && deliveryState !== "needs_input" && preflight && canPrepare(preflight) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										disabled: busy || !sourceAllowed,
 										onClick: () => void run(async (signal) => {
 											setPhase("preparing");
 											const key = preparationKey(preflight.preflightId, delivery.delivery.deliveryId, "automatic");
@@ -2634,22 +2842,22 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 												locale: requestLocale()
 											};
 											pendingPreparations.current.set(key, pending$1);
-											acceptDelivery(await api.prepare(pending$1.preflight, pending$1.requestId, void 0, delivery.delivery.deliveryId, signal, pending$1.locale));
+											acceptPreparation(await api.prepare(pending$1.preflight, pending$1.requestId, void 0, delivery.delivery.deliveryId, signal, pending$1.locale), pending$1.preflight);
 											pendingPreparations.current.delete(key);
 											setManual(false);
 										}),
 										children: t.newVersion
 									}),
-									deliveryState === "prepared" && !delivery.delivery.expired && !receiptResolved && attempt?.state !== "requested" && (attempt?.state !== "opened" || canRetryOpened) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+									!manualDelivery && packageReady && !receiptResolved && attempt?.state !== "requested" && (attempt?.state !== "opened" || canRetryOpened) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 										className: "pc-handoff-emphasis",
-										disabled: busy || !canHandoff(delivery.delivery.binding.targetId) || !sourceAllowed,
+										disabled: busy || !canLaunch(delivery.delivery.binding.targetId) || !sourceAllowed,
 										onClick: () => void run((signal) => launchDelivery({
 											...delivery,
 											launchAttempts: attempt ? [attempt] : []
 										}, signal)),
 										children: attempt ? t.retry : t.open
 									}),
-									(attempt?.state !== "opened" || canRetryOpened) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+									!(manualDelivery && packageReady) && (attempt?.state !== "opened" || canRetryOpened) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 										"aria-label": f.refreshDelivery,
 										disabled: busy,
 										onClick: () => void run(async (signal) => {
@@ -2672,7 +2880,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 										]
 									}),
 									delivery.delivery.preview?.objective && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: delivery.delivery.preview.objective }),
-									deliveryState === "prepared" && !delivery.delivery.expired && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+									!showPrompt && packageReady && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 										className: "pc-handoff-actions",
 										children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("a", {
 											href: api.exportUrl(delivery.delivery.deliveryId, sessionId),
@@ -2684,7 +2892,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 							})
 						]
 					}),
-					delivery && attempt && ["opened", "unknown"].includes(attempt.state) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", {
+					delivery && (showPrompt || attempt && ["opened", "unknown"].includes(attempt.state)) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", {
 						className: "pc-handoff-stage pc-handoff-receipt",
 						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 							className: "pc-handoff-stage-heading",
@@ -2720,7 +2928,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 							children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 								"aria-label": f.refreshReceipt,
 								onClick: () => void readReceipt(delivery.delivery.deliveryId),
-								children: t.refresh
+								children: showPrompt ? f.refreshReceipt : t.refresh
 							})
 						})]
 					}),
@@ -2729,7 +2937,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 							onClick: returnToTargets,
 							children: locale === "zh" ? "更换目标" : "Change target"
-						}), (busy || preflight && ![
+						}), (busy || preflight && !(manualDelivery && packageReady) && ![
 							"failed",
 							"cancelled",
 							"unknown"
@@ -2770,6 +2978,7 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 								children: [
 									status(item.preparationState, locale),
 									" ",
+									item.binding.deliveryMode === "manual" && `· ${f.manualTitle} `,
 									item.pinned ? `· ${t.pinned}` : "",
 									" · ",
 									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("code", { children: item.deliveryId.slice(-8) })

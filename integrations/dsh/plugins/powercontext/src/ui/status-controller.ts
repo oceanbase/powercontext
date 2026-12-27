@@ -156,7 +156,7 @@ export class StatusController {
   private readonly fetcher: FetchLike
   private readonly now: () => number
   private readonly visibility: StatusControllerOptions['document']
-  private readonly setTimer: typeof setTimeout
+  private readonly setTimer: (callback: () => void, milliseconds: number) => ReturnType<typeof setTimeout>
   private readonly clearTimer: typeof clearTimeout
   private readonly baseUrl: string
   private readonly listeners = new Set<() => void>()

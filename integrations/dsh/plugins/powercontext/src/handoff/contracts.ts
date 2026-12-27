@@ -33,6 +33,8 @@ export interface SourceBoundary {
 }
 
 export interface VerifiedPreflight {
+  /** Absent on native deliveries. Manual approval verifies only the source, never the receiver. */
+  readonly deliveryMode?: 'manual'
   readonly preflightId: string
   readonly revision: number
   readonly source: SourceBoundary

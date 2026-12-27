@@ -22,6 +22,7 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { LaunchBundle } from '../contracts.ts'
 import { HandoffError } from '../errors.ts'
+import { verifiedBuilds, type BuildQualification } from '../targets.ts'
 import type { PresentTarget, TargetAdapter, TargetDetection, TargetEnvironment } from '../targets.ts'
 import { claudeConfigurationKey, createClaudeIntegration, type ClaudeIntegration, type ClaudeIntegrationOptions } from './claude-runtime.ts'
 import { probeClaudeCodeCli } from './claude-code-cli-probe.ts'
@@ -39,7 +40,7 @@ export interface ClaudeCodeCliOptions {
   readonly integration?: ClaudeIntegration
   readonly receiver?: ClaudeCliReceiver
   /** Actual acceptance evidence for this exact CLI version, supplied by the host. */
-  readonly qualification?: { readonly targetVersion: string; readonly evidence: string }
+  readonly qualification?: BuildQualification
   /** PATH used both by the receiver's installer and CLI probe. */
   readonly path?: string
 }
@@ -50,9 +51,10 @@ export type ClaudeCliAdapter = Omit<TargetAdapter, 'qualification'> & {
 }
 
 function launchIntent(options: ClaudeCodeCliOptions, target: PresentTarget, bundle: LaunchBundle, locale?: HandoffLocale) {
-  const { qualification, buildReceiverPrompt, receiver } = options
-  if (!qualification?.evidence.trim() || !buildReceiverPrompt || !receiver) throw new HandoffError('integration_unavailable')
-  if (target.version !== qualification.targetVersion || bundle.binding.targetId !== 'claude-code-cli'
+  const { buildReceiverPrompt, receiver } = options
+  const qualification = verifiedBuilds(options.qualification)
+  if (!qualification || !buildReceiverPrompt || !receiver) throw new HandoffError('integration_unavailable')
+  if (!qualification.includes(target.version) || bundle.binding.targetId !== 'claude-code-cli'
     || bundle.binding.targetVersion !== target.version) throw new HandoffError('binding_mismatch')
   const draft = buildReceiverPrompt(bundle, locale)
   if (typeof draft !== 'string' || !draft.trim()) throw new HandoffError('payload_invalid')
@@ -63,15 +65,15 @@ function launchIntent(options: ClaudeCodeCliOptions, target: PresentTarget, bund
 export function createClaudeCodeCliAdapter(options: ClaudeCodeCliOptions = {}): ClaudeCliAdapter {
   if (!options.integration) return createDefaultClaudeCodeCliAdapter({ path: options.path,
     buildReceiverPrompt: options.buildReceiverPrompt })
-  const { integration, receiver, qualification, buildReceiverPrompt } = options
-  const qualified = Boolean(qualification?.targetVersion?.trim() && qualification.evidence?.trim()
-    && receiver && buildReceiverPrompt)
+  const { integration, receiver, buildReceiverPrompt } = options
+  const qualification = verifiedBuilds(options.qualification)
+  const qualified = Boolean(qualification && receiver && buildReceiverPrompt)
   const path = options.path ?? process.env.PATH ?? ''
   const detect = async (signal: AbortSignal): Promise<TargetDetection> => {
     const result = await probeClaudeCodeCli(signal, path)
     if (result.state !== 'present') return result
     if (!integration.configurationKey) return { state: 'unknown' }
-    if (qualified && result.version !== qualification!.targetVersion) return { state: 'unqualified', version: result.version }
+    if (qualified && !qualification!.includes(result.version)) return { state: 'unqualified', version: result.version }
     return { state: 'present', version: result.version, configurationKey: integration.configurationKey }
   }
   const executableFor = async (target: PresentTarget, signal: AbortSignal) => {
@@ -79,7 +81,7 @@ export function createClaudeCodeCliAdapter(options: ClaudeCodeCliOptions = {}): 
     const result = await probeClaudeCodeCli(signal, path)
     signal.throwIfAborted()
     if (!qualified || !qualification || result.state !== 'present' || result.version !== target.version
-      || result.version !== qualification.targetVersion || target.configurationKey !== integration.configurationKey) {
+      || !qualification.includes(result.version) || target.configurationKey !== integration.configurationKey) {
       throw new HandoffError('binding_mismatch')
     }
     return result.executable
@@ -223,8 +225,9 @@ export function createDefaultClaudeCodeCliAdapter(
 
 /** Keep Host composition synchronous; resolve the actual installer/profile when an operation runs. */
 export function createDeferredClaudeCodeCliTarget(options: ClaudeCodeCliTargetOptions): ClaudeCliAdapter {
-  const { qualification, receiver, buildReceiverPrompt } = options
-  const qualified = Boolean(qualification?.targetVersion.trim() && qualification.evidence.trim() && receiver && buildReceiverPrompt)
+  const { receiver, buildReceiverPrompt } = options
+  const qualification = verifiedBuilds(options.qualification)
+  const qualified = Boolean(qualification && receiver && buildReceiverPrompt)
   const getTarget = () => createClaudeCodeCliTarget(options)
   return {
     id: 'claude-code-cli', version: '1',

@@ -24,6 +24,7 @@ import { HandoffError, handoffError } from './errors.ts'
 import type { LaunchService } from './launch.ts'
 import type { PreflightService } from './preflight.ts'
 import type { TargetCatalog } from './targets.ts'
+import { buildManualReceiverPrompt } from './receiver-prompt.ts'
 import type { ReceiptReader } from './receipt-contract.ts'
 import type { LocalDeliveryService } from './delivery.ts'
 
@@ -32,7 +33,7 @@ const MAX_EXPORT_BYTES = 2 * 1024 * 1024
 const BODY_TIMEOUT_MS = 10_000
 const PREFIX = '/powercontext'
 const TOKEN = /^[A-Za-z0-9._:-]{1,256}$/
-const ROUTES = /^(targets|boundaries|preflights|deliveries)(?:\/([A-Za-z0-9._:-]{1,256})(?:\/(install|cancel|export|launch|receipt|pin|delete|diagnose))?)?$/
+const ROUTES = /^(targets|boundaries|preflights|deliveries)(?:\/([A-Za-z0-9._:-]{1,256})(?:\/(install|manual|cancel|export|prompt|launch|receipt|pin|delete|diagnose))?)?$/
 
 interface RouteOptions {
   facts: DeploymentFacts
@@ -172,10 +173,10 @@ export function createHandoffHandler(options: RouteOptions) {
       if (!route) throw new HandoffError('not_found')
       const [, resource, id, action] = route
       if ((resource === 'boundaries' && id) || (resource === 'targets' && id && action !== 'diagnose') ||
-        (action === 'diagnose' && resource !== 'targets') || (resource === 'preflights' && action && !['install', 'cancel'].includes(action))
-        || (resource === 'deliveries' && action === 'install')) throw new HandoffError('not_found')
+        (action === 'diagnose' && resource !== 'targets') || (resource === 'preflights' && action && !['install', 'manual', 'cancel'].includes(action))
+        || (resource === 'deliveries' && ['install', 'manual'].includes(action))) throw new HandoffError('not_found')
       const listing = resource === 'deliveries' && !id && request.method === 'GET'
-      const method = listing || ['targets', 'boundaries'].includes(resource) || ['export', 'receipt'].includes(action) || (id && !action) ? 'GET' : 'POST'
+      const method = listing || ['targets', 'boundaries'].includes(resource) || ['export', 'receipt', 'prompt'].includes(action) || (id && !action) ? 'GET' : 'POST'
       if (request.method !== method) {
         response.setHeader('allow', method)
         return json(response, 405, { code: 'method_not_allowed' })
@@ -194,7 +195,7 @@ export function createHandoffHandler(options: RouteOptions) {
       }
       if (method === 'POST' && question !== -1) return fail()
       const querySession = () => {
-        if (query.size !== 1) return fail()
+        if (query.size !== (action === 'prompt' ? 2 : 1)) return fail()
         return token(query.get('sessionId'))
       }
       if (method === 'POST') requireWriteOrigin(request, options.facts.desktop)
@@ -205,13 +206,19 @@ export function createHandoffHandler(options: RouteOptions) {
         if (!id) {
           const body = object(value, ['requestId', 'source', 'targetId'])
           const input = { requestId: token(body.requestId), source: source(body.source), targetId: token(body.targetId) }
-          options.catalog.require(input.targetId)
+          options.catalog.forPreflight(input.targetId)
           return json(response, 200, await requireService(options.services().preflight).create(context, input))
         }
         const preflight = requireService(options.services().preflight)
         if (!action) return json(response, 200, preflight.get(context, id, querySession()))
         if (action === 'cancel') return json(response, 200,
           preflight.cancel(context, id, token(object(value, ['sessionId']).sessionId)))
+        if (action === 'manual') {
+          const body = object(value, ['sessionId', 'expectedRevision'])
+          return json(response, 200, await preflight.decide(context, id, token(body.sessionId), {
+            action: 'manual', expectedRevision: int(body.expectedRevision, 1),
+          }))
+        }
         const body = object(value, ['sessionId', 'expectedRevision', 'consent', 'verify', 'confirmOriginal'])
         if (body.confirmOriginal !== undefined && (body.verify !== true || body.confirmOriginal !== true)) return fail()
         const decision = typeof body.consent === 'boolean' && body.verify === undefined
@@ -265,6 +272,12 @@ export function createHandoffHandler(options: RouteOptions) {
       const services = options.services()
       const delivery = requireService(services.delivery)
       const item = sameSession(await delivery.get(context, id), sessionId)
+      if (action === 'prompt') {
+        const locale = query.get('locale')
+        if (!isHandoffLocale(locale)) return fail()
+        const bundle = await delivery.getForLaunch(context, id)
+        return json(response, 200, { deliveryId: id, prompt: buildManualReceiverPrompt(bundle, locale) })
+      }
       if (action === 'pin') {
         if (typeof mutation?.pinned !== 'boolean') return fail()
         return json(response, 200, await requireService(delivery.pin).call(delivery, context, id, mutation.pinned))

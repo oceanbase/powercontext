@@ -20,7 +20,7 @@ import type { PreflightView } from '../../handoff/preflight.ts'
 import type { LaunchView } from '../../handoff/launch.ts'
 import type { ReceiptView } from '../../handoff/receipt-contract.ts'
 
-export interface Target { targetId: string; name: string; availability: string; action: string; diagnostics?: string }
+export interface Target { targetId: string; name: string; availability: string; action: string; diagnostics?: string; manualDelivery?: true }
 export type TargetDiagnostic = { targetId: string; state: 'present' | 'unqualified'; version: string }
   | { targetId: string; state: 'missing' | 'unknown' | 'unsupported' }
 export interface DeliverySnapshot { delivery: DeliveryView; preflight: PreflightView | null; launchAttempts: LaunchView[] }
@@ -92,6 +92,17 @@ export class HandoffHttp implements HandoffPorts {
     if (result?.preflightId !== preflightId || result.source?.sessionId !== sessionId) throw new HandoffHttpError('binding_mismatch', 409)
     return result
   }
+  async manual(preflight: PreflightView, signal?: AbortSignal) {
+    const result = await this.json<PreflightView>(`preflights/${encodeURIComponent(preflight.preflightId)}/manual`, {
+      sessionId: preflight.source.sessionId, expectedRevision: preflight.revision,
+    }, signal)
+    if (result?.preflightId !== preflight.preflightId || result.targetId !== preflight.targetId
+      || !sameSource(result.source, preflight.source) || result.state === 'ready' || result.state === 'needs_install_consent'
+      || (result.state === 'manual_ready' && result.binding?.deliveryMode !== 'manual')) {
+      throw new HandoffHttpError('binding_mismatch', 409)
+    }
+    return result
+  }
   decision(preflight: PreflightView, consent: boolean, signal?: AbortSignal) {
     return this.json<PreflightView>(`preflights/${encodeURIComponent(preflight.preflightId)}/install`, {
       sessionId: preflight.source.sessionId, expectedRevision: preflight.revision, consent,
@@ -143,9 +154,22 @@ export class HandoffHttp implements HandoffPorts {
       sessionId, targetId, requestId, ...(locale === undefined ? {} : { locale }), ...(retryOf ? { retryOf } : {}),
     }, signal)
   }
+  async receiverPrompt(deliveryId: string, sessionId: string, locale: HandoffLocale, signal?: AbortSignal) {
+    const result = await this.json<{ deliveryId: string; prompt: string }>(
+      `deliveries/${encodeURIComponent(deliveryId)}/prompt?sessionId=${encodeURIComponent(sessionId)}&locale=${locale}`, undefined, signal)
+    if (result?.deliveryId !== deliveryId || typeof result.prompt !== 'string' || !result.prompt.trim()) {
+      throw new HandoffHttpError('binding_mismatch', 409)
+    }
+    return result.prompt
+  }
   exportUrl(deliveryId: string, sessionId: string) {
     return `/powercontext/deliveries/${encodeURIComponent(deliveryId)}/export?sessionId=${encodeURIComponent(sessionId)}`
   }
+}
+
+export function sameSource(actual: SourceBoundary, expected: SourceBoundary): boolean {
+  return actual?.sessionId === expected.sessionId && actual.messageId === expected.messageId && actual.throughSeq === expected.throughSeq
+    && actual.cwd === expected.cwd && actual.workspaceObservedAt === expected.workspaceObservedAt
 }
 
 export function workInput(objective: string, state: string, next: string, omissions: string, disposition: 'continuable' | 'blocked' | 'complete', locale: HandoffLocale = 'en') {

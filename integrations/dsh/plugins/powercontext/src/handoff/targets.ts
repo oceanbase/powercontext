@@ -50,6 +50,29 @@ export type TargetDetection = UnavailableTarget
   | { state: 'unqualified'; version: string }
 export type PresentTarget = Extract<TargetDetection, { state: 'present' }>
 
+interface VerifiedBuild {
+  readonly targetVersion: string
+  readonly evidence: string
+}
+
+export type BuildQualification = VerifiedBuild | readonly VerifiedBuild[]
+
+/** Updates may add a qualified build without dropping existing installations.
+ * Never infer compatibility across patch releases or embedded CLI changes. */
+export function verifiedBuilds(input?: BuildQualification) {
+  if (!input) return undefined
+  const rows = 'targetVersion' in input ? [input] : input
+  const versions = new Map<string, string>()
+  for (const { targetVersion, evidence } of rows) {
+    if (!targetVersion.trim() || !evidence.trim() || versions.has(targetVersion)) return undefined
+    versions.set(targetVersion, evidence)
+  }
+  return versions.size ? {
+    includes: (version: string) => versions.has(version),
+    evidence: [...versions.values()].join(', '),
+  } : undefined
+}
+
 export type IntegrationCheck =
   | { state: 'ready' }
   | { state: 'missing' | 'disabled' | 'broken'; repairable: boolean }
@@ -86,6 +109,8 @@ export interface NativeLaunchIntent {
 export interface TargetAdapter {
   readonly id: NativeTargetId
   readonly version: string
+  /** A detection-only adapter may offer a package without claiming launch qualification. */
+  readonly manualDelivery?: true
   readonly qualification?: { readonly platform: 'darwin'; readonly evidence: string }
   detect(signal: AbortSignal): Promise<TargetDetection>
   checkIntegration(target: PresentTarget, signal: AbortSignal): Promise<IntegrationCheck>
@@ -121,9 +146,10 @@ export class TargetCatalog {
     return TARGETS.map(([targetId, name, kind]) => {
       const adapter = this.adapters.get(targetId)
       const qualification = adapter?.qualification
-      const qualified = qualification?.platform === this.platform && Boolean(qualification.evidence.trim())
+      const qualified = !adapter?.manualDelivery && qualification?.platform === this.platform && Boolean(qualification.evidence.trim())
       return {
         targetId, name, kind,
+        ...(adapter?.manualDelivery && this.platform === 'darwin' ? { manualDelivery: true } : {}),
         qualification: qualified ? qualification : null,
         diagnostics: adapter ? 'available' : 'unavailable',
         availability: qualified ? 'requires_preflight' : 'unavailable',
@@ -136,10 +162,16 @@ export class TargetCatalog {
   require(targetId: string): TargetAdapter {
     if (!TARGETS.some(([id]) => id === targetId)) throw new HandoffError('payload_invalid')
     const adapter = this.adapters.get(targetId)
-    if (!adapter || adapter.qualification?.platform !== this.platform || !adapter.qualification.evidence.trim()) {
+    if (!adapter || adapter.manualDelivery || adapter.qualification?.platform !== this.platform || !adapter.qualification.evidence.trim()) {
       throw new HandoffError('integration_unavailable')
     }
     return adapter
+  }
+
+  forPreflight(targetId: string): TargetAdapter {
+    const adapter = this.adapters.get(targetId)
+    if (adapter?.manualDelivery && this.platform === 'darwin') return adapter
+    return this.require(targetId)
   }
 
   /** Detection is read-only and available even before a target has launch qualification. */

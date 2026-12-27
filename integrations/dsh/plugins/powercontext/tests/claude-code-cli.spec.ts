@@ -57,6 +57,25 @@ function bundle(packagePath: string, packageSha256: string): LaunchBundle {
 }
 
 describe('Claude Code CLI adapter', () => {
+  it('retains qualified builds, rejects an untested patch and binds a delivery to one exact build', async () => {
+    const { receiver, integration } = fixture()
+    const other = '2.1.303'
+    const adapter = createClaudeCodeCliAdapter({
+      receiver, integration, buildReceiverPrompt: () => 'Review this handoff',
+      qualification: [
+        { targetVersion: target.version, evidence: 'fixture 1' },
+        { targetVersion: other, evidence: 'fixture 2' },
+      ],
+    })
+    expect(await adapter.detect(signal)).toEqual(target)
+    probe.mockResolvedValue({ state: 'present', version: other, executable: '/bin/claude' })
+    const upgraded = { ...target, version: other }
+    expect(await adapter.detect(signal)).toEqual(upgraded)
+    expect(() => adapter.launchIntent(upgraded, bundle('/tmp/handoff', 'x'))).toThrow()
+    probe.mockResolvedValue({ state: 'present', version: '2.1.302', executable: '/bin/claude' })
+    expect(await adapter.detect(signal)).toEqual({ state: 'unqualified', version: '2.1.302' })
+  })
+
   it('detects an unqualified CLI without allowing native delivery', async () => {
     const { integration } = fixture()
     const adapter = createClaudeCodeCliAdapter({ integration })

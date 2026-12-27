@@ -29,13 +29,14 @@ const ACTIVE = new Set(['checking_agent', 'checking_integration', 'installing', 
 // Preflight performs separate integration and workspace observations.
 export const PREFLIGHT_CHECK_TIMEOUT_MS = 45_000
 const INSTALL_TIMEOUT_MS = 120_000
-const UNUSED_READY_RETENTION_MS = 30 * 86_400_000
+const UNUSED_PREFLIGHT_RETENTION_MS = 30 * 86_400_000
 
 export type PreflightState = 'checking_agent' | 'checking_integration' | 'needs_install_consent' |
-  'installing' | 'verifying' | 'needs_user_action' | 'ready' | 'failed' | 'cancelled' | 'unknown'
+  'installing' | 'verifying' | 'needs_user_action' | 'manual_ready' | 'ready' | 'failed' | 'cancelled' | 'unknown'
 
 type NextAction = 'install_agent' | 'install_integration' | 'repair_integration' | 'restart_target' |
-  'sign_in' | 'configure_target' | 'reselect_source' | 'run_preflight_again' | 'check_target'
+  'sign_in' | 'configure_target' | 'reselect_source' | 'run_preflight_again' | 'check_target' |
+  'version_not_verified' | 'manual_only'
 type Detection = { configurationKey: string; targetVersion: string; adapterVersion: string }
 
 export interface PreflightView {
@@ -45,6 +46,7 @@ export interface PreflightView {
   targetId: string
   state: PreflightState
   agent?: 'present' | 'missing' | 'unsupported' | 'unknown'
+  detectedVersion?: string
   installation?: InstallationResult['state']
   integration?: 'ready' | 'missing' | 'disabled' | 'broken' | 'needs_user_action' | 'unknown'
   nextAction?: NextAction
@@ -60,13 +62,13 @@ export interface PreflightRecord extends PreflightView {
   detection?: Detection
   targetConfigurationGeneration?: string
   installationGeneration?: string
-  decision?: InstallDecision
+  decision?: PreflightDecision
   confirmedOriginal?: boolean
 }
 
-export interface InstallDecision {
+export interface PreflightDecision {
   readonly expectedRevision: number
-  readonly action: 'install' | 'decline' | 'verify'
+  readonly action: 'install' | 'decline' | 'verify' | 'manual'
   readonly confirmOriginal?: boolean
 }
 
@@ -119,7 +121,7 @@ export function sameSource(a: SourceBoundary, b: SourceBoundary): boolean {
 }
 
 function sameBinding(a: VerifiedPreflight, b: VerifiedPreflight): boolean {
-  return a.preflightId === b.preflightId && a.revision === b.revision && sameSource(a.source, b.source)
+  return a.deliveryMode === b.deliveryMode && a.preflightId === b.preflightId && a.revision === b.revision && sameSource(a.source, b.source)
     && a.targetId === b.targetId && a.targetVersion === b.targetVersion && a.adapterVersion === b.adapterVersion
     && a.effectiveCwd === b.effectiveCwd && a.serverIdentity === b.serverIdentity && a.connectionRef === b.connectionRef
     && a.connectionGeneration === b.connectionGeneration && a.scopeId === b.scopeId
@@ -144,7 +146,17 @@ function preflightKey(id: string): string {
 
 function view(record: PreflightRecord): PreflightView {
   const { preflightId, revision, source, targetId, state, agent, installation, integration, nextAction, code, updatedAt, binding } = record
-  return { preflightId, revision, source, targetId, state, agent, installation, integration, nextAction, code, updatedAt, binding }
+  return { preflightId, revision, source, targetId, state, agent, detectedVersion: record.detectedVersion,
+    installation, integration, nextAction, code, updatedAt, binding }
+}
+
+function admitted(record: PreflightRecord): record is PreflightRecord & { binding: VerifiedPreflight } {
+  return !!record.binding && record.state === (record.binding.deliveryMode === 'manual' ? 'manual_ready' : 'ready')
+}
+
+function manualOffer(record: PreflightRecord): boolean {
+  return record.state === 'needs_user_action' && record.agent === 'present' && !!record.detectedVersion
+    && (record.nextAction === 'version_not_verified' || record.nextAction === 'manual_only')
 }
 
 export class PreflightService implements PreflightGate {
@@ -175,7 +187,7 @@ export class PreflightService implements PreflightGate {
       }
       return this.checks.get(previous.preflightId)?.done ?? this.get(context, previous.preflightId, input.source.sessionId)
     }
-    const adapter = this.options.catalog.require(input.targetId)
+    const adapter = this.options.catalog.forPreflight(input.targetId)
     await this.options.authority.verifySource(context, input.source, true)
     context.signal.throwIfAborted()
     // An identical request may have passed authorization while this one was waiting.
@@ -204,7 +216,7 @@ export class PreflightService implements PreflightGate {
       ...(record.state === 'installing' ? { installation: 'unknown', integration: 'unknown' } : {}) }))
   }
 
-  async decide(context: CallContext, id: string, sessionId: string, input: InstallDecision): Promise<PreflightView> {
+  async decide(context: CallContext, id: string, sessionId: string, input: PreflightDecision): Promise<PreflightView> {
     this.options.authority.requireLocal()
     const record = this.read(context, id, sessionId)
     if (record.decision?.expectedRevision === input.expectedRevision) {
@@ -218,6 +230,15 @@ export class PreflightService implements PreflightGate {
     if (input.action === 'decline' && record.state === 'needs_install_consent') {
       return view(this.update(record, { state: 'cancelled', code: 'cancelled', nextAction: undefined, decision: input }))
     }
+    if (input.action === 'manual') {
+      if (input.confirmOriginal || !manualOffer(record)) throw new HandoffError('not_ready')
+      context.signal.throwIfAborted()
+      const updated = this.update(record, { state: 'verifying', decision: input, nextAction: undefined, code: undefined })
+      return this.run(context, updated, async (call, set) => {
+        const binding = await this.manualBinding(call, updated)
+        return set({ state: 'manual_ready', binding })
+      })
+    }
     // The client can notice a newer turn while the installation consent dialog is open.
     // Confirming that boundary must never also authorize installation.
     const confirmBeforeInstall = input.action === 'verify' && input.confirmOriginal && record.state === 'needs_install_consent'
@@ -228,7 +249,7 @@ export class PreflightService implements PreflightGate {
       throw new HandoffError('not_ready')
     }
     context.signal.throwIfAborted()
-    const adapter = this.options.catalog.require(record.targetId)
+    const adapter = this.options.catalog.forPreflight(record.targetId)
     const installing = input.action === 'install'
     const updated = this.update(record, { state: installing ? 'installing' : 'verifying', decision: input,
       confirmedOriginal: record.confirmedOriginal || input.confirmOriginal, nextAction: undefined, code: undefined })
@@ -262,9 +283,15 @@ export class PreflightService implements PreflightGate {
     if (record.revision !== input.expectedRevision || !sameSource(record.source, input.source)) {
       throw new HandoffError('stale_preflight')
     }
-    if (record.state !== 'ready' || !record.binding) throw new HandoffError('not_ready')
-    const { assertCurrent } = await this.revalidate(context, record, record.binding, !record.confirmedOriginal)
-    assertCurrent()
+    if (!admitted(record)) throw new HandoffError('not_ready')
+    if (record.binding.deliveryMode === 'manual') {
+      const signal = AbortSignal.any([context.signal, this.options.signal, AbortSignal.timeout(PREFLIGHT_CHECK_TIMEOUT_MS)])
+      const live = await this.manualBinding({ ...context, signal }, record)
+      if (!sameBinding(record.binding, live)) throw new HandoffError('binding_mismatch')
+    } else {
+      const { assertCurrent } = await this.revalidate(context, record, record.binding, !record.confirmedOriginal)
+      assertCurrent()
+    }
     // A cancellation or new revision while live probes ran invalidates the gate.
     if (this.read(context, input.preflightId, input.source.sessionId).revision !== record.revision) {
       throw new HandoffError('stale_preflight')
@@ -274,6 +301,7 @@ export class PreflightService implements PreflightGate {
 
   async validateForLaunch(context: CallContext, binding: VerifiedPreflight) {
     this.options.authority.requireLocal()
+    if (binding.deliveryMode === 'manual') throw new HandoffError('not_ready')
     const record = this.read(context, binding.preflightId, binding.source.sessionId)
     if (!record.binding || !sameBinding(record.binding, binding)) throw new HandoffError('binding_mismatch')
     // A later response does not change a delivery's saved source boundary.
@@ -284,9 +312,15 @@ export class PreflightService implements PreflightGate {
   preparationInstallGuard(context: CallContext, binding: VerifiedPreflight): () => void {
     const checkPreflight = () => {
       const record = this.read(context, binding.preflightId, binding.source.sessionId)
-      if (record.state !== 'ready' || record.revision !== binding.revision) throw new HandoffError('stale_preflight')
+      if (!admitted(record) || !sameBinding(record.binding, binding) || record.revision !== binding.revision) {
+        throw new HandoffError('stale_preflight')
+      }
+      if (binding.deliveryMode === 'manual' && directory(binding.source.cwd).identity !== record.directoryIdentity) {
+        throw new HandoffError('binding_mismatch')
+      }
       return record
     }
+    if (binding.deliveryMode === 'manual') return checkPreflight
     const assertInstaller = this.installGuard(checkPreflight())
     return () => {
       checkPreflight()
@@ -298,11 +332,34 @@ export class PreflightService implements PreflightGate {
   async verifyForDispatch(context: CallContext, binding: VerifiedPreflight): Promise<void> {
     this.options.authority.requireLocal()
     const record = this.read(context, binding.preflightId, binding.source.sessionId)
-    if (record.state !== 'ready' || record.revision !== binding.revision || !record.binding
+    if (!admitted(record) || record.revision !== binding.revision
       || !sameBinding(record.binding, binding)) throw new HandoffError('stale_preflight')
     await this.options.authority.verifySource(context, binding.source, !record.confirmedOriginal)
     const current = this.read(context, binding.preflightId, binding.source.sessionId)
-    if (current.state !== 'ready' || current.revision !== binding.revision) throw new HandoffError('stale_preflight')
+    if (!admitted(current) || current.revision !== binding.revision) throw new HandoffError('stale_preflight')
+  }
+
+  /** Only the source is attested. The receiver checks the workspace, service and Scope on submission. */
+  private async manualBinding(context: CallContext, record: PreflightRecord): Promise<VerifiedPreflight> {
+    const { source, targetId, detectedVersion } = record
+    const adapter = this.options.catalog.forPreflight(targetId)
+    const target = await adapter.detect(context.signal)
+    const expected = adapter.manualDelivery ? 'present' : 'unqualified'
+    if (!detectedVersion || target.state !== expected || target.version !== detectedVersion) {
+      throw new HandoffError('binding_mismatch')
+    }
+    await this.options.authority.verifySource(context, source, !record.confirmedOriginal)
+    const { serverIdentity, connectionRef, connectionGeneration, scopeId } = await this.options.authority.sourceConnection(context, source)
+    await this.options.authority.verifySource(context, source, !record.confirmedOriginal)
+    context.signal.throwIfAborted()
+    const cwd = directory(source.cwd)
+    if (cwd.identity !== record.directoryIdentity || !serverIdentity || !connectionRef || !scopeId
+      || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0) throw new HandoffError('binding_mismatch')
+    return {
+      deliveryMode: 'manual', preflightId: record.preflightId, revision: record.revision,
+      source, targetId, targetVersion: detectedVersion, adapterVersion: adapter.version,
+      effectiveCwd: cwd.path, serverIdentity, connectionRef, connectionGeneration, scopeId,
+    }
   }
 
   private installGuard(record: PreflightRecord): () => void {
@@ -352,7 +409,11 @@ export class PreflightService implements PreflightGate {
     const target = await adapter.detect(context.signal)
     if (target.state === 'missing') return set({ state: 'needs_user_action', agent: 'missing', nextAction: 'install_agent' })
     if (target.state === 'unsupported') return set({ state: 'failed', agent: 'unsupported', code: 'integration_unavailable' })
-    if (target.state === 'unqualified') return set({ state: 'needs_user_action', agent: 'present', nextAction: 'configure_target' })
+    if (target.state === 'unqualified' || (target.state === 'present' && adapter.manualDelivery)) {
+      return set({ state: 'needs_user_action', agent: 'present', detectedVersion: target.version,
+        directoryIdentity: directory(record.source.cwd).identity,
+        nextAction: target.state === 'unqualified' ? 'version_not_verified' : 'manual_only' })
+    }
     if (target.state !== 'present') return set({ state: 'unknown', agent: 'unknown', code: 'outcome_unknown', nextAction: 'check_target' })
     const detection = { configurationKey: target.configurationKey, targetVersion: target.version, adapterVersion: adapter.version }
     set({ state: record.state === 'checking_agent' ? 'checking_integration' : 'verifying', agent: 'present', detection })
@@ -468,11 +529,11 @@ export class PreflightService implements PreflightGate {
     const references = this.options.referencedPreflightIds
     if (!references) return undefined
     let referenced: ReadonlySet<string> | undefined
-    const cutoff = this.now() - UNUSED_READY_RETENTION_MS
+    const cutoff = this.now() - UNUSED_PREFLIGHT_RETENTION_MS
     return (record: PreflightRecord) => {
       if (this.checks.has(record.preflightId) || record.installation === 'unknown'
         || (record.state !== 'failed' && record.state !== 'cancelled'
-          && !(record.state === 'ready' && Date.parse(record.updatedAt) <= cutoff))) return false
+          && !((admitted(record) || manualOffer(record)) && Date.parse(record.updatedAt) <= cutoff))) return false
       return !(referenced ??= references()).has(record.preflightId)
     }
   }

@@ -417,11 +417,11 @@ need their own container acceptance.
 
 ## Hand off current work to another agent
 
-The toolbar below the latest assistant reply includes a handoff icon with the tooltip **Hand off to another agent**.
-Select it to open the target menu on its right. Choosing an available agent starts preflight and, once it passes,
-prepares the handoff and opens a new session. Progress and any required confirmations stay in the same menu.
-The source conversation is preserved. Review and send the draft in the destination. Click outside or press Escape
-to close the menu.
+Select **Hand off to another agent** below the latest completed assistant reply, then choose a target
+from the menu on the right. The plugin checks the installed version and shows the available handoff path.
+Automatic prefill requires a successful preflight. Manual handoff requires explicit confirmation.
+Both paths preserve the source conversation. Review and send the prompt in the destination yourself.
+Click outside or press Escape to close the menu.
 
 Open **Installation checks** to check the listed agents automatically. Each row shows the installed version or
 why the agent could not be detected as soon as its check finishes. An installed version that has not been
@@ -429,11 +429,11 @@ validated for handoff is marked accordingly. If the handoff options fail to load
 
 ### Availability and current status
 
-On macOS, the plugin enables preflight by default for **Codex Desktop** build
-`26.1106.51428 (26605)` with embedded CLI `0.167.0-alpha.4.1` and **Claude Code CLI** `2.1.323`.
-Preflight checks the receiver configuration each time. A different version, mismatched Server or Scope, or
-unverified package access stops automatic launch. **Claude Desktop (Code)** is available for installation checks;
-one-click handoff requires a way to verify its actual new session.
+On macOS, **Codex Desktop** `26.1106.51428 (26605)` with embedded CLI `0.167.0-alpha.4.1`
+and **Claude Code CLI** `2.1.323` support automatic prefill. Preflight checks the receiver configuration,
+Server, Scope and package access each time. Other detected builds and **Claude Desktop (Code)** support
+manual handoff. If detection fails, install the target or resolve the detection problem first.
+Detecting the version again never installs a plugin or sends a message.
 
 For Codex Desktop, use the macOS account's default `~/.codex` profile. If DSH overrides `HOME` or `CODEX_HOME`
 to point elsewhere, only installation checks are available. Configure the receiving plugin in Desktop itself.
@@ -451,7 +451,21 @@ verified are not supported. Connection status and handoff eligibility are checke
 unavailable, consult the [manual Codex handoff guide](../workflows/handoff-with-codex.md) and use the continuation
 capabilities available in your agent.
 
-### Hand off to a supported target
+### Manual handoff
+
+1. Check the detected target and version. Choose **Prepare for manual handoff** to prepare and save a
+   package for the selected reply. This does not install an integration, open an app or send a message.
+   Receiver access and routing still need verification.
+2. Start a new local session in the target application using the source folder shown in the panel.
+   Confirm that the receiver hook is enabled and that PowerContext uses the same Server and Scope.
+   If you cannot confirm these, finish configuration first.
+3. Choose **Copy prompt**, paste it into the target session, review and send. If the clipboard is
+   unavailable, select and copy the prompt manually. Keep the original quoted path unchanged on its own
+   line. Exports are for inspection only. The receiver hook verifies the original package and local record.
+4. Refresh the receipt in handoff history after sending. Saving or copying only confirms preparation.
+   A saved manual delivery stays manual even if the target later supports automatic prefill.
+
+### Automatic prefill
 
 1. Select the handoff icon below the reply and choose an available target from the menu on its right. Preflight
    checks the selected reply, working directory, target application and its PowerContext integration, Server, and
@@ -498,8 +512,8 @@ acknowledgement, and an ordinary delivery does not commit a milestone.
 New prefilled prompts and generated handoff notes use the plugin language. Original replies, cited evidence, and
 previously saved packages are preserved.
 
-When preflight storage reaches capacity, failed or cancelled records without delivery references and long-unused ready
-records can be reclaimed. Pending, unknown, and still-referenced records are retained. After a record is reclaimed,
+At capacity, the Host can reclaim unreferenced failed or cancelled preflights, plus unreferenced ready records
+and manual offers unused for 30 days. It keeps pending installation decisions, unknown outcomes and referenced records. After a record is reclaimed,
 check the target again. See [RFC 2528](../../rfcs/2528-dsh-plugin-ui-and-agent-handoff.md) for the technical design.
 
 ## Diagnose the running configuration

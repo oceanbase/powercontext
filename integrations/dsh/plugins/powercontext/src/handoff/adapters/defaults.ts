@@ -24,8 +24,13 @@ import { createClaudeDesktopAdapter } from './claude-desktop.ts'
 import { createDeferredClaudeCodeCliTarget } from './claude-code-cli.ts'
 import { createClaudeCodeCliReceiver } from './claude-code-cli-runtime.ts'
 
-const CODEX = { targetVersion: '26.1106.51428 (26605); codex-cli 0.167.0-alpha.4.1', evidence: 'HANDOFF_VALIDATION.md (5cd2)' }
-const CLAUDE_CLI = { targetVersion: '2.1.323', evidence: 'HANDOFF_VALIDATION.md (d093)' }
+// Each entry needs an end-to-end receipt from that exact receiver build.
+const CODEX = [
+  { targetVersion: '26.1106.51428 (26605); codex-cli 0.167.0-alpha.4.1', evidence: 'HANDOFF_VALIDATION.md (5cd2)' },
+] as const
+const CLAUDE_CLI = [
+  { targetVersion: '2.1.323', evidence: 'HANDOFF_VALIDATION.md (d093)' },
+] as const
 
 export interface DefaultTargetAdaptersOptions {
   /** Delivery storage is available only after the Host acquires its writer lease. */
@@ -67,7 +72,7 @@ export function createDefaultTargetAdapters(options: DefaultTargetAdaptersOption
   const environment = { HOME: home, PATH: path }
   const receiver = createClaudeCodeCliReceiver({
     configDir, launchEnvironment: environment, pythonExecutable: '/usr/bin/python3',
-    environmentEvidence: { terminal: 'Terminal', evidence: CLAUDE_CLI.evidence },
+    environmentEvidence: { terminal: 'Terminal', evidence: CLAUDE_CLI.map(item => item.evidence).join(', ') },
     packageStorage: () => {
       const { deliveryRoot, generationKey } = options.deliveryStorage()
       return { generationKey, qualifiedPackageRoots: [deliveryRoot] }
@@ -76,7 +81,7 @@ export function createDefaultTargetAdapters(options: DefaultTargetAdaptersOption
   return [createHostCodexDesktopAdapter({
     appPath: options.codexAppPath, codexHome: options.codexHome, deliveryStorage: options.deliveryStorage,
     setup, buildReceiverPrompt, qualification: CODEX,
-  }), createClaudeDesktopAdapter(), createDeferredClaudeCodeCliTarget({
+  }), { ...createClaudeDesktopAdapter(), manualDelivery: true }, createDeferredClaudeCodeCliTarget({
     receiver, buildReceiverPrompt, path, qualification: CLAUDE_CLI,
     integrationOptions: { configDir, environment, powercontextExecutable: executable, serverUrl: options.sourceServerUrl },
   })]

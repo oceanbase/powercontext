@@ -17,6 +17,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import { ownerRejection, type HostPeer } from './host-admission.ts'
 import type { PluginRuntime } from './invoke.ts'
 import { PLUGIN_NAME, PLUGIN_VERSION } from './errors.ts'
 import { officialRelease, serverDistributionAvailable } from './release-updates.ts'
@@ -262,9 +263,10 @@ export class DshUpdates {
 
 export function createUpdateRouteHandler(
   updates: DshUpdates, connection: UiHostContext['connection'], facts: DeploymentFacts,
-): (request: IncomingMessage, response: ServerResponse) => void {
-  return (request, response) => {
-    const rejection = connection.requestRejection(request)
+): (request: IncomingMessage, response: ServerResponse, peer?: HostPeer) => void {
+  return (request, response, peer) => {
+    const action = request.headers[UPDATE_ACTION_HEADER]
+    const rejection = ownerRejection(connection, request, peer, request.method === 'POST' && action === 'install')
     const deployment = deploymentRejection(request, facts)
     if (rejection !== undefined || deployment) return sendJson(response, rejection ?? 403, { code: 'owner_required' })
     if (request.method === 'GET') return sendJson(response, 200, updates.read())
@@ -274,12 +276,8 @@ export function createUpdateRouteHandler(
     }
     // A cross-origin form cannot set the action header. DSH also applies its
     // own Host/Origin checks above; installation additionally requires its owner principal.
-    const action = request.headers[UPDATE_ACTION_HEADER]
     if (action === 'check') return sendJson(response, 202, updates.check())
     if (action !== 'install') return sendJson(response, 400, { code: 'unknown_action' })
-    if (connection.admit?.(request).peer?.principal?.kind !== 'owner') {
-      return sendJson(response, 403, { code: 'owner_required' })
-    }
     const id = request.headers[UPDATE_PLAN_HEADER]
     const snapshot = typeof id === 'string' && updates.install(id)
     if (!snapshot) return sendJson(response, 409, { code: 'update_plan_changed' })
@@ -288,16 +286,24 @@ export function createUpdateRouteHandler(
 }
 
 function hostUpdates(ctx: UiHostContext, runtime: PluginRuntime, facts: DeploymentFacts): DshUpdates {
-  let ledger = ledgers.get(ctx.root)
-  if (!ledger) ledgers.set(ctx.root, ledger = updateLedger())
+  // Use the running Host's Context.root symbol (Cordis 4.2), even if the
+  // plugin has a different Cordis peer installed. Older contexts expose .root.
+  const Context = ctx.constructor as { readonly root?: symbol }
+  const root: Context | undefined = typeof Context.root === 'symbol'
+    ? Reflect.get(ctx, Context.root) : 'root' in ctx ? ctx.root : undefined
+  let ledger = root && ledgers.get(root)
+  if (!ledger) {
+    ledger = updateLedger()
+    if (root) ledgers.set(root, ledger)
+  }
   return new DshUpdates({
     ledger, pluginVersion: PLUGIN_VERSION,
     channel: runtime.config.updateChannel ?? 'stable', held: runtime.config.updateHold === true,
     manager: () => {
-      if (typeof ctx.connection.admit !== 'function') return undefined
+      if (!root || typeof ctx.connection.admit !== 'function') return undefined
       const profile = ctx.get('profileContext') as { name?: string } | undefined
       if (profile?.name !== (facts.desktop ? 'desktop' : 'web')) return undefined
-      const manager = (ctx.root.get('pluginManager') ?? ctx.get('pluginManager')) as NativePluginManager | undefined
+      const manager = (root.get('pluginManager') ?? ctx.get('pluginManager')) as NativePluginManager | undefined
       return manager && typeof manager.listVersions === 'function' && typeof manager.updateBundle === 'function'
         ? manager : undefined
     },

@@ -62,7 +62,7 @@ async function fixture() {
 
 afterEach(async () => { vi.unstubAllEnvs(); if (temporary) await rm(temporary, { recursive: true, force: true }); temporary = '' })
 
-it.skipIf(process.platform !== 'darwin')('offers Codex and CLI preflight by default, with Desktop Code still detection-only', async () => {
+it.skipIf(process.platform !== 'darwin')('offers native preflight for Codex and CLI and manual delivery for Desktop Code', async () => {
   const options = await fixture()
   const adapters = createDefaultTargetAdapters(options)
   expect(adapters.map(adapter => adapter.id)).toEqual(['codex-desktop', 'claude-desktop', 'claude-code-cli'])
@@ -70,7 +70,7 @@ it.skipIf(process.platform !== 'darwin')('offers Codex and CLI preflight by defa
   expect(catalog.list().filter(row => row.availability === 'requires_preflight').map(row => row.targetId))
     .toEqual(['codex-desktop', 'claude-code-cli'])
   expect(catalog.list().find(row => row.targetId === 'claude-desktop')).toMatchObject({
-    qualification: null, diagnostics: 'available', availability: 'unavailable', action: 'manual_setup_or_export',
+    qualification: null, diagnostics: 'available', availability: 'unavailable', action: 'manual_setup_or_export', manualDelivery: true,
   })
   expect(await catalog.diagnose('codex-desktop', signal)).toEqual({ state: 'present', version })
   expect(() => catalog.require('claude-desktop')).toThrow()

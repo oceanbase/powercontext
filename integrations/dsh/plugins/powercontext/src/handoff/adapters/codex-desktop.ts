@@ -23,6 +23,7 @@ import { dirname, join, isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
 import type { LaunchBundle } from '../contracts.ts'
 import { HandoffError } from '../errors.ts'
+import { verifiedBuilds, type BuildQualification } from '../targets.ts'
 import type { InstallationResult, IntegrationCheck, PresentTarget, TargetAdapter, TargetEnvironment } from '../targets.ts'
 
 const execFileAsync = promisify(execFile)
@@ -42,7 +43,7 @@ export interface CodexDesktopRuntime {
 export interface CodexDesktopAdapterOptions {
   readonly buildReceiverPrompt?: (bundle: LaunchBundle, locale?: HandoffLocale) => string
   /** Qualification must be established by real host acceptance, for this exact version. */
-  readonly qualification?: { readonly evidence: string; readonly targetVersion: string }
+  readonly qualification?: BuildQualification
   /** Optional verified Desktop runtime; without one the built-in probe fails closed. */
   readonly runtime?: CodexDesktopRuntime
   readonly appPath?: string
@@ -111,10 +112,9 @@ export function createCodexDesktopAdapter(options: CodexDesktopAdapterOptions): 
   const app = options.appPath ?? DEFAULT_APP
   const home = userInfo().homedir
   const codexHome = join(home, '.codex')
-  const qualification = options.qualification && { ...options.qualification }
+  const qualification = verifiedBuilds(options.qualification)
   const buildReceiverPrompt = options.buildReceiverPrompt
-  if (!isAbsolute(app) || (options.qualification && (!options.qualification.evidence.trim()
-    || !options.qualification.targetVersion.trim() || typeof options.buildReceiverPrompt !== 'function'))
+  if (!isAbsolute(app) || (options.qualification && (!qualification || typeof options.buildReceiverPrompt !== 'function'))
     || (!options.runtime && !isAbsolute(codexHome)) || (options.runtime && !options.runtime.configurationKey.trim())
     || (options.buildReceiverPrompt !== undefined && typeof options.buildReceiverPrompt !== 'function')
     || (options.setup && (!isAbsolute(options.setup.executable) || (options.setup.source !== undefined && !isAbsolute(options.setup.source))
@@ -125,7 +125,7 @@ export function createCodexDesktopAdapter(options: CodexDesktopAdapterOptions): 
   const configurationKey = options.runtime?.configurationKey ?? `codex:${codexHome}`
   const env = { HOME: home, PATH: `${dirname(cli)}:/usr/bin:/bin`, LANG: 'C' }
   const requireTarget = (target: PresentTarget) => {
-    if (options.profileMatches?.() === false || !target.version.trim() || (qualification && target.version !== qualification.targetVersion)
+    if (options.profileMatches?.() === false || !target.version.trim() || (qualification && !qualification.includes(target.version))
       || target.configurationKey !== configurationKey) throw new HandoffError('binding_mismatch')
   }
   const inspectHandler = options.inspectHandler ?? inspectCodexDesktopHandler
@@ -154,7 +154,7 @@ export function createCodexDesktopAdapter(options: CodexDesktopAdapterOptions): 
         const cliVersion = (await run(cli, ['--version'], signal)).trim()
         if (!/^codex-cli [^\s]+$/u.test(cliVersion)) return { state: 'unknown' }
         const version = `${appVersion}; ${cliVersion}`
-        if (qualification && version !== qualification.targetVersion) return { state: 'unqualified', version }
+        if (qualification && !qualification.includes(version)) return { state: 'unqualified', version }
         return { state: 'present', version, configurationKey }
       } catch {
         signal.throwIfAborted()
@@ -233,7 +233,7 @@ export function createCodexDesktopAdapter(options: CodexDesktopAdapterOptions): 
     },
     launchIntent(target, bundle, locale) {
       requireTarget(target)
-      if (!qualification || target.version !== qualification.targetVersion || !buildReceiverPrompt) {
+      if (!qualification?.includes(target.version) || !buildReceiverPrompt) {
         throw new HandoffError('integration_unavailable')
       }
       if (bundle.binding.targetId !== 'codex-desktop' || bundle.binding.targetVersion !== target.version) {

@@ -89,6 +89,9 @@ describe('Codex Desktop handoff adapter', () => {
     const unqualified = createCodexDesktopAdapter({ appPath, runtime: runtime(), buildReceiverPrompt: () => 'draft',
       qualification: { evidence: 'fixture only', targetVersion: 'different build' } })
     expect(await unqualified.detect(signal)).toEqual({ state: 'unqualified', version: targetVersion })
+    const multiple = createCodexDesktopAdapter({ appPath, runtime: runtime(), buildReceiverPrompt: () => 'draft',
+      qualification: [{ evidence: 'another fixture', targetVersion: 'another build' }, { evidence: 'fixture', targetVersion }] })
+    expect(await multiple.detect(signal)).toMatchObject({ state: 'present', version: targetVersion })
     await rm(join(appPath, 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'))
     expect(await adapter.detect(signal)).toEqual({ state: 'unknown' })
     await rm(appPath, { recursive: true })

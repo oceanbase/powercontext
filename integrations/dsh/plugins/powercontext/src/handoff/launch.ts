@@ -189,6 +189,7 @@ export class LaunchService {
     const { input } = pending
     const { signal } = call
     if (bundle.source.sessionId !== input.sessionId || bundle.deliveryId !== deliveryId) throw new HandoffError('not_found')
+    if (bundle.binding.deliveryMode === 'manual') throw new HandoffError('not_ready')
     if (bundle.binding.targetId !== input.targetId || !sameSource(bundle.source, bundle.binding.source)
       || (previous && (bundle.packageSha256 !== previous.packageSha256
         || bundle.receiptAttempt.receiptAttemptId !== previous.receiptAttemptId))) {

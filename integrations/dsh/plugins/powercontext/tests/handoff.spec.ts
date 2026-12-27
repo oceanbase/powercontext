@@ -155,13 +155,49 @@ async function fixture(options: { maxPreflights?: number; referenced?: ReadonlyS
 }
 
 describe('preflight and installation', () => {
-  it('reports an unqualified installation but cannot prepare work for it', async () => {
+  it('reports an unverified build without automatically preparing work or installing anything', async () => {
     const f = await fixture()
     f.state.detection = { state: 'unqualified', version: '1.3' }
     const preflight = await f.create()
-    expect(preflight).toMatchObject({ state: 'needs_user_action', agent: 'present', nextAction: 'configure_target' })
+    expect(preflight).toMatchObject({ state: 'needs_user_action', agent: 'present', nextAction: 'version_not_verified', detectedVersion: '1.3' })
     await expect(f.validate(preflight)).rejects.toMatchObject({ code: 'not_ready' })
+    await expect(f.decide(preflight, 'install')).rejects.toMatchObject({ code: 'not_ready' })
     expect(f.install).not.toHaveBeenCalled()
+  })
+
+  it('manual delivery is not a workaround for an absent agent or a missing integration', async () => {
+    const f = await fixture()
+    f.state.detection = { state: 'missing' }
+    const absent = await f.create('missing')
+    f.state.detection = { state: 'present', version: '1.2', configurationKey: 'current' }
+    f.state.integration = missing
+    const needsInstall = await f.create('consent')
+    for (const record of [absent, needsInstall]) {
+      await expect(f.preflight.decide(owner, record.preflightId, sessionId, {
+        action: 'manual', expectedRevision: record.revision,
+      })).rejects.toMatchObject({ code: 'not_ready' })
+    }
+    expect(f.install).not.toHaveBeenCalled()
+  })
+
+  it.each(['version', 'scope', 'directory', 'reply'] as const)('rechecks %s before preparing a manual package', async change => {
+    const f = await fixture()
+    f.state.detection = { state: 'unqualified', version: '2' }
+    const offer = await f.create()
+    const approved = await f.preflight.decide(owner, offer.preflightId, sessionId, {
+      action: 'manual', expectedRevision: offer.revision,
+    })
+    expect(approved.state).toBe('manual_ready')
+    if (change === 'version') f.state.detection = { state: 'unqualified', version: '3' }
+    if (change === 'scope') f.state.scope = 'other-scope'
+    if (change === 'directory') {
+      await rename(f.cwd, f.cwd + '-original')
+      await mkdir(f.cwd)
+    }
+    if (change === 'reply') f.state.latest = 'later'
+    await expect(f.validate(approved)).rejects.toMatchObject({
+      code: change === 'reply' ? 'stale_preflight' : 'binding_mismatch',
+    })
   })
 
   it('distinguishes absent applications and absent integration; declining is repeatable', async () => {
@@ -260,6 +296,17 @@ describe('preflight and installation', () => {
     expect(await inspecting).toMatchObject({ state: 'failed', installation: 'failed' })
     await expect(f.validate(ready)).rejects.toMatchObject({ code: 'not_ready' })
     expect((await f.create('freshly-reverified')).state).toBe('ready')
+  })
+
+  it('reclaims abandoned manual offers under pressure only after the retention window', async () => {
+    let now = Date.parse(time)
+    const f = await fixture({ maxPreflights: 1, now: () => now })
+    f.state.detection = { state: 'unqualified', version: '2.0' }
+    const offer = await f.create('abandoned')
+    await expect(f.create('next')).rejects.toMatchObject({ code: 'capacity_exceeded' })
+    now += 31 * 86400_000
+    expect((await f.create('next')).nextAction).toBe('version_not_verified')
+    expect(() => f.preflight.get(owner, offer.preflightId, sessionId)).toThrow(HandoffError)
   })
 
   it('reclaims only unreferenced terminal preflights under pressure, including after restart', async () => {
@@ -747,6 +794,37 @@ describe('Host routing and authorization', () => {
       })
     return { request, services }
   }
+
+  it('binds explicit manual approval and the receiver prompt to the exact owner, session and package', async () => {
+    const f = await fixture()
+    f.state.detection = { state: 'unqualified', version: '2.0' }
+    const { request } = await http(f)
+    const offer = await (await request('/preflights', { source: f.source, targetId: f.adapter.id, requestId: 'manual' })).json()
+    const path = '/preflights/' + offer.preflightId + '/manual'
+    const choice = { sessionId, expectedRevision: offer.revision }
+    expect((await request(path, { ...choice, targetVersion: '1.2' })).status).toBe(400)
+    expect((await request(path, choice, { 'x-session-auth': 'other' })).status).toBe(404)
+    expect((await request(path, choice, { origin: 'https://other.example' })).status).toBe(403)
+    const gate = await (await request(path, choice)).json()
+    expect(gate).toMatchObject({ state: 'manual_ready', binding: { deliveryMode: 'manual', targetVersion: '2.0' } })
+    expect(await (await request(path, choice)).json()).toEqual(gate)
+    const prepared = await request('/deliveries', {
+      preflightId: gate.preflightId, expectedRevision: gate.revision, source: f.source, requestId: 'save-once',
+    })
+    expect(prepared.status).toBe(200)
+    const prompt = '/deliveries/' + f.id + '/prompt?sessionId=' + sessionId
+    expect((await request(prompt + '&locale=invalid')).status).toBe(400)
+    expect((await request(prompt + '&locale=en', undefined, { 'x-session-auth': 'other' })).status).toBe(404)
+    expect((await request(prompt.replace(sessionId, 'other') + '&locale=en')).status).toBe(404)
+    const message = await (await request(prompt + '&locale=zh-CN')).json()
+    expect(message.deliveryId).toBe(f.id)
+    expect(message.prompt).toContain('接收钩子')
+    expect(message.prompt.split('\n').at(-1)).toEqual(JSON.stringify(f.packagePath))
+    expect((await request('/deliveries/' + f.id + '/launch', f.launchInput)).status).toBe(409)
+    expect(f.dispatch).not.toHaveBeenCalled()
+    await rm(f.packagePath)
+    expect((await request(prompt + '&locale=en')).ok).toBe(false)
+  })
 
   it('reports installed unqualified targets without exposing configuration identity or permitting launch', async () => {
     const f = await fixture()

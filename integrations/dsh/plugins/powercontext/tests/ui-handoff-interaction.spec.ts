@@ -71,11 +71,36 @@ async function input(index: number, value: string) {
     item.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-function props(ports: HandoffPorts, id = 'm1', latestId = 'm1') {
-  const chat = { timeline: { turnOrder: [1] }, locations: { getTurn: () => ['last'] },
+type TestTurn = { end?: { data: { reason: { kind: string } } } }
+function props(ports: HandoffPorts, id = 'm1', latestId = 'm1', turns?: ReadonlyMap<number, TestTurn>) {
+  const chat = { timeline: { turnOrder: [1], ...(turns && { turns }) }, locations: { getTurn: () => ['last'] },
     nodes: { get: () => ({ kind: 'turn-tail', data: { closing: { finalNode: { messageId: latestId } } } }) } }
   return { sessionId: 's1', messageId: id, ports, useChat: <T,>(selector: (value: typeof chat) => T) => selector(chat) }
 }
+
+it('requires the latest turn to be completed even when rc.5 projects a durable closing message ID', async () => {
+  const resolveBoundary = vi.fn().mockRejectedValue(new HandoffHttpError('stale_preflight', 409))
+  const ports = { resolveBoundary, readReceipt: vi.fn() }
+  const fetcher = vi.fn(async () => json({ targets: [{ targetId: 'codex-desktop', availability: 'requires_preflight' }] }))
+  vi.stubGlobal('fetch', fetcher)
+  const renderTurn = async (turn?: TestTurn) => {
+    const turns = new Map<number, TestTurn>(turn ? [[1, turn]] : [])
+    await act(async () => root.render(React.createElement(HandoffAction, props(ports, 'm1', 'm1', turns))))
+  }
+  await renderTurn({ end: { data: { reason: { kind: 'max-tokens' } } } })
+  expect(element.querySelector('button')).toBeNull()
+  await renderTurn({})
+  expect(element.querySelector('button')).toBeNull()
+  await renderTurn()
+  expect(element.querySelector('button')).toBeNull()
+  expect(resolveBoundary).not.toHaveBeenCalled()
+  expect(fetcher).not.toHaveBeenCalled()
+  await renderTurn({ end: { data: { reason: { kind: 'completed' } } } })
+  await click('交接给其他 Agent')
+  expect(resolveBoundary).toHaveBeenCalledWith('s1', 'm1', expect.any(AbortSignal))
+  expect(button('Codex Desktop').getAttribute('aria-disabled')).toBe('true')
+  expect(document.body.querySelector('[role="alert"]')).not.toBeNull()
+})
 
 it('opens the three native targets in a right-side portal and returns focus on outside dismissal', async () => {
   const fetcher = vi.fn(async () => json({ targets: [{ targetId: 'codex-desktop', name: 'Codex', availability: 'requires_preflight', action: 'preflight' }] }))
@@ -251,6 +276,296 @@ it('runs available installation checks in parallel and ignores results from clos
   expect(document.body.textContent).toContain('检查失败')
   expect(document.body.textContent).toContain('当前平台不支持检查')
   expect(document.body.querySelectorAll('.pc-handoff-diagnostic-status .pc-handoff-spinner')).toHaveLength(0)
+})
+
+function manualFlow(targetId: string, detectedVersion = '9.12.3-beta.4', preflightId = 'p1') {
+  const detectOnly = targetId === 'claude-desktop'
+  const target = detectOnly ? { targetId, availability: 'unavailable', manualDelivery: true, action: 'manual_setup_or_export' }
+    : { targetId, availability: 'requires_preflight', action: 'preflight' }
+  const check = { ...ready, preflightId, targetId, detectedVersion, state: 'needs_user_action', agent: 'present',
+    nextAction: detectOnly ? 'manual_only' : 'version_not_verified' }
+  const binding = { targetId, source, targetVersion: detectedVersion, preflightId: check.preflightId, revision: 4,
+    scopeId: 'scope-project', deliveryMode: 'manual' }
+  const approved = { ...ready, preflightId, targetId, detectedVersion, state: 'manual_ready', binding, revision: binding.revision }
+  const saved = (state = 'prepared', id = 'manual-1') => ({
+    delivery: { ...delivery(state, id), binding, createdAt: '2026-11-13T00:00:00Z' }, preflight: approved, launchAttempts: [],
+  })
+  return { target, check, approved, saved }
+}
+
+it.each([
+  { locale: 'zh-CN', targetId: 'codex-desktop', name: 'Codex Desktop', open: '交接给其他 Agent', prepare: '准备手动交接',
+    reason: '此版本的自动打开和草稿预填尚未通过验证', warning: '不会自动启动应用、安装插件或发送消息', copy: '复制提示词',
+    refresh: '刷新接收确认', accepted: '接收方已确认', prompt: '请读取交接包。' },
+  { locale: 'en', targetId: 'claude-code-cli', name: 'Claude Code CLI', open: 'Hand off to another agent', prepare: 'Prepare for manual handoff',
+    reason: 'have not been verified for this version', warning: 'won’t launch an app, install a plugin or send a message', copy: 'Copy prompt',
+    refresh: 'Refresh receipt', accepted: 'accepted', prompt: 'Read this handoff package.' },
+  { locale: 'en', targetId: 'claude-desktop', name: 'Claude Desktop (Code)', open: 'Hand off to another agent', prepare: 'Prepare for manual handoff',
+    reason: 'Only installation detection is supported', warning: 'won’t launch an app, install a plugin or send a message', copy: 'Copy prompt',
+    refresh: 'Refresh receipt', accepted: 'accepted', prompt: 'Read this handoff package.' },
+])('requires explicit manual delivery for $targetId and offers a localized prompt without launching or polling', async ui => {
+  const { target, check, approved, saved } = manualFlow(ui.targetId)
+  const prompt = `${ui.prompt}\n"~/.powercontext-dsh-handoff/owner/manual-1.package.json"`
+  const writeText = vi.fn(async (_value: string) => {})
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  localStorage.setItem('powercontext.dsh.locale', ui.locale)
+  const requests: { path: string; body?: unknown; method: string }[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url)
+    if (path.endsWith('/targets')) return json({ targets: [target] })
+    requests.push({ path, body: init?.body && JSON.parse(String(init.body)), method: init?.method ?? 'GET' })
+    if (path.endsWith('/preflights')) return json(check)
+    if (path.endsWith('/p1/manual')) return json(approved)
+    if (path.endsWith('/deliveries')) return json(saved())
+    if (path.includes('/prompt?')) return json({ deliveryId: 'manual-1', prompt })
+    throw new Error(path)
+  }))
+  const readReceipt = vi.fn().mockResolvedValue({ deliveryId: 'manual-1', state: 'accepted', readState: 'verified' })
+  await act(async () => root.render(React.createElement(HandoffAction, props({ resolveBoundary: async () => source, readReceipt }))))
+  await click(ui.open); await click(ui.name)
+  expect(requests).toEqual([{ path: '/powercontext/preflights', method: 'POST', body: expect.objectContaining({ source, targetId: ui.targetId }) }])
+  for (const text of [check.detectedVersion, ui.reason, ui.warning, 'PowerContext Server', 'Scope']) expect(document.body.textContent).toContain(text)
+  expect(document.body.textContent).not.toMatch(/configure|配置目标|重新检查|check again|Allow installation|同意安装/i)
+  await click(ui.prepare)
+  expect(requests.slice(1)).toEqual([
+    { path: '/powercontext/preflights/p1/manual', method: 'POST', body: { sessionId: 's1', expectedRevision: 2 } },
+    { path: '/powercontext/deliveries', method: 'POST', body: { source, preflightId: 'p1', expectedRevision: 4, locale: ui.locale, requestId: expect.any(String) } },
+    { path: `/powercontext/deliveries/manual-1/prompt?sessionId=s1&locale=${ui.locale}`, method: 'GET', body: undefined },
+  ])
+  for (const text of [source.cwd, approved.binding.scopeId, 'PowerContext Server']) expect(document.body.textContent).toContain(text)
+  if (ui.targetId === 'claude-desktop') expect(document.body.textContent).toContain('local Code session')
+  expect(document.body.textContent).not.toMatch(/打开目标|重试打开|Open target|Retry opening|prefilled draft|发送预填/)
+  expect(document.body.querySelector('a[download]')?.getAttribute('href')).toBe('/powercontext/deliveries/manual-1/export?sessionId=s1')
+  const guidance = ui.locale === 'zh-CN'
+    ? ['带引号的原始路径', '单独占一行', '导出的交接包仅供查看', '发送后请刷新接收确认']
+    : ['original quoted path unchanged on its own line', 'exported package is for inspection only', 'Refresh the receipt after sending']
+  for (const text of guidance) expect(document.body.textContent).toContain(text)
+  expect(document.body.textContent).not.toMatch(/更新提示词中的路径|update the path in the prompt/i)
+  expect(document.body.querySelector('textarea')?.value).toBe(prompt)
+  expect(writeText).not.toHaveBeenCalled()
+  await click(ui.copy)
+  expect(writeText.mock.calls).toEqual([[prompt]])
+  expect(readReceipt).not.toHaveBeenCalled()
+  await click(ui.refresh)
+  expect(readReceipt.mock.calls).toEqual([['manual-1', 's1']])
+  expect(document.body.textContent).toContain(ui.accepted)
+  expect(document.body.textContent).not.toMatch(/核对后发送|review and send/)
+})
+
+it('rechecks a manual offer on target reselection and can detect a qualified version without preparing or opening it', async () => {
+  const original = manualFlow('codex-desktop', '9.2.0')
+  const updated = manualFlow('codex-desktop', '9.2.1', 'p2')
+  const ids: string[] = []
+  const unexpected: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url)
+    if (path.endsWith('/targets')) return json({ targets: [original.target] })
+    if (path.endsWith('/preflights')) {
+      ids.push(JSON.parse(String(init?.body)).requestId)
+      if (ids.length === 1) return json(original.check)
+      if (ids.length === 2) return json(updated.check)
+      return json({ ...ready, preflightId: 'p3' })
+    }
+    unexpected.push(path)
+    throw new Error(path)
+  }))
+  const ports = { resolveBoundary: async () => source, readReceipt: vi.fn() }
+  await act(async () => root.render(React.createElement(HandoffAction, props(ports))))
+  await click('交接给其他 Agent'); await click('Codex Desktop')
+  expect(document.body.textContent).toContain('9.2.0')
+  await click('更换目标'); await click('Codex Desktop')
+  expect(document.body.textContent).toContain('9.2.1')
+  expect(document.body.textContent).not.toContain('9.2.0')
+  await click('重新检测版本')
+  expect(new Set(ids).size).toBe(3)
+  expect(button('整理交接').disabled).toBe(false)
+  expect(document.body.textContent).not.toContain('准备手动交接')
+  expect(unexpected).toEqual([])
+})
+
+it('refreshes a rejected manual offer and copies only the current target’s prompt after a switch', async () => {
+  const first = manualFlow('codex-desktop', '9.2.0')
+  const updated = manualFlow('codex-desktop', '9.2.1', 'p2')
+  const second = manualFlow('claude-desktop', '1.8.0', 'p3')
+  let finishCopy!: () => void
+  const writeText = vi.fn((_prompt: string) => new Promise<void>(resolve => { finishCopy = resolve }))
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  let finishOld!: (response: Response) => void
+  let oldSignal!: AbortSignal
+  let checks = 0
+  let selected = first
+  const unexpected: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url)
+    if (path.endsWith('/targets')) return json({ targets: [first.target, second.target] })
+    if (path.endsWith('/preflights')) {
+      selected = JSON.parse(String(init?.body)).targetId === 'claude-desktop' ? second : ++checks === 1 ? first : updated
+      return json(selected.check)
+    }
+    if (path.endsWith(`/${selected.check.preflightId}/manual`)) return json(selected === first
+      ? { ...first.check, state: 'failed', code: 'binding_mismatch', nextAction: 'run_preflight_again' } : selected.approved)
+    if (path.endsWith('/deliveries')) return json(selected.saved('prepared', selected.target.targetId))
+    if (path.includes('/codex-desktop/prompt?')) {
+      oldSignal = init!.signal as AbortSignal
+      return new Promise<Response>(resolve => { finishOld = resolve })
+    }
+    if (path.includes('/claude-desktop/prompt?')) return json({ deliveryId: 'claude-desktop', prompt: 'Continue in Code.' })
+    unexpected.push(path)
+    throw new Error(path)
+  }))
+  localStorage.setItem('powercontext.dsh.locale', 'en')
+  const ports = { resolveBoundary: async () => source, readReceipt: vi.fn() }
+  await act(async () => root.render(React.createElement(HandoffAction, props(ports))))
+  await click('Hand off to another agent'); await click('Codex Desktop'); await click('Prepare for manual handoff')
+  expect(document.body.textContent).toContain('target version or source environment')
+  await click('Detect version again')
+  expect(document.body.textContent).toContain('9.2.1')
+  await click('Prepare for manual handoff')
+  expect(document.body.textContent).toContain('Loading prompt')
+  await click('Change target'); await click('Claude Desktop'); await click('Prepare for manual handoff')
+  expect(oldSignal.aborted).toBe(true)
+  await act(async () => finishOld(json({ deliveryId: 'codex-desktop', prompt: 'Old prompt' })))
+  expect(document.body.querySelector('textarea')?.value).toBe('Continue in Code.')
+  expect(writeText).not.toHaveBeenCalled()
+  await click('Copy prompt')
+  expect(button('Copy prompt').disabled).toBe(true)
+  expect(document.body.textContent).not.toContain('Prompt copied')
+  await act(async () => finishCopy())
+  expect(writeText.mock.calls).toEqual([['Continue in Code.']])
+  expect(document.body.textContent).toContain('Prompt copied')
+  expect(unexpected).toEqual([])
+})
+
+it('recovers a saved manual delivery using its own folder and scope and falls back to selectable text on clipboard denial', async () => {
+  const { saved } = manualFlow('claude-desktop')
+  const item = saved().delivery
+  const old = { ...source, cwd: '/old/project', messageId: 'older', throughSeq: 1 }
+  const original = { ...item, source: old, binding: { ...item.binding, source: old } }
+  const calls: string[] = []
+  const writeText = vi.fn().mockRejectedValue(new Error('clipboard blocked'))
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+    const path = String(url); calls.push(path)
+    if (path.endsWith('/targets')) return json({ targets: [{ targetId: 'claude-desktop', availability: 'requires_preflight' }] })
+    if (path.endsWith('/deliveries?sessionId=s1')) return json({ deliveries: [original] })
+    if (path.endsWith('/manual-1?sessionId=s1')) return json({ delivery: original, preflight: null, launchAttempts: [] })
+    if (path.endsWith('/prompt?sessionId=s1&locale=zh-CN')) return json({ deliveryId: 'manual-1', prompt: '请读取原交接包。' })
+    throw new Error(path)
+  }))
+  const readReceipt = vi.fn().mockResolvedValue({ deliveryId: 'manual-1', state: 'awaiting', readState: 'not_found' })
+  await act(async () => root.render(React.createElement(HandoffAction, props({ resolveBoundary: async () => source, readReceipt }))))
+  await click('交接给其他 Agent'); await openHistory(); await click('查看交付')
+  expect(document.body.textContent).toContain(old.cwd)
+  expect(document.body.textContent).toContain(original.binding.scopeId)
+  expect(document.body.textContent).not.toMatch(/打开目标|重试打开/)
+  expect(writeText).not.toHaveBeenCalled()
+  await click('复制提示词')
+  const field = document.body.querySelector('textarea')!
+  expect(field.readOnly).toBe(true)
+  expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe('请读取原交接包。')
+  expect(document.body.textContent).toContain('手动复制')
+  expect(document.body.textContent).not.toContain('clipboard blocked')
+  expect(document.body.querySelector('a[download]')?.getAttribute('href')).toContain('/manual-1/export')
+  expect(readReceipt).not.toHaveBeenCalled()
+  await click('刷新接收确认')
+  expect(document.body.textContent).toContain('未找到回执')
+  expect(calls.some(path => /preflights|launch|install/.test(path))).toBe(false)
+})
+
+it('keeps manual approval and preparation retries bound to the detected target, then accepts edited work without opening', async () => {
+  const { target, check, approved, saved } = manualFlow('claude-desktop')
+  const approvals: unknown[] = []
+  const preparations: { requestId: string }[] = []
+  const unexpected: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url)
+    if (path.endsWith('/targets')) return json({ targets: [target] })
+    if (path.endsWith('/preflights')) return json(check)
+    if (path.endsWith('/p1/manual')) {
+      approvals.push(JSON.parse(String(init?.body)))
+      if (approvals.length === 1) throw new TypeError('lost response')
+      return json(approved)
+    }
+    if (path.endsWith('/deliveries')) {
+      preparations.push(JSON.parse(String(init?.body)))
+      if (preparations.length === 1) throw new TypeError('lost response')
+      return json(preparations.length === 2 ? saved('needs_input') : saved('prepared', 'successor'))
+    }
+    if (path.includes('/successor/prompt?')) return json({ deliveryId: 'successor', prompt: '请继续。' })
+    unexpected.push(path)
+    throw new Error(path)
+  }))
+  const ports = { resolveBoundary: async () => source, readReceipt: vi.fn() }
+  await act(async () => root.render(React.createElement(HandoffAction, props(ports))))
+  await click('交接给其他 Agent'); await click('Claude Desktop')
+  await click('准备手动交接')
+  expect(preparations).toHaveLength(0)
+  await click('准备手动交接'); await click('准备手动交接')
+  expect(approvals).toEqual([{ sessionId: 's1', expectedRevision: 2 }, { sessionId: 's1', expectedRevision: 2 }])
+  expect(preparations).toHaveLength(2)
+  expect(preparations[1]).toEqual(preparations[0])
+  await click('手动填写'); await select(0, 'blocked'); await input(0, '修复'); await input(1, '尚未验证')
+  await click('使用填写内容准备')
+  expect(preparations[2]).toMatchObject({ source, expectedRevision: 4, preflightId: 'p1', supersedesDeliveryId: 'manual-1',
+    workInput: { objective: '修复', disposition: 'blocked' } })
+  expect(preparations[2].requestId).not.toBe(preparations[1].requestId)
+  expect(document.body.textContent).not.toContain('打开目标')
+  expect(document.body.querySelector('textarea')?.value).toBe('请继续。')
+  expect(unexpected).toEqual([])
+})
+
+it.each(['changed reply', 'wrong boundary', 'missing manual binding'])('stops before preparation on %s during manual approval', async problem => {
+  const { target, check, approved } = manualFlow('claude-code-cli')
+  let finish!: (value: Response) => void
+  const unexpected: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+    const path = String(url)
+    if (path.endsWith('/targets')) return json({ targets: [target] })
+    if (path.endsWith('/preflights')) return json(check)
+    if (path.endsWith('/p1/manual')) return new Promise<Response>(resolve => { finish = resolve })
+    unexpected.push(path)
+    throw new Error(path)
+  }))
+  const ports = { resolveBoundary: async () => source, readReceipt: vi.fn() }
+  await act(async () => root.render(React.createElement(HandoffAction, props(ports))))
+  await click('交接给其他 Agent'); await click('Claude Code CLI'); await click('准备手动交接')
+  if (problem === 'changed reply') await act(async () => root.render(React.createElement(HandoffAction, props(ports, 'm1', 'm2'))))
+  await act(async () => finish(json(problem === 'wrong boundary' ? { ...approved, source: { ...source, cwd: '/other' } }
+    : problem === 'missing manual binding' ? { ...approved, binding: undefined } : approved)))
+  expect(document.body.querySelector('[role="alert"]')).not.toBeNull()
+  if (problem === 'changed reply') expect(button('准备手动交接').disabled).toBe(true)
+  expect(unexpected).toEqual([])
+})
+
+it('keeps export and receipt available when the native launch fails and rejects a prompt for a different delivery', async () => {
+  const prompt = 'Please read the package.'
+  const calls: string[] = []
+  const writeText = vi.fn()
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+    const path = String(url); calls.push(path)
+    if (path.endsWith('/targets')) return json({ targets: [{ targetId: 'codex-desktop', availability: 'requires_preflight' }] })
+    if (path.endsWith('/preflights')) return json(ready)
+    if (path.endsWith('/deliveries')) return json(snapshot(delivery('prepared')))
+    if (path.endsWith('/launch')) return json({ launchAttemptId: 'l1', state: 'failed' })
+    if (path.endsWith('/d1/prompt?sessionId=s1&locale=zh-CN')) return json({ deliveryId: 'd2', prompt: 'wrong package' })
+    if (path.endsWith('/d1/prompt?sessionId=s1&locale=en')) return json({ deliveryId: 'd1', prompt })
+    throw new Error(path)
+  }))
+  const readReceipt = vi.fn()
+  await act(async () => root.render(React.createElement(HandoffAction, props({ resolveBoundary: async () => source, readReceipt }))))
+  await click('交接给其他 Agent'); await click('Codex Desktop')
+  expect(document.body.textContent).toContain('无法读取提示词')
+  expect(document.body.querySelector('textarea')).toBeNull()
+  expect(document.body.querySelector('a[download]')?.getAttribute('href')).toContain('/d1/export')
+  expect(button('刷新接收确认').disabled).toBe(false)
+  await act(async () => saveLocale('en')); await flush()
+  expect(button('Retry opening explicitly').disabled).toBe(false)
+  expect(writeText).not.toHaveBeenCalled()
+  await click('Copy prompt')
+  expect(writeText.mock.calls).toEqual([[prompt]])
+  expect(readReceipt).not.toHaveBeenCalled()
+  expect(calls.filter(path => path.endsWith('/launch'))).toHaveLength(1)
 })
 
 it('preflights, prepares and opens once from the target selection without showing a form', async () => {

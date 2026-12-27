@@ -762,6 +762,55 @@ describe('local DSH handoff deliveries', () => {
     },
   )
 
+  it.each(['codex-desktop', 'claude-desktop', 'claude-code-cli'] as const)(
+    'persists a manual %s delivery across restart without ever granting native launch', async targetId => {
+      const owner = caller()
+      const selected = { ...source, cwd: parent }
+      const desktop = targetId === 'claude-desktop'
+      const checkIntegration = vi.fn(adapter.checkIntegration)
+      const manual: TargetAdapter = {
+        ...adapter, id: targetId, checkIntegration,
+        ...(desktop ? { qualification: undefined, manualDelivery: true } : {}),
+        detect: async () => desktop ? { state: 'present', version: '2', configurationKey: 'desktop' }
+          : { state: 'unqualified', version: '2' },
+      }
+      const dispatch = vi.fn(async () => 'opened' as const)
+      const start = (target: TargetAdapter) => createHandoffServices({
+        root: parent, catalog: new TargetCatalog([target], 'darwin'), signal: owner.signal, client,
+        authority: { requireLocal() {}, verifySource: async () => {}, sourceConnection: async () => ({
+          serverIdentity: 'local-server', scopeId: 'scope-a', connectionRef: 'profile-a', connectionGeneration: 1,
+        }) },
+        plan: () => ({ dispatch }),
+      })
+      let services = start(manual)
+      try {
+        const offer = await services.preflight.create(owner, { requestId: 'offer', source: selected, targetId })
+        expect(offer.nextAction).toBe(desktop ? 'manual_only' : 'version_not_verified')
+        const approval = await services.preflight.decide(owner, offer.preflightId, selected.sessionId, {
+          action: 'manual', expectedRevision: offer.revision,
+        })
+        expect(fetch).not.toHaveBeenCalled()
+        expect(checkIntegration).not.toHaveBeenCalled()
+        const request = input({ source: selected, preflightId: approval.preflightId, expectedRevision: approval.revision })
+        const saved = await services.delivery.prepare(owner, request)
+        expect(saved).toMatchObject({ preparationState: 'prepared', binding: { deliveryMode: 'manual', targetId } })
+        const exported = await services.delivery.exportPackage(owner, saved.deliveryId)
+        expect(JSON.parse(Buffer.from(exported.bytes).toString())).toMatchObject({
+          binding: { deliveryMode: 'manual', scopeId: 'scope-a', targetId }, receiptAttempt: saved.receiptAttempt,
+        })
+        await services.close()
+        services = start({ ...adapter, id: targetId })
+        expect(await services.delivery.prepare(owner, request)).toEqual(saved)
+        expect(fetch).toHaveBeenCalledTimes(1)
+        expect(await services.delivery.exportPackage(owner, saved.deliveryId)).toEqual(exported)
+        await expect(services.launch.launch(owner, saved.deliveryId, {
+          targetId, sessionId: selected.sessionId, requestId: 'open',
+        })).rejects.toMatchObject({ code: 'not_ready' })
+        expect(dispatch).not.toHaveBeenCalled()
+      } finally { await services.close() }
+    },
+  )
+
   it('aborts preparation on shutdown while a dispatched launch still holds the delivery writer lease', async () => {
     const dispatched = deferred<void>()
     const finish = deferred<'opened'>()

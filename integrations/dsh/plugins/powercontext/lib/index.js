@@ -5171,6 +5171,24 @@ function registerCompanionMemory(ctx, runtime, preparedElsewhere) {
 }
 
 //#endregion
+//#region src/host-admission.ts
+/**
+* DSH 0.3 authenticates required WebServer routes before passing their peer.
+* Older servers call the handler with two arguments and leave admission to us.
+*/
+function ownerRejection(connection, request$2, peer, requirePrincipal = false) {
+	const rejection = connection.requestRejection?.(request$2);
+	if (rejection !== void 0) return rejection;
+	if (peer !== void 0) return peer?.principal?.kind === "owner" ? void 0 : 403;
+	if (!connection.requestRejection) return 401;
+	if (connection.admit) {
+		const admission = connection.admit(request$2);
+		return admission.rejection ?? (admission.peer?.principal?.kind === "owner" ? void 0 : 403);
+	}
+	return requirePrincipal ? 403 : void 0;
+}
+
+//#endregion
 //#region src/dashboard-contract.ts
 const DASHBOARD_ROUTE = "/powercontext/dashboard";
 const DASHBOARD_SCHEMA = "powercontext.dsh-dashboard.v1";
@@ -5241,8 +5259,8 @@ async function dashboardAvailability(config, bridge, sessionId, fetcher = fetch)
 }
 /** Keep Dashboard availability separate from the API status palette. */
 function createDashboardRouteHandler(bridge, config, connection, facts, fetcher = fetch) {
-	return async (request$2, response) => {
-		const rejection = connection.requestRejection(request$2);
+	return async (request$2, response, peer) => {
+		const rejection = ownerRejection(connection, request$2, peer);
 		if (rejection !== void 0) {
 			send(response, rejection, { code: rejection === 401 ? "dsh_authentication_required" : "dsh_forbidden" });
 			return;
@@ -5367,7 +5385,7 @@ function resolveDeployment(facts) {
 * Reject a request unless it reaches a verified local owner surface. Loopback
 * alone is not proof: an SSH-forwarded host or loopback reverse proxy shares
 * the address. Desktop is automatic; plain Web requires an explicit owner
-* assertion. DSH requestRejection still runs first and is never weakened.
+* assertion. DSH admission runs before these deployment checks.
 */
 function deploymentRejection(request$2, facts) {
 	if (!isLoopbackAddress(request$2.socket.remoteAddress)) return {
@@ -5776,8 +5794,8 @@ function createStatusRouteHandler(bridge, connection, facts = {
 	desktop: true,
 	ownerLocal: void 0
 }) {
-	return async (request$2, response) => {
-		const rejection = connection.requestRejection(request$2);
+	return async (request$2, response, peer) => {
+		const rejection = ownerRejection(connection, request$2, peer);
 		if (rejection !== void 0) {
 			sendJson(response, rejection, {
 				code: rejection === 401 ? "dsh_authentication_required" : "dsh_forbidden",
@@ -6737,7 +6755,7 @@ const checksumPattern = /^[0-9a-f]{64}$/;
 function verifiedBinding(value) {
 	if (!object$5(value)) invalid();
 	const { preflightId, revision, source: source$1, targetId, targetVersion, adapterVersion, effectiveCwd, serverIdentity, connectionRef, connectionGeneration, scopeId } = value;
-	if (!trimmed(preflightId, 256) || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 || !object$5(source$1) || !trimmed(targetId, 256) || !trimmed(targetVersion, 256) || !trimmed(adapterVersion, 256) || !trimmed(effectiveCwd, 4096) || effectiveCwd.includes("\0") || !trimmed(serverIdentity, 256) || !trimmed(connectionRef, 256) || typeof connectionGeneration !== "number" || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0 || !trimmed(scopeId, 256)) invalid();
+	if (value.deliveryMode !== void 0 && value.deliveryMode !== "manual" || !trimmed(preflightId, 256) || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 || !object$5(source$1) || !trimmed(targetId, 256) || !trimmed(targetVersion, 256) || !trimmed(adapterVersion, 256) || !trimmed(effectiveCwd, 4096) || effectiveCwd.includes("\0") || !trimmed(serverIdentity, 256) || !trimmed(connectionRef, 256) || typeof connectionGeneration !== "number" || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0 || !trimmed(scopeId, 256)) invalid();
 	return Object.freeze({
 		preflightId,
 		revision,
@@ -6749,7 +6767,8 @@ function verifiedBinding(value) {
 		serverIdentity,
 		connectionRef,
 		connectionGeneration,
-		scopeId
+		scopeId,
+		...value.deliveryMode === "manual" ? { deliveryMode: "manual" } : {}
 	});
 }
 function receiptIdentity(value) {
@@ -7811,7 +7830,7 @@ const ACTIVE = new Set([
 ]);
 const PREFLIGHT_CHECK_TIMEOUT_MS = 45e3;
 const INSTALL_TIMEOUT_MS = 12e4;
-const UNUSED_READY_RETENTION_MS = 30 * 864e5;
+const UNUSED_PREFLIGHT_RETENTION_MS = 30 * 864e5;
 function preflightRecords(root, maxRecords) {
 	return new HandoffRecords(root, SCHEMA$1, maxRecords);
 }
@@ -7835,7 +7854,7 @@ function sameSource(a, b) {
 	return a.sessionId === b.sessionId && a.messageId === b.messageId && a.throughSeq === b.throughSeq && a.cwd === b.cwd && a.workspaceObservedAt === b.workspaceObservedAt;
 }
 function sameBinding(a, b) {
-	return a.preflightId === b.preflightId && a.revision === b.revision && sameSource(a.source, b.source) && a.targetId === b.targetId && a.targetVersion === b.targetVersion && a.adapterVersion === b.adapterVersion && a.effectiveCwd === b.effectiveCwd && a.serverIdentity === b.serverIdentity && a.connectionRef === b.connectionRef && a.connectionGeneration === b.connectionGeneration && a.scopeId === b.scopeId;
+	return a.deliveryMode === b.deliveryMode && a.preflightId === b.preflightId && a.revision === b.revision && sameSource(a.source, b.source) && a.targetId === b.targetId && a.targetVersion === b.targetVersion && a.adapterVersion === b.adapterVersion && a.effectiveCwd === b.effectiveCwd && a.serverIdentity === b.serverIdentity && a.connectionRef === b.connectionRef && a.connectionGeneration === b.connectionGeneration && a.scopeId === b.scopeId;
 }
 function directory(cwd) {
 	try {
@@ -7864,6 +7883,7 @@ function view(record$3) {
 		targetId,
 		state,
 		agent,
+		detectedVersion: record$3.detectedVersion,
 		installation,
 		integration,
 		nextAction,
@@ -7871,6 +7891,12 @@ function view(record$3) {
 		updatedAt,
 		binding
 	};
+}
+function admitted(record$3) {
+	return !!record$3.binding && record$3.state === (record$3.binding.deliveryMode === "manual" ? "manual_ready" : "ready");
+}
+function manualOffer(record$3) {
+	return record$3.state === "needs_user_action" && record$3.agent === "present" && !!record$3.detectedVersion && (record$3.nextAction === "version_not_verified" || record$3.nextAction === "manual_only");
 }
 var PreflightService = class {
 	options;
@@ -7895,7 +7921,7 @@ var PreflightService = class {
 			if (previous.targetId !== input.targetId || !sameSource(previous.source, input.source)) throw new HandoffError("idempotency_conflict");
 			return this.checks.get(previous.preflightId)?.done ?? this.get(context, previous.preflightId, input.source.sessionId);
 		}
-		const adapter = this.options.catalog.require(input.targetId);
+		const adapter = this.options.catalog.forPreflight(input.targetId);
 		await this.options.authority.verifySource(context, input.source, true);
 		context.signal.throwIfAborted();
 		if (this.options.records.read(key$2)) return this.create(context, input);
@@ -7946,10 +7972,26 @@ var PreflightService = class {
 			nextAction: void 0,
 			decision: input
 		}));
+		if (input.action === "manual") {
+			if (input.confirmOriginal || !manualOffer(record$3)) throw new HandoffError("not_ready");
+			context.signal.throwIfAborted();
+			const updated$1 = this.update(record$3, {
+				state: "verifying",
+				decision: input,
+				nextAction: void 0,
+				code: void 0
+			});
+			return this.run(context, updated$1, async (call$1, set) => {
+				return set({
+					state: "manual_ready",
+					binding: await this.manualBinding(call$1, updated$1)
+				});
+			});
+		}
 		const confirmBeforeInstall = input.action === "verify" && input.confirmOriginal && record$3.state === "needs_install_consent";
 		if (input.action === "install" && record$3.state !== "needs_install_consent" || input.action === "verify" && record$3.state !== "needs_user_action" && !confirmBeforeInstall || input.action === "decline" || input.confirmOriginal && !confirmBeforeInstall && (input.action !== "verify" || record$3.nextAction !== "reselect_source")) throw new HandoffError("not_ready");
 		context.signal.throwIfAborted();
-		const adapter = this.options.catalog.require(record$3.targetId);
+		const adapter = this.options.catalog.forPreflight(record$3.targetId);
 		const installing = input.action === "install";
 		const updated = this.update(record$3, {
 			state: installing ? "installing" : "verifying",
@@ -8002,14 +8044,28 @@ var PreflightService = class {
 		this.options.authority.requireLocal();
 		const record$3 = this.read(context, input.preflightId, input.source.sessionId);
 		if (record$3.revision !== input.expectedRevision || !sameSource(record$3.source, input.source)) throw new HandoffError("stale_preflight");
-		if (record$3.state !== "ready" || !record$3.binding) throw new HandoffError("not_ready");
-		const { assertCurrent } = await this.revalidate(context, record$3, record$3.binding, !record$3.confirmedOriginal);
-		assertCurrent();
+		if (!admitted(record$3)) throw new HandoffError("not_ready");
+		if (record$3.binding.deliveryMode === "manual") {
+			const signal = AbortSignal.any([
+				context.signal,
+				this.options.signal,
+				AbortSignal.timeout(PREFLIGHT_CHECK_TIMEOUT_MS)
+			]);
+			const live = await this.manualBinding({
+				...context,
+				signal
+			}, record$3);
+			if (!sameBinding(record$3.binding, live)) throw new HandoffError("binding_mismatch");
+		} else {
+			const { assertCurrent } = await this.revalidate(context, record$3, record$3.binding, !record$3.confirmedOriginal);
+			assertCurrent();
+		}
 		if (this.read(context, input.preflightId, input.source.sessionId).revision !== record$3.revision) throw new HandoffError("stale_preflight");
 		return record$3.binding;
 	}
 	async validateForLaunch(context, binding) {
 		this.options.authority.requireLocal();
+		if (binding.deliveryMode === "manual") throw new HandoffError("not_ready");
 		const record$3 = this.read(context, binding.preflightId, binding.source.sessionId);
 		if (!record$3.binding || !sameBinding(record$3.binding, binding)) throw new HandoffError("binding_mismatch");
 		return this.revalidate(context, record$3, binding);
@@ -8018,9 +8074,11 @@ var PreflightService = class {
 	preparationInstallGuard(context, binding) {
 		const checkPreflight = () => {
 			const record$3 = this.read(context, binding.preflightId, binding.source.sessionId);
-			if (record$3.state !== "ready" || record$3.revision !== binding.revision) throw new HandoffError("stale_preflight");
+			if (!admitted(record$3) || !sameBinding(record$3.binding, binding) || record$3.revision !== binding.revision) throw new HandoffError("stale_preflight");
+			if (binding.deliveryMode === "manual" && directory(binding.source.cwd).identity !== record$3.directoryIdentity) throw new HandoffError("binding_mismatch");
 			return record$3;
 		};
+		if (binding.deliveryMode === "manual") return checkPreflight;
 		const assertInstaller = this.installGuard(checkPreflight());
 		return () => {
 			checkPreflight();
@@ -8031,10 +8089,38 @@ var PreflightService = class {
 	async verifyForDispatch(context, binding) {
 		this.options.authority.requireLocal();
 		const record$3 = this.read(context, binding.preflightId, binding.source.sessionId);
-		if (record$3.state !== "ready" || record$3.revision !== binding.revision || !record$3.binding || !sameBinding(record$3.binding, binding)) throw new HandoffError("stale_preflight");
+		if (!admitted(record$3) || record$3.revision !== binding.revision || !sameBinding(record$3.binding, binding)) throw new HandoffError("stale_preflight");
 		await this.options.authority.verifySource(context, binding.source, !record$3.confirmedOriginal);
 		const current = this.read(context, binding.preflightId, binding.source.sessionId);
-		if (current.state !== "ready" || current.revision !== binding.revision) throw new HandoffError("stale_preflight");
+		if (!admitted(current) || current.revision !== binding.revision) throw new HandoffError("stale_preflight");
+	}
+	/** Only the source is attested. The receiver checks the workspace, service and Scope on submission. */
+	async manualBinding(context, record$3) {
+		const { source: source$1, targetId, detectedVersion } = record$3;
+		const adapter = this.options.catalog.forPreflight(targetId);
+		const target = await adapter.detect(context.signal);
+		const expected = adapter.manualDelivery ? "present" : "unqualified";
+		if (!detectedVersion || target.state !== expected || target.version !== detectedVersion) throw new HandoffError("binding_mismatch");
+		await this.options.authority.verifySource(context, source$1, !record$3.confirmedOriginal);
+		const { serverIdentity, connectionRef, connectionGeneration, scopeId } = await this.options.authority.sourceConnection(context, source$1);
+		await this.options.authority.verifySource(context, source$1, !record$3.confirmedOriginal);
+		context.signal.throwIfAborted();
+		const cwd = directory(source$1.cwd);
+		if (cwd.identity !== record$3.directoryIdentity || !serverIdentity || !connectionRef || !scopeId || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0) throw new HandoffError("binding_mismatch");
+		return {
+			deliveryMode: "manual",
+			preflightId: record$3.preflightId,
+			revision: record$3.revision,
+			source: source$1,
+			targetId,
+			targetVersion: detectedVersion,
+			adapterVersion: adapter.version,
+			effectiveCwd: cwd.path,
+			serverIdentity,
+			connectionRef,
+			connectionGeneration,
+			scopeId
+		};
 	}
 	installGuard(record$3) {
 		if (!record$3.detection) throw new HandoffError("binding_mismatch");
@@ -8096,10 +8182,12 @@ var PreflightService = class {
 			agent: "unsupported",
 			code: "integration_unavailable"
 		});
-		if (target.state === "unqualified") return set({
+		if (target.state === "unqualified" || target.state === "present" && adapter.manualDelivery) return set({
 			state: "needs_user_action",
 			agent: "present",
-			nextAction: "configure_target"
+			detectedVersion: target.version,
+			directoryIdentity: directory(record$3.source.cwd).identity,
+			nextAction: target.state === "unqualified" ? "version_not_verified" : "manual_only"
 		});
 		if (target.state !== "present") return set({
 			state: "unknown",
@@ -8263,9 +8351,9 @@ var PreflightService = class {
 		const references = this.options.referencedPreflightIds;
 		if (!references) return void 0;
 		let referenced;
-		const cutoff = this.now() - UNUSED_READY_RETENTION_MS;
+		const cutoff = this.now() - UNUSED_PREFLIGHT_RETENTION_MS;
 		return (record$3) => {
-			if (this.checks.has(record$3.preflightId) || record$3.installation === "unknown" || record$3.state !== "failed" && record$3.state !== "cancelled" && !(record$3.state === "ready" && Date.parse(record$3.updatedAt) <= cutoff)) return false;
+			if (this.checks.has(record$3.preflightId) || record$3.installation === "unknown" || record$3.state !== "failed" && record$3.state !== "cancelled" && !((admitted(record$3) || manualOffer(record$3)) && Date.parse(record$3.updatedAt) <= cutoff)) return false;
 			return !(referenced ??= references()).has(record$3.preflightId);
 		};
 	}
@@ -8437,6 +8525,21 @@ const TARGETS = [
 		"framework"
 	]
 ];
+/** Updates may add a qualified build without dropping existing installations.
+* Never infer compatibility across patch releases or embedded CLI changes. */
+function verifiedBuilds(input) {
+	if (!input) return void 0;
+	const rows = "targetVersion" in input ? [input] : input;
+	const versions = /* @__PURE__ */ new Map();
+	for (const { targetVersion, evidence } of rows) {
+		if (!targetVersion.trim() || !evidence.trim() || versions.has(targetVersion)) return void 0;
+		versions.set(targetVersion, evidence);
+	}
+	return versions.size ? {
+		includes: (version) => versions.has(version),
+		evidence: [...versions.values()].join(", ")
+	} : void 0;
+}
 var TargetCatalog = class {
 	adapters = /* @__PURE__ */ new Map();
 	platform;
@@ -8451,11 +8554,12 @@ var TargetCatalog = class {
 		return TARGETS.map(([targetId, name$1, kind]) => {
 			const adapter = this.adapters.get(targetId);
 			const qualification = adapter?.qualification;
-			const qualified = qualification?.platform === this.platform && Boolean(qualification.evidence.trim());
+			const qualified = !adapter?.manualDelivery && qualification?.platform === this.platform && Boolean(qualification.evidence.trim());
 			return {
 				targetId,
 				name: name$1,
 				kind,
+				...adapter?.manualDelivery && this.platform === "darwin" ? { manualDelivery: true } : {},
 				qualification: qualified ? qualification : null,
 				diagnostics: adapter ? "available" : "unavailable",
 				availability: qualified ? "requires_preflight" : "unavailable",
@@ -8466,8 +8570,13 @@ var TargetCatalog = class {
 	require(targetId) {
 		if (!TARGETS.some(([id]) => id === targetId)) throw new HandoffError("payload_invalid");
 		const adapter = this.adapters.get(targetId);
-		if (!adapter || adapter.qualification?.platform !== this.platform || !adapter.qualification.evidence.trim()) throw new HandoffError("integration_unavailable");
+		if (!adapter || adapter.manualDelivery || adapter.qualification?.platform !== this.platform || !adapter.qualification.evidence.trim()) throw new HandoffError("integration_unavailable");
 		return adapter;
+	}
+	forPreflight(targetId) {
+		const adapter = this.adapters.get(targetId);
+		if (adapter?.manualDelivery && this.platform === "darwin") return adapter;
+		return this.require(targetId);
 	}
 	/** Detection is read-only and available even before a target has launch qualification. */
 	async diagnose(targetId, signal) {
@@ -8594,6 +8703,7 @@ var LaunchService = class {
 		const { input } = pending;
 		const { signal } = call$1;
 		if (bundle.source.sessionId !== input.sessionId || bundle.deliveryId !== deliveryId) throw new HandoffError("not_found");
+		if (bundle.binding.deliveryMode === "manual") throw new HandoffError("not_ready");
 		if (bundle.binding.targetId !== input.targetId || !sameSource(bundle.source, bundle.binding.source) || previous && (bundle.packageSha256 !== previous.packageSha256 || bundle.receiptAttempt.receiptAttemptId !== previous.receiptAttemptId)) throw new HandoffError("binding_mismatch");
 		const record$3 = {
 			schema: SCHEMA,
@@ -9094,13 +9204,19 @@ function createHandoffServices({ root, authority, catalog, client, signal, autho
 
 //#endregion
 //#region src/handoff/receiver-prompt.ts
-/** The receiver's PowerContext plugin verifies the package and supplies its protocol instructions. */
-function buildReceiverPrompt(bundle, locale = "en") {
+function promptWithReference(bundle, instruction) {
 	const fromHome = relative(homedir(), bundle.packagePath);
 	const path = fromHome.startsWith(".powercontext-dsh-handoff/") && isAbsolute(bundle.packagePath) ? "~/" + fromHome : bundle.packagePath;
-	const prompt = (locale === "zh-CN" ? "请用 PowerContext 读取这份交接包，继续剩下的工作，并用简体中文回复：" : "Please use PowerContext to read this handoff package and continue the remaining work. Reply in English:") + "\n" + JSON.stringify(path);
+	const prompt = instruction + "\n" + JSON.stringify(path);
 	if (Buffer.byteLength(prompt, "utf8") > 2048) throw new DeliveryError("payload_invalid");
 	return prompt;
+}
+/** The receiver's PowerContext plugin verifies the package and supplies its protocol instructions. */
+function buildReceiverPrompt(bundle, locale = "en") {
+	return promptWithReference(bundle, locale === "zh-CN" ? "请用 PowerContext 读取这份交接包，继续剩下的工作，并用简体中文回复：" : "Please use PowerContext to read this handoff package and continue the remaining work. Reply in English:");
+}
+function buildManualReceiverPrompt(bundle, locale) {
+	return promptWithReference(bundle, locale === "zh-CN" ? "请用 PowerContext 接续这份 DSH 交接。只有收到接收钩子的验证指引，并核对工作目录、Server 和 Scope 一致后，才可读包和继续。若无法验证，请停止并说明原因。" : "Continue this DSH handoff with PowerContext. Read the package and proceed only with verified receiver hook instructions and a matching workspace, Server and Scope. If verification is unavailable, stop and explain why.");
 }
 
 //#endregion
@@ -9172,9 +9288,9 @@ function createCodexDesktopAdapter(options) {
 	const app = options.appPath ?? DEFAULT_APP;
 	const home = userInfo().homedir;
 	const codexHome = join(home, ".codex");
-	const qualification = options.qualification && { ...options.qualification };
+	const qualification = verifiedBuilds(options.qualification);
 	const buildReceiverPrompt$1 = options.buildReceiverPrompt;
-	if (!isAbsolute(app) || options.qualification && (!options.qualification.evidence.trim() || !options.qualification.targetVersion.trim() || typeof options.buildReceiverPrompt !== "function") || !options.runtime && !isAbsolute(codexHome) || options.runtime && !options.runtime.configurationKey.trim() || options.buildReceiverPrompt !== void 0 && typeof options.buildReceiverPrompt !== "function" || options.setup && (!isAbsolute(options.setup.executable) || options.setup.source !== void 0 && !isAbsolute(options.setup.source) || !validServerUrl$1(options.setup.serverUrl))) throw new Error("Codex Desktop requires valid application, qualification, configuration and receiver prompt");
+	if (!isAbsolute(app) || options.qualification && (!qualification || typeof options.buildReceiverPrompt !== "function") || !options.runtime && !isAbsolute(codexHome) || options.runtime && !options.runtime.configurationKey.trim() || options.buildReceiverPrompt !== void 0 && typeof options.buildReceiverPrompt !== "function" || options.setup && (!isAbsolute(options.setup.executable) || options.setup.source !== void 0 && !isAbsolute(options.setup.source) || !validServerUrl$1(options.setup.serverUrl))) throw new Error("Codex Desktop requires valid application, qualification, configuration and receiver prompt");
 	const cli = join(app, CLI_PATH);
 	const configurationKey = options.runtime?.configurationKey ?? `codex:${codexHome}`;
 	const env = {
@@ -9183,7 +9299,7 @@ function createCodexDesktopAdapter(options) {
 		LANG: "C"
 	};
 	const requireTarget = (target) => {
-		if (options.profileMatches?.() === false || !target.version.trim() || qualification && target.version !== qualification.targetVersion || target.configurationKey !== configurationKey) throw new HandoffError("binding_mismatch");
+		if (options.profileMatches?.() === false || !target.version.trim() || qualification && !qualification.includes(target.version) || target.configurationKey !== configurationKey) throw new HandoffError("binding_mismatch");
 	};
 	const inspectHandler = options.inspectHandler ?? inspectCodexDesktopHandler;
 	return {
@@ -9217,7 +9333,7 @@ function createCodexDesktopAdapter(options) {
 				const cliVersion = (await run$1(cli, ["--version"], signal)).trim();
 				if (!/^codex-cli [^\s]+$/u.test(cliVersion)) return { state: "unknown" };
 				const version = `${appVersion}; ${cliVersion}`;
-				if (qualification && version !== qualification.targetVersion) return {
+				if (qualification && !qualification.includes(version)) return {
 					state: "unqualified",
 					version
 				};
@@ -9344,7 +9460,7 @@ function createCodexDesktopAdapter(options) {
 		},
 		launchIntent(target, bundle, locale) {
 			requireTarget(target);
-			if (!qualification || target.version !== qualification.targetVersion || !buildReceiverPrompt$1) throw new HandoffError("integration_unavailable");
+			if (!qualification?.includes(target.version) || !buildReceiverPrompt$1) throw new HandoffError("integration_unavailable");
 			if (bundle.binding.targetId !== "codex-desktop" || bundle.binding.targetVersion !== target.version) throw new HandoffError("binding_mismatch");
 			const draft = buildReceiverPrompt$1(bundle, locale);
 			if (typeof draft !== "string" || !draft.trim()) throw new HandoffError("payload_invalid");
@@ -10735,9 +10851,10 @@ function createClaudeCodeCliReceiver(options) {
 //#endregion
 //#region src/handoff/adapters/claude-code-cli.ts
 function launchIntent(options, target, bundle, locale) {
-	const { qualification, buildReceiverPrompt: buildReceiverPrompt$1, receiver } = options;
-	if (!qualification?.evidence.trim() || !buildReceiverPrompt$1 || !receiver) throw new HandoffError("integration_unavailable");
-	if (target.version !== qualification.targetVersion || bundle.binding.targetId !== "claude-code-cli" || bundle.binding.targetVersion !== target.version) throw new HandoffError("binding_mismatch");
+	const { buildReceiverPrompt: buildReceiverPrompt$1, receiver } = options;
+	const qualification = verifiedBuilds(options.qualification);
+	if (!qualification || !buildReceiverPrompt$1 || !receiver) throw new HandoffError("integration_unavailable");
+	if (!qualification.includes(target.version) || bundle.binding.targetId !== "claude-code-cli" || bundle.binding.targetVersion !== target.version) throw new HandoffError("binding_mismatch");
 	const draft = buildReceiverPrompt$1(bundle, locale);
 	if (typeof draft !== "string" || !draft.trim()) throw new HandoffError("payload_invalid");
 	return { draft };
@@ -10748,14 +10865,15 @@ function createClaudeCodeCliAdapter(options = {}) {
 		path: options.path,
 		buildReceiverPrompt: options.buildReceiverPrompt
 	});
-	const { integration, receiver, qualification, buildReceiverPrompt: buildReceiverPrompt$1 } = options;
-	const qualified = Boolean(qualification?.targetVersion?.trim() && qualification.evidence?.trim() && receiver && buildReceiverPrompt$1);
+	const { integration, receiver, buildReceiverPrompt: buildReceiverPrompt$1 } = options;
+	const qualification = verifiedBuilds(options.qualification);
+	const qualified = Boolean(qualification && receiver && buildReceiverPrompt$1);
 	const path = options.path ?? process.env.PATH ?? "";
 	const detect = async (signal) => {
 		const result$1 = await probeClaudeCodeCli(signal, path);
 		if (result$1.state !== "present") return result$1;
 		if (!integration.configurationKey) return { state: "unknown" };
-		if (qualified && result$1.version !== qualification.targetVersion) return {
+		if (qualified && !qualification.includes(result$1.version)) return {
 			state: "unqualified",
 			version: result$1.version
 		};
@@ -10769,7 +10887,7 @@ function createClaudeCodeCliAdapter(options = {}) {
 		signal.throwIfAborted();
 		const result$1 = await probeClaudeCodeCli(signal, path);
 		signal.throwIfAborted();
-		if (!qualified || !qualification || result$1.state !== "present" || result$1.version !== target.version || result$1.version !== qualification.targetVersion || target.configurationKey !== integration.configurationKey) throw new HandoffError("binding_mismatch");
+		if (!qualified || !qualification || result$1.state !== "present" || result$1.version !== target.version || !qualification.includes(result$1.version) || target.configurationKey !== integration.configurationKey) throw new HandoffError("binding_mismatch");
 		return result$1.executable;
 	};
 	return {
@@ -10946,8 +11064,9 @@ function createDefaultClaudeCodeCliAdapter(options = {}) {
 }
 /** Keep Host composition synchronous; resolve the actual installer/profile when an operation runs. */
 function createDeferredClaudeCodeCliTarget(options) {
-	const { qualification, receiver, buildReceiverPrompt: buildReceiverPrompt$1 } = options;
-	const qualified = Boolean(qualification?.targetVersion.trim() && qualification.evidence.trim() && receiver && buildReceiverPrompt$1);
+	const { receiver, buildReceiverPrompt: buildReceiverPrompt$1 } = options;
+	const qualification = verifiedBuilds(options.qualification);
+	const qualified = Boolean(qualification && receiver && buildReceiverPrompt$1);
 	const getTarget = () => createClaudeCodeCliTarget(options);
 	return {
 		id: "claude-code-cli",
@@ -10984,14 +11103,14 @@ function createDeferredClaudeCodeCliTarget(options) {
 
 //#endregion
 //#region src/handoff/adapters/defaults.ts
-const CODEX = {
+const CODEX = [{
 	targetVersion: "26.1106.51428 (26605); codex-cli 0.167.0-alpha.4.1",
 	evidence: "HANDOFF_VALIDATION.md (5cd2)"
-};
-const CLAUDE_CLI = {
+}];
+const CLAUDE_CLI = [{
 	targetVersion: "2.1.323",
 	evidence: "HANDOFF_VALIDATION.md (d093)"
-};
+}];
 function installedExecutable(name$1, path) {
 	for (const directory$1 of path.split(delimiter)) {
 		if (!isAbsolute(directory$1)) continue;
@@ -11034,7 +11153,7 @@ function createDefaultTargetAdapters(options) {
 		pythonExecutable: "/usr/bin/python3",
 		environmentEvidence: {
 			terminal: "Terminal",
-			evidence: CLAUDE_CLI.evidence
+			evidence: CLAUDE_CLI.map((item) => item.evidence).join(", ")
 		},
 		packageStorage: () => {
 			const { deliveryRoot, generationKey } = options.deliveryStorage();
@@ -11053,7 +11172,10 @@ function createDefaultTargetAdapters(options) {
 			buildReceiverPrompt,
 			qualification: CODEX
 		}),
-		createClaudeDesktopAdapter(),
+		{
+			...createClaudeDesktopAdapter(),
+			manualDelivery: true
+		},
 		createDeferredClaudeCodeCliTarget({
 			receiver,
 			buildReceiverPrompt,
@@ -11221,7 +11343,7 @@ const MAX_EXPORT_BYTES = 2 * 1024 * 1024;
 const BODY_TIMEOUT_MS = 1e4;
 const PREFIX = "/powercontext";
 const TOKEN = /^[A-Za-z0-9._:-]{1,256}$/;
-const ROUTES = /^(targets|boundaries|preflights|deliveries)(?:\/([A-Za-z0-9._:-]{1,256})(?:\/(install|cancel|export|launch|receipt|pin|delete|diagnose))?)?$/;
+const ROUTES = /^(targets|boundaries|preflights|deliveries)(?:\/([A-Za-z0-9._:-]{1,256})(?:\/(install|manual|cancel|export|prompt|launch|receipt|pin|delete|diagnose))?)?$/;
 function json(response, status, value) {
 	if (response.destroyed || response.writableEnded) return;
 	response.statusCode = status;
@@ -11345,9 +11467,17 @@ function createHandoffHandler(options) {
 			const route = ROUTES.exec(path.slice(14));
 			if (!route) throw new HandoffError("not_found");
 			const [, resource, id, action] = route;
-			if (resource === "boundaries" && id || resource === "targets" && id && action !== "diagnose" || action === "diagnose" && resource !== "targets" || resource === "preflights" && action && !["install", "cancel"].includes(action) || resource === "deliveries" && action === "install") throw new HandoffError("not_found");
+			if (resource === "boundaries" && id || resource === "targets" && id && action !== "diagnose" || action === "diagnose" && resource !== "targets" || resource === "preflights" && action && ![
+				"install",
+				"manual",
+				"cancel"
+			].includes(action) || resource === "deliveries" && ["install", "manual"].includes(action)) throw new HandoffError("not_found");
 			const listing = resource === "deliveries" && !id && request$2.method === "GET";
-			const method = listing || ["targets", "boundaries"].includes(resource) || ["export", "receipt"].includes(action) || id && !action ? "GET" : "POST";
+			const method = listing || ["targets", "boundaries"].includes(resource) || [
+				"export",
+				"receipt",
+				"prompt"
+			].includes(action) || id && !action ? "GET" : "POST";
 			if (request$2.method !== method) {
 				response.setHeader("allow", method);
 				return json(response, 405, { code: "method_not_allowed" });
@@ -11368,7 +11498,7 @@ function createHandoffHandler(options) {
 			}
 			if (method === "POST" && question !== -1) return fail();
 			const querySession = () => {
-				if (query.size !== 1) return fail();
+				if (query.size !== (action === "prompt" ? 2 : 1)) return fail();
 				return token(query.get("sessionId"));
 			};
 			if (method === "POST") requireWriteOrigin(request$2, options.facts.desktop);
@@ -11386,12 +11516,19 @@ function createHandoffHandler(options) {
 						source: source(body$1.source),
 						targetId: token(body$1.targetId)
 					};
-					options.catalog.require(input.targetId);
+					options.catalog.forPreflight(input.targetId);
 					return json(response, 200, await requireService$1(options.services().preflight).create(context, input));
 				}
 				const preflight = requireService$1(options.services().preflight);
 				if (!action) return json(response, 200, preflight.get(context, id, querySession()));
 				if (action === "cancel") return json(response, 200, preflight.cancel(context, id, token(object$2(value, ["sessionId"]).sessionId)));
+				if (action === "manual") {
+					const body$1 = object$2(value, ["sessionId", "expectedRevision"]);
+					return json(response, 200, await preflight.decide(context, id, token(body$1.sessionId), {
+						action: "manual",
+						expectedRevision: int(body$1.expectedRevision, 1)
+					}));
+				}
 				const body = object$2(value, [
 					"sessionId",
 					"expectedRevision",
@@ -11473,6 +11610,14 @@ function createHandoffHandler(options) {
 			const services = options.services();
 			const delivery = requireService$1(services.delivery);
 			const item = sameSession(await delivery.get(context, id), sessionId);
+			if (action === "prompt") {
+				const locale = query.get("locale");
+				if (!isHandoffLocale(locale)) return fail();
+				return json(response, 200, {
+					deliveryId: id,
+					prompt: buildManualReceiverPrompt(await delivery.getForLaunch(context, id), locale)
+				});
+			}
 			if (action === "pin") {
 				if (typeof mutation?.pinned !== "boolean") return fail();
 				return json(response, 200, await requireService$1(delivery.pin).call(delivery, context, id, mutation.pinned));
@@ -11760,22 +11905,18 @@ function registerHandoffBridge(ctx, runtime, adapters) {
 				throw error;
 			}
 		};
-		const handler = createHandoffHandler({
+		const handler = (request$2, response, peer) => createHandoffHandler({
 			facts,
 			requireLocal,
 			signal: lifetime.signal,
 			get catalog() {
 				return getCatalog();
 			},
-			requestRejection: (request$2) => ui.connection.requestRejection(request$2),
-			authenticatedOwner: (request$2) => {
-				const admission = ui.connection.admit?.(request$2);
-				if (ui.connection.admit && admission?.peer?.principal?.kind !== "owner") return void 0;
-				return `local-owner:${process.getuid?.() ?? "host"}`;
-			},
+			requestRejection: (req) => ownerRejection(ui.connection, req, peer),
+			authenticatedOwner: () => `local-owner:${process.getuid?.() ?? "host"}`,
 			resolveBoundary: (context, sessionId, messageId) => resolveHostBoundary(ui, context, sessionId, messageId),
 			services: ensureServices
-		});
+		})(request$2, response);
 		for (const path of COLLECTIONS) host.effect(() => ui.webServer.register({
 			kind: "prefix",
 			path,
@@ -12085,8 +12226,9 @@ var DshUpdates = class {
 	}
 };
 function createUpdateRouteHandler(updates, connection, facts) {
-	return (request$2, response) => {
-		const rejection = connection.requestRejection(request$2);
+	return (request$2, response, peer) => {
+		const action = request$2.headers[UPDATE_ACTION_HEADER];
+		const rejection = ownerRejection(connection, request$2, peer, request$2.method === "POST" && action === "install");
 		const deployment = deploymentRejection(request$2, facts);
 		if (rejection !== void 0 || deployment) return sendJson(response, rejection ?? 403, { code: "owner_required" });
 		if (request$2.method === "GET") return sendJson(response, 200, updates.read());
@@ -12094,10 +12236,8 @@ function createUpdateRouteHandler(updates, connection, facts) {
 			response.setHeader("allow", "GET, POST");
 			return sendJson(response, 405, { code: "method_not_allowed" });
 		}
-		const action = request$2.headers[UPDATE_ACTION_HEADER];
 		if (action === "check") return sendJson(response, 202, updates.check());
 		if (action !== "install") return sendJson(response, 400, { code: "unknown_action" });
-		if (connection.admit?.(request$2).peer?.principal?.kind !== "owner") return sendJson(response, 403, { code: "owner_required" });
 		const id = request$2.headers[UPDATE_PLAN_HEADER];
 		const snapshot = typeof id === "string" && updates.install(id);
 		if (!snapshot) return sendJson(response, 409, { code: "update_plan_changed" });
@@ -12105,17 +12245,22 @@ function createUpdateRouteHandler(updates, connection, facts) {
 	};
 }
 function hostUpdates(ctx, runtime, facts) {
-	let ledger = ledgers.get(ctx.root);
-	if (!ledger) ledgers.set(ctx.root, ledger = updateLedger());
+	const Context = ctx.constructor;
+	const root = typeof Context.root === "symbol" ? Reflect.get(ctx, Context.root) : "root" in ctx ? ctx.root : void 0;
+	let ledger = root && ledgers.get(root);
+	if (!ledger) {
+		ledger = updateLedger();
+		if (root) ledgers.set(root, ledger);
+	}
 	return new DshUpdates({
 		ledger,
 		pluginVersion: PLUGIN_VERSION,
 		channel: runtime.config.updateChannel ?? "stable",
 		held: runtime.config.updateHold === true,
 		manager: () => {
-			if (typeof ctx.connection.admit !== "function") return void 0;
+			if (!root || typeof ctx.connection.admit !== "function") return void 0;
 			if (ctx.get("profileContext")?.name !== (facts.desktop ? "desktop" : "web")) return void 0;
-			const manager = ctx.root.get("pluginManager") ?? ctx.get("pluginManager");
+			const manager = root.get("pluginManager") ?? ctx.get("pluginManager");
 			return manager && typeof manager.listVersions === "function" && typeof manager.updateBundle === "function" ? manager : void 0;
 		},
 		serverVersion: async () => {

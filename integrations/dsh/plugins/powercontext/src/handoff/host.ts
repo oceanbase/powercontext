@@ -22,6 +22,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { ownerRejection, type HostConnection, type HostPeer } from '../host-admission.ts'
 import type { PluginRuntime } from '../invoke.ts'
 import { isLoopbackAddress, localDeploymentFacts, resolveDeployment } from '../status-bridge.ts'
 import { createHandoffServices } from './assembly.ts'
@@ -63,14 +64,9 @@ interface Host extends Context {
   readonly webServer: {
     readonly host?: string
     register(route: { kind: 'exact' | 'prefix'; path: string
-      handler: (request: IncomingMessage, response: ServerResponse) => Promise<void> }): () => void
+      handler: (request: IncomingMessage, response: ServerResponse, peer?: HostPeer) => Promise<void> }): () => void
   }
-  readonly connection: {
-    requestRejection(request: IncomingMessage): 401 | 403 | undefined
-    /** Newer DSH versions expose the authenticated principal; v4 browser auth only admits the owner. */
-    admit?(request: IncomingMessage): { peer?: { principal?: { kind?: string } } }
-    readonly allowsRemoteAuthorities?: boolean
-  }
+  readonly connection: HostConnection
 }
 
 function loopbackHost(value: string | undefined): boolean {
@@ -315,18 +311,14 @@ export function registerHandoffBridge(ctx: Context, runtime: PluginRuntime, adap
         return services
       } catch (error) { unlock(); throw error }
     }
-    const handler = createHandoffHandler({
+    const handler = (request: IncomingMessage, response: ServerResponse, peer?: HostPeer) => createHandoffHandler({
       facts, requireLocal, signal: lifetime.signal,
       get catalog() { return getCatalog() },
-      requestRejection: request => ui.connection.requestRejection(request),
-      authenticatedOwner: request => {
-        const admission = ui.connection.admit?.(request)
-        if (ui.connection.admit && admission?.peer?.principal?.kind !== 'owner') return undefined
-        return `local-owner:${process.getuid?.() ?? 'host'}`
-      },
+      requestRejection: req => ownerRejection(ui.connection, req, peer),
+      authenticatedOwner: () => `local-owner:${process.getuid?.() ?? 'host'}`,
       resolveBoundary: (context, sessionId, messageId) => resolveHostBoundary(ui, context, sessionId, messageId),
       services: ensureServices,
-    })
+    })(request, response)
     for (const path of COLLECTIONS) {
       host.effect(() => ui.webServer.register({
         kind: 'prefix', path, handler,

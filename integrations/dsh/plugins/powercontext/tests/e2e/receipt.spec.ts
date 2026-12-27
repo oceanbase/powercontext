@@ -23,7 +23,7 @@ import { resolveConfig } from '../../src/config.ts'
 import { LocalDeliveryService } from '../../src/handoff/delivery.ts'
 import { createHostConnectionResolvers } from '../../src/handoff/host.ts'
 import { LocalReceiptReader } from '../../src/handoff/receipt.ts'
-import { buildReceiverPrompt } from '../../src/handoff/receiver-prompt.ts'
+import { buildManualReceiverPrompt, buildReceiverPrompt } from '../../src/handoff/receiver-prompt.ts'
 import { resolveScopeId } from '../../src/scope.ts'
 import { startPowerContextServer } from '../../scripts/e2e-server.mjs'
 
@@ -61,7 +61,7 @@ async def run():
 asyncio.run(run())
 `
 
-it('receives an edited draft through the Claude hook and reads the persisted MCP ACK during degraded readiness', async () => {
+it.each(['edited native', 'manual'] as const)('receives the %s draft through the Claude hook and reads the persisted MCP ACK during degraded readiness', async mode => {
   const server = await startPowerContextServer({ env: { POWERCONTEXT_SERVER_ACCESS_MODE: 'disabled' } })
   const parent = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-receipt-http-')))
   let delivery: LocalDeliveryService | undefined
@@ -93,7 +93,7 @@ it('receives an edited draft through the Claude hook and reads the persisted MCP
     delivery = new LocalDeliveryService({ directory: join(profile, 'deliveries'), now: () => now,
       preflightGate: { validateForPrepare: async (_ctx, input) => ({ source: input.source, preflightId: input.preflightId,
         revision: input.expectedRevision, targetId: 'claude-code-cli', targetVersion: '1', adapterVersion: '1', effectiveCwd: parent,
-        ...connection }) },
+        ...connection, ...(mode === 'manual' ? { deliveryMode: 'manual' as const } : {}) }) },
       resolveConnection: async () => ({ client }) })
     const ready = await delivery.prepare(context, { source, preflightId: 'p', expectedRevision: 1, requestId: 'r', workInput: {
       schema: 'powercontext.current-work-handoff.v1', trust: 'untrusted_input', objective: 'Inspect the failure',
@@ -106,7 +106,7 @@ it('receives an edited draft through the Claude hook and reads the persisted MCP
     now += 10 * 86_400_000
     await delivery.prune(context, candidate => reader.confirmedAt(context, candidate))
     expect(await delivery.get(context, ready.deliveryId)).toMatchObject({ expired: false })
-    const draft = buildReceiverPrompt(bundle, 'zh-CN')
+    const draft = mode === 'manual' ? buildManualReceiverPrompt(bundle, 'zh-CN') : buildReceiverPrompt(bundle, 'zh-CN')
     expect(draft).not.toContain(bundle.receiptAttempt.sourceId)
     expect(draft).not.toContain(bundle.packageSha256)
     // Simulate rewriting the instruction and retaining the package link in the receiver composer.
@@ -118,7 +118,7 @@ it('receives an edited draft through the Claude hook and reads the persisted MCP
       process.stderr.on('data', bytes => { stderr += String(bytes) })
       process.on('error', reject)
       process.on('close', code => code === 0 ? resolve() : reject(new Error(stderr || 'Receiving fixture failed')))
-      process.stdin.end(edited)
+      process.stdin.end(mode === 'manual' ? draft : edited)
     })
     // Simulate inference failure at the readiness endpoint after the real MCP ACK is persisted.
     inferenceUnavailable = true
