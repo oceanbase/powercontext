@@ -1277,6 +1277,9 @@ fn actual_independent_bundle_runs_through_native_trust_and_read_only_bridge() {
     )
     .unwrap();
     let host = f.host();
+    // The same artifact must accept host-only v2 requests and bound v1
+    // Server requests. Exercise the packaged entry before Server provisioning.
+    assert_host_discovery(&host, host.0.trust.host_launch().unwrap());
     let inspection = host.inspect();
     assert_eq!(inspection.outcome, OpsOutcome::Succeeded, "{inspection:?}");
     assert_eq!(
@@ -1971,7 +1974,8 @@ fn real_agent_discovery_without_a_server() {
         std::env::var_os("POWERCONTEXT_OPS_TEST_PYTHON").expect("set explicit prepared Python"),
     );
     let host = OpsHost::new(None, None, None);
-    let (value, code) = process::run(
+    assert_host_discovery(
+        &host,
         trust::Launch {
             executable: python,
             args: ["-I", "-B", "-m", "powercontext.ops", "--host-only"]
@@ -1983,6 +1987,12 @@ fn real_agent_discovery_without_a_server() {
             ]),
             cwd: dir.path().into(),
         },
+    );
+}
+
+fn assert_host_discovery(host: &OpsHost, launch: trust::Launch) {
+    let (value, code) = process::run(
+        launch,
         request(
             OpsAction::AgentDiscover,
             json!({"hosts":["codex","minimax"],"refresh_host_versions":false}),

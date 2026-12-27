@@ -45,7 +45,7 @@ Tauri automatically applies the checked-in macOS platform configuration. Windows
 
 ## Runtime deployment and recovery
 
-Read-only Agent discovery on supported macOS and Linux builds verifies the full packaged `ops/` tree against the pin on every launch and runs it in place with `-I -S -B` and a private working directory. It needs neither a Server binding nor a deployed copy. Verification and execution share a five-second deadline. Missing or untrusted Ops disables Agent management. An execution failure never selects another interpreter.
+On supported macOS and Linux builds, the bundled Ops helper must accept protocol v2 `agent_discover` with `--host-only` and protocol v1 for Server operations. Read-only Agent discovery verifies the full packaged `ops/` tree against the pin on every launch and runs it in place with `-I -S -B` and a private working directory. It needs neither a Server binding nor a deployed copy. Verification and execution share a five-second deadline. Missing or untrusted Ops disables Agent management. An execution failure never selects another interpreter.
 
 On Windows, NSIS deploys the pinned Ops archive into `%LOCALAPPDATA%\PowerContext\Ops\bundles\<manifest-sha256>` before setup completes. Deployment verifies the archive and the extracted tree, publishes the helper atomically, and removes the installer payload. Desktop checks and runs that installed copy. If it is missing or damaged, rerun the trusted installer to repair it.
 

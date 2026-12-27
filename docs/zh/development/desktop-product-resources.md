@@ -45,7 +45,7 @@ Tauri 自动应用仓库中的 macOS 平台配置；Windows 使用仓库中的�
 
 ## 运行时部署和恢复
 
-在受支持的 macOS 和 Linux 版本中，只读 Agent 检测每次启动都按固定摘要完整验证随包 `ops/` 目录，使用 `-I -S -B` 和私有工作目录直接运行。检测无需绑定 Server 或部署副本。验证和执行共用五秒时限。Ops 缺失或不可信时，Agent 管理不可用。执行失败时不会改用其他解释器。
+在受支持的 macOS 和 Linux 版本中，随包 Ops helper 必须支持通过 `--host-only` 执行协议 v2 的 `agent_discover`，并支持协议 v1 的 Server 操作。只读 Agent 检测每次启动都按固定摘要完整验证随包 `ops/` 目录，使用 `-I -S -B` 和私有工作目录直接运行。检测无需绑定 Server 或部署副本。验证和执行共用五秒时限。Ops 缺失或不可信时，Agent 管理不可用。执行失败时不会改用其他解释器。
 
 在 Windows 上，NSIS 在安装完成前将固定摘要的 Ops 归档部署到 `%LOCALAPPDATA%\PowerContext\Ops\bundles\<清单 SHA-256>`。部署过程验证归档和解包后的文件，原子发布 helper，并移除安装载荷。Desktop 校验并运行已部署的副本。若副本缺失或损坏，重新运行可信安装程序修复。
 

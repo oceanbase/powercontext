@@ -770,7 +770,7 @@ fn verify_file(
         return Err(Error::IntegrityFailure);
     }
     remaining
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
             total.checked_sub(meta.len())
         })
         .map_err(|_| Error::IntegrityFailure)?;
