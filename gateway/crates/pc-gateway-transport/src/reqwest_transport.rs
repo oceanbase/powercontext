@@ -417,6 +417,7 @@ impl Transport for ReqwestTransport {
                 }
                 let complete_ms = start.elapsed().as_millis() as u64;
                 observation.response_complete_ms = Some(complete_ms);
+                events.finish();
                 observation.stream_complete = Some(events.projection.completed());
                 let ended = events.projection.ended();
                 observation.stream_ended = Some(ended);
@@ -626,6 +627,7 @@ impl Transport for ReqwestTransport {
                     .projection
                     .expect_chat_choices(observation.requested_chat_choices.unwrap_or(1));
                 events.push(&body);
+                events.finish();
                 observation.stream_complete = Some(events.projection.completed());
                 let ended = events.projection.ended();
                 observation.stream_ended = Some(ended);
