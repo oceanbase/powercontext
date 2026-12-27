@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Record explicit Source collection completion confirmation."""
+"""Add the Dream history index and record explicit Source collection completion."""
 
 from alembic import context
 

@@ -185,7 +185,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
-| `000` | Unpublished | Draft | `000` | Explicit Source collection completion confirmation |
+| `000` | Unpublished | Draft | `000` | Dream history index and explicit Source collection completion confirmation |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -321,6 +321,8 @@ Published revision identities, resources and checksums remain unchanged. The rel
 head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development databases and recovery
 plans using the former PR-based Source collection identity must be rebuilt. There is no runtime alias.
 Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3` and 1.6.4 to `v1_6_4`.
+
+The shared unpublished revision `000` follows `v1_6_4` and adds the Dream history index `ix_pc_dream_operation_list` on `(scope_id, operation, accepted_at, run_id)`. It preserves retained Run payloads and supports bounded operation-filtered history reads; existing managed databases require explicit migration.
 
 ## Initialization and maintenance ownership
 

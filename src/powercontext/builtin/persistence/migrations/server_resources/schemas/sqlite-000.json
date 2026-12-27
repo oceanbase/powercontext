@@ -1,5 +1,6 @@
 {
   "statements": [
+    "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs (scope_id, operation, accepted_at, run_id)",
     "ALTER TABLE pc_source_collect_targets ADD COLUMN completion_reported BOOLEAN DEFAULT '0' NOT NULL"
   ]
 }
