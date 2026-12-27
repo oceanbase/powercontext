@@ -92,7 +92,13 @@ def _enforce_ownership(rules: dict[str, Any]) -> None:
     missing = check_ownership(rules)
     if missing:
         listed = "\n".join(f"  - {path}" for path in missing)
-        message = f"Unclassified tracked file(s) missing explicit CI ownership in .github/ci-paths.toml:\n{listed}"
+        message = (
+            "Unclassified tracked file(s) missing explicit CI ownership in .github/ci-paths.toml:\n"
+            f"{listed}\n"
+            "Classify each path under an owning [suites] entry, ignore, or full in .github/ci-paths.toml "
+            "(see docs/en/development/ci-scope.md#ownership-and-comparison-baseline).\n"
+            "Note: editing .github/ci-paths.toml selects the full CI scope, so a full validation run is expected."
+        )
         raise SystemExit(message)
     print("All tracked files have explicit CI scope ownership.")
 

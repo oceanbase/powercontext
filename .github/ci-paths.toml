@@ -23,9 +23,9 @@ full = [
 
 # These files still receive the always-running preflight checks.
 ignore = [
-  "AGENTS.md", "REVIEW.md", "CLAUDE.md", "CONTRIBUTING.md", "GOVERNANCE.md", "MAINTAINERS.md",
+  "AGENTS.md", "REVIEW.md", "CLAUDE.md", "CONTRIBUTING.md", "GOVERNANCE.md",
   "LICENSE", "LICENSES/**", "plugins/README.md",
-  ".env.example", ".gitattributes", ".gitignore", "skills-lock.json",
+  ".gitattributes", ".gitignore", "skills-lock.json",
   ".github/workflows/AGENTS.md", ".github/ci-examples/README.md",
   ".github/ISSUE_TEMPLATE/**", ".github/pull_request_template.md", ".github/CODEOWNERS",
   ".github/dependabot.yml", ".licenserc.yaml",
@@ -49,7 +49,7 @@ pc-mate = ["pc-mate/**", ".github/workflows/pc-mate.yml"]
 
 helm = ["deploy/helm/**", "tests/test_helm*.py", "tests/e2e/helm_*.py"]
 tests = [
-  "tests/**", "integrations/**", "examples/**", "scripts/generate_*.py", "scripts/check_*.py",
+  "tests/**", "integrations/**", "examples/**", ".env.example", "scripts/generate_*.py", "scripts/check_*.py",
   # The Claude Code plugin's contract tests read the repository's Marketplace.
   ".claude-plugin/**", ".agents/plugins/marketplace.json",
   "scripts/ci_nightly_report.py", ".github/workflows/nightly-report.yml",
@@ -179,7 +179,7 @@ claude_code = [
 ]
 opendal = ["integrations/opendal/**"]
 website = [
-  "docs/**", "website/**", "assets/**", "README*.md",
+  "docs/**", "website/**", "assets/**", "README*.md", "MAINTAINERS.md",
   "scripts/generate_integration_manifest_docs.py", "scripts/integration_manifest.py",
   "scripts/*blog*", ".claude/skills/blog-figures/**",
   "tests/e2e/test_blog_site.py", "tests/e2e/test_homepage_browser.py",
@@ -193,6 +193,7 @@ native = [
 ]
 harness = [
   "src/powercontext/server/**",
+  "src/powercontext/client/**", "src/powercontext/http/**", "src/powercontext/transport.py",
   "scripts/oceanbase_ci.py",
   "e2e/**", "integrations/bub/**", "scripts/scan_e2e_evidence.sh", "tests/test_e2e_workflow_contract.py",
   ".github/workflows/e2e-harness.yml",
@@ -258,7 +259,7 @@ script_installation = [
   "tests/test_installation_contract.py", "tests/native/test_installation.py", "tests/native/test_install_sources.py",
   "scripts/build_ops_bundle.py",
   "tests/test_installation.py", "tests/test_upgrade_publication.py",
-  "release/**", ".github/workflows/release.yml", ".github/workflows/build-artifacts.yml",
+  "release/notes/**", ".github/workflows/release.yml", ".github/workflows/build-artifacts.yml",
   ".github/workflows/build-docker.yml", ".github/workflows/publish-docker.yml",
   "scripts/ci_docker_release.py", "scripts/ci_docker_smoke.py", "scripts/ci_buildx.py",
   ".github/actions/setup-buildx/**", ".dockerignore", "docker/**",

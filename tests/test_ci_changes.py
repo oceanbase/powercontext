@@ -133,7 +133,10 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
             {"tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"},
         ),
         (["desktop/ui/src/app/App.tsx"], {"desktop"}),
-        (["release/upgrade-support.json"], {"upgrade", "isolated_installations", "script_installation"}),
+        (["release/upgrade-support.json"], {"upgrade", "isolated_installations"}),
+        (["release/notes/v1.6.4.md"], {"upgrade", "isolated_installations", "script_installation"}),
+        ([".env.example"], {"tests"}),
+        (["MAINTAINERS.md"], {"website"}),
         ([".github/workflows/desktop.yml"], {"desktop"}),
         ([".github/actions/setup-openapi-generator/action.yml"], {"desktop"}),
         ([".github/actions/setup-playwright/action.yml"], {"website", "knowledge_base"}),
@@ -241,6 +244,21 @@ def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
                 "upgrade",
                 "pc-mate",
             },
+        ),
+        (
+            "src/powercontext/client/http.py",
+            {"tests", "isolated_installations", "harness", "bub", "website"},
+            {"desktop", "managed_resources", "native", "script_installation", "windows_portability", "pc-mate"},
+        ),
+        (
+            "src/powercontext/http/models.py",
+            {"tests", "isolated_installations", "harness", "bub"},
+            {"desktop", "managed_resources", "native", "script_installation", "windows_portability", "pc-mate"},
+        ),
+        (
+            "src/powercontext/transport.py",
+            {"tests", "isolated_installations", "harness", "bub"},
+            {"desktop", "managed_resources", "native", "script_installation", "windows_portability", "pc-mate"},
         ),
         (
             "src/powercontext/builtin/persistence/mysql.py",
@@ -831,3 +849,5 @@ def test_check_ownership_cli_reports_unclassified_tracked_files(repository: Path
     )
     assert failed.returncode != 0
     assert "brand-new-top-dir/module.py" in failed.stderr
+    assert "docs/en/development/ci-scope.md#ownership-and-comparison-baseline" in failed.stderr
+    assert "full CI scope" in failed.stderr
