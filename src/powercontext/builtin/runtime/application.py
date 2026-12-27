@@ -1151,6 +1151,7 @@ class ScopedStatisticsApplication:
                     "estimator_id": measurement.estimator.estimator_id,
                     "outcome": "failure",
                     "unit": "statistics",
+                    "input_item_count": 1,
                 },
             )
 
@@ -1426,6 +1427,7 @@ class ScopedContextApplication:
                         "outcome": "failure",
                         "unit": "statistics",
                         "exception_type": type(error).__name__,
+                        "input_item_count": 1,
                     },
                 )
         return result
