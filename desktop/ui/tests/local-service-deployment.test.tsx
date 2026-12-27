@@ -217,59 +217,112 @@ test("reopening with an interrupted installation reviews and resumes the retaine
   expect(connect).toHaveBeenCalledExactlyOnceWith(7);
 });
 
-test("skips an unaccepted latest reference when selecting recovery", async () => {
+test.each([false, true])(
+  "recovers an interrupted Stop from Home before approving Start (missing reference: %s)",
+  async (missing) => {
+    const user = userEvent.setup();
+    const stop = { ...reference, operation: "stop", options: {} };
+    const rejected = { ...stop, operationId: "unrecorded", operation: "start" };
+    mocks.references.mockResolvedValue({
+      bindingAvailable: true,
+      operations: missing ? [stop, rejected] : [stop],
+    });
+    let stopped = false;
+    mocks.preflight.mockImplementation(async (input) => {
+      if (input.previousOperationId === rejected.operationId)
+        return { outcome: "rejected", error: "operation_missing" };
+      if (input.previousOperationId === stop.operationId && !stopped)
+        return {
+          outcome: "succeeded",
+          previous: {
+            operationId: stop.operationId,
+            outcome: "pending",
+            status: {
+              attempt: 1,
+              executionState: "interrupted",
+              recoveryActions: ["preflight"],
+            },
+          },
+        };
+      return {
+        outcome: "succeeded",
+        approval: {
+          ...plan,
+          operation: input.setup ? "start" : input.operation,
+          options: {},
+        },
+      };
+    });
+    mocks.resume.mockImplementation(async () => {
+      stopped = true;
+      return { operationId: stop.operationId, outcome: "succeeded" };
+    });
+    const connect = openDialog();
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Review recovery plan" }),
+    );
+    expect(mocks.preflight).toHaveBeenLastCalledWith({
+      operation: "stop",
+      options: {},
+      resume: { operationId: stop.operationId, expectedAttempt: 1 },
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Stop service" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Start service" }),
+    ).toBeTruthy();
+    expect(mocks.resume).toHaveBeenCalledOnce();
+    expect(mocks.apply).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  },
+);
+
+test("recovers an interrupted start behind an unaccepted configuration change", async () => {
   const user = userEvent.setup();
-  const unaccepted = {
+  const start = { ...reference, operation: "start", options: {} };
+  const change = {
     ...reference,
-    operationId: "unaccepted-operation",
-    operation: "restart" as const,
-  };
-  const recoverable = {
-    ...reference,
-    operationId: "recoverable-operation",
-    operation: "restart" as const,
+    operationId: "unrecorded",
+    operation: "config_apply",
+    options: { startOnLogin: true, restart: true },
   };
   mocks.references.mockResolvedValue({
     bindingAvailable: true,
-    operations: [recoverable, unaccepted],
+    operations: [start, change],
   });
-  mocks.operationStatus.mockImplementation(async ({ operationId }) => {
-    if (operationId === unaccepted.operationId) {
-      return {
-        operationId,
-        outcome: "rejected",
-        error: "operation_missing",
-      };
-    }
-    return {
-      operationId,
-      outcome: "pending",
-      status: {
-        attempt: 1,
-        executionState: "interrupted",
-        recoveryActions: ["preflight"],
-      },
-    };
+  mocks.operationStatus.mockImplementation(async ({ operationId }) =>
+    operationId === change.operationId
+      ? { operationId, outcome: "rejected", error: "operation_missing" }
+      : {
+          operationId,
+          outcome: "pending",
+          status: {
+            attempt: 2,
+            executionState: "interrupted",
+            recoveryActions: ["preflight"],
+          },
+        },
+  );
+  mocks.preflight.mockResolvedValue({
+    outcome: "succeeded",
+    approval: { ...plan, operation: "start", options: {} },
   });
-  mocks.preflight.mockResolvedValue({ outcome: "succeeded", approval: plan });
-  openDialog({ kind: "operation", operation: "restart" });
-
+  openDialog({ kind: "operation", operation: "start" });
   await user.click(screen.getByRole("button", { name: "Review plan" }));
   await user.click(
     await screen.findByRole("button", { name: "Review recovery plan" }),
   );
-
-  expect(mocks.operationStatus).toHaveBeenCalledWith({
-    operationId: unaccepted.operationId,
+  expect(mocks.preflight).toHaveBeenCalledWith({
+    operation: "start",
+    options: {},
+    resume: { operationId: start.operationId, expectedAttempt: 2 },
   });
-  expect(mocks.operationStatus).toHaveBeenCalledWith({
-    operationId: recoverable.operationId,
-  });
-  expect(mocks.preflight).toHaveBeenLastCalledWith({
-    operation: "restart",
-    options: { httpPort: 8000 },
-    resume: { operationId: recoverable.operationId, expectedAttempt: 1 },
-  });
+  expect(
+    await screen.findByRole("button", { name: "Start service" }),
+  ).toBeTruthy();
+  expect(mocks.resume).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -449,6 +502,68 @@ test.each(["interrupted", "finished"])(
   },
 );
 
+test.each(["setup", "start", "restart"] as const)(
+  "requires separate Stop and Start approvals after an executing restart from %s",
+  async (entry) => {
+    const user = userEvent.setup();
+    const restart = { ...reference, operation: "restart", options: {} };
+    mocks.references.mockResolvedValue({
+      bindingAvailable: true,
+      operations: [restart],
+    });
+    const previous = {
+      operationId: restart.operationId,
+      outcome: "pending",
+      status: {
+        phase: "executing",
+        attempt: 1,
+        executionState: "interrupted",
+        recoveryActions: ["preflight"],
+      },
+    };
+    mocks.operationStatus.mockResolvedValue(previous);
+    mocks.preflight.mockImplementation(async (input) => {
+      if (input.previousOperationId === restart.operationId)
+        return { outcome: "succeeded", previous };
+      return {
+        outcome: "succeeded",
+        approval: {
+          ...plan,
+          operation: input.setup ? "start" : input.operation,
+          options: {},
+        },
+      };
+    });
+    mocks.apply.mockResolvedValue({
+      operationId: "stop",
+      outcome: "succeeded",
+    });
+    const connect = openDialog(
+      entry === "setup"
+        ? { kind: "setup" }
+        : { kind: "operation", operation: entry },
+    );
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Review stop plan" }),
+    );
+    expect(mocks.preflight).toHaveBeenLastCalledWith({
+      operation: "stop",
+      options: {},
+    });
+    expect(mocks.apply).not.toHaveBeenCalled();
+    await user.click(
+      await screen.findByRole("button", { name: "Stop service" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Start service" }),
+    ).toBeTruthy();
+    expect(mocks.apply).toHaveBeenCalledOnce();
+    expect(mocks.resume).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  },
+);
+
 test("resuming an interrupted restart still reopens the original space", async () => {
   const user = userEvent.setup();
   let activeSpace: string | undefined = "original-space";
@@ -462,6 +577,7 @@ test("resuming an interrupted restart still reopens the original space", async (
       outcome: "pending",
       operationId: reference.operationId,
       status: {
+        phase: "accepted",
         attempt: 1,
         executionState: "interrupted",
         recoveryActions: ["preflight"],

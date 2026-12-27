@@ -136,13 +136,8 @@ test("requires the new address credential and keeps it in the session for a save
 });
 
 test.each([
-  ["zh", "暂无可用的服务与 Agent", "安装服务", "连接服务"],
-  [
-    "en",
-    "No available Services & Agents",
-    "Install service",
-    "Connect service",
-  ],
+  ["zh", "尚未添加服务", "安装服务", "连接服务"],
+  ["en", "No service added", "Install service", "Connect service"],
 ] as const)(
   "shows new-user onboarding when no service exists in %s",
   (language, title, deploy, connect) => {
@@ -160,8 +155,8 @@ test.each([
     expect(
       screen.getByText(
         language === "zh"
-          ? /请先安装或连接 PowerContext 服务/
-          : /Install or connect a PowerContext service first/,
+          ? /安装或连接 PowerContext 服务后/
+          : /Install or connect a PowerContext service to save/,
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: deploy })).toBeTruthy();
@@ -184,9 +179,7 @@ test("shows onboarding in the disconnected development preview", () => {
     />,
   );
 
-  expect(
-    screen.getByRole("heading", { name: "暂无可用的服务与 Agent" }),
-  ).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "尚未添加服务" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "安装服务" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "连接服务" })).toBeTruthy();
   expect(screen.queryByText("团队远程服务")).toBeNull();
@@ -205,6 +198,9 @@ test("opens the local setup from native onboarding", async () => {
       onOpenExistingServer={vi.fn()}
     />,
   );
+
+  expect(screen.getByRole("heading", { name: "尚未添加服务" })).toBeTruthy();
+  expect(screen.queryByText("运行中")).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "安装服务" }));
   expect(openSetup).toHaveBeenCalledOnce();
@@ -275,6 +271,45 @@ test("keeps local installation and native process actions separate from a remote
   });
   inspect.mockRestore();
   references.mockRestore();
+});
+
+test("keeps Stop accessible when configuration inspection fails on first load", async () => {
+  const user = userEvent.setup();
+  const onServiceOperation = vi.fn();
+  vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      ...runningManagedService,
+      installationId: undefined,
+      resourceId: undefined,
+      installationObservation: "unknown",
+      configuration: "missing_or_invalid",
+    },
+  });
+  render(
+    <ServiceAgentWorkspace
+      state={state}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+      onDeployLocal={vi.fn()}
+      onServiceOperation={onServiceOperation}
+    />,
+  );
+  const card = within(screen.getByRole("region", { name: "Local service" }));
+  await user.click(await card.findByRole("button", { name: "More actions" }));
+  expect(
+    card.queryByRole("button", { name: "Connect to local service" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("menuitem", { name: "Restart service" }),
+  ).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Repair service" })).toBeNull();
+  await user.click(screen.getByRole("menuitem", { name: "Stop service" }));
+  expect(onServiceOperation).toHaveBeenCalledExactlyOnceWith({
+    kind: "operation",
+    operation: "stop",
+  });
 });
 
 test("keeps setup reachable after an interrupted first install", async () => {
@@ -476,7 +511,13 @@ test("keeps all service content visible without collapse controls", async () => 
   expect(screen.getAllByText("http://127.0.0.1:8000")).toHaveLength(1);
   expect(screen.queryByText("本机 Agent")).toBeNull();
   expect(screen.queryByText("绑定空间")).toBeNull();
-  expect(screen.getByText("Codex")).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "Codex" })).getByRole(
+      "heading",
+      { name: "Codex" },
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "管理连接：Codex" })).toBeTruthy();
   expect(screen.getByText("Cursor")).toBeTruthy();
   expect(screen.queryByText("默认空间")).toBeNull();
   expect(screen.getAllByText("OCP产品研发")).toHaveLength(2);
@@ -586,6 +627,36 @@ test("edits a remote connection name, address and credential", async () => {
   expect(screen.getByText("新的远程服务名称")).toBeTruthy();
   expect(screen.getByText("https://replacement.example.com/api")).toBeTruthy();
   expect(screen.queryByText("团队远程服务")).toBeNull();
+});
+
+test("explains why an unverified configuration blocks re-registration", async () => {
+  vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      ...runningManagedService,
+      registration: "not_installed",
+      managerOwnership: "not_loaded",
+      manager: "inactive",
+      liveness: "unknown",
+      configuration: "unknown",
+    },
+  });
+  render(
+    <ServiceAgentWorkspace
+      state={state}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+      onDeployLocal={vi.fn()}
+      onServiceOperation={vi.fn()}
+    />,
+  );
+  const card = within(screen.getByRole("region", { name: "Local service" }));
+  expect(
+    await card.findByText(/cannot verify the last active configuration/i),
+  ).toBeTruthy();
+  expect(card.queryByRole("button", { name: "Register service" })).toBeNull();
+  expect(card.queryByRole("button", { name: "Install service" })).toBeNull();
 });
 
 test.each(["service button", "saved connection menu"])(

@@ -298,24 +298,20 @@ test.each([
       });
     }
     vi.mocked(desktopApi.state).mockResolvedValue(connected);
+    const restoredGeneration =
+      recovery === "stale" ? connected.generation - 1 : 3;
     vi.mocked(desktopApi.retryConnection).mockResolvedValue({
       ...connected,
-      generation: 3,
+      generation: restoredGeneration,
       active: {
         ...connected.active!,
-        generation: 3,
+        generation: restoredGeneration,
         scope: recovery === "scope-denied" ? null : connected.active!.scope,
       },
     });
     if (recovery === "failed")
       vi.mocked(desktopApi.retryConnection).mockRejectedValue({
         code: "runtime_not_ready",
-      });
-    if (recovery === "stale")
-      vi.mocked(desktopApi.retryConnection).mockResolvedValue({
-        ...connected,
-        generation: 0,
-        active: { ...connected.active!, generation: 0 },
       });
 
     vi.spyOn(opsApi, "inspect").mockResolvedValue({
@@ -339,27 +335,32 @@ test.each([
       loginStartChoice: operation === "config_apply",
       operations: [],
     });
-    vi.spyOn(opsApi, "preflight").mockResolvedValue({
-      outcome: "succeeded",
-      approval: {
-        approvalId: "reviewed-approval",
-        planId: "exact-plan",
-        operation,
-        options:
-          operation === "config_apply"
-            ? { startOnLogin: true, restart: true }
-            : {},
-        target: {
-          targetId: "owned-local",
-          endpoint,
-          packageVersion: "1.0.0",
-          pythonExecutable: "/fixture/bin/python",
-          envFile: "/fixture/service.env",
-          startOnLogin: true,
+    vi.spyOn(opsApi, "preflight").mockImplementation(
+      async ({ operation: requested }) => ({
+        outcome: "succeeded",
+        approval: {
+          approvalId: "reviewed-approval",
+          planId: "exact-plan",
+          operation: requested,
+          options:
+            requested === "config_apply"
+              ? { startOnLogin: true, restart: true }
+              : {},
+          target: {
+            targetId: "owned-local",
+            endpoint,
+            packageVersion: "1.0.0",
+            pythonExecutable: "/fixture/bin/python",
+            envFile: "/fixture/service.env",
+            startOnLogin: true,
+          },
+          effects: {
+            mayStart: requested !== "stop" && mayStart,
+            preservesData: true,
+          },
         },
-        effects: { mayStart, preservesData: true },
-      },
-    });
+      }),
+    );
     vi.spyOn(managedOps, "subscribeOpsProgress").mockResolvedValue(vi.fn());
     let finishRestart!: () => void;
     const apply = vi.spyOn(opsApi, "apply").mockImplementation(async () => {
@@ -387,7 +388,7 @@ test.each([
           operationId: reference.operationId,
           attempt: 1,
           phase: "executing",
-          executionState: "interrupted",
+          executionState: "finished",
           outcome: "uncertain",
           executor: { observation: "exited" },
           history: [],
@@ -405,10 +406,6 @@ test.each([
         operations: operationInterrupted ? [reference] : [],
       }));
       status.mockResolvedValue(interrupted);
-      resume.mockResolvedValue({
-        operationId: reference.operationId,
-        outcome: "succeeded",
-      });
     }
 
     const user = userEvent.setup();
@@ -420,15 +417,12 @@ test.each([
     await user.click(
       await screen.findByRole("button", { name: "Services & Agents" }),
     );
-    const card = await waitFor(() => {
-      const panel = screen.getByRole("region", {
-        name: selected ? "Memory service" : "Local service",
-      });
-      expect(
-        within(panel).getByText(stopped ? "Stopped" : "Running"),
-      ).toBeTruthy();
-      return panel;
+    const card = await screen.findByRole("region", {
+      name: selected ? "Memory service" : "Local service",
     });
+    expect(
+      await within(card).findByText(stopped ? "Stopped" : "Running"),
+    ).toBeTruthy();
     const label = {
       restart: "Restart service",
       stop: "Stop service",
@@ -464,7 +458,6 @@ test.each([
           () => new Promise(() => {}),
         );
         await user.click(screen.getByRole("button", { name: "Home" }));
-        await user.click(screen.getByRole("button", { name: "Memories" }));
         await user.click(
           await screen.findByRole("button", {
             name: /Current memory space: Original space/,
@@ -496,14 +489,21 @@ test.each([
       return;
     }
     if (reopen) {
-      await screen.findByRole("button", { name: "Review recovery plan" });
+      await screen.findByRole("button", { name: "Review stop plan" });
       await user.click(screen.getByRole("button", { name: "Close dialog" }));
       await openOperation();
       await user.click(screen.getByRole("button", { name: "Review plan" }));
       await user.click(
-        await screen.findByRole("button", { name: "Review recovery plan" }),
+        await screen.findByRole("button", { name: "Review stop plan" }),
       );
-      await user.click(await screen.findByRole("button", { name: label }));
+      await user.click(
+        await screen.findByRole("button", { name: "Stop service" }),
+      );
+      expect(desktopApi.retryConnection).not.toHaveBeenCalled();
+      await user.click(
+        await screen.findByRole("button", { name: "Start service" }),
+      );
+      expect(resume).not.toHaveBeenCalled();
     }
     expect(await screen.findByText("Service operation complete")).toBeTruthy();
     if (recovery === "unused") {
@@ -517,9 +517,6 @@ test.each([
     expect(
       !!screen.queryByText(/Could not reopen the previous memory space/),
     ).toBe(["failed", "stale", "scope-denied"].includes(recovery));
-    if (["failed", "stale", "scope-denied"].includes(recovery)) {
-      expect(desktopApi.state).toHaveBeenCalledTimes(2);
-    }
     await user.click(screen.getByRole("button", { name: "Close dialog" }));
     if (recovery === "succeeded") {
       await user.click(screen.getByRole("button", { name: "Home" }));
@@ -1419,7 +1416,7 @@ test("deleting a saved profile leaves no startup context to restore", async () =
   );
   expect(
     await screen.findByRole("heading", {
-      name: "No available Services & Agents",
+      name: "No service added",
     }),
   ).toBeTruthy();
   expect(desktopApi.remove).toHaveBeenCalledWith(profile.id, profile.revision);

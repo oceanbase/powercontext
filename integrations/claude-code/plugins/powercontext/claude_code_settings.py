@@ -86,6 +86,7 @@ class ClaudeCodePluginSettings:
     bootstrap_max_bytes: int = 4096
     bootstrap_handoff: BootstrapHandoff | None = None
     include_code: bool = False
+    prompt_recall: bool = True
     capture_prompts: bool = True
     flush_on_capture: bool = False
     request_timeout_seconds: float = 3.0
@@ -156,6 +157,11 @@ class ClaudeCodePluginSettings:
             ),
             bootstrap_handoff=_environment_bootstrap_handoff("POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF"),
             include_code=_environment_bool("POWERCONTEXT_CLAUDE_INCLUDE_CODE", default=False),
+            prompt_recall=_environment_bool(
+                "POWERCONTEXT_CLAUDE_PROMPT_RECALL",
+                "CLAUDE_PLUGIN_OPTION_PROMPT_RECALL",
+                default=True,
+            ),
             capture_prompts=_environment_bool(
                 "POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS",
                 "CLAUDE_PLUGIN_OPTION_CAPTURE_PROMPTS",
@@ -196,7 +202,7 @@ class ClaudeCodePluginSettings:
             scope_binding=self.scope_binding_settings(),
             include_code=self.include_code,
             context_assembly=self.context_assembly,
-            prompt_recall=True,
+            prompt_recall=self.prompt_recall,
             capture_prompts=self.capture_prompts,
             flush_on_capture=self.flush_on_capture,
             flush_max_calls=self.flush_max_calls,

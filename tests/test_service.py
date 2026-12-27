@@ -383,7 +383,7 @@ def test_service_controller_installs_and_starts_one_native_registration(tmp_path
     assert adapter.events == ["write", "reload", "enable", "start:True"]
 
 
-def test_service_controller_allows_slow_native_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_service_controller_allows_slow_native_startup(tmp_path: Path) -> None:
     adapter = FakeAdapter(tmp_path)
     clock = 0.0
 
@@ -399,17 +399,13 @@ def test_service_controller_allows_slow_native_startup(tmp_path: Path, monkeypat
             return ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok")
         return ProbeResult(ProbeState.UNREACHABLE, f"cannot reach {endpoint}")
 
-    monkeypatch.setattr("powercontext.service.controller.time.monotonic", monotonic)
-
-    status = ServiceController(adapter, probe=probe, sleep=sleep).install()
+    status = ServiceController(adapter, probe=probe, sleep=sleep, monotonic=monotonic).install()
 
     assert status.ok
     assert clock >= 45.0
 
 
-def test_service_controller_keeps_waiting_while_the_native_job_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_service_controller_keeps_waiting_while_the_native_job_runs(tmp_path: Path) -> None:
     adapter = FakeAdapter(tmp_path)
     clock = 0.0
 
@@ -427,9 +423,7 @@ def test_service_controller_keeps_waiting_while_the_native_job_runs(
             return ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok")
         return ProbeResult(ProbeState.UNREACHABLE, f"cannot reach {endpoint}")
 
-    monkeypatch.setattr("powercontext.service.controller.time.monotonic", monotonic)
-
-    status = ServiceController(adapter, probe=probe, sleep=sleep).install()
+    status = ServiceController(adapter, probe=probe, sleep=sleep, monotonic=monotonic).install()
 
     assert status.ok
     assert clock >= 90.0
@@ -455,17 +449,16 @@ def test_service_controller_stops_waiting_once_the_native_job_stopped(
         adapter.events.append(f"start:{reload_definition}")
         adapter.manager = ManagerState.FAILED
 
-    monkeypatch.setattr("powercontext.service.controller.time.monotonic", monotonic)
     monkeypatch.setattr(adapter, "start", start)
 
     with pytest.raises(ServiceError, match="did not become live"):
-        ServiceController(adapter, probe=probe, sleep=sleep).install()
+        ServiceController(adapter, probe=probe, sleep=sleep, monotonic=monotonic).install()
 
     # The job is gone, so the grace period must not be entered at all.
     assert 60.0 <= clock < 62.0
 
 
-def test_service_controller_gives_up_after_the_grace_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_service_controller_gives_up_after_the_grace_budget(tmp_path: Path) -> None:
     adapter = FakeAdapter(tmp_path)
     clock = 0.0
 
@@ -479,11 +472,9 @@ def test_service_controller_gives_up_after_the_grace_budget(tmp_path: Path, monk
     def probe(endpoint: str) -> ProbeResult:
         return ProbeResult(ProbeState.UNREACHABLE, f"cannot reach {endpoint}")
 
-    monkeypatch.setattr("powercontext.service.controller.time.monotonic", monotonic)
-
     # FakeAdapter.start() leaves the manager ACTIVE, so the port is the only thing missing.
     with pytest.raises(ServiceError, match="did not become live"):
-        ServiceController(adapter, probe=probe, sleep=sleep).install()
+        ServiceController(adapter, probe=probe, sleep=sleep, monotonic=monotonic).install()
 
     # A running job earns a bounded extension, never an unbounded wait.
     assert 180.0 <= clock < 182.0

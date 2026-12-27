@@ -22,7 +22,6 @@ from sqlalchemy import event
 
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingBindingStateRepository
-from powercontext.builtin.runtime import artifact_processing as processing
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
 from tests.builtin.runtime.test_processing_scheduler import _intent, _Launcher, _profile, _request
 
@@ -55,9 +54,7 @@ class _FailingBindingStates(ArtifactProcessingBindingStateRepository):
 
 
 @pytest.mark.parametrize("boundary", ["start", "eligibility", "admit", "finish", "commit", "cancel"])
-def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path, monkeypatch, boundary):  # noqa: C901
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
-
+def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path, boundary):  # noqa: C901
     async def scenario():  # noqa: C901 - exercise transaction failure boundaries
         async with _profile(tmp_path, "scan-rollback") as profile:
             scopes = ("a", "b", "c", "d", "e")
@@ -90,6 +87,7 @@ def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path
                 lease_mode="single-process",
                 intents=intents,
                 binding_states=states,
+                discovery_page_size=2,
             )
             await supervisor._acquire()
             state = supervisor._families["memory-binding"]
@@ -170,10 +168,8 @@ def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path
     asyncio.run(scenario())
 
 
-def test_failed_admission_recovers_in_running_supervisor_without_waiting_for_next_interval(tmp_path, monkeypatch):
+def test_failed_admission_recovers_in_running_supervisor_without_waiting_for_next_interval(tmp_path):
     from tests.builtin.runtime.test_processing_scheduler import _wait, _wait_scan_finished
-
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
 
     async def scenario():
         async with _profile(tmp_path, "live-scan-rollback") as profile:
@@ -199,6 +195,7 @@ def test_failed_admission_recovers_in_running_supervisor_without_waiting_for_nex
                 lease_mode="single-process",
                 intents=intents,
                 scan_interval_seconds=0.01,
+                discovery_page_size=2,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
                 assert [work.scope_id for work in launcher.assignments] == ["a", "b", "c", "d", "e"]

@@ -825,12 +825,11 @@ class ManagedInstaller:
             },
         )
 
-    def inspect(self, ops: Ops, snapshot: dict[str, Any]) -> dict[str, Any]:
+    def inspect(self, ops: Ops, snapshot: dict[str, Any], *, configuration_known: bool = True) -> dict[str, Any]:
         """Expose identities and database classification without hashing program files."""
         installation = self._installation(ops)
         evidence = installation or self._pending(ops)
-        configuration = self._configuration(ops, snapshot, {})
-        return {
+        components = {
             **(
                 {"resources": "missing_executable"}
                 if evidence and not runtime_entrypoints_present(self.spec, self.directory)
@@ -840,9 +839,15 @@ class ManagedInstaller:
             "installation_id": evidence["installation_id"] if evidence else None,
             "resource_id": self.spec.resource_id,
             "resource_digest": self.spec.digest,
+            "connection_compatibility": "not_checked",
+        }
+        if not configuration_known:
+            return components
+        configuration = self._configuration(ops, snapshot, {})
+        return {
+            **components,
             "endpoint": configuration.endpoint if configuration.identity is not None else None,
             "database": classify_database(configuration, self.spec.server_version).as_dict(),
-            "connection_compatibility": "not_checked",
         }
 
     def components(self, ops: Ops, state: dict[str, Any] | None = None) -> dict[str, Any]:

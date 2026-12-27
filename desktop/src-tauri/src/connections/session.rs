@@ -81,6 +81,14 @@ pub struct CheckReport {
     pub discovery: Option<DiscoveryResult>,
 }
 impl CheckReport {
+    fn clear_readiness(&mut self) {
+        self.readiness = Fact {
+            value: None,
+            error: None,
+        };
+        self.readiness_checked_at = None;
+    }
+
     fn can_attempt(&self, operation: &str) -> bool {
         self.compatibility_verified
             && (self.supported_operations.iter().any(|op| op == operation)
@@ -452,11 +460,7 @@ impl ConnectionManager {
         previous.view.generation = inner.generation;
         // Identity and scope checks cannot establish readiness after a restart.
         if recheck_active {
-            previous.view.report.readiness = Fact {
-                value: None,
-                error: None,
-            };
-            previous.view.report.readiness_checked_at = None;
+            previous.view.report.clear_readiness();
         }
         inner.reports.insert(
             previous.view.connection_id.clone(),
@@ -980,8 +984,10 @@ impl ConnectionManager {
         )
     }
     fn retire_active(&self, inner: &mut Inner, code: SafeError) -> Result<(), SafeError> {
-        let active = inner.active.take();
-        if let Some(active) = &active {
+        let mut active = inner.active.take();
+        if let Some(active) = &mut active {
+            // A later Retry verifies identity and scope, not the old readiness observation.
+            active.view.report.clear_readiness();
             inner.reports.remove(&active.view.connection_id);
         }
         self.invalidate(inner)?;

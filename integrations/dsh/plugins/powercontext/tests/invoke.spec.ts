@@ -103,6 +103,27 @@ describe('invokeOperation', () => {
     expect(JSON.parse(body ?? '{}').scope_id).toBe('scp_target')
   })
 
+  it('uses the DSH-specific Atomic Memory hints for invalid revise and retire payloads', async () => {
+    const client = new PowerContextClient({
+      baseUrl: 'http://127.0.0.1:8000',
+      requestTimeoutMs: 1000,
+      fetch: async () => new Response('{}', { status: 200 }),
+    })
+    const artifact = { family: 'atomic-memory', artifact_id: 'artifact-1', revision: 1 }
+    const revise = await invokeOperation(client, 'revise_memory_entry', { artifact, if_match: 'wrong' }, 'project:demo')
+    expect(revise).toMatchObject({
+      ok: false,
+      code: 'invalid_request',
+      message: 'Read this exact current Atomic Memory revision and copy its returned content ETag unchanged.',
+    })
+    const retire = await invokeOperation(client, 'retire_memory_entry', { artifact, state_version: -1 }, 'project:demo')
+    expect(retire).toMatchObject({
+      ok: false,
+      code: 'invalid_request',
+      message: 'Supply the current state_version returned by search, list or the Atomic Memory state read.',
+    })
+  })
+
   it('returns unavailable instead of throwing when the server is down', async () => {
     const client = new PowerContextClient({
       baseUrl: 'http://127.0.0.1:8000',
