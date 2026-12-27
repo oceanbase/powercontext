@@ -68,10 +68,10 @@ pc up                                        # start Core and the Gateway as use
 pc status
 
 # Link and unlink
-pc link codex                                # print only
-pc link codex --write                        # MCP only
-pc link codex --gateway --write              # MCP, plus a Codex profile that uses the Gateway
-pc link claude-code --write
+pc link codex --check                        # preview only
+pc link codex                                # write MCP only
+pc link codex --gateway                      # write MCP, plus a Codex profile that uses the Gateway
+pc link claude-code
 pc unlink codex
 
 # Update and roll back
@@ -84,7 +84,7 @@ pc update --rollback <id>                    # revert to before the update, drop
 
 `powercontext` runs and operates a Core, and `pc` sets up one machine. Upgrades move to `pc update`, and four local commands move to `pc` and then leave `powercontext`:
 
-- `service` is replaced by `pc up`, `pc down`, and `pc status` once `pc update` no longer calls it, `pc down` can remove the service registrations, and question 2 below is answered.
+- `service` is replaced by `pc up`, `pc down`, and `pc status` once `pc update` no longer calls it, `pc down --uninstall` is implemented, and question 2 below is answered.
 - `setup` is replaced by `pc link` once `pc link` covers every Agent `setup` supports, including their plugins and hooks.
 - `config agent` is replaced by `pc link` once `pc link` can point at a remote Core.
 - `doctor` is replaced by `pc status` once `pc status` checks plugins and the released plugins name `pc status` in their hints.
@@ -99,7 +99,7 @@ Each command leaves in three steps. It prints a one-line hint once `pc` covers t
 
 `pc up` starts Core and the Gateway as user services (launchd on macOS, systemd on Linux). The first run registers them and says so. They keep running after the terminal closes and come back after a new login. This follows `tailscale up` rather than a foreground `docker compose up`: Agents connect at any time, and a process tied to one terminal would drop them. `powercontext server run` still runs Core in the foreground.
 
-`pc down` stops what `pc up` started and keeps it stopped after a new login. Service files and settings stay, so the next `pc up` brings back the same setup.
+`pc down` stops what `pc up` started and keeps it stopped after a new login. Service files and settings stay, so the next `pc up` brings back the same setup. `pc down --uninstall` removes the launchd or systemd service registrations and keeps configuration and data, so the next `pc up` registers them again.
 
 The Gateway is a separate service that reaches Core over loopback TCP. It listens on loopback by default. `pc up --gateway-listen` can set another address, and the Gateway then requires an access key. Core keeps its service registration from RFC 1299.
 
@@ -107,7 +107,7 @@ RFC 3003 proposes registering the two together over UDS. But the Gateway is opti
 
 ## Links
 
-`pc link` writes the parts an Agent supports. Codex uses its Gateway part only when started with `--profile powercontext-gateway`, which `pc link` prints. The Gateway part is written only with `--gateway`, which uses the default model from `pc configure` unless `--model` names another. Passing either for an Agent without a Gateway part is an error:
+`pc link <agent>` writes the parts the Agent supports, then prints which files changed and how to undo them with `pc unlink <agent>`. `--check` prints the planned changes without touching disk. Without an Agent, `pc link` only lists the Agents it detects. Codex uses its Gateway part only when started with `--profile powercontext-gateway`, which `pc link` prints. `--gateway` adds the Gateway part on top of MCP, using the default model from `pc configure` unless `--model` names another. Passing `--gateway` or `--model` for an Agent without a Gateway part is an error:
 
 ```text
 Agent         MCP   Gateway
@@ -125,7 +125,7 @@ antigravity   yes   no
 ├── core.env, gateway.env   # read once, before pc first changes anything
 ├── revisions/              # the files services run from, plus the last 3
 ├── state.json              # points at the active revisions
-└── links.json              # records written by pc link --write
+└── links.json              # records written by pc link
 ```
 
 Services pin the file they run from and refuse to start if it changes. So `pc` never edits a file in place: each change becomes a new file under `revisions/`, and `state.json` switches to it. After that, edits to `core.env` or `gateway.env` are ignored, and editing a file under `revisions/` makes the next start fail. `pc status` and `pc up` warn about such an edit.
@@ -160,7 +160,7 @@ Automatic upgrades cover macOS and Linux installs made with `uv tool` using SQLi
 - **Standalone command**: `powercontext` already has more than 20 top-level commands and can be extended by plugins.
 - **`pc configure`, not `pc gateway`, `pc config`, or `pc model`**: like `aws configure`, it saves only credentials and defaults, which are the model API address, key, default model, and whether Core's Generation shares them. Other non-secret runtime settings belong to a future Core config API. `gateway` reads as managing the Gateway process, `config` as a general settings tool next to `powercontext config`, and `model` as covering Core's Embedding and Rerank too.
 - **`pc open`, not `pc dashboard`**: it opens Desktop or the web Dashboard, depending on the manager, and `dashboard` names only the second.
-- **`pc link` prints by default**: the user sees the changes before any external Agent config is touched.
+- **`pc link` writes by default**: it matches `powercontext setup` and the other `pc` commands, so a user who follows the `setup` hint is not left with nothing written. `--check` previews, `links.json` records every write, and `pc unlink` removes only items that still match.
 
 # Prior art
 

@@ -68,10 +68,10 @@ pc up                                        # 以用户服务启动 Core 和 Ga
 pc status
 
 # 接入与撤销
-pc link codex                                # 只打印
-pc link codex --write                        # 只接 MCP
-pc link codex --gateway --write              # 接 MCP，并写入走 Gateway 的 Codex profile
-pc link claude-code --write
+pc link codex --check                        # 只预览
+pc link codex                                # 只写入 MCP
+pc link codex --gateway                      # 写入 MCP，并写入走 Gateway 的 Codex profile
+pc link claude-code
 pc unlink codex
 
 # 升级与回退
@@ -84,7 +84,7 @@ pc update --rollback <id>                    # 回到升级前，之后写入的
 
 `powercontext` 负责运行和操作一个 Core，`pc` 负责把一台机器准备好。升级改用 `pc update`，下面四个本地命令迁到 `pc`，之后从 `powercontext` 移除：
 
-- `service` 由 `pc up`、`pc down`、`pc status` 替代，条件是 `pc update` 不再调用它、`pc down` 能移除服务注册，并且下面第 2 个问题有了答案。
+- `service` 由 `pc up`、`pc down`、`pc status` 替代，条件是 `pc update` 不再调用它、`pc down --uninstall` 已经实现，并且下面第 2 个问题有了答案。
 - `setup` 由 `pc link` 替代，条件是 `pc link` 覆盖 `setup` 支持的全部 Agent，包括它们的插件和 Hook。
 - `config agent` 由 `pc link` 替代，条件是 `pc link` 能指向远程 Core。
 - `doctor` 由 `pc status` 替代，条件是 `pc status` 能检查插件，并且已发布的插件在提示里写的是 `pc status`。
@@ -99,7 +99,7 @@ pc update --rollback <id>                    # 回到升级前，之后写入的
 
 `pc up` 以用户服务启动 Core 和 Gateway（macOS 上是 launchd，Linux 上是 systemd）。第一次运行时会先注册服务，并在输出里说明。关掉终端后它们继续运行，重新登录后也会再起来。这参照的是 `tailscale up`，而不是前台运行的 `docker compose up`：Agent 随时会连接，跟某个终端绑在一起的进程会把它们断开。想在前台运行 Core，继续用 `powercontext server run`。
 
-`pc down` 停掉 `pc up` 启动的服务，重新登录后也保持停止。服务文件和设置都保留，下次 `pc up` 原样恢复。
+`pc down` 停掉 `pc up` 启动的服务，重新登录后也保持停止。服务文件和设置都保留，下次 `pc up` 原样恢复。`pc down --uninstall` 会移除 launchd 或 systemd 的服务注册，保留配置和数据，下次 `pc up` 会重新注册。
 
 Gateway 是独立的服务，经回环 TCP 连 Core。它默认只监听回环地址。`pc up --gateway-listen` 可以换成别的地址，这时 Gateway 会要求访问密钥。Core 仍用 RFC 1299 的服务注册。
 
@@ -107,7 +107,7 @@ RFC 3003 设想把两者组合注册，中间走 UDS。但本地部署下 Gatewa
 
 ## 接入
 
-`pc link` 写入 Agent 支持的那些部分。Codex 要用 `--profile powercontext-gateway` 启动才会走 Gateway 部分，`pc link` 会打印这条命令。Gateway 部分只在传了 `--gateway` 时写入，默认用 `pc configure` 保存的默认模型，`--model` 可以换成别的。对不支持 Gateway 部分的 Agent 传这两个选项都会直接报错：
+`pc link <agent>` 写入 Agent 支持的那些部分，然后打印改了哪些文件，以及怎样用 `pc unlink <agent>` 撤销。`--check` 只打印计划中的改动，不碰磁盘。不带 Agent 时，`pc link` 只列出检测到的 Agent。Codex 要用 `--profile powercontext-gateway` 启动才会走 Gateway 部分，`pc link` 会打印这条命令。传 `--gateway` 会在 MCP 之外再写入 Gateway 部分，默认用 `pc configure` 保存的默认模型，`--model` 可以换成别的。对不支持 Gateway 部分的 Agent 传 `--gateway` 或 `--model` 都会直接报错：
 
 ```text
 Agent         MCP   Gateway
@@ -125,7 +125,7 @@ antigravity   支持  不支持
 ├── core.env, gateway.env   # pc 第一次修改前读取一次
 ├── revisions/              # 服务实际运行的文件，另留最近 3 份
 ├── state.json              # 指向当前生效的文件
-└── links.json              # pc link --write 写出的记录
+└── links.json              # pc link 写出的记录
 ```
 
 服务会钉住它运行的文件，文件一变就拒绝启动。所以 `pc` 从不原地修改：每次改动都写成 `revisions/` 下的新文件，再让 `state.json` 指过去。从这以后，修改 `core.env` 或 `gateway.env` 不会生效，原地修改 `revisions/` 下的文件会让下次启动失败。`pc status` 和 `pc up` 会提示这种修改。
@@ -160,7 +160,7 @@ antigravity   支持  不支持
 - **独立命令**：`powercontext` 已有 20 多个顶层命令，还能被插件扩展。
 - **叫 `pc configure`，而不是 `pc gateway`、`pc config` 或 `pc model`**：和 `aws configure` 一样，它只保存凭据和默认值，即模型 API 地址、密钥、默认模型，以及是否共享给 Core 的 Generation。其余非密钥运行时设置归以后的 Core 配置 API。`gateway` 读起来像在管理 Gateway 进程，`config` 像是和 `powercontext config` 并列的通用设置工具，`model` 则像连 Core 的 Embedding 和 Rerank 也一起管。
 - **叫 `pc open`，而不是 `pc dashboard`**：它按管理方打开 Desktop 或网页 Dashboard，`dashboard` 只说中了后一种。
-- **`pc link` 默认只打印**：改动外部 Agent 配置前先让用户确认。
+- **`pc link` 默认写入**：和 `powercontext setup` 以及其他 `pc` 命令一致，按 `setup` 提示改用它的用户不会落得什么都没写。`--check` 可以预览，`links.json` 记下每次写入，`pc unlink` 只删仍然一致的条目。
 
 # Prior art
 
