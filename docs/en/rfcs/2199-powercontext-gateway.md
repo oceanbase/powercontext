@@ -407,7 +407,9 @@ Builder citations, trust wrapping, UTF-8 limits, and omissions.
 Do not assemble a separate gateway Memory catalog or call prepare again as a safety preflight.
 Look up the same anchor first. Ordinarily, validate and reuse its block without preparing again.
 
-**Current managed turn cache.** One Gateway process can share an initial preparation across requests for the
+**Current managed turn cache.** The renewal and recovery rules here apply to managed routes that use both `before_send` and `before_release`. [RFC 3392](https://github.com/oceanbase/powercontext/pull/3392) describes a different lifecycle. It keeps the first recall result stable until the turn ends and skips recall on a tool continuation cache miss.
+
+One Gateway process can share an initial preparation across requests for the
 same turn and preparation budget. A tool continuation with full history can renew an admitted nonempty block
 near expiry. The Gateway accepts a new binding only for byte-identical content. A request sent under the
 original binding can still establish a tool branch when Core releases it after renewal.

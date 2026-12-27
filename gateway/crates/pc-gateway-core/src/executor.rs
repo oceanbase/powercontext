@@ -698,6 +698,7 @@ where
         let independent = self.independent();
         let mut original = None;
         let mut managed_key = None;
+        let mut parent_tool = None;
         let replay = match turn.filter(|_| call.inject_context) {
             None => None,
             Some(turn) if independent => Some(turn),
@@ -711,13 +712,9 @@ where
                     original = Some(rendered);
                     Some(ManagedKey::initial(user, budget))
                 } else {
+                    parent_tool = crate::transcript::parent_tool(&pristine_request);
                     self.replays
-                        .continuation_key(
-                            &call.scope_id,
-                            id,
-                            user,
-                            crate::transcript::parent_tool(&pristine_request),
-                        )
+                        .continuation_key(&call.scope_id, id, user, parent_tool)
                         .await
                 };
                 managed_key = key.map(|key| (id, key));
@@ -1037,8 +1034,12 @@ where
                     stream: call.request.stream,
                 };
                 let pending = managed_key
+                    .filter(|_| !without_recall)
                     .zip(send.live.as_ref())
-                    .map(|((id, key), live)| {
+                    .map(|((id, mut key), live)| {
+                        if let Some(recovery) = &constrained {
+                            key.budget = recovery.budget;
+                        }
                         self.replays
                             .pending_release(&call.scope_id, id, key, live.progress())
                     });
@@ -1371,7 +1372,7 @@ where
                                 && (200..300).contains(&raw.status)
                                 && recording.stream_complete() != Some(false)
                         }) {
-                            // A withheld response cannot establish a tool branch.
+                            // Only a release can grant reuse of the sent block.
                             let tools = if recording.stream_complete().is_some() {
                                 recording.take_stream_tools()
                             } else {
@@ -1383,12 +1384,12 @@ where
                                 .tools
                             };
                             self.replays.record_release(
-                                &call.scope_id,
-                                id,
+                                (&call.scope_id, id),
                                 key,
+                                parent_tool,
                                 sent_block.as_ref(),
                                 constrained,
-                                tools,
+                                &tools,
                             );
                             if let Some(pending) = pending_release {
                                 pending.released();

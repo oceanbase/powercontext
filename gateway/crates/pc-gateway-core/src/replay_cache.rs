@@ -221,6 +221,20 @@ impl ManagedKey {
             anchor: fingerprint((user, budget)),
         }
     }
+
+    // Two branches can have the same budget but different recall results.
+    fn fork(self, budget: u32) -> Self {
+        static NEXT_BRANCH: AtomicU64 = AtomicU64::new(0);
+        Self {
+            user: self.user,
+            budget,
+            anchor: fingerprint((
+                self.anchor,
+                budget,
+                NEXT_BRANCH.fetch_add(1, Ordering::Relaxed),
+            )),
+        }
+    }
 }
 
 // Publish a narrower recovery only if its response actually releases tools.
@@ -231,9 +245,8 @@ pub(crate) struct ConstrainedRecovery {
     pub stored_at: Instant,
 }
 
-// Bind tool continuations to the released preparation, including an empty
-// result. Keep only bounded call fingerprints alongside the turn cache entry.
-struct ManagedRelease {
+// A branch can point to a released preparation or a content-free recovery marker.
+struct ManagedBranch {
     key: ManagedKey,
     tools: VecDeque<u64>,
 }
@@ -241,28 +254,40 @@ struct ManagedRelease {
 // Live delivery can precede both upstream EOF and Core's release check.
 // Keep only in-flight streams here. They never grant replay on their own.
 struct EarlyStream {
-    turn: TurnKey,
+    scope: String,
+    id: String,
+    key: ManagedKey,
     progress: LiveProgress,
-    released: watch::Receiver<()>,
+    finished: watch::Sender<()>,
 }
 
 pub(crate) struct PendingRelease<'a> {
     cache: &'a ReplayCache,
     progress: LiveProgress,
-    signal: watch::Sender<()>,
+    released: bool,
 }
 
 impl PendingRelease<'_> {
-    pub fn released(self) {
-        let _ = self.signal.send(());
+    pub fn released(mut self) {
+        self.released = true;
     }
 }
 
 impl Drop for PendingRelease<'_> {
     fn drop(&mut self) {
-        // Withhold, transport errors and cancellation close the channel
-        // without a notification, so waiters cannot inherit another result.
-        lock(&self.cache.early).retain(|stream| !stream.progress.same_stream(&self.progress));
+        let mut early = lock(&self.cache.early);
+        let Some(index) = early
+            .iter()
+            .position(|stream| stream.progress.same_stream(&self.progress))
+        else {
+            return;
+        };
+        // Close the channel only after the branch is visible to both waiting
+        // and later continuations, including on cancellation or transport error.
+        let stream = early.swap_remove(index);
+        if !self.released {
+            self.cache.recover_early_tool(&stream);
+        }
     }
 }
 
@@ -276,12 +301,28 @@ struct Entry {
     stored_at: Instant,
     // A previously admitted injection makes this turn eligible to reprepare.
     recoverable: bool,
-    managed: Option<ManagedRelease>,
+    managed: Option<ManagedBranch>,
     pending: HashSet<Option<u64>>,
     omitted_model: Option<u64>,
 }
 
 impl Entry {
+    fn remember_tools(&mut self, key: ManagedKey, tools: &[Option<u64>]) {
+        let branch = self.managed.get_or_insert_with(|| ManagedBranch {
+            key,
+            tools: VecDeque::new(),
+        });
+        for &tool in tools.iter().flatten() {
+            if branch.tools.contains(&tool) {
+                continue;
+            }
+            if branch.tools.len() == MAX_MANAGED_TOOL_IDS {
+                branch.tools.pop_front();
+            }
+            branch.tools.push_back(tool);
+        }
+    }
+
     fn recovery_marker(&self) -> bool {
         self.recoverable && self.prepared.is_none()
     }
@@ -468,27 +509,62 @@ impl ReplayCache {
         key: ManagedKey,
         progress: LiveProgress,
     ) -> PendingRelease<'_> {
-        let (signal, released) = watch::channel(());
         lock(&self.early).push(EarlyStream {
-            turn: (scope.to_owned(), id.to_owned(), key.user),
+            scope: scope.to_owned(),
+            id: id.to_owned(),
+            key,
             progress: progress.clone(),
-            released,
+            finished: watch::Sender::new(()),
         });
         PendingRelease {
             cache: self,
             progress,
-            signal,
+            released: false,
         }
+    }
+
+    // The caller can already have a complete tool call when release fails.
+    // A matching full-history result may prepare again, but must never inherit
+    // the unreleased block, its proof, or a sibling's cached preparation.
+    fn recover_early_tool(&self, stream: &EarlyStream) {
+        let tools = stream.progress.replay_tools();
+        if !tools.iter().any(Option::is_some) {
+            return;
+        }
+        let mut entries = lock(&self.entries);
+        let now = crate::executor::now_ms();
+        if Self::lookup(
+            &mut entries,
+            &stream.scope,
+            &stream.id,
+            stream.key.anchor,
+            now,
+        )
+        .is_none_or(|entry| !entry.recoverable)
+        {
+            return;
+        }
+        let key = stream.key.fork(stream.key.budget);
+        let marker = Self::entry(
+            &mut entries,
+            &stream.scope,
+            &stream.id,
+            key.anchor,
+            None,
+            now,
+        );
+        marker.recoverable = true;
+        marker.remember_tools(key, tools);
     }
 
     pub(crate) fn record_release(
         &self,
-        scope: &str,
-        id: &str,
+        (scope, id): (&str, &str),
         mut key: ManagedKey,
+        parent: Option<u64>,
         sent_block: Option<&Arc<str>>,
         recovery: Option<ConstrainedRecovery>,
-        tools: Vec<Option<u64>>,
+        tools: &[Option<u64>],
     ) {
         let mut entries = lock(&self.entries);
         let now_ms = crate::executor::now_ms();
@@ -507,13 +583,7 @@ impl ReplayCache {
             }
             // A user request or a different recovery with exactly this budget
             // may already have its own result. Only these tools own this one.
-            static NEXT_BRANCH: AtomicU64 = AtomicU64::new(0);
-            key.budget = recovery.budget;
-            key.anchor = fingerprint((
-                key.anchor,
-                key.budget,
-                NEXT_BRANCH.fetch_add(1, Ordering::Relaxed),
-            ));
+            key = key.fork(recovery.budget);
             let branch = Self::entry(
                 &mut entries,
                 scope,
@@ -528,23 +598,25 @@ impl ReplayCache {
         } else {
             match (&entry.prepared, sent_block) {
                 (Some(current), Some(sent)) if Arc::ptr_eq(&current.block, sent) => entry,
-                (None, None) if !entry.recovery_marker() => entry,
+                // A failed or empty recovery can still release another tool.
+                // Keep its ID without restoring content or extending the marker.
+                (None, None) => entry,
+                // A sibling may have recovered while this call ran without
+                // memory. Extend only the branch that still knows its parent.
+                (Some(_), None)
+                    if parent.is_some_and(|tool| {
+                        entry
+                            .managed
+                            .as_ref()
+                            .is_some_and(|m| m.tools.contains(&tool))
+                    }) =>
+                {
+                    entry
+                }
                 _ => return,
             }
         };
-        let released = entry.managed.get_or_insert_with(|| ManagedRelease {
-            key,
-            tools: VecDeque::new(),
-        });
-        for tool in tools.into_iter().flatten() {
-            if released.tools.contains(&tool) {
-                continue;
-            }
-            if released.tools.len() == MAX_MANAGED_TOOL_IDS {
-                released.tools.pop_front();
-            }
-            released.tools.push_back(tool);
-        }
+        entry.remember_tools(key, tools);
     }
 
     pub(crate) async fn continuation_key(
@@ -560,20 +632,22 @@ impl ReplayCache {
             lock(&self.early)
                 .iter()
                 .filter(|stream| {
-                    stream.turn.0 == scope
-                        && stream.turn.1 == id
-                        && stream.turn.2 == user
+                    stream.scope == scope
+                        && stream.id == id
+                        && stream.key.user == user
                         && stream.progress.replay_tools().contains(&Some(tool))
                 })
-                .map(|stream| stream.released.clone())
+                .map(|stream| stream.finished.subscribe())
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
         // If two parallel responses reused an ID, the first release alone
         // cannot disambiguate them.
-        for released in &mut pending {
-            released.changed().await.ok()?;
+        for finished in &mut pending {
+            // The sender closes on every outcome. Only the lookup below can
+            // grant replay or recovery for this particular tool.
+            let _ = finished.changed().await;
         }
         let mut entries = lock(&self.entries);
         let now = Instant::now();

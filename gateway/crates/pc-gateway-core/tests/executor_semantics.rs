@@ -5293,6 +5293,117 @@ fn tool_response(id: &str, responses: bool) -> SendOutcome {
 }
 
 #[tokio::test(start_paused = true)]
+async fn released_tools_can_retry_after_failed_and_empty_expiry_recovery() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        let (executor, _, transport, gate) = harness(
+            allow_runs(4),
+            vec![
+                tool_response("call_0", responses),
+                tool_response("call_1", responses),
+                tool_response("call_2", responses),
+                raw_response(),
+            ],
+            2,
+        );
+        gate.prepare_queue.lock().unwrap().extend([
+            Ok(reuse_result("old-memory")),
+            Err(GateError::GateUnavailable("offline".into())),
+            Ok(empty_recall()),
+            Ok(renewed_recall("fresh-memory")),
+        ]);
+        for step in 0..4 {
+            if step == 1 {
+                tokio::time::advance(std::time::Duration::from_secs(301)).await;
+            }
+            let call = tool_loop_call("hello", step, responses);
+            let outcome = executor
+                .run(request_control(), call, &renderer, &NoopEvidenceSink)
+                .await;
+            assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+        }
+        let checked = sends(&gate);
+        let sent = transport.sends.lock().unwrap();
+        assert_eq!(gate.seen.lock().unwrap().len(), 8);
+        assert!(checked[0].0.contains("old-memory"));
+        for (i, (body, contexts)) in checked.iter().enumerate().skip(1) {
+            assert_eq!(sent[i], body.as_bytes());
+            assert!(!body.contains("old-memory"));
+            if i < 3 {
+                assert!(contexts.is_empty());
+            } else {
+                assert!(body.contains("fresh-memory"));
+                assert_eq!(contexts[0].binding, "renewed-proof");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_tool_release_preserves_recovery_by_a_sibling() {
+    use pc_gateway_protocol::OpenAiChatRenderer;
+
+    let mut checks = allow_runs(5);
+    checks.swap(5, 6); // Both tools send before either is released.
+    let (executor, _, transport, gate) = harness(
+        checks,
+        vec![
+            tool_response("call_0", false),
+            tool_response("call_1", false),
+            tool_response("call_2", false),
+            raw_response(),
+            raw_response(),
+        ],
+        2,
+    );
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("old-memory")),
+        Err(GateError::GateUnavailable("offline".into())),
+        Ok(renewed_recall("fresh-memory")),
+    ]);
+    let run = |ids: &[usize]| {
+        let call = tool_branch_call("hello", ids.iter().copied(), false);
+        executor.run(
+            request_control(),
+            call,
+            &OpenAiChatRenderer,
+            &NoopEvidenceSink,
+        )
+    };
+    for _ in 0..2 {
+        assert!(matches!(run(&[]).await, ManagedOutcome::Released { .. }));
+    }
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    transport
+        .send_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let (a, b) = tokio::join!(biased; run(&[0]), async {
+        assert_eq!(transport.sends.lock().unwrap().len(), 3);
+        let b = run(&[1]).await;
+        hold.notify_one();
+        b
+    });
+    for outcome in [a, b, run(&[0, 2]).await] {
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+    }
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 5);
+    assert!(checked[2].1.is_empty());
+    assert!(!checked[2].0.contains("old-memory"));
+    for (body, contexts) in &checked[3..] {
+        assert!(body.contains("fresh-memory") && !body.contains("old-memory"));
+        assert_eq!(contexts[0].binding, "renewed-proof");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn managed_tool_branches_share_refreshed_memory_after_revocation() {
     use pc_gateway_protocol::GatewayRenderer;
 

@@ -42,7 +42,7 @@ On managed routes, concurrent user requests in one Gateway process share a singl
 
 A client can shorten or omit `tools` when it sends a tool result. The Gateway uses the tool call ID to find the preparation budget and current result for that branch, including an empty result. It checks the full continuation against its current limits. If the turn has several results and the call ID cannot identify a single one, the Gateway skips replay. Core still enforces required memory.
 
-For managed Chat streams (SSE), the Gateway also matches tool calls by ID. When Core permits early delivery, the client can submit a tool result immediately. The matching continuation waits within its own deadline for the original response to finish and pass `before_release`. Other tool calls do not have to wait for it. A withheld or interrupted response creates no replay association.
+For managed Chat streams (SSE), the client can submit a tool result as soon as Core permits early delivery and the client receives the tool call. The matching continuation waits within its own deadline for the original request to finish. Other tool calls can proceed. Only a successful release permits replay. If a complete tool call reached the client but release was withheld or interrupted, the Gateway keeps a separate recovery marker with the tool ID fingerprint and budget. A matching full-history continuation can prepare fresh context and must pass both Core checks.
 
 For example, two requests for the same turn and budget can return tool calls A and B. If Core requires a refresh on A, the Gateway discards the rejected block. If the budget stays the same, B can use the refreshed result after its own checks. If B renews the same bytes while A is still running, A’s tool call remains eligible once Core releases it.
 
@@ -56,7 +56,11 @@ Use `X-PowerContext-Conversation-ID` to identify a conversation. The Gateway als
 
 The Gateway classifies each request tail as `user_turn`, `tool_continuation`, `assistant_only` or `empty`, and records it in call evidence and debug logs. Responses items are classified by their own role and type rather than the verbatim carrier. Non-user tails normally reuse the turn's prepared block or skip recall. On independent routes, the next turn can prepare fresh context as soon as the client has received the terminal answer and no sibling tool branch remains. It need not wait for the provider to close the HTTP response.
 
+The renewal and recovery rules here apply to managed routes that use both `before_send` and `before_release`. [RFC 3392](https://github.com/oceanbase/powercontext/pull/3392) describes a different lifecycle. It keeps the first recall result stable until the turn ends and skips recall on a tool continuation cache miss.
+
 A managed tool continuation with full history can renew an admitted, nonempty result once it is at least 60 seconds old and has at most 125 seconds left. Renewal accepts a new binding only for a byte-identical block. If the preparation budget is below 512 bytes, or renewal fails or returns empty or different content, the initiating request and each waiter recheck the original block and binding. Reuse requires remaining validity, sufficient space and both Core checks. After expiry, a matching turn entry in this process allows fresh preparation for up to 30 more minutes. The result can change. Expired text, bindings and query rewrites cannot be replayed.
+
+If preparation fails or returns empty during recovery, Core may still release a new tool call when memory is optional. The Gateway adds a fingerprint of the new tool ID to the recovery marker. The next full-history continuation can try again within the original recovery window.
 
 Send `X-PowerContext-Scope-ID` on Chat or Responses requests to select the Scope for recall, both Core checks on managed routes, and capture. Requests without the header use `PC_GATEWAY_DEFAULT_SCOPE`. Core applies its access rules using the Gateway's Core credentials. See [request Scope settings](../docs/en/docs/operate/deploy-server.md#gateway-request-scope).
 

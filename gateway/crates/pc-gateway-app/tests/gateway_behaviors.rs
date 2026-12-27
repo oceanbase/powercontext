@@ -80,6 +80,7 @@ struct Peers {
     models_headers: Mutex<Vec<HeaderMap>>,
     send_verdict_overrides: Mutex<VecDeque<Value>>,
     hold_release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    require_prepared_contexts: AtomicBool,
     queries: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
     recall_fixture: Mutex<Option<Value>>,
@@ -145,7 +146,11 @@ async fn check(
             "chat/completions"
         }
     );
-    // These fixtures run with injection off. Core rejects both unbound marker formats.
+    let missing_binding = phase == "before_send"
+        && peers.require_prepared_contexts.load(Ordering::SeqCst)
+        && request["prepared_contexts"]
+            .as_array()
+            .is_none_or(Vec::is_empty);
     let has_unbound_context = phase == "before_send"
         && request["payload"]["body"].as_str().is_some_and(|body| {
             body.contains("BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1")
@@ -174,7 +179,7 @@ async fn check(
         )
             .into_response();
     }
-    if has_unbound_context {
+    if has_unbound_context || missing_binding {
         return (
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
@@ -847,14 +852,17 @@ fn continue_tool_stream(bytes: &[u8]) -> Value {
     let fields = body.as_object_mut().unwrap();
     fields.remove("tools");
     fields.remove("tool_choice");
-    let message = chat_message(bytes, true);
+    append_tool_result(&mut body, chat_message(bytes, true));
+    body
+}
+
+fn append_tool_result(body: &mut Value, message: Value) {
     let id = &message["tool_calls"][0]["id"];
     let result = json!({"role": "tool", "tool_call_id": id, "content": "40 C"});
-    fields["messages"]
+    body["messages"]
         .as_array_mut()
         .unwrap()
         .extend([message, result]);
-    body
 }
 
 #[tokio::test]
@@ -915,11 +923,12 @@ async fn managed_sse_routes_each_tool_to_its_released_preparation_without_defini
 }
 
 #[tokio::test]
-async fn managed_sse_continuation_waits_for_release_and_never_replays_a_withheld_tool() {
-    for allowed in [true, false] {
+async fn managed_sse_continuation_waits_for_release_and_refreshes_after_withhold() {
+    for (allowed, required) in [(true, false), (false, false), (false, true)] {
         let gateway = Gateway::start_with_target_support(
             vec![
                 Reply::fixture("fantasy_chat_tool_streaming", 0),
+                Reply::fixture("fantasy_chat_tool", 0),
                 Reply::fixture("fantasy_chat_tool", 1),
             ],
             None,
@@ -933,6 +942,9 @@ async fn managed_sse_continuation_waits_for_release_and_never_replays_a_withheld
         .await;
         let (release, wait) = tokio::sync::oneshot::channel();
         let peers = &gateway.peers;
+        peers
+            .require_prepared_contexts
+            .store(required, Ordering::SeqCst);
         *peers.hold_release.lock().unwrap() = Some(wait);
         peers
             .send_verdict_overrides
@@ -944,7 +956,7 @@ async fn managed_sse_continuation_waits_for_release_and_never_replays_a_withheld
                 .check_overrides
                 .lock()
                 .unwrap()
-                .insert(1, ("withhold", "target_unsupported"));
+                .insert(1, ("withhold", "context-refresh-required"));
         }
         let mut response = gateway.post_turn(&request("chat", "tool", true)).await;
         assert_eq!(response.status(), 200);
@@ -963,26 +975,40 @@ async fn managed_sse_continuation_waits_for_release_and_never_replays_a_withheld
         );
         assert!(peers.checks.lock().unwrap().len() <= 2);
         release.send(()).unwrap();
-        assert_eq!(continuation.await.status(), 200);
-        let checks = peers.checks.lock().unwrap();
-        assert_eq!(checks.len(), 4);
-        assert_eq!(checks[1]["phase"], "before_release");
-        assert_eq!(checks[2]["phase"], "before_send");
-        if allowed {
-            assert_eq!(
-                checks[2]["prepared_contexts"],
-                checks[0]["prepared_contexts"]
-            );
-        } else {
-            assert_eq!(checks[2]["prepared_contexts"], json!([]));
-        }
-        let sent = peers.sent.lock().unwrap();
-        assert_eq!(
-            std::str::from_utf8(&sent[1].1)
-                .unwrap()
-                .contains("Prepared context 1"),
-            allowed
+        let response = continuation.await;
+        assert_eq!(response.status(), 200);
+        // The new tool ID must retain the recovered block on the next step.
+        let mut next = echo.clone();
+        append_tool_result(
+            &mut next,
+            chat_message(&response.bytes().await.unwrap(), false),
         );
+        assert_eq!(gateway.post_turn(&next).await.status(), 200);
+
+        let checks = peers.checks.lock().unwrap();
+        let sent = peers.sent.lock().unwrap();
+        assert_eq!(checks.len(), 6);
+        assert_eq!(sent.len(), 3);
+        let expected = if allowed { 1 } else { 2 };
+        let prompt = echo["messages"][1]["content"].as_str().unwrap();
+        for (i, preparation) in [1, expected, expected].into_iter().enumerate() {
+            let send = &checks[i * 2];
+            assert_eq!(send["phase"], "before_send");
+            assert_eq!(checks[i * 2 + 1]["phase"], "before_release");
+            assert_eq!(
+                send["prepared_contexts"][0]["binding"],
+                format!("reuse-{preparation}")
+            );
+            assert_eq!(
+                send["payload"]["body"].as_str().unwrap().as_bytes(),
+                sent[i].1.as_ref()
+            );
+            let outgoing: Value = serde_json::from_slice(&sent[i].1).unwrap();
+            assert_eq!(
+                outgoing["messages"][1]["content"],
+                format!("{prompt}\n\nPrepared context {preparation}")
+            );
+        }
     }
 }
 
