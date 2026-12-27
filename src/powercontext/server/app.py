@@ -1001,7 +1001,6 @@ from powercontext.server.routing import EncodedPathAPIRoute
 from powercontext.server.tracing import request_id_from_span
 from powercontext.sources import ConnectorBinding as RuntimeConnectorBinding
 from powercontext.sources import SourceDefinitionManifest as RuntimeSourceDefinitionManifest
-from powercontext.sources import SourceRef
 
 if TYPE_CHECKING:
     from starlette.datastructures import State
@@ -2046,7 +2045,7 @@ async def merge_artifacts(
         *(ArtifactRef.model_validate(item.model_dump(mode="json")) for item in request.artifact_refs or ()),
     )
     lineage = ArtifactLineage(
-        sources=tuple(SourceRef.model_validate(item.model_dump(mode="json")) for item in request.source_refs or ()),
+        sources=tuple(mapping.runtime_source_reference(item) for item in request.source_refs or ()),
         artifacts=tuple({(ref.family, ref.artifact_id, ref.revision): ref for ref in references}.values()),
     )
     result = await scoped.merge(
