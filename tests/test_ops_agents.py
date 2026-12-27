@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -72,6 +73,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "MAVIS_DATA_DIR",
         "MAVIS_PROFILE",
         "CODEX_HOME",
+        "POWERCONTEXT_CODEX_AUTHORIZATION",
     ):
         monkeypatch.delenv(key, raising=False)
     for binary in ("codex", "mcode"):
@@ -81,17 +83,36 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _codex(home: Path, *, enabled: bool = True) -> Path:
+def _codex(home: Path, *, enabled: bool = True, helper: bool = False) -> Path:
     root = home / ".codex"
     _write(root / "config.toml", f'[plugins."powercontext@powercontext"]\nenabled = {str(enabled).lower()}')
     plugin = root / "plugins/cache/powercontext/powercontext/1.0.9"
     _write(
         plugin / ".codex-plugin/plugin.json", {"name": "powercontext", "version": "1.0.9", "mcpServers": "./.mcp.json"}
     )
-    _write(
-        plugin / ".mcp.json",
-        {"mcpServers": {"powercontext": {"type": "http", "url": "https://SERVICE.example:443/Team-a/mcp/"}}},
-    )
+    entry: dict[str, Any] = {
+        "type": "http",
+        "url": "https://SERVICE.example:443/Team-a/mcp/",
+        "required": False,
+        "env_http_headers": {"Authorization": "POWERCONTEXT_CODEX_AUTHORIZATION"},
+    }
+    if helper:
+        script = plugin / "mcp_headers.py"
+        _write(script, "raise SystemExit(1)")
+        entry["url"] = _ENDPOINT + "/mcp/"
+        entry["http_headers_helper"] = shlex.join([
+            "uv",
+            "run",
+            "--frozen",
+            "--quiet",
+            "--project",
+            str(plugin.resolve()),
+            "python",
+            str(script.resolve()),
+            "--credential-file",
+            str(root / "powercontext/credentials.json"),
+        ])
+    _write(plugin / ".mcp.json", {"mcpServers": {"powercontext": entry}})
     _write(
         plugin / "hooks/hooks.json",
         {"hooks": {event: [{}] for event in ("SessionStart", "PreToolUse", "UserPromptSubmit")}},
@@ -294,7 +315,7 @@ def test_disabled_minimax_plugin_does_not_disable_independent_private_mcp(home: 
 
 @pytest.mark.parametrize("expected", ["configured", "invalid", "url_mismatch", "unsafe_permissions"])
 def test_redacted_credential_status(home: Path, expected: str) -> None:
-    path = _codex(home) / "powercontext/credentials.json"
+    path = _codex(home, helper=True) / "powercontext/credentials.json"
     data = {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT}
     if expected == "url_mismatch":
         data["server_url"] = _ENDPOINT + "-other"
@@ -305,6 +326,96 @@ def test_redacted_credential_status(home: Path, expected: str) -> None:
     status = _launch(home)["hosts"][0]
     assert status["credential_status"] == expected
     assert status["integration_status"] == ("configured" if expected == "configured" else "needs_repair")
+    target = agents.revalidate_instance("codex", status["instance_ref"])
+    assert target.credential_file == (path if expected == "configured" else None)
+
+
+def test_saved_credential_requires_a_native_binding(home: Path) -> None:
+    root = _codex(home)
+    path = root / "powercontext/credentials.json"
+    _write(path, {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT})
+    path.chmod(0o600)
+    status = _launch(home)["hosts"][0]
+    assert status["credential_status"] == "not_configured"
+    assert status["integration_status"] == "needs_repair"
+    assert status["diagnostic_code"] == "plugin_damaged"
+    assert agents.revalidate_instance("codex", status["instance_ref"]).credential_file is None
+
+    config = next(root.rglob(".mcp.json"))
+    entry = {"type": "http", "url": _ENDPOINT + "/mcp/"}
+    _write(config, {"mcpServers": {"powercontext": entry}})
+    unmapped = _launch(home, POWERCONTEXT_CODEX_AUTHORIZATION="Bearer secret")["hosts"][0]
+    assert unmapped["credential_status"] == "not_configured"
+    assert unmapped["integration_status"] == "needs_repair"
+    entry["http_headers_helper"] = shlex.join(["unrelated", "--credential-file", str(path)])
+    _write(config, {"mcpServers": {"powercontext": entry}})
+    _assert_no_target(_launch(home)["hosts"][0], "target_conflict")
+
+
+@pytest.mark.parametrize("helper", [True, False])
+def test_native_env_header_never_selects_a_saved_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch, helper: bool
+) -> None:
+    path = _codex(home, helper=helper) / "powercontext/credentials.json"
+    _write(path, {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT})
+    path.chmod(0o600)
+    for value, expected in (("Bearer secret-env", "configured"), ("secret-token", "invalid")):
+        monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", value)
+        status = _launch(home, POWERCONTEXT_CODEX_AUTHORIZATION=value)["hosts"][0]
+        assert status["credential_status"] == expected
+        assert status["integration_status"] == ("configured" if expected == "configured" else "needs_repair")
+        assert agents.revalidate_instance("codex", status["instance_ref"]).credential_file is None
+
+
+def test_native_http_header_is_private_and_distinct_from_saved_credential(home: Path) -> None:
+    root = _codex(home)
+    config = next(root.rglob(".mcp.json"))
+    entry = {"type": "http", "url": _ENDPOINT + "/mcp/", "http_headers": {"authorization": "Bearer secret"}}
+    _write(config, {"mcpServers": {"powercontext": entry}})
+    config.chmod(0o644)
+    assert _launch(home)["hosts"][0]["credential_status"] == "unsafe_permissions"
+    config.chmod(0o600)
+    status = _launch(home)["hosts"][0]
+    assert status["credential_status"] == "configured"
+    assert agents.revalidate_instance("codex", status["instance_ref"]).credential_file is None
+
+
+def test_standalone_codex_bearer_env_ignores_saved_file(home: Path) -> None:
+    root = home / ".codex"
+    path = root / "powercontext/credentials.json"
+    _write(path, {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT})
+    path.chmod(0o600)
+    _write(
+        root / "config.toml", f'[mcp_servers.powercontext]\nurl = "{_ENDPOINT}/mcp/"\nbearer_token_env_var = "PC_TOKEN"'
+    )
+    assert _launch(home)["hosts"][0]["credential_status"] == "not_configured"
+    status = _launch(home, **{"PC_TOKEN": "secret"})["hosts"][0]
+    assert status["credential_status"] == "configured" and status["diagnostic_code"] == "mcp_only"
+    assert status["instance_ref"] is None
+
+
+def test_codex_helper_requires_an_installed_script_and_complete_header(home: Path) -> None:
+    root = _codex(home, helper=True)
+    path = root / "powercontext/credentials.json"
+    _write(path, {"version": 1, "authorization": "secret", "server_url": _ENDPOINT})
+    path.chmod(0o600)
+    status = _launch(home)["hosts"][0]
+    assert status["credential_status"] == "invalid"
+    assert agents.revalidate_instance("codex", status["instance_ref"]).credential_file is None
+    next(root.rglob("mcp_headers.py")).unlink()
+    _assert_no_target(_launch(home)["hosts"][0], "plugin_damaged")
+
+
+def test_codex_helper_cannot_read_a_record_without_its_required_mapping(home: Path) -> None:
+    root = _codex(home, helper=True)
+    path = root / "powercontext/credentials.json"
+    _write(path, {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT})
+    path.chmod(0o600)
+    config = next(root.rglob(".mcp.json"))
+    mcp = json.loads(config.read_bytes())
+    del mcp["mcpServers"]["powercontext"]["env_http_headers"]
+    _write(config, mcp)
+    _assert_no_target(_launch(home)["hosts"][0], "plugin_damaged")
 
 
 @pytest.mark.parametrize(
@@ -573,13 +684,14 @@ def test_setup_paths_under_symlinked_home_ancestor(home: Path, monkeypatch: pyte
     (home / "alias").symlink_to(actual.parent, target_is_directory=True)
     alias = home / "alias/user"
     monkeypatch.setenv("HOME", str(alias))
-    root = _codex(alias)
+    root = _codex(alias, helper=True)
     _minimax(alias)
-    helper = f'helper --credential-file "{root}/powercontext/credentials.json"'
-    entry = {"type": "http", "url": _ENDPOINT + "/mcp", "http_headers_helper": helper}
-    _write(root / "plugins/cache/powercontext/powercontext/1.0.9/.mcp.json", {"mcpServers": {"powercontext": entry}})
+    path = root / "powercontext/credentials.json"
+    _write(path, {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT})
+    path.chmod(0o600)
     for status in agents.discover()["hosts"]:
         assert status["instance_ref"] and status["integration_status"] == "configured"
+    assert agents.discover(["codex"])["hosts"][0]["credential_status"] == "configured"
 
 
 def test_equivalent_minimax_installation_records_are_not_ambiguous(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -600,6 +712,9 @@ def test_equivalent_minimax_installation_records_are_not_ambiguous(home: Path, m
 
     assert status["integration_status"] == "configured"
     assert status["instance_ref"]
+    duplicate["files"] = {}
+    _write(directory / duplicate_name, duplicate)
+    _assert_no_target(agents.discover(["minimax"])["hosts"][0], "unreadable_config")
 
 
 @pytest.mark.parametrize(

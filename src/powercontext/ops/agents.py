@@ -41,6 +41,7 @@ class Instance:
     executable: Path | None
     status: dict[str, Any]
     node: Path | None = None
+    credential_file: Path | None = None
 
 
 def _supported() -> bool:
@@ -192,21 +193,24 @@ def _status(host: str) -> dict[str, Any]:
     }
 
 
-def _inspect_default(home: Directory, root: Directory, status: dict[str, Any], notices: list[dict[str, Any]]) -> bool:
-    """Return whether these local facts identify a manageable default target."""
+def _inspect_default(
+    home: Directory, root: Directory, status: dict[str, Any], notices: list[dict[str, Any]]
+) -> tuple[bool, Path | None]:
+    """Identify a manageable default and only the credential file its native MCP uses."""
     host = status["host_id"]
     saved = _connection(home, host, root.path, notices)
     if host == "codex":
-        owned = agent_hosts.codex(root, status)
+        owned, credential_file = agent_hosts.codex(root, status)
     else:
         record = _installation(home, root.path, notices)
         owned = agent_hosts.minimax(root, status, record)
+        credential_file = None
     if not _apply_connection(status, saved):
-        return False
+        return False, None
     if any(n["host_id"] == host and n["source"] == "connection_record" for n in notices):
         status["diagnostic_code"] = "target_conflict"
-        return False
-    return owned
+        return False, None
+    return owned, credential_file
 
 
 def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
@@ -221,6 +225,7 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
         return Instance(Path(), None, status)
     executable = None
     node = None
+    credential_file = None
     path = Path()
     try:
         with user_home() as home:
@@ -235,7 +240,8 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
                 status["install_state"] = "config_only_cli_not_found"
             status["integration_status"] = "installed_not_configured"
             with home.child(path.name) as root:
-                if _inspect_default(home, root, status, notices):
+                owned, credential_file = _inspect_default(home, root, status, notices)
+                if owned:
                     status["instance_ref"] = _reference(host, root)
                     if executable:
                         status["supported_actions"] = ["verify"]
@@ -252,7 +258,7 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
             binding_scope_kind="unknown",
             configured_endpoint=None,
         )
-    return Instance(path, executable, status, node)
+    return Instance(path, executable, status, node, credential_file)
 
 
 def revalidate_instance(host_id: str, instance_ref: str) -> Instance:

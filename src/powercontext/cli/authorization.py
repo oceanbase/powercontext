@@ -151,6 +151,33 @@ def read_stored_authorization(path: Path, *, server_url: str) -> AuthorizationRe
     return _resolve_authorization(payload, server_url)
 
 
+def codex_headers_helper(project: Path, script: Path, credential_file: Path) -> list[str]:
+    """The setup-managed native helper, with paths selected by the caller."""
+    return [
+        "uv",
+        "run",
+        "--frozen",
+        "--quiet",
+        "--project",
+        str(project),
+        "python",
+        str(script),
+        "--credential-file",
+        str(credential_file),
+    ]
+
+
+def inspect_codex_header(value: str, *, token_only: bool = False) -> AuthorizationStatus:
+    """Native header mappings pass the value verbatim. Only bearer_token_env_var adds the scheme."""
+    try:
+        normalized = normalize_authorization(value)
+    except ValueError:
+        return "invalid"
+    if token_only:
+        return "configured" if normalized == f"Bearer {value}" else "invalid"
+    return "configured" if value[:7].casefold() == "bearer " and value[7:] == normalized[7:] else "invalid"
+
+
 def inspect_authorization(read_private: Callable[[], bytes], *, server_url: str) -> AuthorizationStatus:
     """Keep URL-bound credential bytes inside the reader and expose only their health."""
 
@@ -168,7 +195,11 @@ def inspect_authorization(read_private: Callable[[], bytes], *, server_url: str)
         return "unsafe_permissions"
     except (OSError, ValueError, RecursionError):
         return "invalid"
-    return _resolve_authorization(payload, server_url).status
+    status = _resolve_authorization(payload, server_url).status
+    if status == "configured":
+        # Unlike setup inputs, the helper's stored value must already be a complete header.
+        return inspect_codex_header(payload["authorization"])
+    return status
 
 
 def _resolve_authorization(payload: Any, server_url: str) -> AuthorizationResolution:

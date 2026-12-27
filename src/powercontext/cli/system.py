@@ -540,7 +540,7 @@ def _codex_plugin_runtime_diagnostic(plugin: dict[str, Any]) -> Diagnostic:
 def _codex_endpoint_updates(marketplace: str, plugin_version: str, server_url: str) -> dict[Path, bytes]:
     """Keep the installed native MCP and Hook endpoint and saved credential source identical."""
 
-    from powercontext.cli.authorization import credential_path
+    from powercontext.cli.authorization import codex_headers_helper, credential_path
 
     path = _codex_plugin_root(marketplace, plugin_version) / ".mcp.json"
     try:
@@ -551,18 +551,9 @@ def _codex_endpoint_updates(marketplace: str, plugin_version: str, server_url: s
         entry["url"] = server_url.rstrip("/") + "/mcp/"
         # Codex filters the helper environment, including CODEX_HOME. Pass only the
         # absolute credential path; the helper shares the Hook's URL-bound reader.
-        helper = [
-            "uv",
-            "run",
-            "--frozen",
-            "--quiet",
-            "--project",
-            str(path.parent.resolve()),
-            "python",
-            str((path.parent / "mcp_headers.py").resolve()),
-            "--credential-file",
-            str(credential_path("codex").absolute()),
-        ]
+        helper = codex_headers_helper(
+            path.parent.resolve(), (path.parent / "mcp_headers.py").resolve(), credential_path("codex").absolute()
+        )
         entry["http_headers_helper"] = (
             subprocess.list2cmdline(helper) if sys.platform == "win32" else shlex.join(helper)
         )
