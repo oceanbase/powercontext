@@ -63,6 +63,21 @@ def _reject_owner_insert(path: Path):
             connection.execute("DROP TRIGGER reject_owner_insert")
 
 
+@contextmanager
+def _reject_binding_audit(path: Path):
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TRIGGER reject_binding_audit BEFORE INSERT ON pc_access_audit "
+            "WHEN NEW.reason_code IN ('binding-created', 'binding-revoked') "
+            "BEGIN SELECT RAISE(ABORT, 'audit storage failed'); END"
+        )
+    try:
+        yield
+    finally:
+        with sqlite3.connect(path) as connection:
+            connection.execute("DROP TRIGGER reject_binding_audit")
+
+
 class _Authentication:
     async def authenticate(self, request):
         identity = request.headers.get("authorization", "Bearer admin").removeprefix("Bearer ")
@@ -865,6 +880,58 @@ def test_static_preset_initializes_only_needed_permissions_without_reviving_revo
             assert [(item["binding_id"], item["state"]) for item in bindings.json()["items"]] == [
                 (contributor["binding_id"], "revoked")
             ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("operation", ["first-use", "create", "revoke", "replace"])
+def test_binding_changes_are_stored_only_with_their_audit_events(tmp_path, operation):
+    from powercontext.builtin.scope import ScopeDraft
+
+    async def scenario():
+        async with _server(tmp_path) as (app, client, _):
+            # The Server stores its preset only when the admin first uses an SDK-created Scope.
+            created = await app.state.application.scopes.create(
+                ScopeDraft(title="Existing", summary="No static preset", idempotency_key="existing-scope")
+            )
+            scope = created.scope_id
+            resource = {"type": "scope", "scope_id": scope}
+            alice = await _grant(client, scope, "alice", "scope.viewer")
+            bob = {"type": "user", "id": "bob"}
+            grant = {"subject": bob, "resource": resource, "role": "scope.viewer"}
+            change = {"binding_id": alice["binding_id"], "expected_version": alice["version"]}
+            payload = {"create": grant, "revoke": change, "replace": change | {"replacement": {"subject": bob}}}
+
+            async def send():
+                if operation == "first-use":
+                    return await client.get(f"/v1/scopes/{scope}")
+                return await client.post(
+                    f"/v1/access/bindings/{operation}", json=payload[operation] | {"idempotency_key": operation}
+                )
+
+            async def bindings():
+                """Return the stored Bindings after matching each change with its audit event."""
+                listed = await client.post("/v1/access/bindings/list", json={"management_resource": resource})
+                audit = await client.post("/v1/access/audit/list", json={"resource": resource})
+                stored = {item["binding_id"]: item["state"] for item in listed.json()["items"]}
+                changes = [(binding_id, "binding-created") for binding_id in stored]
+                changes += [(binding_id, "binding-revoked") for binding_id in stored if stored[binding_id] == "revoked"]
+                recorded = [
+                    (item["binding_id"], item["reason_code"])
+                    for item in audit.json()["items"]
+                    if item["reason_code"] in {"binding-created", "binding-revoked"}
+                ]
+                assert sorted(recorded) == sorted(changes)
+                return stored
+
+            before = await bindings()
+            with _reject_binding_audit(tmp_path / "regressions.db"):
+                failed = await send()
+                assert failed.status_code == 503, failed.text
+            assert await bindings() == before
+            repeated = await send()
+            assert repeated.is_success, repeated.text
+            assert await bindings() != before
 
     asyncio.run(scenario())
 

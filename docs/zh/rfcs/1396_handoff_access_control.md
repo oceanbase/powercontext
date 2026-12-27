@@ -1104,6 +1104,9 @@ Access Audit 是 append-only Server security record，至少包含：
 - allow/deny、稳定 reason code 和 policy revision；
 - Binding create/revoke 的 binding ID、grantor、recipient subject、role 和 expected/result version。
 
+标准关系型 repository 同时保存 relationship 和 audit 时，Binding 变更和对应的审计事件在同一事务内提交。
+两者分开存储时无法共用事务：如果审计写入失败，请求会失败，但变更已经保存。
+
 Audit 不包含：
 
 - Bearer token、cookie、client secret 或 PDP credential；

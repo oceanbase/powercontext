@@ -1194,6 +1194,10 @@ Access Audit is an append-only Server security record. It contains at least:
 - allow or deny, stable reason code, and policy revision;
 - for Binding creation or revocation, binding ID, grantor, recipient subject, role, and expected/result version.
 
+When the canonical relational repository stores both relationships and audit, a Binding change and its audit event commit
+in the same transaction. Separate stores cannot share a transaction: if the audit write fails there, the request fails
+although the change is stored.
+
 Audit does not contain:
 
 - Bearer tokens, cookies, client secrets, or PDP credentials;
