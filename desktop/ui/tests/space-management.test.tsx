@@ -109,6 +109,20 @@ function connectedState(
   };
 }
 
+function verifiedState(generation = 2, scope?: ScopeDescriptor) {
+  const state = connectedState(undefined, scope, generation);
+  state.active!.report.connectionIdentity = {
+    value: {
+      server_id: "main",
+      authentication: "authenticated",
+      access_mode: "enforced",
+      principal: { type: "user", id: "a" },
+    },
+    error: null,
+  };
+  return state;
+}
+
 test("CreateSpaceDialog preserves idempotency key across retries and resets on input edits", async () => {
   const user = userEvent.setup();
   const state = connectedState();
@@ -730,28 +744,16 @@ test("replays only the same unresolved submission after reconnecting to the veri
 test("preserves an uncertain rename draft across reconnect and refresh", async () => {
   const user = userEvent.setup();
   const pending = new Map();
-  const initial = connectedState();
-  const identity = {
-    value: {
-      server_id: "main",
-      authentication: "authenticated" as const,
-      access_mode: "enforced" as const,
-      principal: { type: "user" as const, id: "a" },
-    },
-    error: null,
-  };
-  initial.active!.report.connectionIdentity = identity;
+  const initial = verifiedState();
   const disconnected = { ...initial, active: null, generation: 3 };
   const refreshedScope = {
     ...initial.active!.scope!,
     title: "Server title",
     version: 4,
   };
-  const refreshed = connectedState(undefined, refreshedScope, 5);
-  refreshed.active!.report.connectionIdentity = identity;
+  const refreshed = verifiedState(5, refreshedScope);
   const finalScope = { ...refreshedScope, title: "Draft title", version: 5 };
-  const finalState = connectedState(undefined, finalScope, 6);
-  finalState.active!.report.connectionIdentity = identity;
+  const finalState = verifiedState(6, finalScope);
   vi.mocked(desktopApi.updateScope)
     .mockRejectedValueOnce({ code: "network", dispatched: true })
     .mockResolvedValueOnce({ scope: finalScope, state: finalState });
@@ -911,3 +913,154 @@ test("a disconnected rename after dispatch warns the user even after closing the
   ).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test.each(["create", "rename"])(
+  "App restores the %s draft after a pre-dispatch disconnect without reporting an uncertain write",
+  async (operation) => {
+    const user = userEvent.setup();
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const initial = verifiedState();
+    const restored = verifiedState(4);
+    vi.mocked(desktopApi.state).mockResolvedValue(initial);
+    vi.mocked(desktopApi.retryConnection).mockResolvedValueOnce(restored);
+    const creating = operation === "create";
+    const write = creating ? desktopApi.createScope : desktopApi.updateScope;
+    vi.mocked(write).mockRejectedValueOnce({
+      code: "network",
+      dispatched: false,
+    });
+    render(
+      <TooltipProvider>
+        <App />
+      </TooltipProvider>,
+    );
+
+    async function open() {
+      await user.click(
+        await screen.findByRole("button", { name: /Default Space/ }),
+      );
+      await user.click(
+        screen.getByRole("menuitem", {
+          name: creating ? "Create memory space" : "Rename current space",
+        }),
+      );
+    }
+
+    await open();
+    await user.clear(screen.getByLabelText("Space name"));
+    await user.type(screen.getByLabelText("Space name"), "Draft name");
+    await user.clear(screen.getByLabelText("Space description"));
+    await user.type(
+      screen.getByLabelText("Space description"),
+      "Draft details",
+    );
+    if (creating)
+      await user.selectOptions(screen.getByRole("combobox"), "scope-default");
+    vi.mocked(desktopApi.state).mockResolvedValue({
+      ...initial,
+      active: null,
+      generation: 3,
+      reports: [],
+      retryGeneration: 2,
+    });
+    const submit = { name: creating ? "Create space" : "Save changes" };
+    await user.click(screen.getByRole("button", submit));
+    await user.click(await screen.findByRole("button", { name: "Retry read" }));
+    await open();
+    expect(screen.getByLabelText("Space name")).toHaveProperty(
+      "value",
+      "Draft name",
+    );
+    expect(screen.getByLabelText("Space description")).toHaveProperty(
+      "value",
+      "Draft details",
+    );
+    if (creating)
+      expect(screen.getByRole("combobox")).toHaveProperty(
+        "value",
+        "scope-default",
+      );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", submit)).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(write).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await open();
+    expect(screen.getByLabelText("Space name")).toHaveProperty(
+      "value",
+      creating ? "" : "Default Space",
+    );
+  },
+);
+
+test.each(["", "again"])(
+  "a refresh confirming the submitted rename clears uncertainty after further edits (%s)",
+  async (edit) => {
+    const user = userEvent.setup();
+    const initial = verifiedState();
+    const saved = verifiedState(3, {
+      ...initial.active!.scope!,
+      title: "Saved",
+      summary: "New details",
+      version: 4,
+    });
+    globalThis.localStorage.setItem("desktop-language", "en");
+    vi.mocked(desktopApi.state).mockResolvedValue(initial);
+    vi.mocked(desktopApi.updateScope).mockRejectedValueOnce({
+      code: "timeout",
+      dispatched: true,
+    });
+    vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(saved);
+    render(
+      <TooltipProvider>
+        <App />
+      </TooltipProvider>,
+    );
+    await user.click(
+      await screen.findByRole("button", { name: /Default Space/ }),
+    );
+    await user.click(
+      screen.getByRole("menuitem", { name: "Rename current space" }),
+    );
+    await user.clear(screen.getByLabelText("Space name"));
+    await user.type(screen.getByLabelText("Space name"), "Saved ");
+    await user.clear(screen.getByLabelText("Space description"));
+    await user.type(screen.getByLabelText("Space description"), "New details");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    if (edit) await user.type(screen.getByLabelText("Space name"), edit);
+    await user.click(
+      screen.getByRole("button", { name: "Refresh latest space" }),
+    );
+    expect(screen.getByLabelText("Space name")).toHaveProperty(
+      "value",
+      "Saved " + edit,
+    );
+    if (!edit) {
+      expect(
+        screen.getByRole("button", { name: "Save changes" }),
+      ).toHaveProperty("disabled", true);
+      expect(
+        screen.getByText(/confirmed your changes were saved/),
+      ).toBeTruthy();
+    }
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Current memory space: Saved/,
+      }),
+    );
+    await user.click(
+      screen.getByRole("menuitem", { name: "Rename current space" }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Refresh latest space" }),
+    ).toBeNull();
+    expect(screen.getByLabelText("Space name")).toHaveProperty(
+      "value",
+      "Saved",
+    );
+    expect(desktopApi.updateScope).toHaveBeenCalledTimes(1);
+  },
+);

@@ -864,7 +864,10 @@ async fn dispatched_identity_failure_publishes_retryable_state_and_recovers_scop
     let retry_generation = interrupted.retry_generation.unwrap();
 
     server.deny_after_write.store(false, Ordering::Relaxed);
-    let recovered = manager.retry_connection(retry_generation).await.unwrap();
+    let recovered = manager
+        .retry_connection(retry_generation, false)
+        .await
+        .unwrap();
     let active = recovered.active.unwrap();
     assert!(recovered.retry_generation.is_none());
     assert_eq!(active.scope.unwrap().scope_id, "scope-existing");

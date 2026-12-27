@@ -98,7 +98,7 @@ export function TopBar({
   >(null);
   const wrap = useRef<HTMLDivElement>(null);
   const scopeTrigger = useRef<HTMLButtonElement>(null);
-  const openingExactScope = useRef(false);
+  const openingScopeDialog = useRef(false);
   const active = state?.active;
   const activeProfile = state?.profiles.find(
     (profile) => profile.id === active?.connectionId,
@@ -256,9 +256,9 @@ export function TopBar({
                   align="start"
                   className="context-menu min-w-[260px] max-w-[360px]"
                   onCloseAutoFocus={(event) => {
-                    if (openingExactScope.current) {
+                    if (openingScopeDialog.current) {
                       event.preventDefault();
-                      openingExactScope.current = false;
+                      openingScopeDialog.current = false;
                     }
                   }}
                 >
@@ -281,18 +281,24 @@ export function TopBar({
                     onSelectById={
                       canSelectById
                         ? () => {
-                            openingExactScope.current = true;
+                            openingScopeDialog.current = true;
                             setExactScopeGeneration(active.generation);
                           }
                         : undefined
                     }
                     onCreate={() => {
                       const trigger = scopeTrigger.current;
-                      if (trigger) onCreateScope?.(trigger);
+                      if (trigger && onCreateScope) {
+                        openingScopeDialog.current = true;
+                        onCreateScope(trigger);
+                      }
                     }}
                     onRename={(scope) => {
                       const trigger = scopeTrigger.current;
-                      if (trigger) onRenameScope?.(scope, trigger);
+                      if (trigger && onRenameScope) {
+                        openingScopeDialog.current = true;
+                        onRenameScope(scope, trigger);
+                      }
                     }}
                   />
                 </DropdownMenuContent>
@@ -557,7 +563,7 @@ function ScopeMenu({
           <DropdownMenuSeparator className="menu-separator" />
           {showRename && active && (
             <DropdownMenuItem
-              className="menu-item"
+              className="menu-item context-menu-action"
               onSelect={() => onRename(active)}
             >
               <Pencil aria-hidden="true" />
@@ -566,7 +572,7 @@ function ScopeMenu({
           )}
           {canCreate && (
             <DropdownMenuItem
-              className="menu-item context-menu-create"
+              className="menu-item context-menu-action"
               onSelect={onCreate}
             >
               <Plus aria-hidden="true" />

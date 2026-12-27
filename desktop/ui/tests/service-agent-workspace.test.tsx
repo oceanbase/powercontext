@@ -32,6 +32,7 @@ import {
   previewDesktopState,
   previewLocalConnectionId,
   previewProfiles,
+  previewRemoteConnectionId,
   previewServiceAgents,
 } from "../src/app/preview-data";
 import { buildServiceAgentWorkspaceModel } from "../src/app/service-agent-model";
@@ -728,12 +729,14 @@ test.each(["service button", "saved connection menu"])(
 
 test("adds edit and status checks before restart in the local service menu", async () => {
   const user = userEvent.setup();
+  const connected = previewDesktopState(null, "zh", previewLocalConnectionId);
   render(
     <ServiceAgentWorkspace
-      state={state}
+      state={connected}
       language="zh"
       onState={vi.fn()}
-      model={simulatedModel(state)}
+      model={simulatedModel(connected)}
+      onCreateSpace={vi.fn()}
       onOpenExistingServer={vi.fn()}
     />,
   );
@@ -1780,5 +1783,45 @@ test(
     expect(
       screen.getByRole("dialog", { name: "Edit embedding model" }),
     ).toBeTruthy();
+  },
+);
+
+test.each([previewRemoteConnectionId, previewLocalConnectionId])(
+  "offers local space creation only on the matching active connection (%s)",
+  async (activeId) => {
+    const user = userEvent.setup();
+    const connected = previewDesktopState(null, "en", activeId);
+    vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: runningManagedService,
+    });
+    vi.spyOn(opsApi, "references").mockResolvedValue({
+      bindingAvailable: true,
+      loginStartChoice: false,
+      operations: [],
+    });
+    const onCreateSpace = vi.fn();
+    render(
+      <ServiceAgentWorkspace
+        state={connected}
+        language="en"
+        onState={vi.fn()}
+        onOpenExistingServer={vi.fn()}
+        onCreateSpace={onCreateSpace}
+      />,
+    );
+    await screen.findByText("Running");
+    const heading = screen.getByRole("heading", { name: "Local service" });
+    const card = within(heading.closest("section")!);
+    const trigger = card.getByRole("button", { name: "More actions" });
+    await user.click(trigger);
+    expect(screen.getByRole("menuitem", { name: "Stop service" })).toBeTruthy();
+    const create = { name: "Create memory space" };
+    if (activeId === previewLocalConnectionId) {
+      await user.click(screen.getByRole("menuitem", create));
+      expect(onCreateSpace).toHaveBeenCalledWith(trigger);
+    } else {
+      expect(screen.queryByRole("menuitem", create)).toBeNull();
+    }
   },
 );

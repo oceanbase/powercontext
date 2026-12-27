@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -60,12 +60,13 @@ type PendingCreation = {
   title: string;
   summary: string;
   parent: string;
-  key: string;
+  // Only an unresolved write needs a replay key.
+  key?: string;
 };
 
 type PendingRename = {
-  target: string;
-  scopeId: string;
+  version: number;
+  submitted?: { title: string; summary: string };
   title: string;
   summary: string;
 };
@@ -82,29 +83,29 @@ function connectionTarget(state: DesktopState | null) {
   );
   const report = active?.report;
   const identity = report?.connectionIdentity?.value;
-  const legacyIdentity = report?.identity.value;
-  const serverId = identity?.server_id ?? report?.discovery?.server?.server_id;
-  // Never carry a submission across sessions without a verified deployment and identity.
-  if (!profile || !active || !report?.compatibilityVerified || !serverId)
+  // Match the native mutation boundary. Discovery alone does not verify the account.
+  if (!profile || !report?.compatibilityVerified || !identity?.server_id)
     return JSON.stringify([active?.connectionId, active?.generation]);
   return JSON.stringify([
     profile.id,
     connectionEndpointKey(profile.endpoint),
-    serverId,
-    identity?.authentication ??
-      (profile.authentication === "bearer" ? "authenticated" : "disabled"),
-    identity?.access_mode ?? legacyIdentity?.mode,
-    identity?.principal?.type ?? legacyIdentity?.principal?.type,
-    identity?.principal?.id ?? legacyIdentity?.principal?.id,
+    identity.server_id,
+    identity.authentication,
+    identity.access_mode,
+    identity.principal?.type,
+    identity.principal?.id,
   ]);
 }
 
-function creationTarget(state: DesktopState | null) {
-  return connectionTarget(state);
+export function renameTarget(state: DesktopState | null, scopeId: string) {
+  return JSON.stringify([connectionTarget(state), scopeId]);
 }
 
-function renameTarget(state: DesktopState | null, scopeId: string) {
-  return JSON.stringify([connectionTarget(state), scopeId]);
+function confirmsRename(scope: ScopeDescriptor, attempt: PendingRename) {
+  return (
+    scope.title === attempt.submitted?.title &&
+    scope.summary === attempt.submitted.summary
+  );
 }
 
 function createIdempotencyKey(): string {
@@ -285,6 +286,7 @@ function ParentSpaceField({
   });
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<{ reason: unknown } | null>(null);
+  const reportState = useEffectEvent((next: DesktopState) => onState?.(next));
   useEffect(() => {
     if (generation === undefined) return;
     let current = true;
@@ -309,7 +311,7 @@ function ParentSpaceField({
           setRequest({ cursor: null });
           return;
         }
-        if (onState) void refreshConnectionState(onState);
+        if (onState) void refreshConnectionState(reportState);
         setLoadError({ reason: error });
         setLoading(false);
       },
@@ -317,7 +319,7 @@ function ParentSpaceField({
     return () => {
       current = false;
     };
-  }, [generation, request, onState]);
+  }, [generation, request]);
 
   const choices = mergeUniqueScopes(
     preview ? previewScopes(language) : items,
@@ -433,12 +435,18 @@ export function CreateSpaceDialog({
 
   const [localPending] = useState<PendingCreations>(() => new Map());
   const pending = pendingCreations ?? localPending;
-  const target = creationTarget(state);
-  const [recovered] = useState(() =>
-    Array.from(pending.values())
+  const target = connectionTarget(state);
+  const [recovery] = useState(() =>
+    Array.from(pending.entries())
       .reverse()
-      .find((attempt) => attempt.target === target),
+      .find(([, attempt]) => attempt.target === target),
   );
+  const recovered = recovery?.[1];
+  useEffect(() => {
+    // A draft is handed back to the form once. Cancelling it must discard it.
+    if (recovery && !recovery[1].key) pending.delete(recovery[0]);
+  }, [pending, recovery]);
+  const titleInput = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState(recovered?.title ?? "");
   const [summary, setSummary] = useState(recovered?.summary ?? "");
   const [parentScopeId, setParentScopeId] = useState(
@@ -446,7 +454,7 @@ export function CreateSpaceDialog({
   );
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(
-    recovered ? uncertainCreationMessage(language) : null,
+    recovered?.key ? uncertainCreationMessage(language) : null,
   );
   const [busy, setBusy] = useState(false);
   const activeGeneration = active?.generation;
@@ -481,6 +489,35 @@ export function CreateSpaceDialog({
     "Create space",
   );
 
+  const request = JSON.stringify([
+    target,
+    normalizedTitle,
+    normalizedSummary,
+    parentScopeId,
+  ]);
+
+  function rememberCreation(key?: string) {
+    // Reopening should show the latest attempt, even when replaying an older key.
+    pending.delete(request);
+    pending.set(request, {
+      target,
+      title,
+      summary,
+      parent: parentScopeId,
+      key,
+    });
+  }
+
+  function reconcileCreation(next: DesktopState) {
+    if (
+      !next.active &&
+      (title || summary || parentScopeId !== NO_PARENT_VALUE)
+    ) {
+      rememberCreation(pending.get(request)?.key);
+    }
+    onState?.(next);
+  }
+
   async function create() {
     if (busy) return;
     if (!canCreate) {
@@ -495,12 +532,6 @@ export function CreateSpaceDialog({
       setSubmitted(true);
       return;
     }
-    const request = JSON.stringify([
-      target,
-      normalizedTitle,
-      normalizedSummary,
-      parentScopeId,
-    ]);
     const previous = pending.get(request);
     const key = previous?.key ?? createIdempotencyKey();
     setBusy(true);
@@ -536,19 +567,11 @@ export function CreateSpaceDialog({
       onCreated(result.scope, result.state);
     } catch (reason: unknown) {
       const uncertain = isUncertainDispatchedFailure(reason);
-      if (uncertain) {
-        pending.set(request, {
-          target,
-          title: normalizedTitle,
-          summary: normalizedSummary,
-          parent: parentScopeId,
-          key,
-        });
-      }
+      if (uncertain) rememberCreation(key);
       setError(createScopeErrorMessage(reason, language));
       if (onState)
         await refreshConnectionState((next) =>
-          uncertain ? onState(next, true) : onState(next),
+          uncertain ? onState(next, true) : reconcileCreation(next),
         );
     } finally {
       setBusy(false);
@@ -557,7 +580,14 @@ export function CreateSpaceDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent returnFocus={returnFocus}>
+      <DialogContent
+        returnFocus={returnFocus}
+        onOpenAutoFocus={(event) => {
+          if (!titleInput.current?.matches(":enabled")) return;
+          event.preventDefault();
+          titleInput.current.focus();
+        }}
+      >
         <form
           className="quick-connect-form create-space-form contents"
           onSubmit={(event) => {
@@ -590,7 +620,7 @@ export function CreateSpaceDialog({
                 <FieldLabel>
                   {zh ? "空间名称" : "Space name"}
                   <Input
-                    autoFocus
+                    ref={titleInput}
                     value={title}
                     maxLength={MAX_TITLE_LENGTH}
                     placeholder={
@@ -646,7 +676,7 @@ export function CreateSpaceDialog({
                 activeScope={active?.scope}
                 preview={previewScope}
                 generation={canListScopes ? activeGeneration : undefined}
-                onState={onState}
+                onState={onState && reconcileCreation}
                 value={parentScopeId}
                 onChange={(value) => {
                   setParentScopeId(value);
@@ -716,16 +746,29 @@ export function RenameSpaceDialog({
   const [localPending] = useState<PendingRenames>(() => new Map());
   const pending = pendingRenames ?? localPending;
   const pendingKey = renameTarget(state, scope.scope_id);
-  const recovered = pending.get(pendingKey);
+  const [recovered] = useState(() => pending.get(pendingKey));
+  const confirmed = recovered && confirmsRename(scope, recovered);
+  const unresolved = !!recovered?.submitted && !confirmed;
+  const staleDraft =
+    recovered && !confirmed && recovered.version !== scope.version;
+  useEffect(() => {
+    if (recovered && !unresolved && pending.get(pendingKey) === recovered)
+      pending.delete(pendingKey);
+  }, [pending, pendingKey, recovered, unresolved]);
+  const titleInput = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState(recovered?.title ?? scope.title);
   const [summary, setSummary] = useState(recovered?.summary ?? scope.summary);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(
-    recovered
+    unresolved
       ? updateScopeErrorMessage({ code: "timeout", dispatched: true }, language)
-      : null,
+      : staleDraft
+        ? updateScopeErrorMessage({ code: "conflict" }, language)
+        : null,
   );
-  const [needsRefresh, setNeedsRefresh] = useState(Boolean(recovered));
+  const [needsRefresh, setNeedsRefresh] = useState(
+    Boolean(unresolved || staleDraft),
+  );
   const [refreshedNotice, setRefreshedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -794,9 +837,24 @@ export function RenameSpaceDialog({
         );
         return;
       }
+      const attempt = pending.get(pendingKey);
+      const saved = attempt && confirmsRename(latest, attempt);
+      if (saved) pending.delete(pendingKey);
       setWorkingScope(latest);
       setRefreshedGeneration(nextState.active?.generation ?? null);
       setNeedsRefresh(false);
+      if (
+        saved &&
+        latest.title === normalizedTitle &&
+        latest.summary === normalizedSummary
+      ) {
+        setRefreshedNotice(
+          zh
+            ? "已确认服务端保存了此次更改。"
+            : "The Server confirmed your changes were saved.",
+        );
+        return;
+      }
       setRefreshedNotice(
         zh
           ? `已加载服务端最新版本（v${latest.version}）：名称「${latest.title}」${latest.summary ? `，描述「${latest.summary}」` : ""}。请核对输入后再保存。`
@@ -804,7 +862,17 @@ export function RenameSpaceDialog({
       );
     } catch (reason: unknown) {
       setError(connectionError(reason, language));
-      if (onState) void refreshConnectionState(onState);
+      if (onState)
+        await refreshConnectionState((next) => {
+          if (!next.active)
+            pending.set(pendingKey, {
+              title,
+              summary,
+              version: workingScope.version,
+              submitted: pending.get(pendingKey)?.submitted,
+            });
+          onState(next);
+        });
     } finally {
       setRefreshing(false);
     }
@@ -856,20 +924,23 @@ export function RenameSpaceDialog({
     } catch (reason: unknown) {
       const code = connectionErrorCode(reason);
       const uncertain = isUncertainDispatchedFailure(reason);
-      if (uncertain) {
-        pending.set(pendingKey, {
-          target: connectionTarget(state),
-          scopeId: workingScope.scope_id,
-          title,
-          summary,
-        });
-      }
+      const draft = {
+        title,
+        summary,
+        version: workingScope.version,
+        submitted: uncertain
+          ? { title: normalizedTitle, summary: normalizedSummary }
+          : undefined,
+      };
+      if (uncertain) pending.set(pendingKey, draft);
       if (code === "conflict" || uncertain) setNeedsRefresh(true);
       setError(updateScopeErrorMessage(reason, language));
       if (onState)
-        await refreshConnectionState((next) =>
-          uncertain ? onState(next, true) : onState(next),
-        );
+        await refreshConnectionState((next) => {
+          if (!next.active && !uncertain) pending.set(pendingKey, draft);
+          if (uncertain) onState(next, true);
+          else onState(next);
+        });
     } finally {
       setBusy(false);
     }
@@ -880,7 +951,14 @@ export function RenameSpaceDialog({
       open
       onOpenChange={(open) => !open && !busy && !refreshing && onClose()}
     >
-      <DialogContent returnFocus={returnFocus}>
+      <DialogContent
+        returnFocus={returnFocus}
+        onOpenAutoFocus={(event) => {
+          if (!titleInput.current?.matches(":enabled")) return;
+          event.preventDefault();
+          titleInput.current.focus();
+        }}
+      >
         <form
           className="quick-connect-form rename-space-form contents"
           onSubmit={(event) => {
@@ -934,7 +1012,7 @@ export function RenameSpaceDialog({
                 <FieldLabel>
                   {zh ? "空间名称" : "Space name"}
                   <Input
-                    autoFocus
+                    ref={titleInput}
                     value={title}
                     maxLength={MAX_TITLE_LENGTH}
                     aria-invalid={titleError ? true : undefined}

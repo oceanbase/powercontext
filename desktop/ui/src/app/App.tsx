@@ -108,6 +108,7 @@ import { Button } from "@/components/ui/button";
 import {
   CreateSpaceDialog,
   RenameSpaceDialog,
+  renameTarget,
   type PendingCreations,
   type PendingRenames,
 } from "./SpaceDialogs";
@@ -301,7 +302,7 @@ export function App() {
     useState<StartupConnectionNotice | null>(null);
   const stateRequest = useRef(0);
   const [dirty, setDirty] = useState(false);
-  // Only unresolved creates survive closing a dialog. Never persist form data to disk.
+  // Keep interrupted drafts and unresolved writes in memory across reconnections.
   const [pendingCreations] = useState<PendingCreations>(() => new Map());
   const [pendingRenames] = useState<PendingRenames>(() => new Map());
   const [scopeOutcomeUnknown, setScopeOutcomeUnknown] = useState(false);
@@ -1670,7 +1671,10 @@ export function App() {
       )}
       {renameScopeOpen && displayedDesktop?.active?.scope && (
         <RenameSpaceDialog
-          key={`${displayedDesktop.active.connectionId}:${displayedDesktop.active.scope.scope_id}`}
+          key={renameTarget(
+            displayedDesktop,
+            displayedDesktop.active.scope.scope_id,
+          )}
           language={language}
           state={displayedDesktop}
           scope={displayedDesktop.active.scope}
