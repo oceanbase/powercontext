@@ -11,7 +11,10 @@ Closes #.
 # Rationale for this change
 
 <!--
-Explain why this change is needed. If the linked issue or RFC already explains the rationale clearly, a short summary is enough.
+Share the real usage or concrete need motivating this change. Speculative PRs
+from repository scanning without a clear real-world use case may be closed
+without feedback (see CONTRIBUTING.md#where-your-help-matters-most).
+If the linked issue or RFC already explains it, a short summary is enough.
 -->
 
 # What changes are included in this PR?
@@ -37,6 +40,8 @@ If this PR changes CI, include `make ci-runners-check` and confirm the actual ma
 # AI usage statement
 
 <!--
-If AI tools were used to build this PR, describe the tool and model where possible.
-If not applicable, write `Not used`.
+AI assistance is welcome when a human contributor owns accuracy, verification,
+and review follow-through (PRs without a responsive human owner may be closed
+without feedback). Describe the tool/harness, model, and role where possible,
+or write `Not used`.
 -->

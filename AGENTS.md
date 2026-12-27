@@ -181,6 +181,15 @@ Write page metadata and content as literal UTF-8 text. Use Chinese characters di
 
 Write deliverables as self-contained, final-state artifacts. Incorporate requested feedback directly into the artifact. Do not refer to drafts, versions, review rounds, prior wording, superseded decisions, or the editing process unless the user explicitly requests a changelog, history, or decision record.
 
+## Contribution Grounding
+
+Follow [Where Your Help Matters Most](CONTRIBUTING.md#where-your-help-matters-most) before filing issues or opening PRs:
+
+- **Start from real use and real needs:** Ground every issue and PR in actual usage, deployment, benchmarking, integration, or an accepted issue/RFC. Borrowing proven patterns from peer projects still needs a concrete PowerContext use case.
+- **Avoid speculative scanning and unowned claiming:** Do not batch-file speculative issues or PRs (defensive hardening, synthetic edge cases, boilerplate churn, or unaligned extensions), and wait for a human contributor to take ownership—plus maintainer alignment on untriaged or non-trivial issues—before implementing an issue.
+- **Check first when unsure:** If a finding lacks a clear real-world use case, check with the human contributor or start in [Discussions](https://github.com/oceanbase/powercontext/discussions) instead—ungrounded or unowned submissions may be closed without feedback.
+- **Keep verification honest:** Report only checks that actually ran and distinguish real backends/hosts from mocks.
+
 ## Commit & Pull Request Guidelines
 
 Recent history uses short Conventional Commit-style subjects, such as `feat: init powercontext`, `feat(website): establish new site style and structure`, and `chore(github): add more templates for PRs and issues`. Keep the subject concise and scoped.

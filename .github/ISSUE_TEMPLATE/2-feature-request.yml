@@ -5,7 +5,16 @@ labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
-      value: "Thank you for suggesting an improvement. Substantial changes may be asked to go through the RFC process under `docs/rfcs` before implementation."
+      value: >
+        Thank you for sharing a proposal grounded in real usage and real needs
+        (including when adapting proven ideas from peer projects); substantial
+        changes may go through the RFC process under `docs/en/rfcs` or
+        `docs/zh/rfcs`. Speculative issues from repo scanning without a clear
+        real-world use case may be closed without feedback (see
+        [CONTRIBUTING.md](https://github.com/oceanbase/powercontext/blob/master/CONTRIBUTING.md#where-your-help-matters-most));
+        feel free to start in
+        [Discussions](https://github.com/oceanbase/powercontext/discussions)
+        first if unsure.
 
   - type: textarea
     id: feature-description
@@ -47,5 +56,6 @@ body:
     id: willing-to-contribute
     attributes:
       label: Are you willing to contribute to this feature?
+      description: "Please align with maintainers before starting implementation. We prefer a human contributor to take ownership before an agent picks up an issue."
       options:
         - label: "Yes, I am willing to contribute code, docs, or design feedback."

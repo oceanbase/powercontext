@@ -5,7 +5,12 @@ labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: "Thank you for taking the time to report a bug. Please provide enough detail for maintainers to reproduce and diagnose the issue."
+      value: >
+        Thank you for reporting a bug from real usage, deployment, benchmarking,
+        or integration. We discourage speculative issues from automated
+        repository scanning—reports without a clear real-world use case may be
+        closed without feedback (see
+        [CONTRIBUTING.md](https://github.com/oceanbase/powercontext/blob/master/CONTRIBUTING.md#where-your-help-matters-most)).
 
   - type: textarea
     id: describe-bug
@@ -62,5 +67,6 @@ body:
     id: willing-to-submit-pr
     attributes:
       label: Are you willing to submit a PR to fix this bug?
+      description: "For non-trivial fixes, it helps to align with maintainers first. We prefer a human contributor to take ownership before an agent picks up an issue."
       options:
         - label: "Yes, I would like to submit a PR."
