@@ -16,13 +16,14 @@ use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor}
 use serde_json::{map::Entry, Map, Value};
 use std::{collections::BTreeSet, fmt};
 
-// Small deltas dominate streaming traffic. For larger documents, keep the
-// validation pass so a late duplicate cannot force a full tree allocation.
-const SINGLE_PASS_LIMIT: usize = 4096;
+// Compact deltas showed lower single-stream throughput with eager decoding.
+// Keep the validation pass for large events too, so a late duplicate cannot
+// force a full tree allocation. These bounds do not limit accepted input.
+pub(crate) const SINGLE_PASS_BYTES: std::ops::RangeInclusive<usize> = 129..=4096;
 
 /// Build the event while checking decoded keys, before any duplicate can overwrite a value.
 pub(crate) fn unambiguous_value(bytes: &[u8]) -> Option<Value> {
-    if bytes.len() > SINGLE_PASS_LIMIT {
+    if !SINGLE_PASS_BYTES.contains(&bytes.len()) {
         serde_json::from_slice::<UniqueKeys>(bytes).ok()?;
         return serde_json::from_slice(bytes).ok();
     }
@@ -183,9 +184,10 @@ mod tests {
             r#"{"$serde_json::private::RawValue":1}"#,
             r#"{"$serde_json::private::RawValue":"invalid"}"#,
         ] {
+            let input = format!("{input:256}");
             assert_eq!(
                 unambiguous_value(input.as_bytes()),
-                serde_json::from_str::<Value>(input).ok()
+                serde_json::from_str::<Value>(&input).ok()
             );
         }
     }

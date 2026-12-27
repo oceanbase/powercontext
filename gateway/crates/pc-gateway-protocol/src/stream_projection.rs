@@ -435,7 +435,9 @@ impl StreamProjection {
             self.metadata_only(name, data);
             return;
         }
-        if self.append_plain_text(data).is_some() {
+        if crate::json::SINGLE_PASS_BYTES.contains(&data.len())
+            && self.append_plain_text(data).is_some()
+        {
             return;
         }
         let Some(mut value) = crate::json::unambiguous_value(data).filter(Value::is_object) else {
@@ -1019,13 +1021,17 @@ mod identity_tests {
         ] {
             let mut stream = StreamProjection::default();
             for event in [&text[..], data, &done[..]] {
-                stream.event("", event);
+                let mut padded = event.to_vec();
+                padded.resize(256, b' ');
+                stream.event("", &padded);
             }
             assert!(stream.into_response().is_none());
         }
         let mut stream = StreamProjection::default();
         for event in [&text[..], &done[..], &text[..]] {
-            stream.event("", event);
+            let mut padded = event.to_vec();
+            padded.resize(256, b' ');
+            stream.event("", &padded);
         }
         assert!(stream.into_response().is_none());
     }
@@ -1037,7 +1043,9 @@ mod identity_tests {
             "",
             br#"{"choices":[{"index":0,"delta":{"content":"first"}}]}"#,
         );
-        stream.event("", br#"{"choices":[{"index":0,"delta":["ignored"]}]}"#);
+        let mut padded = br#"{"choices":[{"index":0,"delta":["ignored"]}]}"#.to_vec();
+        padded.resize(256, b' ');
+        stream.event("", &padded);
         stream.event(
             "",
             br#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
