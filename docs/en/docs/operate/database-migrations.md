@@ -17,8 +17,8 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
 1.6.4 target (stored compatibility IDs shown below):
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000` through a separate frozen source bridge.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -160,12 +160,14 @@ Rehearse on a copy and use a released build containing the change for production
 
 | Scenario | Migration behavior |
 | --- | --- |
-| Existing OceanBase in MySQL mode or embedded seekdb | Add 12 indexes for reference lookups, retain existing indexes and remove 32 physical foreign keys from 24 tables. The application checks references and enforces cascading or restricted deletes. Migration stops on orphaned records. |
+| Existing OceanBase in MySQL mode or embedded seekdb | Add the Dream history index and 12 indexes for reference lookups, retain existing indexes and remove 32 physical foreign keys from 24 tables. The application checks references and enforces cascading or restricted deletes. Migration stops on orphaned records. |
 | New MySQL-compatible database | Create the target schema generated from the same migration chain without creating and dropping foreign keys first. The default layout has 74 business tables plus `pc_schema_revision`. Vectors and embedded Code each add three tables. Enabling both gives 81 tables and 704 columns. |
-| SQLite | Keep the existing migration process, table definitions and database foreign keys. Run the migration to advance the recorded revision. |
+| SQLite | Create the Dream history index `ix_pc_dream_operation_list` and advance the revision. Keep table definitions and native foreign keys. |
+
+On these managed MySQL-compatible databases, only writes through the application's managed transactions enforce the registered references. A direct SQL insert can leave a child row without a parent. Restrict direct writes and run `verify` after imports. Verification reports orphaned rows without deleting them. Parent lookups can add network round trips, so compare representative writes on a copy before rollout.
 
 MySQL-compatible databases receive missing managed table and column comments. Existing descriptions and compatible local
-extensions stay in place. Business timestamps retain `DATETIME(6)` precision. Separate audit columns may use `DATETIME(3)`.
+extensions stay in place. Existing `DATETIME` and `DATETIME(6)` columns retain their precision. Separate audit columns may use `DATETIME(3)`.
 Upgrading from `v1_6_4` with vectors disabled requires no business data transfer or backfill. Creating indexes and
 changing comments may lock or rebuild tables. Measure duration and temporary space on a copy.
 
@@ -227,11 +229,11 @@ Existing managed databases require the full Server migration even if you keep th
 Stop all writers, [back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
 
-Both registered source paths reach `v1_6_4` after `v1_6_3`. CI selects the 1.3.0 baseline for upgrade acceptance.
+Both registered source paths reach `000` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> 000
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> 000
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
@@ -369,6 +371,8 @@ head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development 
 plans using the former PR-based Source collection identity must be rebuilt. There is no runtime alias.
 Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3` and 1.6.4 to `v1_6_4`.
 
+The shared unpublished revision `000` follows `v1_6_4` and adds the Dream history index `ix_pc_dream_operation_list` on `(scope_id, operation, accepted_at, run_id)`. It preserves retained Run payloads and supports bounded operation-filtered history reads; existing managed databases require explicit migration.
+
 ## Initialization and maintenance ownership
 
 The following inventory identifies the owners of schema changes and projection repair. "Managed" means that the
@@ -434,12 +438,11 @@ invalidation together. Reopen the plan after an interruption and resume with the
 backup policy, and evidence directory; the original maintenance window and recovery point are retained.
 Successful retry does not invalidate leases again. Full Server validators run before and after the change.
 An already matching configuration is a read-only no-op. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration.
+validate the original migration evidence and recorded revision checksums before accepting work. Atomic Memory
+projection maintenance inspects the stored embedding profile and rejects vector storage before creating a plan, backup
+or maintenance journal, even when embedding settings are omitted from the command configuration. Processing
+configuration maintenance accepts vector storage only with the Embedding settings that created the vectors; a missing
+or different profile stops it with `embedding_profile_mismatch` before anything is written.
 
 ## Atomic Memory projection maintenance
 
