@@ -16,7 +16,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { DeliveryError } from './contracts.ts'
-import { unsafeCommandEvidence, type BoundaryReader, type WorkEvent } from './materials.ts'
+import { shellCredentials, unsafeCommandEvidence, type BoundaryReader, type WorkEvent } from './materials.ts'
 
 interface Message {
   id?: string
@@ -72,6 +72,7 @@ export function createBoundaryReader(host: Pick<Context, 'get'>): BoundaryReader
     let selected: { messageId: string; seq: number; text: string } | undefined
     const userRequests: Array<string | undefined> = []
     let selectedUnavailable = false
+    let omittedCheck = false
     let remaining = limits.maxBytes
     const text = (message: Message | undefined, max: number): string | undefined => {
       if (!Array.isArray(message?.content)) return undefined
@@ -139,8 +140,9 @@ export function createBoundaryReader(host: Pick<Context, 'get'>): BoundaryReader
           continue
         }
         const isCheck = /\b(?:pytest|vitest|tox|test|check|lint|typecheck|tsc|cargo\s+test)\b/i.test(command)
-        if (!isCheck && unsafeCommandEvidence(command)) {
-          omissions.add(label('A shell observation was omitted because the command could not be included safely.',
+        if (unsafeCommandEvidence(command)) {
+          if (isCheck) omittedCheck = true
+          else omissions.add(label('A shell observation was omitted because the command could not be included safely.',
             '有一条 Shell 命令无法安全纳入交接，已省略该记录。'))
           continue
         }
@@ -148,12 +150,16 @@ export function createBoundaryReader(host: Pick<Context, 'get'>): BoundaryReader
         if (commandBytes > remaining) { omissions.add(label('Some shell commands exceeded the bounded evidence limits.', '部分 Shell 命令超出取证上限。')); continue }
         remaining -= commandBytes
         const output = text(result.data?.message, 8000)
+        const safeOutput = output && !shellCredentials(output) ? output : undefined
+        if (output && !safeOutput) {
+          omissions.add(label('Shell output containing possible credentials was omitted.', '已省略可能含凭据的 Shell 输出。'))
+        }
         if (isCheck) {
           // The model-visible text can contain program output and is not an authoritative exit code.
           events.push({ sessionId: source.sessionId, seq: result.seq, kind: 'check', command, status: 'unknown',
-            ...(output ? { details: output } : {}) })
+            ...(safeOutput ? { details: safeOutput } : {}) })
           omissions.add(label('Shell check outcomes require review; model-visible output alone does not prove an exit status.', 'Shell 检查结果需核对；模型可见的输出不能证明退出状态。'))
-        } else if (output) observe(result, label(`Shell command: ${command}\nResult (unverified): ${output}`, `Shell 命令：${command}\n结果（未经核实）：${output}`))
+        } else if (safeOutput) observe(result, label(`Shell command: ${command}\nResult (unverified): ${safeOutput}`, `Shell 命令：${command}\n结果（未经核实）：${safeOutput}`))
       }
     }
     if (!selected) throw new DeliveryError('binding_mismatch')
@@ -166,6 +172,6 @@ export function createBoundaryReader(host: Pick<Context, 'get'>): BoundaryReader
       '无法根据所选会话证据确定当前任务目标。'))
     if (pendingResults.size) omissions.add(label('Some tool results had no matching call in the bounded session window.', '在取证范围内，部分工具结果没有对应的调用。'))
     events.sort((a, b) => b.seq - a.seq)
-    return { source, objective, selectedReply: selected, events, workspace: null, omissions: [...omissions] }
+    return { source, objective, selectedReply: selected, events, omittedCheck, workspace: null, omissions: [...omissions] }
   }
 }

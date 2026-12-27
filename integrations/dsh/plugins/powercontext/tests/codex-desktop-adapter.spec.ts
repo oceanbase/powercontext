@@ -16,7 +16,7 @@
 
 import { execFile } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -29,7 +29,7 @@ const signal = new AbortController().signal
 const target = { state: 'present', version: targetVersion, configurationKey: 'test-codex-config' } as const
 const bundle = { packagePath: '/private/handoff + 中.json', binding: { effectiveCwd: '/tmp/project + 中',
   targetId: 'codex-desktop', targetVersion } } as LaunchBundle
-const fallbackTarget = { ...target, configurationKey: `codex:${process.env.CODEX_HOME || join(homedir(), '.codex')}` }
+const fallbackTarget = { ...target, configurationKey: `codex:${join(userInfo().homedir, '.codex')}` }
 const matchHandler = async () => 'match' as const
 let temporary: string | undefined
 let executableRoot: string | undefined

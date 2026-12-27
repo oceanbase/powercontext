@@ -39,7 +39,7 @@ function receipt(overrides: Record<string, unknown> = {}) {
     receiver_checks: { live_state: 'confirmed', capability: 'confirmed', authorization: 'confirmed' },
     evidence_status: 'available', unavailable_evidence: [], message: null, ...overrides }
 }
-function sourceRecord(payload = receipt(), overrides: Record<string, unknown> = {}) {
+function sourceRecord(payload: Record<string, unknown> = receipt(), overrides: Record<string, unknown> = {}) {
   const content = JSON.stringify(payload)
   return { scope_id: 'scope', source_type: 'content', source_id: bundle.receiptAttempt.sourceId,
     position: 1, handoff_receipt: true, receipt_identity: null, content, content_digest: 'sha256:' + sha256(JSON.stringify(content)), ...overrides }

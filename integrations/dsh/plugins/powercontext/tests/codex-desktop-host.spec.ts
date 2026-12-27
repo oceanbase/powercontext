@@ -24,13 +24,14 @@ import type { SourceBoundary, VerifiedPreflight } from '../src/handoff/contracts
 
 const home = vi.hoisted(() => ({ path: '' }))
 vi.mock('node:os', async importOriginal => ({
-  ...await importOriginal<typeof import('node:os')>(), homedir: () => home.path,
+  ...await importOriginal<typeof import('node:os')>(), homedir: () => home.path, userInfo: () => ({ homedir: home.path }),
 }))
 
 const hosts: Array<() => Promise<void>> = []
 
-beforeEach(async () => { home.path = await mkdtemp(join(tmpdir(), 'dsh-codex-host-')) })
+beforeEach(async () => { vi.stubEnv('CODEX_HOME', undefined); home.path = await mkdtemp(join(tmpdir(), 'dsh-codex-host-')) })
 afterEach(async () => {
+  vi.unstubAllEnvs()
   try {
     for (const stop of hosts.splice(0).reverse()) await stop()
   } finally { await rm(home.path, { recursive: true, force: true }) }

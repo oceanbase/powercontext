@@ -117,12 +117,21 @@ function checkReceipt(source: unknown, bundle: LaunchBundle, connection: Receipt
   return { state: value.status as Exclude<ReceiptState, 'awaiting'>, attribution }
 }
 
+interface ReceiptReaderOptions {
+  directory: string
+  resolveConnection: ReceiptConnectionResolver
+  now?: () => number
+}
+
 /** Independent receipt observations; use under the Host's existing single-writer lease. */
 export class LocalReceiptReader implements ReceiptReader {
   private readonly records: HandoffRecords<Observation>
   private readonly indexes: HandoffRecords<ObservationIndex>
   private readonly indexDirectory: string
-  constructor(private readonly options: { directory: string; resolveConnection: ReceiptConnectionResolver; now?: () => number }) {
+  private readonly options: ReceiptReaderOptions
+
+  constructor(options: ReceiptReaderOptions) {
+    this.options = options
     privateDirectory(options.directory)
     this.records = new HandoffRecords(options.directory, schema)
     this.indexDirectory = join(options.directory, 'by-delivery')

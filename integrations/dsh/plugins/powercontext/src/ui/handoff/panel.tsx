@@ -481,18 +481,20 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
             <p>{t.enableClaude} <code>claude plugin enable powercontext@powercontext --scope user</code></p>}
           <div className="pc-handoff-actions">
             {preflightState === 'needs_install_consent' && <>
-              <button className="pc-handoff-emphasis" disabled={!latest} onClick={() => void run(async signal => {
+              <button className="pc-handoff-emphasis" disabled={!sourceAllowed} onClick={() => void run(async signal => {
                 setPhase('installing')
                 const checked = await api.decision(preflight, true, signal)
                 setPreflight(checked)
-                await prepareDelivery(checked, signal, true)
+                await prepareDelivery(checked, signal, true, confirmedOriginal)
               })}>{t.yes}</button>
               <button onClick={() => void run(async signal => setPreflight(await api.decision(preflight, false, signal)))}>{t.no}</button>
             </>}
-            {preflightState === 'needs_user_action' && preflight.nextAction === 'reselect_source' && <button onClick={() => void run(async signal => {
+            {((preflightState === 'needs_user_action' && preflight.nextAction === 'reselect_source')
+              || (preflightState === 'needs_install_consent' && !sourceAllowed)) && <button onClick={() => void run(async signal => {
               setPhase('checking')
               const checked = await api.verify(preflight, true, signal)
-              setPreflight(checked); setConfirmedOriginal(checked.state === 'ready')
+              if (checked.preflightId !== preflight.preflightId) throw new Error('binding_mismatch')
+              setPreflight(checked); setConfirmedOriginal(checked.nextAction !== 'reselect_source')
               await prepareDelivery(checked, signal, true, true)
             })}>{t.original}</button>}
             {preflightState === 'needs_user_action' && preflight.nextAction !== 'reselect_source' && <button disabled={!sourceAllowed} onClick={() => void run(async signal => {

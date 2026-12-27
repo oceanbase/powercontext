@@ -29,7 +29,7 @@ const rows = [
   { seq: 5, time: 6, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
 ]
 const context = { ownerId: 'owner', signal: new AbortController().signal }
-function fixture(events = rows) {
+function fixture(events: readonly { seq: number; time: number; type: string; data: unknown }[] = rows) {
   const snapshotEvents = vi.fn((from: number, to: number) => events.slice(from, to))
   const session = { header: { id: 'session' }, seq: events.length, snapshotEvents }
   const host = { get: (name: string) => name === 'sessions' ? { get: (id: string) => id === 'session' ? session : undefined }
@@ -122,7 +122,30 @@ it.each([
   expect(await collectMaterials(context, source, read, 32768)).toBeUndefined()
 })
 
+function shellMaterials(command: string, output: string) {
+  const events = [
+    ...rows.slice(0, 3),
+    { seq: 3, time: 4, type: 'tool/call', data: { turn: 1, step: 1, name: 'bash', callId: 'shell',
+      arguments: JSON.stringify({ command }) } },
+    { seq: 4, time: 5, type: 'tool/result', data: { turn: 1, step: 1,
+      message: { toolCallId: 'shell', content: [{ type: 'text', text: output }] } } },
+    ...rows.slice(3).map(row => ({ ...row, seq: row.seq + 2, time: row.time + 2 })),
+  ]
+  const boundary = { ...source, throughSeq: 7, workspaceObservedAt: new Date(8).toISOString() }
+  return collectMaterials(context, boundary, fixture(events).read, 32768)
+}
+
 it.each([
+  ["curl --user 'alice:fixture-basic' https://example.invalid/status", 'observation'],
+  ['curl "--us"er=alice:fixture-basic', 'observation'],
+  ['curl -u alice:fixture-basic', 'observation'],
+  ['curl -ualice:fixture-basic', 'observation'],
+  ['curl -fsSu alice:fixture-basic', 'observation'],
+  ['curl --proxy-user=alice:fixture-basic', 'observation'],
+  ['curl -Ualice:fixture-basic', 'observation'],
+  ['curl https://alice:fixture-basic@example.invalid/status', 'observation'],
+  ['curl -\\u alice:fixture-basic && pnpm test', 'check'],
+  ['pytest --user=alice:fixture-basic', 'check'],
   ['python3 publish.py --api_key', 'observation'],
   ["python3 publish.py '--api_key'", 'observation'],
   ['python3 publish.py --api\\_key', 'observation'],
@@ -138,26 +161,25 @@ it.each([
   ["pytest --'api_key'=", 'check'],
 ])('omits sensitive shell evidence from %s', async (prefix, kind) => {
   const value = 'fixture-option-value'
-  const command = prefix + (prefix.endsWith('=') ? '' : ' ') + value
+  const command = prefix.includes('alice:') ? prefix : prefix + (prefix.endsWith('=') ? '' : ' ') + value
   const omission = kind === 'check' ? 'A check was observed but its command could not be included.'
     : 'A shell observation was omitted because the command could not be included safely.'
-  const events = [
-    ...rows.slice(0, 3),
-    { seq: 3, time: 4, type: 'tool/call', data: { turn: 1, step: 1, name: 'bash', callId: 'shell',
-      arguments: JSON.stringify({ command }) } },
-    { seq: 4, time: 5, type: 'tool/result', data: { turn: 1, step: 1,
-      message: { toolCallId: 'shell', content: [{ type: 'text', text: 'The command ran.' }] } } },
-    ...rows.slice(3).map(row => ({ ...row, seq: row.seq + 2, time: row.time + 2 })),
-  ]
-  const boundary = { ...source, throughSeq: 7, workspaceObservedAt: new Date(8).toISOString() }
-  const { read } = fixture(events)
-  const materials = await collectMaterials(context, boundary, read, 32768)
+  const materials = await shellMaterials(command, 'fixture-sensitive-output')
   expect(materials?.content.objective).toBe('Fix the defect')
   expect(materials?.serialized).not.toContain(value)
+  expect(materials?.serialized).not.toContain('fixture-basic')
+  expect(materials?.serialized).not.toContain('fixture-sensitive-output')
   expect(materials?.content.omissions).toContain(omission)
   const work = materials && deterministicWork(materials)
   expect(work?.objective).toBe('Fix the defect')
   expect(JSON.stringify(work)).not.toContain(value)
+})
+
+it.each(['pnpm test', 'sh run.sh'])('omits credentials echoed by %s', async command => {
+  const materials = await shellMaterials(command, '+ curl --user alice:fixture-echo')
+  expect(materials?.serialized).not.toContain('fixture-echo')
+  expect(materials?.content.omissions).toContain('Shell output containing possible credentials was omitted.')
+  if (command === 'pnpm test') expect(materials?.content.events).toContainEqual(expect.objectContaining({ kind: 'check', command }))
 })
 
 it('requires manual input when the original objective is outside the bounded event window', async () => {
@@ -187,6 +209,8 @@ it.each([
   'git commit -m "fix: done!"',
   'ls ~/src',
   'pnpm test',
+  'curl --user-agent integration-test https://example.invalid',
+  'pytest -k "basic validation"',
   'cargo test --locked -p pc-gateway-core',
   "awk '{print $1}' report.txt",
   'pytest --filter=test_[ab].py',

@@ -328,6 +328,20 @@ describe('preflight and installation', () => {
     expect((await f.validate(original)).source).toEqual(f.source)
   })
 
+  it('can confirm a source that advanced while waiting for consent without starting installation', async () => {
+    const f = await fixture()
+    f.state.integration = missing
+    const consent = await f.create()
+    f.state.latest = 'newer-reply'
+    await expect(f.decide(consent, 'install', true)).rejects.toMatchObject({ code: 'not_ready' })
+    const confirmed = await f.decide(consent, 'verify', true)
+    expect(confirmed).toMatchObject({ state: 'needs_install_consent', source: f.source })
+    expect(f.install).not.toHaveBeenCalled()
+    const ready = await f.decide(confirmed, 'install')
+    expect((await f.validate(ready)).source).toEqual(f.source)
+    expect(f.install).toHaveBeenCalledTimes(1)
+  })
+
   it('honors a confirmed original reply when installing a missing integration', async () => {
     const f = await fixture()
     f.state.integration = missing
@@ -351,7 +365,7 @@ describe('preflight and installation', () => {
     const f = await fixture()
     const lookupStarted = waitFor<void>()
     const allowLookup = waitFor<void>()
-    const request = vi.fn(async () => ({ kind: 'json' as const, value: {} }))
+    const request = vi.fn(async () => ({ kind: 'json' as const, status: 200, requestId: 'fixture', value: {} }))
     const assemblyRoot = await mkdir(join(f.root, 'assembly-cancel'), { mode: 0o700 }).then(() => join(f.root, 'assembly-cancel'))
     let pauseOnLookup = Number.POSITIVE_INFINITY
     let lookupsAfterReady = 0
@@ -363,12 +377,12 @@ describe('preflight and installation', () => {
       authority: {
         requireLocal: f.authority.requireLocal,
         verifySource: f.authority.verifySource,
-        async sourceConnection(context, selected) {
+        async sourceConnection() {
           if (++lookupsAfterReady === pauseOnLookup) {
             lookupStarted.resolve()
             await allowLookup.promise
           }
-          return f.authority.sourceConnection(context, selected)
+          return f.authority.sourceConnection()
         },
       },
     })
@@ -407,7 +421,7 @@ describe('preflight and installation', () => {
     const f = await fixture()
     const request = vi.fn(async (operation: string) => {
       if (operation === 'get_capabilities') f.state.latest = 'newer-reply'
-      return { kind: 'json' as const, value: operation === 'get_capabilities' ? { handoff_generation: true } : {} }
+      return { kind: 'json' as const, status: 200, requestId: 'fixture', value: operation === 'get_capabilities' ? { handoff_generation: true } : {} }
     })
     const assemblyRoot = await mkdir(join(f.root, 'assembly-source-revalidation'), { mode: 0o700 })
       .then(() => join(f.root, 'assembly-source-revalidation'))
@@ -434,6 +448,35 @@ describe('preflight and installation', () => {
     expect(request).toHaveBeenCalledWith('get_capabilities', {}, expect.any(AbortSignal))
     expect(request).not.toHaveBeenCalledWith('handoff_current_work', expect.anything(), expect.anything(), expect.anything())
     await services.close()
+  })
+
+  it.each([false, true])('rejects a newer reply during evidence collection before writing (generation: %s)', async generation => {
+    const f = await fixture()
+    const request = vi.fn(async (operation: string) => ({
+      kind: 'json' as const, status: 200, requestId: 'fixture', value: operation === 'get_capabilities' ? { handoff_generation: generation } : {},
+    }))
+    const root = join(f.root, 'assembly-boundary')
+    await mkdir(root, { mode: 0o700 })
+    const services = createHandoffServices({
+      root, catalog: f.catalog, client: { request }, signal, authority: f.authority,
+      readBoundary: async () => ({
+        source: f.source, objective: 'preserve',
+        selectedReply: { messageId: f.source.messageId, seq: f.source.throughSeq - 1, text: 'finished' },
+        events: (async function* () {
+          f.state.latest = 'newer-reply'
+          yield { kind: 'observation' as const, sessionId, seq: 1, text: 'evidence' }
+        })(), workspace: null,
+      }),
+    })
+    try {
+      const ready = await services.preflight.create(owner, {
+        requestId: 'preflight-collect', source: f.source, targetId: f.adapter.id,
+      })
+      await expect(services.delivery.prepare(owner, {
+        requestId: 'prepare-collect', preflightId: ready.preflightId, expectedRevision: ready.revision, source: f.source,
+      })).resolves.toMatchObject({ preparationState: 'failed', error: { code: 'stale_preflight' } })
+      expect(request.mock.calls.map(([operation]) => operation)).toEqual(['get_capabilities'])
+    } finally { await services.close() }
   })
 
   it('cancels continuation without undoing a completed shared installation', async () => {

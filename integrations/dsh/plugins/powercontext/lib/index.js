@@ -17,7 +17,7 @@
 import { createRequire } from "node:module";
 import { accessSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
@@ -6399,7 +6399,9 @@ const MAX_EVENTS = 512;
 const MAX_MATERIAL_BYTES = 256 * 1024;
 const MAX_WORKSPACE_BYTES = 32 * 1024;
 const MAX_WORK_INPUT_BYTES = 32 * 1024;
-const CREDENTIAL_OPTION = /(?:^|[\s;&|()<>])--(?:api[-_]key|access[-_](?:key|token)|client[-_]secret|secret(?:[-_]key)?|private[-_]key|password|passwd|passphrase|token|authorization)(?=[=\s;&|()<>]|$)/iu;
+const CREDENTIAL_OPTION = /(?:^|[\s;&|()<>])--(?:api[-_]key|access[-_](?:key|token)|client[-_]secret|secret(?:[-_]key)?|private[-_]key|password|passwd|passphrase|token|authorization|user|proxy-user|oauth2-bearer|pass|cookie)(?=[=\s;&|()<>]|$)/iu;
+const SHORT_AUTH_OPTION = /(?:^|[\s;&|()<>])-[a-z0-9#]*u/iu;
+const URL_USERINFO = /:\/\/[^\s/?#@]+@/u;
 const SHELL_OPERATOR = /[\s;&|()<>]/u;
 const SHELL_VAR_START = /[A-Za-z_@*#?0-9!-]/u;
 function normalizeCommandForCredentialScreening(command$2) {
@@ -6499,10 +6501,14 @@ function normalizeCommandForCredentialScreening(command$2) {
 	}
 	return flushWord() ? normalized : null;
 }
+/** Shell output can echo another command, including credentials absent from the original invocation. */
+function shellCredentials(text$1) {
+	return CREDENTIAL_OPTION.test(text$1) || SHORT_AUTH_OPTION.test(text$1) || URL_USERINFO.test(text$1);
+}
 function unsafeCommandEvidence(command$2) {
 	const normalized = normalizeCommandForCredentialScreening(command$2);
 	if (normalized === null) return true;
-	return CREDENTIAL_OPTION.test(normalized) || secret(command$2) || normalized !== command$2 && secret(normalized);
+	return shellCredentials(normalized) || secret(command$2) || normalized !== command$2 && secret(normalized);
 }
 function boundary(value) {
 	if (!value || !trimmed(value.sessionId, 256) || !trimmed(value.messageId, 256) || !Number.isSafeInteger(value.throughSeq) || value.throughSeq < 0 || !trimmed(value.cwd, 4096) || value.cwd.includes("\0") || !trimmed(value.workspaceObservedAt, 64) || !Number.isFinite(Date.parse(value.workspaceObservedAt))) invalid();
@@ -6580,7 +6586,8 @@ async function collectMaterials(context, source$1, read, limit, locale) {
 	let remaining = maxBytes - Buffer.byteLength(JSON.stringify(content)) - 1024;
 	if (remaining < 0) return void 0;
 	let count = 1;
-	let checksObserved = false;
+	let checksObserved = evidence.omittedCheck === true;
+	if (checksObserved) note("A check was observed but its command could not be included.", "已观测到检查，但其命令无法纳入。");
 	for await (const event of boundedEvents(evidence.events)) {
 		context.signal.throwIfAborted();
 		if (++count === MAX_EVENTS) note("The session evidence window reached the event limit.", "会话证据已达到事件数量上限。");
@@ -6614,7 +6621,7 @@ async function collectMaterials(context, source$1, read, limit, locale) {
 				kind,
 				command: command$2,
 				status,
-				details: details && available(details, 8192) ? details : void 0,
+				details: details && available(details, 8192) && !shellCredentials(details) ? details : void 0,
 				revision: revision && available(revision, 256) ? revision : void 0,
 				workspaceObservedAt: trimmed(workspaceObservedAt, 64) ? workspaceObservedAt : void 0,
 				exitCode: Number.isSafeInteger(exitCode) ? exitCode : void 0
@@ -6745,12 +6752,18 @@ function isHandoffLocale(value) {
 //#endregion
 //#region src/handoff/prepare.ts
 async function prepareCarrier(context, binding, input, deliveryId, resolve$1, readBoundary, markDispatched) {
-	const { client, generation, assertDispatch } = await resolve$1(context, binding);
+	const { client, generation, assertDispatch, verifySource } = await resolve$1(context, binding);
 	const scope = binding.scopeId;
+	let firstRequest = true;
 	const call$1 = async (operation, payload, mayWrite = false, signal = context.signal) => {
 		signal.throwIfAborted();
 		if (hasSecretContent(operation, payload)) invalid();
+		if (firstRequest && verifySource) {
+			await verifySource();
+			signal.throwIfAborted();
+		}
 		assertDispatch?.();
+		firstRequest = false;
 		if (mayWrite) markDispatched();
 		const result$1 = await client.request(operation, {
 			...payload,
@@ -7915,7 +7928,8 @@ var PreflightService = class {
 			nextAction: void 0,
 			decision: input
 		}));
-		if (input.action === "install" && record$3.state !== "needs_install_consent" || input.action === "verify" && record$3.state !== "needs_user_action" || input.action === "decline" || input.confirmOriginal && (input.action !== "verify" || record$3.nextAction !== "reselect_source")) throw new HandoffError("not_ready");
+		const confirmBeforeInstall = input.action === "verify" && input.confirmOriginal && record$3.state === "needs_install_consent";
+		if (input.action === "install" && record$3.state !== "needs_install_consent" || input.action === "verify" && record$3.state !== "needs_user_action" && !confirmBeforeInstall || input.action === "decline" || input.confirmOriginal && !confirmBeforeInstall && (input.action !== "verify" || record$3.nextAction !== "reselect_source")) throw new HandoffError("not_ready");
 		context.signal.throwIfAborted();
 		const adapter = this.options.catalog.require(record$3.targetId);
 		const installing = input.action === "install";
@@ -7927,6 +7941,7 @@ var PreflightService = class {
 			code: void 0
 		});
 		return this.run(context, updated, async (call$1, set) => {
+			if (confirmBeforeInstall) await this.options.authority.verifySource(call$1, record$3.source, false);
 			if (installing) {
 				await this.options.authority.verifySource(call$1, record$3.source, !updated.confirmedOriginal);
 				const result$1 = await this.waitForInstall(call$1, adapter, record$3);
@@ -8811,6 +8826,7 @@ var LocalReceiptReader = class {
 	records;
 	indexes;
 	indexDirectory;
+	options;
 	constructor(options) {
 		this.options = options;
 		privateDirectory(options.directory);
@@ -9017,12 +9033,11 @@ function createHandoffServices({ root, authority, catalog, client, signal, autho
 			if (live.serverIdentity !== binding.serverIdentity || live.scopeId !== binding.scopeId || live.connectionRef !== binding.connectionRef || live.connectionGeneration !== binding.connectionGeneration) throw new DeliveryError("binding_mismatch");
 			const capabilities$1 = readBoundary ? await client.request("get_capabilities", {}, context.signal) : void 0;
 			assertInstaller();
-			await preflight.verifyForDispatch(context, binding);
-			assertInstaller();
 			const value = capabilities$1?.kind === "json" ? capabilities$1.value : void 0;
 			return {
 				client,
 				assertDispatch: assertInstaller,
+				verifySource: () => preflight.verifyForDispatch(context, binding),
 				...value && typeof value === "object" && !Array.isArray(value) && value.handoff_generation === true ? { generation: {
 					maxInputBytes: 192 * 1024,
 					maxOutputBytes: 8e3
@@ -9110,7 +9125,11 @@ async function run$1(executable, args, signal) {
 		signal,
 		timeout: 5e3,
 		maxBuffer: 1024 * 1024,
-		encoding: "utf8"
+		encoding: "utf8",
+		env: {
+			PATH: "/usr/bin:/bin",
+			LANG: "C"
+		}
 	});
 	return stdout;
 }
@@ -9133,28 +9152,31 @@ function validServerUrl$1(value) {
 /** Qualification is supplied by the integrator; local probing alone is never qualification. */
 function createCodexDesktopAdapter(options) {
 	const app = options.appPath ?? DEFAULT_APP;
-	const codexHome = process.env.CODEX_HOME || join(homedir(), ".codex");
+	const home = userInfo().homedir;
+	const codexHome = join(home, ".codex");
 	const qualification = options.qualification && { ...options.qualification };
 	const buildReceiverPrompt$1 = options.buildReceiverPrompt;
 	if (!isAbsolute(app) || options.qualification && (!options.qualification.evidence.trim() || !options.qualification.targetVersion.trim() || typeof options.buildReceiverPrompt !== "function") || !options.runtime && !isAbsolute(codexHome) || options.runtime && !options.runtime.configurationKey.trim() || options.buildReceiverPrompt !== void 0 && typeof options.buildReceiverPrompt !== "function" || options.setup && (!isAbsolute(options.setup.executable) || options.setup.source !== void 0 && !isAbsolute(options.setup.source) || !validServerUrl$1(options.setup.serverUrl))) throw new Error("Codex Desktop requires valid application, qualification, configuration and receiver prompt");
 	const cli = join(app, CLI_PATH);
 	const configurationKey = options.runtime?.configurationKey ?? `codex:${codexHome}`;
 	const env = {
-		...process.env,
-		CODEX_HOME: codexHome,
-		PATH: `${dirname(cli)}:${process.env.PATH ?? "/usr/bin:/bin"}`
+		HOME: home,
+		PATH: `${dirname(cli)}:/usr/bin:/bin`,
+		LANG: "C"
 	};
 	const requireTarget = (target) => {
-		if (!target.version.trim() || qualification && target.version !== qualification.targetVersion || target.configurationKey !== configurationKey) throw new HandoffError("binding_mismatch");
+		if (options.profileMatches?.() === false || !target.version.trim() || qualification && target.version !== qualification.targetVersion || target.configurationKey !== configurationKey) throw new HandoffError("binding_mismatch");
 	};
 	const inspectHandler = options.inspectHandler ?? inspectCodexDesktopHandler;
 	return {
 		id: "codex-desktop",
 		version: "1",
-		...qualification ? { qualification: {
-			platform: "darwin",
-			evidence: qualification.evidence
-		} } : {},
+		get qualification() {
+			return qualification && options.profileMatches?.() !== false ? {
+				platform: "darwin",
+				evidence: qualification.evidence
+			} : void 0;
+		},
 		async detect(signal) {
 			signal.throwIfAborted();
 			if (process.platform !== "darwin") return { state: "unsupported" };
@@ -9325,15 +9347,20 @@ const SAFE_PART = /^[A-Za-z0-9._-]+$/u;
 const MAX_OUTPUT = 2 * 1024 * 1024;
 /** Compose detection and the runtime without opening the Host's delivery store. */
 function createHostCodexDesktopAdapter(options) {
-	const { appPath = "/Applications/ChatGPT.app", buildReceiverPrompt: buildReceiverPrompt$1, qualification, deliveryStorage, ...runtimeOptions } = options;
+	const { appPath = "/Applications/ChatGPT.app", buildReceiverPrompt: buildReceiverPrompt$1, qualification, deliveryStorage, setup } = options;
+	const home = userInfo().homedir;
+	const codexHome = join(home, ".codex");
+	const profileMatches = () => homedir() === home && (options.codexHome ?? codexHome) === codexHome && (process.env.CODEX_HOME ?? codexHome) === codexHome;
 	return createCodexDesktopAdapter({
 		appPath,
 		runtime: createRuntime$1({
-			...runtimeOptions,
+			codexHome,
+			setup,
 			cliPath: join(appPath, "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 		}, deliveryStorage),
 		buildReceiverPrompt: buildReceiverPrompt$1,
-		qualification
+		qualification,
+		profileMatches
 	});
 }
 function object$4(value) {
@@ -9361,10 +9388,19 @@ function validServerUrl(value) {
 	}
 }
 function envFor(options) {
+	const home = userInfo().homedir;
 	return {
-		...process.env,
-		CODEX_HOME: options.codexHome,
-		PATH: `${dirname(options.cliPath)}:${process.env.PATH ?? "/usr/bin:/bin"}`
+		HOME: home,
+		LANG: "C",
+		PATH: [
+			dirname(options.cliPath),
+			join(home, ".local/bin"),
+			"/opt/homebrew/bin",
+			"/usr/local/bin",
+			"/usr/bin",
+			"/bin"
+		].join(":"),
+		...options.codexHome === join(home, ".codex") ? {} : { CODEX_HOME: options.codexHome }
 	};
 }
 async function command$1(file, args, cwd, env, signal) {
@@ -9637,7 +9673,9 @@ print(json.dumps({"scope":scope,"identity":identity,"endpoint":s.server_url,"gen
 async function scopeObservation(options, cwd, root, key$2, signal) {
 	const python = join(root, ".venv/bin/python");
 	const env = {
-		...envFor(options),
+		HOME: userInfo().homedir,
+		CODEX_HOME: options.codexHome,
+		PATH: "/usr/bin:/bin",
 		PC_HANDOFF_OBSERVATION_KEY: key$2
 	};
 	const result$1 = object$4(JSON.parse(await command$1(python, [
@@ -10961,7 +10999,6 @@ function createDefaultTargetAdapters(options) {
 		"/bin"
 	].filter(isAbsolute).join(delimiter);
 	const executable = options.powercontextExecutable ?? installedExecutable("powercontext", path);
-	const codexHome = options.codexHome ?? process.env.CODEX_HOME ?? join(home, ".codex");
 	const setup = executable && options.sourceServerUrl ? {
 		executable,
 		serverUrl: options.sourceServerUrl,
@@ -10992,7 +11029,7 @@ function createDefaultTargetAdapters(options) {
 	return [
 		createHostCodexDesktopAdapter({
 			appPath: options.codexAppPath,
-			codexHome,
+			codexHome: options.codexHome,
 			deliveryStorage: options.deliveryStorage,
 			setup,
 			buildReceiverPrompt,
@@ -11041,6 +11078,7 @@ function createBoundaryReader(host) {
 		let selected;
 		const userRequests = [];
 		let selectedUnavailable = false;
+		let omittedCheck = false;
 		let remaining = limits.maxBytes;
 		const text$1 = (message, max) => {
 			if (!Array.isArray(message?.content)) return void 0;
@@ -11113,8 +11151,9 @@ function createBoundaryReader(host) {
 					continue;
 				}
 				const isCheck = /\b(?:pytest|vitest|tox|test|check|lint|typecheck|tsc|cargo\s+test)\b/i.test(command$2);
-				if (!isCheck && unsafeCommandEvidence(command$2)) {
-					omissions.add(label("A shell observation was omitted because the command could not be included safely.", "有一条 Shell 命令无法安全纳入交接，已省略该记录。"));
+				if (unsafeCommandEvidence(command$2)) {
+					if (isCheck) omittedCheck = true;
+					else omissions.add(label("A shell observation was omitted because the command could not be included safely.", "有一条 Shell 命令无法安全纳入交接，已省略该记录。"));
 					continue;
 				}
 				const commandBytes = Buffer.byteLength(command$2);
@@ -11124,6 +11163,8 @@ function createBoundaryReader(host) {
 				}
 				remaining -= commandBytes;
 				const output = text$1(result$1.data?.message, 8e3);
+				const safeOutput = output && !shellCredentials(output) ? output : void 0;
+				if (output && !safeOutput) omissions.add(label("Shell output containing possible credentials was omitted.", "已省略可能含凭据的 Shell 输出。"));
 				if (isCheck) {
 					events.push({
 						sessionId: source$1.sessionId,
@@ -11131,10 +11172,10 @@ function createBoundaryReader(host) {
 						kind: "check",
 						command: command$2,
 						status: "unknown",
-						...output ? { details: output } : {}
+						...safeOutput ? { details: safeOutput } : {}
 					});
 					omissions.add(label("Shell check outcomes require review; model-visible output alone does not prove an exit status.", "Shell 检查结果需核对；模型可见的输出不能证明退出状态。"));
-				} else if (output) observe(result$1, label(`Shell command: ${command$2}\nResult (unverified): ${output}`, `Shell 命令：${command$2}\n结果（未经核实）：${output}`));
+				} else if (safeOutput) observe(result$1, label(`Shell command: ${command$2}\nResult (unverified): ${safeOutput}`, `Shell 命令：${command$2}\n结果（未经核实）：${safeOutput}`));
 			}
 		}
 		if (!selected) throw new DeliveryError("binding_mismatch");
@@ -11148,6 +11189,7 @@ function createBoundaryReader(host) {
 			objective,
 			selectedReply: selected,
 			events,
+			omittedCheck,
 			workspace: null,
 			omissions: [...omissions]
 		};

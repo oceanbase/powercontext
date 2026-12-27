@@ -32,6 +32,8 @@ export type Carrier =
 
 export interface PreparationConnection {
   client: Pick<PowerContextClient, 'request'>
+  /** Verify the live source after any asynchronous evidence reads, before the first request. */
+  verifySource?: () => Promise<void>
   /** Synchronous Host guard for changes since connection resolution. */
   assertDispatch?: () => void
   /** Opt in only when the trusted connection has a configured generation pipeline. */
@@ -52,12 +54,18 @@ export async function prepareCarrier(
   readBoundary: BoundaryReader | undefined,
   markDispatched: () => void,
 ): Promise<Carrier | undefined> {
-  const { client, generation, assertDispatch } = await resolve(context, binding)
+  const { client, generation, assertDispatch, verifySource } = await resolve(context, binding)
   const scope = binding.scopeId
+  let firstRequest = true
   const call = async (operation: string, payload: JsonObject, mayWrite = false, signal = context.signal) => {
     signal.throwIfAborted()
     if (hasSecretContent(operation, payload)) invalid()
+    if (firstRequest && verifySource) {
+      await verifySource()
+      signal.throwIfAborted()
+    }
     assertDispatch?.()
+    firstRequest = false
     if (mayWrite) markDispatched()
     const result = await client.request(operation, { ...payload, scope_id: scope }, signal,
       operation === 'prepare_handoff' && input.locale ? { handoffLanguage: input.locale } : undefined)

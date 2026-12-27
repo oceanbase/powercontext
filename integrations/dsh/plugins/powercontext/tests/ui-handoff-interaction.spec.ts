@@ -71,9 +71,9 @@ async function input(index: number, value: string) {
     item.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-function props(ports: HandoffPorts, id = 'm1') {
+function props(ports: HandoffPorts, id = 'm1', latestId = 'm1') {
   const chat = { timeline: { turnOrder: [1] }, locations: { getTurn: () => ['last'] },
-    nodes: { get: () => ({ kind: 'turn-tail', data: { closing: { finalNode: { messageId: 'm1' } } } }) } }
+    nodes: { get: () => ({ kind: 'turn-tail', data: { closing: { finalNode: { messageId: latestId } } } }) } }
   return { sessionId: 's1', messageId: id, ports, useChat: <T,>(selector: (value: typeof chat) => T) => selector(chat) }
 }
 
@@ -273,7 +273,7 @@ it('preflights, prepares and opens once from the target selection without showin
     }
     throw new Error(path)
   }))
-  await act(async () => root.render(React.createElement(HandoffAction, props({ resolveBoundary: async () => source }))))
+  await act(async () => root.render(React.createElement(HandoffAction, props({ resolveBoundary: async () => source, readReceipt: async () => { throw new Error('unused') } }))))
   await click('交接给其他 Agent'); await click('Codex Desktop')
   expect(operations).toEqual(['/powercontext/preflights', '/powercontext/deliveries', '/powercontext/deliveries/d1/launch'])
   expect(document.body.querySelector('textarea')).toBeNull()
@@ -293,7 +293,7 @@ it('does not auto-open if a cancelled preparation returns a saved package late',
     launched()
     throw new Error(path)
   }))
-  await act(async () => root.render(React.createElement(HandoffAction, props({ resolveBoundary: async () => source }))))
+  await act(async () => root.render(React.createElement(HandoffAction, props({ resolveBoundary: async () => source, readReceipt: async () => { throw new Error('unused') } }))))
   await click('交接给其他 Agent'); await click('Codex Desktop'); await click('取消交接')
   await act(async () => complete(json(snapshot(delivery('prepared')))))
   expect(launched).not.toHaveBeenCalled()
@@ -597,6 +597,46 @@ it('shows the authenticated principal from a validated receipt', async () => {
   expect(document.body.textContent).toContain('接收方已确认')
   expect(document.body.textContent).toContain('已认证的接收方')
   expect(document.body.textContent).toContain('user · receiver-a')
+})
+
+it.each(['before', 'during'])('keeps original-reply confirmation separate when the source advances %s consent', async timing => {
+  const original = { ...ready, preflightId: `original-install-${timing}` }
+  const decisions: unknown[] = []
+  const preparations: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url)
+    if (path === '/powercontext/targets') return json({ targets: [{ targetId: 'codex-desktop', availability: 'requires_preflight' }] })
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    if (path === '/powercontext/preflights') return json({ ...original, revision: timing === 'before' ? 3 : 2, state: 'needs_install_consent' })
+    if (path === `/powercontext/preflights/${original.preflightId}/install`) {
+      decisions.push(body)
+      if (body.expectedRevision === 2) return json({ ...original, revision: 3, state: 'needs_user_action', nextAction: 'reselect_source' })
+      if (body.expectedRevision === 3) return json({ ...original, revision: 4, state: 'needs_install_consent' })
+      return json({ ...original, revision: 5 })
+    }
+    if (path === '/powercontext/deliveries') {
+      preparations.push(body)
+      const item = delivery('needs_input')
+      return json({ ...snapshot({ ...item, binding: { ...item.binding, preflightId: original.preflightId } }), preflight: { ...original, revision: 5 } })
+    }
+    throw new Error(path)
+  }))
+  const ports: HandoffPorts = { resolveBoundary: async () => source, readReceipt: async () => { throw new Error('unused') } }
+  await act(async () => root.render(React.createElement(HandoffAction, props(ports))))
+  await click('交接给其他 Agent'); await click('Codex Desktop')
+  if (timing === 'during') await click('同意安装')
+  await act(async () => root.render(React.createElement(HandoffAction, props(ports, 'm1', 'm2'))))
+  if (timing === 'before') expect(button('同意安装').disabled).toBe(true)
+  await click('继续使用原来的回复')
+  expect(decisions).toEqual([
+    ...(timing === 'during' ? [{ sessionId: 's1', expectedRevision: 2, consent: true }] : []),
+    { sessionId: 's1', expectedRevision: 3, verify: true, confirmOriginal: true },
+  ])
+  expect(preparations).toEqual([])
+  expect(button('同意安装').disabled).toBe(false)
+  await click('同意安装')
+  expect(decisions.at(-1)).toEqual({ sessionId: 's1', expectedRevision: 4, consent: true })
+  expect(preparations).toEqual([expect.objectContaining({ preflightId: original.preflightId, expectedRevision: 5, source })])
 })
 
 it('only starts installation after an explicit affirmative decision', async () => {

@@ -218,10 +218,13 @@ export class PreflightService implements PreflightGate {
     if (input.action === 'decline' && record.state === 'needs_install_consent') {
       return view(this.update(record, { state: 'cancelled', code: 'cancelled', nextAction: undefined, decision: input }))
     }
+    // The client can notice a newer turn while the installation consent dialog is open.
+    // Confirming that boundary must never also authorize installation.
+    const confirmBeforeInstall = input.action === 'verify' && input.confirmOriginal && record.state === 'needs_install_consent'
     if ((input.action === 'install' && record.state !== 'needs_install_consent')
-      || (input.action === 'verify' && record.state !== 'needs_user_action')
+      || (input.action === 'verify' && record.state !== 'needs_user_action' && !confirmBeforeInstall)
       || input.action === 'decline'
-      || (input.confirmOriginal && (input.action !== 'verify' || record.nextAction !== 'reselect_source'))) {
+      || (input.confirmOriginal && !confirmBeforeInstall && (input.action !== 'verify' || record.nextAction !== 'reselect_source'))) {
       throw new HandoffError('not_ready')
     }
     context.signal.throwIfAborted()
@@ -230,6 +233,7 @@ export class PreflightService implements PreflightGate {
     const updated = this.update(record, { state: installing ? 'installing' : 'verifying', decision: input,
       confirmedOriginal: record.confirmedOriginal || input.confirmOriginal, nextAction: undefined, code: undefined })
     return this.run(context, updated, async (call, set) => {
+      if (confirmBeforeInstall) await this.options.authority.verifySource(call, record.source, false)
       if (installing) {
         await this.options.authority.verifySource(call, record.source, !updated.confirmedOriginal)
         const result = await this.waitForInstall(call, adapter, record)

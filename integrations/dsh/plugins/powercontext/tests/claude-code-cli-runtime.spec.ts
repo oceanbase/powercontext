@@ -130,6 +130,8 @@ function gitWorktree(main: string, linked: string) {
 
 test('resolves the installed plugin against the Server and rejects routing and access changes', async ({ fixture }) => {
   const { root, config, workspace, executable, endpoint, receiver, signal, launch, setHandoffToolsAvailable } = fixture
+  // Keep project-scoped settings keyed to the fixture even when TMPDIR is inside a checkout.
+  execFileSync('git', ['init', '-q', '--template='], { cwd: workspace, env: { PATH: '/usr/bin:/bin' } })
   await writeFile(join(workspace, 'json.py'), 'raise RuntimeError("workspace module must not be imported")\n')
   const packages = join(root, 'packages')
   const overridePreferences = join(config, '.claude.json')

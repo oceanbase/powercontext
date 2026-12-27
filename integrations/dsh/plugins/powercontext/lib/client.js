@@ -2457,24 +2457,25 @@ function HandoffPanel({ sessionId, messageId, ports, locale, active, latest, onO
 								children: [
 									preflightState === "needs_install_consent" && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 										className: "pc-handoff-emphasis",
-										disabled: !latest,
+										disabled: !sourceAllowed,
 										onClick: () => void run(async (signal) => {
 											setPhase("installing");
 											const checked = await api.decision(preflight, true, signal);
 											setPreflight(checked);
-											await prepareDelivery(checked, signal, true);
+											await prepareDelivery(checked, signal, true, confirmedOriginal);
 										}),
 										children: t.yes
 									}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 										onClick: () => void run(async (signal) => setPreflight(await api.decision(preflight, false, signal))),
 										children: t.no
 									})] }),
-									preflightState === "needs_user_action" && preflight.nextAction === "reselect_source" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+									(preflightState === "needs_user_action" && preflight.nextAction === "reselect_source" || preflightState === "needs_install_consent" && !sourceAllowed) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 										onClick: () => void run(async (signal) => {
 											setPhase("checking");
 											const checked = await api.verify(preflight, true, signal);
+											if (checked.preflightId !== preflight.preflightId) throw new Error("binding_mismatch");
 											setPreflight(checked);
-											setConfirmedOriginal(checked.state === "ready");
+											setConfirmedOriginal(checked.nextAction !== "reselect_source");
 											await prepareDelivery(checked, signal, true, true);
 										}),
 										children: t.original

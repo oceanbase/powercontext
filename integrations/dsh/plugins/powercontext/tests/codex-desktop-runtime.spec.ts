@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { createCodexDesktopRuntime } from '../src/handoff/adapters/codex-desktop-runtime.ts'
 import type { LaunchBundle } from '../src/handoff/contracts.ts'
 
@@ -48,7 +48,8 @@ async function fixture() {
   const state = join(temp, 'state.json')
   await writeFile(state, JSON.stringify({ enabled: true, installed: true, trusted: true, tools: true, sandbox: true }))
   const cli = join(temp, 'codex')
-  await writeFile(cli, `#!/usr/bin/env node
+  await writeFile(cli, `#!${process.execPath}
+if(process.env.DSH_PRIVATE_VALUE || process.env.POWERCONTEXT_CODEX_AUTHORIZATION || process.env.POWERCONTEXT_CODEX_SCOPE_ID)process.exit(1);
 const fs=require('fs'),crypto=require('crypto'),readline=require('readline');
 const s=JSON.parse(fs.readFileSync(${JSON.stringify(state)})); const a=process.argv.slice(2);
 const root=${JSON.stringify(root)}, cwd=process.cwd(), home=${JSON.stringify(home)};
@@ -98,7 +99,19 @@ async function state(path: string, update: Record<string, unknown>) {
   await writeFile(path, JSON.stringify({ ...previous, ...update }))
 }
 
-afterEach(async () => { if (temp) await rm(temp, { recursive: true, force: true }); temp = '' })
+afterEach(async () => { vi.unstubAllEnvs(); if (temp) await rm(temp, { recursive: true, force: true }); temp = '' })
+
+it('does not forward DSH credentials or routing overrides to Desktop probes', async () => {
+  const f = await fixture()
+  vi.stubEnv('POWERCONTEXT_CODEX_AUTHORIZATION', 'Bearer fixture')
+  vi.stubEnv('POWERCONTEXT_CODEX_SCOPE_ID', 'dsh-only')
+  vi.stubEnv('DSH_PRIVATE_VALUE', 'dsh-only')
+  await writeFile(join(f.root, 'settings.py'), `import os
+assert not any(k in os.environ for k in ['POWERCONTEXT_CODEX_AUTHORIZATION','POWERCONTEXT_CODEX_SCOPE_ID','DSH_PRIVATE_VALUE'])
+` + await readFile(join(f.root, 'settings.py'), 'utf8'))
+  const runtime = createCodexDesktopRuntime(f.options)
+  await expect(runtime.resolveEnvironment(target, f.cwd, signal)).resolves.toMatchObject({ scopeId: 'scope-a' })
+}, 30_000)
 
 it('observes target tools, trusted hooks, Scope and sandbox package readability', async () => {
   const f = await fixture()

@@ -796,7 +796,7 @@ describe('local DSH handoff deliveries', () => {
     try {
       expect(signal.aborted).toBe(true)
       expect((await preparing).preparationState).toBe('unknown')
-      expect(() => new LocalDeliveryService({ directory })).toThrow()
+      expect(() => new LocalDeliveryService({ directory, resolveConnection })).toThrow()
     } finally {
       finish.resolve('opened')
       await shutdown

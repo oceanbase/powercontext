@@ -65,12 +65,14 @@ export function createHandoffServices({ root, authority, catalog, client, signal
       }
       const capabilities = readBoundary ? await client.request('get_capabilities', {}, context.signal) : undefined
       assertInstaller()
-      await preflight.verifyForDispatch(context, binding)
-      assertInstaller()
       const value = capabilities?.kind === 'json' ? capabilities.value : undefined
       const enabled = value && typeof value === 'object' && !Array.isArray(value)
         && (value as Record<string, unknown>).handoff_generation === true
-      return { client, assertDispatch: assertInstaller, ...(enabled ? { generation: { maxInputBytes: 192 * 1024, maxOutputBytes: 8000 } } : {}) }
+      return {
+        client, assertDispatch: assertInstaller,
+        verifySource: () => preflight.verifyForDispatch(context, binding),
+        ...(enabled ? { generation: { maxInputBytes: 192 * 1024, maxOutputBytes: 8000 } } : {}),
+      }
     },
   })
   const launch = new LaunchService({

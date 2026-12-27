@@ -19,7 +19,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { createDefaultTargetAdapters } from '../src/handoff/adapters/defaults.ts'
 import type { LaunchBundle } from '../src/handoff/contracts.ts'
 import { TargetCatalog } from '../src/handoff/targets.ts'
@@ -42,6 +42,7 @@ beforeAll(async () => {
 afterAll(async () => { if (executableRoot) await rm(executableRoot, { recursive: true, force: true }) })
 
 async function fixture() {
+  vi.stubEnv('CODEX_HOME', undefined)
   temporary = await mkdtemp(join(tmpdir(), 'pc-codex-registry-'))
   const app = join(temporary, 'ChatGPT.app')
   const bin = join(app, 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS')
@@ -54,12 +55,12 @@ async function fixture() {
 </dict></plist>`)
   await symlink(executable, join(bin, 'codex'))
   return {
-    root: temporary, codexHome: temporary, codexAppPath: app,
+    root: temporary, codexAppPath: app,
     deliveryStorage: () => { throw new Error('Discovery must not open delivery storage') },
   }
 }
 
-afterEach(async () => { if (temporary) await rm(temporary, { recursive: true, force: true }); temporary = '' })
+afterEach(async () => { vi.unstubAllEnvs(); if (temporary) await rm(temporary, { recursive: true, force: true }); temporary = '' })
 
 it.skipIf(process.platform !== 'darwin')('offers Codex and CLI preflight by default, with Desktop Code still detection-only', async () => {
   const options = await fixture()
@@ -94,4 +95,22 @@ it.skipIf(process.platform !== 'darwin')('uses the shared unsent draft for the s
     qualification: null, diagnostics: 'available', action: 'manual_setup_or_export',
   })
   expect(() => new TargetCatalog([adapter, adapter], 'linux')).toThrow()
+  vi.stubEnv('CODEX_HOME', join(options.root, 'other'))
+  await expect(adapter.resolveEnvironment(result, options.root, signal)).rejects.toMatchObject({ code: 'binding_mismatch' })
+  expect(() => adapter.launchIntent(result, { ...bundle, packagePath }, 'zh-CN'))
+    .toThrow(expect.objectContaining({ code: 'binding_mismatch' }))
 }, 30_000)
+
+it('does not qualify a DSH-only Codex profile for the macOS URL handler', () => {
+  vi.stubEnv('CODEX_HOME', undefined)
+  const catalog = new TargetCatalog(createDefaultTargetAdapters({
+    deliveryStorage: () => { throw new Error('An unverified profile must not open storage') },
+  }), 'darwin')
+  expect(catalog.require('codex-desktop').id).toBe('codex-desktop')
+  vi.stubEnv('CODEX_HOME', join(tmpdir(), 'dsh-only-profile'))
+  expect(catalog.list().find(row => row.targetId === 'codex-desktop')).toMatchObject({
+    qualification: null, diagnostics: 'available', availability: 'unavailable',
+  })
+  expect(() => catalog.require('codex-desktop')).toThrow()
+  expect(catalog.require('claude-code-cli').id).toBe('claude-code-cli')
+})

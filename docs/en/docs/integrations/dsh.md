@@ -435,6 +435,10 @@ Preflight checks the receiver configuration each time. A different version, mism
 unverified package access stops automatic launch. **Claude Desktop (Code)** is available for installation checks;
 one-click handoff requires a way to verify its actual new session.
 
+For Codex Desktop, use the macOS account's default `~/.codex` profile. If DSH overrides `HOME` or `CODEX_HOME`
+to point elsewhere, only installation checks are available. Configure the receiving plugin in Desktop itself.
+The probes do not inherit DSH's credentials or Scope overrides.
+
 For Claude Code CLI, use the default local Claude profile and ordinary local permissions in Terminal.app.
 If the link is not registered or no supported terminal is recorded, open Claude Code interactively in a trusted
 folder from a supported terminal and run `/help`, then check again. If PowerContext is missing in the target,
@@ -454,9 +458,10 @@ capabilities available in your agent.
    Scope. Install a missing target application yourself.
 2. If the panel offers to install or repair PowerContext in the target, review the prompt and explicitly accept or
    decline. Follow the instructions and check again afterward. Cancellation does not undo an installation that has
-   already completed. If a new reply appeared in the meantime, reselect the reply or explicitly continue with the
-   original.
+   already completed. If another turn starts, reselect the reply or explicitly continue with the original.
+   Confirming the original reply still requires a separate decision to install or repair the integration.
 3. Once preflight passes, PowerContext prepares the handoff from the selected reply and its bounded context.
+   Shell commands with recognized credential options such as `--user` or `-u` and their output are omitted.
    When generation is disabled, it can transfer the active objective, reply and available observations for review.
    If later messages leave the objective unclear or required context is missing or unsafe, the menu asks you to supply it.
 4. The prefilled draft contains a short request and the package path. Check the working directory, edit the request or

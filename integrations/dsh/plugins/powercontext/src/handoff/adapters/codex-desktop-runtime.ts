@@ -17,6 +17,7 @@
 import { spawn, execFile } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
@@ -46,14 +47,20 @@ type RuntimeConfig = Omit<CodexDesktopRuntimeOptions, keyof DeliveryStorage>
 /** Compose detection and the runtime without opening the Host's delivery store. */
 export function createHostCodexDesktopAdapter(
   options: Pick<CodexDesktopAdapterOptions, 'appPath' | 'buildReceiverPrompt' | 'qualification'>
-    & Omit<RuntimeConfig, 'cliPath'> & { deliveryStorage: () => DeliveryStorage },
+    & Pick<RuntimeConfig, 'setup'> & { codexHome?: string; deliveryStorage: () => DeliveryStorage },
 ) {
-  const { appPath = '/Applications/ChatGPT.app', buildReceiverPrompt, qualification, deliveryStorage, ...runtimeOptions } = options
+  const { appPath = '/Applications/ChatGPT.app', buildReceiverPrompt, qualification, deliveryStorage, setup } = options
+  // The qualified macOS URL handler uses the login account's default profile. Neither
+  // DSH nor the deep link can override a running Desktop application's environment.
+  const home = userInfo().homedir
+  const codexHome = join(home, '.codex')
+  const profileMatches = () => homedir() === home && (options.codexHome ?? codexHome) === codexHome
+    && (process.env.CODEX_HOME ?? codexHome) === codexHome
   const runtime = createRuntime({
-    ...runtimeOptions,
+    codexHome, setup,
     cliPath: join(appPath, 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'),
   }, deliveryStorage)
-  return createCodexDesktopAdapter({ appPath, runtime, buildReceiverPrompt, qualification })
+  return createCodexDesktopAdapter({ appPath, runtime, buildReceiverPrompt, qualification, profileMatches })
 }
 
 type ObjectValue = Record<string, unknown>
@@ -84,7 +91,14 @@ function validServerUrl(value: string): boolean {
   } catch { return false }
 }
 function envFor(options: RuntimeConfig): NodeJS.ProcessEnv {
-  return { ...process.env, CODEX_HOME: options.codexHome, PATH: `${dirname(options.cliPath)}:${process.env.PATH ?? '/usr/bin:/bin'}` }
+  const home = userInfo().homedir
+  // Let the embedded CLI report its own default home on the native URL path. Only a
+  // separately supplied Desktop runtime can explicitly select a non-default home.
+  return {
+    HOME: home, LANG: 'C',
+    PATH: [dirname(options.cliPath), join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].join(':'),
+    ...(options.codexHome === join(home, '.codex') ? {} : { CODEX_HOME: options.codexHome }),
+  }
 }
 async function command(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
   const { stdout } = await execFileAsync(file, args, { cwd, env, signal, timeout: 30_000, maxBuffer: MAX_OUTPUT, encoding: 'utf8' })
@@ -295,7 +309,8 @@ print(json.dumps({"scope":scope,"identity":identity,"endpoint":s.server_url,"gen
 
 async function scopeObservation(options: RuntimeConfig, cwd: string, root: string, key: string, signal: AbortSignal) {
   const python = join(root, '.venv/bin/python')
-  const env = { ...envFor(options), PC_HANDOFF_OBSERVATION_KEY: key }
+  const env = { HOME: userInfo().homedir, CODEX_HOME: options.codexHome, PATH: '/usr/bin:/bin',
+    PC_HANDOFF_OBSERVATION_KEY: key }
   const result = object(JSON.parse(await command(python, ['-I', '-c', SCOPE_PROBE, root, cwd], cwd, env, signal)))
   const identity = object(result.identity)
   const serverIdentity = text(identity.server_id)

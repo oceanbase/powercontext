@@ -29,7 +29,10 @@ export const MAX_WORK_INPUT_BYTES = 32 * 1024
 type Citation = Wire<'HandoffCitation'>
 
 // Command evidence can carry credentials as CLI arguments, separately from the prose privacy rules.
-const CREDENTIAL_OPTION = /(?:^|[\s;&|()<>])--(?:api[-_]key|access[-_](?:key|token)|client[-_]secret|secret(?:[-_]key)?|private[-_]key|password|passwd|passphrase|token|authorization)(?=[=\s;&|()<>]|$)/iu
+const CREDENTIAL_OPTION = /(?:^|[\s;&|()<>])--(?:api[-_]key|access[-_](?:key|token)|client[-_]secret|secret(?:[-_]key)?|private[-_]key|password|passwd|passphrase|token|authorization|user|proxy-user|oauth2-bearer|pass|cookie)(?=[=\s;&|()<>]|$)/iu
+// curl accepts attached arguments and grouped flags, e.g. -fsSuUSER:PASS and -U for proxies.
+const SHORT_AUTH_OPTION = /(?:^|[\s;&|()<>])-[a-z0-9#]*u/iu
+const URL_USERINFO = /:\/\/[^\s/?#@]+@/u
 const SHELL_OPERATOR = /[\s;&|()<>]/u
 const SHELL_VAR_START = /[A-Za-z_@*#?0-9!-]/u
 
@@ -113,10 +116,15 @@ function normalizeCommandForCredentialScreening(command: string): string | null 
   return flushWord() ? normalized : null
 }
 
+/** Shell output can echo another command, including credentials absent from the original invocation. */
+export function shellCredentials(text: string): boolean {
+  return CREDENTIAL_OPTION.test(text) || SHORT_AUTH_OPTION.test(text) || URL_USERINFO.test(text)
+}
+
 export function unsafeCommandEvidence(command: string): boolean {
   const normalized = normalizeCommandForCredentialScreening(command)
   if (normalized === null) return true
-  return CREDENTIAL_OPTION.test(normalized) || secret(command) || (normalized !== command && secret(normalized))
+  return shellCredentials(normalized) || secret(command) || (normalized !== command && secret(normalized))
 }
 
 export type WorkEvent = {
@@ -137,6 +145,7 @@ export interface BoundaryEvidence {
   /** Recent or relevant evidence first. The reader must bound the underlying Host reads too. */
   events: Iterable<WorkEvent> | AsyncIterable<WorkEvent>
   workspace: { observedAt: string; revision: string | null; uncommittedChanges: string | null } | null
+  omittedCheck?: boolean
   omissions?: readonly string[]
 }
 
@@ -219,7 +228,8 @@ export async function collectMaterials(context: CallContext, source: SourceBound
   let remaining = maxBytes - Buffer.byteLength(JSON.stringify(content)) - 1024
   if (remaining < 0) return undefined
   let count = 1
-  let checksObserved = false
+  let checksObserved = evidence.omittedCheck === true
+  if (checksObserved) note('A check was observed but its command could not be included.', '已观测到检查，但其命令无法纳入。')
   for await (const event of boundedEvents(evidence.events)) {
     context.signal.throwIfAborted()
     if (++count === MAX_EVENTS) note('The session evidence window reached the event limit.', '会话证据已达到事件数量上限。')
@@ -243,7 +253,7 @@ export async function collectMaterials(context: CallContext, source: SourceBound
         continue
       }
       item = { ...base, kind, command, status,
-        details: details && available(details, 8192) ? details : undefined,
+        details: details && available(details, 8192) && !shellCredentials(details) ? details : undefined,
         revision: revision && available(revision, 256) ? revision : undefined,
         workspaceObservedAt: trimmed(workspaceObservedAt, 64) ? workspaceObservedAt : undefined,
         exitCode: Number.isSafeInteger(exitCode) ? exitCode : undefined }

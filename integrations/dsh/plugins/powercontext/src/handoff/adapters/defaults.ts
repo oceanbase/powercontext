@@ -59,7 +59,6 @@ export function createDefaultTargetAdapters(options: DefaultTargetAdaptersOption
   const path = [...(process.env.PATH ?? '').split(delimiter), join(home, '.local/bin'), '/opt/homebrew/bin',
     '/usr/local/bin', '/usr/bin', '/bin'].filter(isAbsolute).join(delimiter)
   const executable = options.powercontextExecutable ?? installedExecutable('powercontext', path)
-  const codexHome = options.codexHome ?? process.env.CODEX_HOME ?? join(home, '.codex')
   const setup = executable && options.sourceServerUrl
     ? { executable, serverUrl: options.sourceServerUrl, source: options.codexSource, path }
     : undefined
@@ -75,7 +74,7 @@ export function createDefaultTargetAdapters(options: DefaultTargetAdaptersOption
     },
   })
   return [createHostCodexDesktopAdapter({
-    appPath: options.codexAppPath, codexHome, deliveryStorage: options.deliveryStorage,
+    appPath: options.codexAppPath, codexHome: options.codexHome, deliveryStorage: options.deliveryStorage,
     setup, buildReceiverPrompt, qualification: CODEX,
   }), createClaudeDesktopAdapter(), createDeferredClaudeCodeCliTarget({
     receiver, buildReceiverPrompt, path, qualification: CLAUDE_CLI,
