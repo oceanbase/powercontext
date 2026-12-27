@@ -1662,7 +1662,7 @@ class RelationalContexts:
                 async with self.database.transaction() as connection:
                     await self.repositories.topic_memories.rebuild_current(connection, scope_id, topic, projection)
         async with self.database.transaction() as connection:
-            await self.topic_memory_index.validate_current(connection)
+            await self.topic_memory_index.validate_current(connection, scope_ids=scope_ids)
         async with self.database.transaction() as connection:
             await self.experience_index.rebuild(connection)
             if self.experience_index.families:

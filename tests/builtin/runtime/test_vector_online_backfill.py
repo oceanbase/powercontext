@@ -259,6 +259,32 @@ def _seed_topic(path):
     asyncio.run(seed())
 
 
+def test_restore_unrelated_scope_before_first_topic_backfill(tmp_path):
+    from powercontext.builtin.scope import ScopeDraft
+
+    path = tmp_path / "target.db"
+    _seed_topic(path)
+    migrate(path, PROFILE)
+    model = BlockingEmbedding()
+    model.release.set()
+
+    async def authorize(_scopes):
+        pass
+
+    async def restore():
+        archive = tmp_path / "other.pcb"
+        async with open_builtin_contexts(BuiltinConfig()) as source:
+            scope = await source.scopes.create(ScopeDraft(title="Other", summary="Empty", idempotency_key="other"))
+            await source.portability.export([scope.scope_id], archive, authorize=authorize)
+        config = BuiltinConfig(database=settings(path).database)
+        async with open_builtin_contexts(config, embedding_model=model, _archive_recovery=True) as target:
+            assert (await target.portability.restore(archive)).projections_ready
+
+    asyncio.run(restore())
+    with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
+        wait_ready(client, "topic-memory")
+
+
 def test_first_enable_rejects_a_truncated_topic_even_when_fts_matches(tmp_path):
     from powercontext.builtin.persistence.migrations.models import MigrationError
 
