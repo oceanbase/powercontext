@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import sys
+import time
 from functools import partial
 from importlib.machinery import ModuleSpec
 from threading import Event as ThreadEvent
@@ -471,6 +472,23 @@ def test_cancelled_sqlite_connection_initialization_does_not_leave_a_worker_runn
                 # A regression must report the orphan without keeping pytest alive.
                 await driver.close()
                 await asyncio.to_thread(driver._thread.join, 2)
+
+    asyncio.run(scenario())
+
+
+def test_timeout_interrupts_running_statement(tmp_path) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'timeout.db'}")
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            started = time.monotonic()
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.5), profile.database.transaction() as connection:
+                    await connection.exec_driver_sql(
+                        "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 30000000) "
+                        "SELECT count(*) FROM c"
+                    )
+            assert time.monotonic() - started < 2
+            await profile.database.ping()
 
     asyncio.run(scenario())
 

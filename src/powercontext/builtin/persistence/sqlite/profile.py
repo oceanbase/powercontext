@@ -287,11 +287,16 @@ def _track_sqlite_cursors(connection: Connection) -> WeakSet[Cursor]:
         async def execute(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
             try:
                 return await connection._execute(fn, *args, **kwargs)
+            except asyncio.CancelledError:
+                # SQLAlchemy may wait for cursor.close() behind the running statement
+                # before handle_error can mark the transaction for rollback.
+                if connection._running and connection._connection is not None:
+                    connection._connection.interrupt()
+                raise
             except Exception:
                 # SQLAlchemy can retain a failed cursor in an exception cycle.
                 # Close its statement on the owning worker before GC can reset
                 # it on the event loop while that worker waits for another writer.
-                # Cancellation still uses the profile's interrupt/rollback path.
                 if fn != close_native:
                     with suppress(Exception):
                         await connection._execute(close_native)
