@@ -1960,6 +1960,60 @@ const OPERATIONS = {
 const OPERATION_IDS = Object.keys(OPERATIONS);
 
 //#endregion
+//#region src/request-construction.ts
+function queryString(payload) {
+	const params = new URLSearchParams();
+	for (const [key$1, value] of Object.entries(payload ?? {})) {
+		if (value === void 0 || value === null) continue;
+		for (const item of Array.isArray(value) ? value : [value]) params.append(key$1, String(item));
+	}
+	const encoded = params.toString();
+	return encoded ? `?${encoded}` : "";
+}
+function encodePathSegment(value) {
+	return encodeURIComponent(String(value)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+function headerPayloadKey(name$1) {
+	return name$1.toLowerCase().replaceAll("-", "_");
+}
+function prepareRequest(spec, payload) {
+	const remaining = { ...payload ?? {} };
+	let path = spec.path;
+	for (const name$1 of spec.pathParameters) {
+		const value = remaining[name$1];
+		if (value === void 0 || value === null) throw new TypeError(`${spec.method} ${spec.path} requires ${name$1}`);
+		path = path.replace(`{${name$1}}`, encodePathSegment(value));
+		delete remaining[name$1];
+	}
+	const headers = {};
+	for (const name$1 of spec.headerParams) {
+		const alias = headerPayloadKey(name$1);
+		const value = remaining[name$1] ?? remaining[alias];
+		delete remaining[name$1];
+		delete remaining[alias];
+		if (value !== void 0 && value !== null) headers[name$1] = String(value);
+	}
+	const queryPayload = {};
+	for (const name$1 of spec.queryParams) {
+		const value = remaining[name$1];
+		delete remaining[name$1];
+		if (value !== void 0 && value !== null) queryPayload[name$1] = value;
+	}
+	return {
+		path,
+		query: queryString(queryPayload),
+		headers,
+		body: spec.location === "body" ? remaining : void 0
+	};
+}
+function hasStatus(statuses, status) {
+	return statuses.includes(status);
+}
+function isRedirect(status) {
+	return status >= 300 && status < 400;
+}
+
+//#endregion
 //#region src/transport.ts
 function optionalText$1(value) {
 	return typeof value === "string" ? value.trim() || void 0 : void 0;
@@ -2168,57 +2222,6 @@ function decodeError(bytes) {
 function isPlainObject(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function queryString(payload) {
-	const params = new URLSearchParams();
-	for (const [key$1, value] of Object.entries(payload ?? {})) {
-		if (value === void 0 || value === null) continue;
-		for (const item of Array.isArray(value) ? value : [value]) params.append(key$1, String(item));
-	}
-	const encoded = params.toString();
-	return encoded ? `?${encoded}` : "";
-}
-function encodePathSegment(value) {
-	return encodeURIComponent(String(value)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-function headerPayloadKey(name$1) {
-	return name$1.toLowerCase().replaceAll("-", "_");
-}
-function prepareRequest(spec, payload) {
-	const remaining = { ...payload ?? {} };
-	let path = spec.path;
-	for (const name$1 of spec.pathParameters) {
-		const value = remaining[name$1];
-		if (value === void 0 || value === null) throw new TypeError(`${spec.method} ${spec.path} requires ${name$1}`);
-		path = path.replace(`{${name$1}}`, encodePathSegment(value));
-		delete remaining[name$1];
-	}
-	const headers = {};
-	for (const name$1 of spec.headerParams) {
-		const alias = headerPayloadKey(name$1);
-		const value = remaining[name$1] ?? remaining[alias];
-		delete remaining[name$1];
-		delete remaining[alias];
-		if (value !== void 0 && value !== null) headers[name$1] = String(value);
-	}
-	const queryPayload = {};
-	for (const name$1 of spec.queryParams) {
-		const value = remaining[name$1];
-		delete remaining[name$1];
-		if (value !== void 0 && value !== null) queryPayload[name$1] = value;
-	}
-	return {
-		path,
-		query: queryString(queryPayload),
-		headers,
-		body: spec.location === "body" ? remaining : void 0
-	};
-}
-function hasStatus(statuses, status) {
-	return statuses.includes(status);
-}
-function isRedirect(status) {
-	return status >= 300 && status < 400;
-}
 var PowerContextClient = class {
 	baseUrl;
 	userAgent;
@@ -2370,11 +2373,14 @@ function requireService(ctx, name$1) {
 
 //#endregion
 //#region src/memory-compatibility.ts
-const MEMORY_PROTOCOL_RECOVERY = "Update the PowerContext CLI/SDK and plugin to a release compatible with the Server; run powercontext setup dsh for the affected profile, then fully restart the host and rerun Doctor. Search again for an Atomic Memory artifact reference before retrying. Do not drop collection CAS preconditions or automatically replay writes.";
+/** Build the host-specific recovery instruction for an incompatible Memory protocol. */
+function memoryProtocolRecovery(setupCommand) {
+	return `Update the PowerContext CLI/SDK and plugin to a release compatible with the Server; run powercontext setup ${setupCommand} for the affected profile, then fully restart the host and rerun Doctor. Search again for an Atomic Memory artifact reference before retrying. Do not drop collection CAS preconditions or automatically replay writes.`;
+}
 function record$2(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function memoryProtocolCheck(contracts, projection = "server-info") {
+function memoryProtocolCheck(contracts, projection, setupCommand) {
 	const memory = record$2(contracts) ? contracts["memory.explicit"] : void 0;
 	const version = record$2(memory) ? projection === "openapi" ? memory : memory.version : void 0;
 	return record$2(version) && version.major === 1 && Number.isInteger(version.minor) && Number(version.minor) >= 0 ? {
@@ -2385,7 +2391,7 @@ function memoryProtocolCheck(contracts, projection = "server-info") {
 		ok: false,
 		code: "memory_protocol_mismatch",
 		message: "The Server does not declare the Atomic Memory protocol required by this plugin. Health checks alone do not establish compatibility.",
-		recovery: MEMORY_PROTOCOL_RECOVERY
+		recovery: memoryProtocolRecovery(setupCommand)
 	};
 }
 
@@ -2475,7 +2481,7 @@ function responseDiagnostic(event, outcome, error) {
 		event,
 		outcome,
 		http_status: error.statusCode,
-		...error.statusCode === 422 && error.code === "legacy_memory_operation_unsupported" ? { recovery: MEMORY_PROTOCOL_RECOVERY } : {},
+		...error.statusCode === 422 && error.code === "legacy_memory_operation_unsupported" ? { recovery: memoryProtocolRecovery("dsh") } : {},
 		...error.requestId ? { request_id: error.requestId } : {},
 		...code ? { error_code: code } : {},
 		...error.statusCode === 409 && code === "scope_binding_target_missing" ? { recovery: SCOPE_BINDING_TARGET_MISSING_RECOVERY } : {}
@@ -3040,7 +3046,7 @@ function operationFailure(operation, error) {
 		let result;
 		if (error.statusCode === 401) result = check(operation, "authentication_failed", "The Server rejected authentication for this operation.", "Set POWERCONTEXT_DSH_AUTHORIZATION to the intended Server credential and restart the DSH process so it receives the override.");
 		else if (error.statusCode === 403) result = check(operation, "authorization_failed", "The authenticated principal is not allowed to perform this operation.", "Check the principal permissions for this operation and selected Scope on the running Server.");
-		else if (error.statusCode === 422 && code === "legacy_memory_operation_unsupported") result = check(operation, code, "The request uses the unsupported legacy Memory collection protocol.", MEMORY_PROTOCOL_RECOVERY);
+		else if (error.statusCode === 422 && code === "legacy_memory_operation_unsupported") result = check(operation, code, "The request uses the unsupported legacy Memory collection protocol.", memoryProtocolRecovery("dsh"));
 		else if (error.statusCode === 404 && error.code === void 0) result = check(operation, "required_route_missing", "The required operation returned HTTP 404 without a domain error code.", "Check this operation in the Server API and proxy route table, the plugin base-path setting, and the installed Server/plugin refs. A 404 alone cannot identify which configuration is wrong.");
 		else if (error.statusCode === 404 && code === "scope_not_found") result = check(operation, code, "The Server could not find the requested Scope.", "Check POWERCONTEXT_DSH_SCOPE_ID first, then the session workspace binding and Server default Scope. Select an existing Scope explicitly; Doctor does not change bindings.");
 		else if (error.statusCode === 404) result = code ? check(operation, code, "The Server returned a recognized domain-level HTTP 404 for this operation.", "Inspect the selected resource and Scope in the Server. This domain response does not establish a missing HTTP route.") : check(operation, "unclassified_not_found", "The operation returned HTTP 404 with an unrecognized error code.", "Use the operation and request ID in the Server logs. This response cannot distinguish a missing resource from a missing route; inspect the contract check separately.");
@@ -3079,7 +3085,6 @@ function configuration(config, cwd) {
 	} catch {}
 	return {
 		valid,
-		timeoutValid: Number.isInteger(config.requestTimeoutMs) && config.requestTimeoutMs > 0 && config.requestTimeoutMs <= 4294967295,
 		summary: {
 			observation: "running_plugin",
 			endpoint: {
@@ -3159,7 +3164,7 @@ function routes(response, flush) {
 	const operation = "openapi_document";
 	const body = response.value;
 	if (response.status !== 200 || !record$1(body) || typeof body.openapi !== "string" || !body.openapi.startsWith("3.") || !record$1(body.paths)) invalid(operation, response, "openapi");
-	const memory = memoryProtocolCheck(body["x-powercontext-feature-contracts"], "openapi");
+	const memory = memoryProtocolCheck(body["x-powercontext-feature-contracts"], "openapi", "dsh");
 	if (!memory.ok) return {
 		...check(operation, memory.code, memory.message, memory.recovery),
 		http_status: response.status,
@@ -3196,7 +3201,7 @@ function nativeMcpCatalog(catalog, scope) {
 	if (!Array.isArray(schemas)) return check(operation, "tool_catalog_invalid", "The DSH tool catalog returned an invalid schema list.", "Update the active DSH tools runtime and inspect its tool registry.", "degraded");
 	const mcpTools = schemas.flatMap((schema) => record$1(schema) && typeof schema.name === "string" ? [schema.name] : []).filter((name$1) => name$1.startsWith("mcp__"));
 	const powerContextTools = mcpTools.filter((name$1) => name$1.startsWith("mcp__powercontext__"));
-	if (powerContextTools.some((name$1) => ["mcp__powercontext__revise_memory_entry", "mcp__powercontext__retire_memory_entry"].includes(name$1))) return check(operation, "legacy_memory_operation_unsupported", "The running tool catalog still exposes legacy Memory collection mutations.", MEMORY_PROTOCOL_RECOVERY);
+	if (powerContextTools.some((name$1) => ["mcp__powercontext__revise_memory_entry", "mcp__powercontext__retire_memory_entry"].includes(name$1))) return check(operation, "legacy_memory_operation_unsupported", "The running tool catalog still exposes legacy Memory collection mutations.", memoryProtocolRecovery("dsh"));
 	if (powerContextTools.length) return {
 		...check(operation, "native_mcp_tools_visible", "The active DSH tool catalog exposes native PowerContext MCP tools.", void 0, "ok"),
 		tools: powerContextTools
@@ -3206,9 +3211,9 @@ function nativeMcpCatalog(catalog, scope) {
 }
 async function diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope) {
 	const config = configuration(runtime.config, cwd);
-	const checks = { configuration: !config.timeoutValid ? check("configuration", "invalid_timeout", "The plugin requestTimeoutMs is not a positive supported millisecond duration.", "Set requestTimeoutMs in the plugin patch to an integer between 1 and 4294967295, then restart DSH.") : config.valid ? check("configuration", "effective_configuration", "Using the running plugin resolved configuration.", void 0, "ok") : check("configuration", "invalid_endpoint", "The plugin base URL is not an HTTP(S) base URL without userinfo, query or fragment.", "Correct POWERCONTEXT_DSH_BASE_URL or plugin baseUrl. Put credentials in POWERCONTEXT_DSH_AUTHORIZATION and restart DSH.") };
+	const checks = { configuration: config.valid ? check("configuration", "effective_configuration", "Using the running plugin resolved configuration.", void 0, "ok") : check("configuration", "invalid_endpoint", "The plugin base URL is not an HTTP(S) base URL without userinfo, query or fragment.", "Correct POWERCONTEXT_DSH_BASE_URL or plugin baseUrl. Put credentials in POWERCONTEXT_DSH_AUTHORIZATION and restart DSH.") };
 	async function probe(operation, run) {
-		if (!config.valid || !config.timeoutValid) return check(operation, "invalid_configuration", "Not checked because the plugin configuration is invalid.", "Correct the configuration check first.", "skipped");
+		if (!config.valid) return check(operation, "invalid_configuration", "Not checked because the plugin configuration is invalid.", "Correct the configuration check first.", "skipped");
 		try {
 			signal?.throwIfAborted();
 			const result = await run();
@@ -3312,6 +3317,10 @@ var MemoryOperationError = class extends Error {
 		this.code = code;
 	}
 };
+const DEFAULT_HINTS = {
+	revision: "Use the content ETag returned by pc_memory_get for this exact current revision.",
+	stateVersion: "Supply the current state_version from search, list or pc_memory_state."
+};
 function atomicReference(value) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new MemoryOperationError("invalid_request", "Supply the exact Atomic Memory artifact reference.");
 	const ref = value;
@@ -3322,8 +3331,8 @@ function atomicReference(value) {
 		revision: ref.revision
 	};
 }
-/** Translate maintained control-plane Memory operations at their identity and write boundary. */
-async function requestMemoryOperation(client, operationId, payload, scopeId, signal) {
+/** Translate maintained Memory operations at their identity and write boundary. */
+async function requestMemoryOperation(client, operationId, payload, scopeId, signal, hints = DEFAULT_HINTS) {
 	const body = payload ?? {};
 	if (operationId === "list_memory_entries") return client.request("list_atomic_memories", {
 		scope_id: scopeId,
@@ -3357,7 +3366,7 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 		}, signal);
 	}
 	if (operationId === "revise_memory_entry") {
-		if (typeof body.if_match !== "string" || body.if_match !== `"revision:${ref.revision}"`) throw new MemoryOperationError("invalid_request", "Read this exact current Atomic Memory revision and copy its returned content ETag unchanged.");
+		if (typeof body.if_match !== "string" || body.if_match !== `"revision:${ref.revision}"`) throw new MemoryOperationError("invalid_request", hints.revision);
 		return client.request("replace_artifact", {
 			...identity,
 			if_match: body.if_match,
@@ -3367,7 +3376,7 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 			}
 		}, signal);
 	}
-	if (typeof body.state_version !== "number" || !Number.isSafeInteger(body.state_version) || body.state_version < 0) throw new MemoryOperationError("invalid_request", "Supply the current state_version returned by search, list or the Atomic Memory state read.");
+	if (typeof body.state_version !== "number" || !Number.isSafeInteger(body.state_version) || body.state_version < 0) throw new MemoryOperationError("invalid_request", hints.stateVersion);
 	return client.request("change_atomic_memory_lifecycle", {
 		scope_id: scopeId,
 		target: {
@@ -3467,7 +3476,7 @@ function mapServerErrorCore(error) {
 		ok: false,
 		code: error.code,
 		message: "This request uses the unsupported legacy Memory collection protocol.",
-		recovery: MEMORY_PROTOCOL_RECOVERY,
+		recovery: memoryProtocolRecovery("dsh"),
 		status: 422,
 		...requestIdField(error.requestId)
 	};
@@ -3701,7 +3710,10 @@ async function invokeOperation(client, operationId, payload, scopeId, signal, on
 	if (hasSecretContent(id, body, client.authorization)) return toToolResult(new SecretRejectedError());
 	try {
 		if (signal?.aborted) throw new TransportError("", signal.reason);
-		return encodeSuccess(await requestMemoryOperation(client, id, body, scopeId, signal) ?? await client.request(id, body, signal));
+		return encodeSuccess(await requestMemoryOperation(client, id, body, scopeId, signal, {
+			revision: "Read this exact current Atomic Memory revision and copy its returned content ETag unchanged.",
+			stateVersion: "Supply the current state_version returned by search, list or the Atomic Memory state read."
+		}) ?? await client.request(id, body, signal));
 	} catch (error) {
 		try {
 			await onFailure?.(error);
@@ -4227,6 +4239,21 @@ function envBoolean(env, name$1) {
 		"no",
 		"off"
 	].includes(value)) return false;
+	throw new Error(`${name$1} must be a boolean`);
+}
+/** Largest delay `AbortSignal.timeout` honors; Node fires a longer one after 1 ms. */
+const MAX_TIMER_MS = 2147483647;
+/** An empty YAML value (`timeoutMs:`) arrives as null and, like an absent one, keeps the default. */
+function patchInteger(name$1, value, fallback, minimum, maximum) {
+	if (value === void 0 || value === null) return fallback;
+	if (typeof value !== "number" || !Number.isInteger(value) || value < minimum || value > maximum) throw new Error(`${name$1} must be an integer between ${minimum} and ${maximum}`);
+	return value;
+}
+/** Like the numbers, an empty YAML switch (`promptRecall:`) arrives as null and counts as unset. */
+function patchBoolean(name$1, value) {
+	if (value === void 0 || value === null) return void 0;
+	if (typeof value !== "boolean") throw new Error(`${name$1} must be a boolean`);
+	return value;
 }
 function optionalText(value) {
 	const trimmed = value?.trim();
@@ -4243,38 +4270,42 @@ function contextAssembly(raw, fallback) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
 	return structuredClone(value);
 }
-function ownerLocal(env, configured) {
-	const value = envBoolean(env, "POWERCONTEXT_DSH_OWNER_LOCAL") ?? configured;
-	if (value !== void 0 && typeof value !== "boolean") throw new Error("ownerLocal must be a boolean");
-	return value;
-}
 function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
 	if (config.updateHold !== void 0 && typeof config.updateHold !== "boolean") throw new Error("updateHold must be a boolean");
 	if (config.gatewayProvider !== void 0 && typeof config.gatewayProvider !== "string") throw new Error("gatewayProvider must be a string");
-	const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes;
-	if (maxBytes < 512 || maxBytes > 32768) throw new Error("maxBytes must be between 512 and 32768");
+	const timeoutMs = patchInteger("timeoutMs", config.timeoutMs, DEFAULTS.timeoutMs, 1, MAX_TIMER_MS);
+	const requestTimeoutMs = patchInteger("requestTimeoutMs", config.requestTimeoutMs, DEFAULTS.requestTimeoutMs, 1, MAX_TIMER_MS);
+	const maxBytes = patchInteger("maxBytes", config.maxBytes, DEFAULTS.maxBytes, 512, 32768);
+	const flushMaxCalls = patchInteger("flushMaxCalls", config.flushMaxCalls, DEFAULTS.flushMaxCalls, 1, 16);
+	const promptRecall = patchBoolean("promptRecall", config.promptRecall);
+	const capturePrompts = patchBoolean("capturePrompts", config.capturePrompts);
+	const flushOnCapture = patchBoolean("flushOnCapture", config.flushOnCapture);
+	const ownerLocal = patchBoolean("ownerLocal", config.ownerLocal);
+	const environmentAuthorization = envString(env, "POWERCONTEXT_DSH_AUTHORIZATION");
+	const pluginAuthorization = optionalText(config.authorization);
+	const savedAuthorization = environmentAuthorization ?? pluginAuthorization ? void 0 : storedAuthorization("dsh", env, transport.baseUrl);
 	return {
 		contextAssembly: contextAssembly(envString(env, "POWERCONTEXT_DSH_CONTEXT_ASSEMBLY"), config.contextAssembly),
 		sources: {
 			baseUrl: transport.source,
-			authorization: envString(env, "POWERCONTEXT_DSH_AUTHORIZATION") ? "environment" : optionalText(config.authorization) ? "plugin" : "default",
+			authorization: environmentAuthorization ? "environment" : pluginAuthorization ? "plugin" : savedAuthorization ? "saved" : "default",
 			scopeId: envString(env, "POWERCONTEXT_DSH_SCOPE_ID") ? "environment" : optionalText(config.scopeId) ? "plugin" : "default"
 		},
 		baseUrl: transport.baseUrl,
 		allowInsecureHttp: transport.allowInsecureHttp,
-		authorization: envString(env, "POWERCONTEXT_DSH_AUTHORIZATION") ?? optionalText(config.authorization) ?? storedAuthorization("dsh", env, transport.baseUrl),
+		authorization: environmentAuthorization ?? pluginAuthorization ?? savedAuthorization,
 		scopeId: envString(env, "POWERCONTEXT_DSH_SCOPE_ID") ?? optionalText(config.scopeId),
-		timeoutMs: config.timeoutMs ?? DEFAULTS.timeoutMs,
-		requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
+		timeoutMs,
+		requestTimeoutMs,
 		maxBytes,
-		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? config.promptRecall ?? DEFAULTS.promptRecall,
+		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? promptRecall ?? DEFAULTS.promptRecall,
 		gatewayProvider: envString(env, "POWERCONTEXT_DSH_GATEWAY_PROVIDER") ?? optionalText(config.gatewayProvider),
-		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
-		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
-		flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
-		ownerLocal: ownerLocal(env, config.ownerLocal),
+		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? capturePrompts ?? DEFAULTS.capturePrompts,
+		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? flushOnCapture ?? DEFAULTS.flushOnCapture,
+		flushMaxCalls,
+		ownerLocal: envBoolean(env, "POWERCONTEXT_DSH_OWNER_LOCAL") ?? ownerLocal,
 		updateChannel: config.updateChannel,
 		updateHold: config.updateHold,
 		gateway: resolveGatewayRoute(config.gateway, env)
@@ -5355,7 +5386,7 @@ function deploymentRejection(request$2, facts) {
 	};
 }
 /** Read supported launch facts without assuming every composition provides the snapshot. */
-function localDeploymentFacts(ctx, ownerLocal$1) {
+function localDeploymentFacts(ctx, ownerLocal) {
 	const environment = ctx.get("launchEnvironment");
 	const read = (name$1) => {
 		try {
@@ -5369,7 +5400,7 @@ function localDeploymentFacts(ctx, ownerLocal$1) {
 	return {
 		ssh: ["SSH_CONNECTION", "SSH_TTY"].some((name$1) => (read(name$1) ?? "").trim() !== ""),
 		desktop: profile?.name === "desktop",
-		ownerLocal: ownerLocal$1
+		ownerLocal
 	};
 }
 function isLoopbackAddress(value) {

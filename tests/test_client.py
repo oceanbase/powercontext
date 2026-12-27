@@ -62,6 +62,7 @@ from powercontext.http import (
     ScopeQueryField,
     ScopeSelection,
     SearchArtifactsRequest,
+    SearchAtomicMemoryRequest,
     SearchTopicMemoryRequest,
     UpdateScopeRequest,
 )
@@ -503,6 +504,39 @@ def test_check_client_opt_in_uses_a_header_and_requires_the_core_target_on_allow
             with pytest.raises(ValueError, match="before_send"):
                 await client.check_context(before_release, resolve_target=True)
             assert len(requests) == count
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("has_search_metadata", [False, True])
+def test_client_reads_atomic_memory_search_across_server_versions(has_search_metadata: bool) -> None:
+    hit = {
+        "memory": {
+            "artifact": {"family": "atomic-memory", "artifact_id": "memory-a", "revision": 1},
+            "state_version": 1,
+            "kind": "fact",
+            "text": "Retained evidence",
+            "state": "active",
+            "merged_into_id": None,
+        },
+        "score": 1 / 61,
+        "matched_by": ["text"],
+    }
+    metadata = {"fusion": "rrf", "reranked": False} if has_search_metadata else {}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/v1/atomic-memory/search"
+        assert json.loads(request.content) == {"scope_id": "scope-a", "query": "evidence"}
+        return httpx.Response(200, json={"mode": "text", "hits": [hit], **metadata})
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
+            client = PowerContextClient("https://memory.example", http_client=http_client)
+            result = await client.search_atomic_memory(SearchAtomicMemoryRequest(scope_id="scope-a", query="evidence"))
+        assert result.model_dump(mode="json", exclude_unset=True) == {"mode": "text", "hits": [hit], **metadata}
+        if not has_search_metadata:
+            assert result.fusion is None and result.reranked is None
 
     asyncio.run(scenario())
 

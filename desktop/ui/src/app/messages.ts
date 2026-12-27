@@ -23,6 +23,8 @@ export const messages = {
     scopeUpdatingHint:
       "Scope 选择仍在进行。关闭对话框不会取消已提交的选择；完成前记忆编辑、保存、搜索、精确读取及再次切换 Scope 暂不可用。",
     setUpLocally: "本地设置",
+    registrationBlocked:
+      "无法确认上次使用的配置。为保留原有模型设置，已阻止重新注册。",
     connectExisting: "连接已有 Server",
     startPathsHint:
       "可以查看本地 Server 准备说明，或连接已经运行的本地／远程 Server。两条路径都不会自动安装或激活连接。",
@@ -262,6 +264,8 @@ export const messages = {
     scopeUpdatingHint:
       "Scope selection is still pending. Closing the dialog does not cancel a submitted selection. Memory editing, saving, searching, exact reads and further Scope changes pause until it finishes.",
     setUpLocally: "Set up locally",
+    registrationBlocked:
+      "Desktop cannot verify the last active configuration. Registration is blocked to preserve your model settings.",
     connectExisting: "Connect an existing Server",
     startPathsHint:
       "Read the local Server preparation guide, or connect an existing local or remote Server. Neither path installs anything or activates a connection automatically.",

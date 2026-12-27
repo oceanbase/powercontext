@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { MEMORY_PROTOCOL_RECOVERY } from './memory-compatibility.ts'
+import { memoryProtocolRecovery } from './memory-compatibility.ts'
 import type { PowerContextClient, JsonObject } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
 import { failureEvent, isVersionMismatch, publicErrorCode, SCOPE_BINDING_TARGET_MISSING_RECOVERY } from './diagnostics.ts'
@@ -88,7 +88,7 @@ function requestIdField(requestId: string | undefined): { request_id?: string } 
 function mapServerErrorCore(error: ServerResponseError): ToolResult {
   if (error.statusCode === 422 && error.code === 'legacy_memory_operation_unsupported') return {
     ok: false, code: error.code, message: 'This request uses the unsupported legacy Memory collection protocol.',
-    recovery: MEMORY_PROTOCOL_RECOVERY, status: 422, ...requestIdField(error.requestId),
+    recovery: memoryProtocolRecovery('dsh'), status: 422, ...requestIdField(error.requestId),
   }
   const code = publicErrorCode(error.code)
   if (error.statusCode === 400) {
@@ -246,7 +246,10 @@ export async function invokeOperation(
   }
   try {
     if (signal?.aborted) throw new TransportError('', signal.reason)
-    const memory = await requestMemoryOperation(client, id, body, scopeId, signal)
+    const memory = await requestMemoryOperation(client, id, body, scopeId, signal, {
+      revision: 'Read this exact current Atomic Memory revision and copy its returned content ETag unchanged.',
+      stateVersion: 'Supply the current state_version returned by search, list or the Atomic Memory state read.',
+    })
     return encodeSuccess(memory ?? await client.request(id, body, signal))
   } catch (error) {
     try {

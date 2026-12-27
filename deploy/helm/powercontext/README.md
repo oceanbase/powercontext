@@ -31,6 +31,7 @@ Provision a Secret named `powercontext` in your namespace through your secret ma
 | `database-url` | `mysql+aoceanbase://USER:PASSWORD@HOST:2881/DATABASE?charset=utf8mb4` |
 | `bearer-token` | Nonempty static bearer credential |
 | `cursor-signing-secret` | The same secret of at least 32 bytes for every replica |
+| `redis-url` | Only with `background.queue: redis`: `redis://:PASSWORD@HOST:6379/0`, or `rediss://` for TLS |
 
 URL-encode credentials in the database URL. The database must meet PowerContext's
 OceanBase requirements. Both empty and existing databases require explicit Server
@@ -162,13 +163,27 @@ Ingress annotations must be strings; `ingress.tls` is an array of entries with a
 
 ## Replicas and health
 
-`api.replicas` and `background.replicas` default to one. More background replicas are standby
-candidates for the **global** database lease, not extra active supervisors. Each active supervisor
-starts local workers with per-family quotas. `background.maxWorkers` sets the legacy
-`artifact_processing_max_workers` alias and the `topic_memory_max_workers` quota; it is
+`api.replicas` and `background.replicas` default to one. `background.queue` selects the processing
+queue and decides what further background replicas do:
+
+- `memory` (default): they are standby candidates for the **global** database lease, not extra
+  active supervisors. Only the lease holder runs workers.
+- `database` or `redis`: the lease holder still scans for pending work alone, but every background
+  replica pops the shared queue and runs workers. `redis` reads its URL from the Secret key
+  `redis-url`; the image built from the repository Dockerfile includes the Redis client.
+  [Processing in several processes](../../../docs/en/docs/operate/configuration.md#processing-in-several-processes)
+  compares the two and describes the takeover after a replica crashes.
+
+API Pods run no processing, so they receive neither setting. Changing `background.queue` needs
+no database maintenance: `Recreate` stops every old background Pod before the new ones start, and
+the lease holder puts pending work into the new queue again.
+
+Every replica that runs workers applies the per-family quotas on its own. `background.maxWorkers` sets
+the legacy `artifact_processing_max_workers` alias and the `topic_memory_max_workers` quota; it is
 not a global process limit or an additional worker pool. Other quotas retain their defaults:
 Memory, Experience, Skill, Handoff and Prompt each allow one worker, and Profile allows four.
-With `maxWorkers=2` and all seven built-in families enabled, their quotas sum to 11 workers.
+With `maxWorkers=2` and all seven built-in families enabled, their quotas sum to 11 workers per
+replica that runs workers; with a shared queue, multiply by the background replicas.
 The acceptance profile's `test` generation model enables four families with quotas totaling eight;
 without a generation model, no families are enabled by default.
 This is a quota estimate, not measured concurrency: enabled capabilities, available work and
@@ -284,7 +299,9 @@ initial background replica and a configured processing capability that acquires 
 It returns background replicas to one. It does not delete its test Scopes or database.
 Run only against a test deployment. A lease transition is not proof that all accepted inference work
 completed: validate application processing and provider-specific recovery separately with representative
-workloads. Multi-active-worker recovery and mixed-version rolling upgrades are outside this chart's scope.
+workloads. The check runs on the default `memory` queue. It does not cover workers on several background
+replicas; the application's multi-process tests cover their crash takeover. Mixed-version rolling upgrades
+are outside this chart's scope.
 
 ### Historical cluster evidence
 
