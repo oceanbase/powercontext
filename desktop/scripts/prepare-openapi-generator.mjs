@@ -49,7 +49,6 @@ export async function getGeneratorInfo() {
     url: `https://repo.maven.apache.org/maven2/org/openapitools/openapi-generator-cli/${version}/openapi-generator-cli-${version}.jar`,
     fallbackUrls: [
       `https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/${version}/openapi-generator-cli-${version}.jar`,
-      `https://maven-central.storage-download.googleapis.com/maven2/org/openapitools/openapi-generator-cli/${version}/openapi-generator-cli-${version}.jar`,
     ],
   };
 }
