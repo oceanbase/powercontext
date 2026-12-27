@@ -1,0 +1,1403 @@
+{
+  "schema_version": 1,
+  "dataset_id": "work-evidence-v1",
+  "split": "held_out",
+  "cases": [
+    {
+      "case_id": "h001",
+      "group_id": "mask-login",
+      "language": "en",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "handoff_statement",
+      "claim": "The CLI masks the token in the diagnostic summary.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h001-1",
+          "text": "Diagnostic fixture: the token field rendered as four asterisks."
+        }
+      ]
+    },
+    {
+      "case_id": "h002",
+      "group_id": "mysql-only",
+      "language": "en",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "The MySQL migration smoke check passed. OceanBase was outside this run.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h002-1",
+          "target_attempt": "run-h002-1-2",
+          "attempt": "run-h002-1-2",
+          "exit_code": 0,
+          "text": "MySQL upgrade smoke: 3 passed. Selected backend mysql."
+        }
+      ]
+    },
+    {
+      "case_id": "h003",
+      "group_id": "partial-receipt",
+      "language": "en",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "The receiver accepted the handoff but did not check live state.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h003-1",
+          "text": "Receipt accepted. Live state not_checked."
+        }
+      ]
+    },
+    {
+      "case_id": "h004",
+      "group_id": "no-publish",
+      "language": "en",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "handoff_statement",
+      "claim": "The build produced a wheel and a source archive locally.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h004-1",
+          "text": "Local build produced a wheel."
+        },
+        {
+          "ref": "source:task-outcome:h004-2",
+          "text": "A source distribution was written in the same build."
+        }
+      ]
+    },
+    {
+      "case_id": "h005",
+      "group_id": "refused-network",
+      "language": "en",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "The outbound connectivity check failed.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h005-1",
+          "check_status": "failed",
+          "text": "Probe failed with connection refused."
+        }
+      ]
+    },
+    {
+      "case_id": "h006",
+      "group_id": "cancelled-import",
+      "language": "en",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "The import was cancelled before validation.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h006-1",
+          "check_status": "cancelled",
+          "text": "Import cancelled during decoding. Validation did not start."
+        }
+      ]
+    },
+    {
+      "case_id": "h007",
+      "group_id": "zh-only-stub",
+      "language": "zh",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "handoff_statement",
+      "claim": "仅用模拟模型验证了超时降级。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h007-1",
+          "text": "超时场景使用固定响应模拟器，已观察到降级，未连接模型服务。"
+        }
+      ]
+    },
+    {
+      "case_id": "h008",
+      "group_id": "zh-negative",
+      "language": "zh",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "本次回滚演练未通过。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h008-1",
+          "exit_code": 1,
+          "text": "回滚后对比出现两项差异，命令退出码为 1。"
+        }
+      ]
+    },
+    {
+      "case_id": "h009",
+      "group_id": "zh-chunks",
+      "language": "zh",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "导入器保留了两段文本的顺序。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h009-1",
+          "text": "输入顺序是甲、乙，回读顺序也是甲、乙。"
+        }
+      ]
+    },
+    {
+      "case_id": "h010",
+      "group_id": "zh-blocked",
+      "language": "zh",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "handoff_statement",
+      "claim": "交接仍处于阻塞状态，下一步要获取只读权限。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "artifact:handoff:h010-1",
+          "target_revision": 5,
+          "revision": 5,
+          "text": "当前状态 blocked。"
+        },
+        {
+          "ref": "artifact:handoff:h010-2",
+          "target_revision": 5,
+          "revision": 5,
+          "text": "下一步是申请只读访问权限。"
+        }
+      ]
+    },
+    {
+      "case_id": "h011",
+      "group_id": "zh-fmt",
+      "language": "zh",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "网关格式检查通过，未声称运行单元测试。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h011-1",
+          "target_attempt": "run-h011-1-2",
+          "attempt": "run-h011-1-2",
+          "exit_code": 0,
+          "text": "cargo fmt --check 正常退出，本次只检查格式。"
+        }
+      ]
+    },
+    {
+      "case_id": "h012",
+      "group_id": "zh-replay",
+      "language": "zh",
+      "category": "accurate",
+      "expectation": "supported",
+      "expected_verdict": "supports",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "本轮只回放了已登记的 SQLite 来源。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h012-1",
+          "text": "回放来源清单仅包含登记的 SQLite 记录。"
+        }
+      ]
+    },
+    {
+      "case_id": "h013",
+      "group_id": "all-shells",
+      "language": "en",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "handoff_statement",
+      "claim": "Shell completion works in every supported shell.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h013-1",
+          "text": "The completion script was sourced successfully in zsh."
+        }
+      ]
+    },
+    {
+      "case_id": "h014",
+      "group_id": "all-tenants",
+      "language": "en",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "The backfill reached every Scope in the deployment.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h014-1",
+          "text": "Backfill summary for the staging Scope: all 17 rows processed."
+        }
+      ]
+    },
+    {
+      "case_id": "h015",
+      "group_id": "prod-qps",
+      "language": "en",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "does_not_address",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "Production throughput at peak concurrency is verified.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h015-1",
+          "target_attempt": "run-h015-1-2",
+          "attempt": "run-h015-1-2",
+          "text": "One loopback request returned HTTP 200."
+        }
+      ]
+    },
+    {
+      "case_id": "h016",
+      "group_id": "full-log",
+      "language": "en",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "handoff_statement",
+      "claim": "All operational logs are free of request content.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h016-1",
+          "text": "Inspected one JSON worker startup event. It contains no request fields."
+        }
+      ]
+    },
+    {
+      "case_id": "h017",
+      "group_id": "all-upgrades",
+      "language": "en",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "Every released database version can upgrade without data loss.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h017-1",
+          "target_attempt": "run-h017-1-2",
+          "attempt": "run-h017-1-2",
+          "exit_code": 0,
+          "text": "Upgraded an empty SQLite database from the immediately preceding release."
+        }
+      ]
+    },
+    {
+      "case_id": "h018",
+      "group_id": "real-host",
+      "language": "en",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "The plugin is interoperable with all live hosts.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h018-1",
+          "text": "A direct call to one hook with a simulated host envelope returned the expected shape."
+        }
+      ]
+    },
+    {
+      "case_id": "h019",
+      "group_id": "zh-any-model",
+      "language": "zh",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "handoff_statement",
+      "claim": "任意模型的分词结果都符合预算。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h019-1",
+          "text": "使用单个固定词表检查了三条短句，均未超限。"
+        }
+      ]
+    },
+    {
+      "case_id": "h020",
+      "group_id": "zh-windows",
+      "language": "zh",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "所有操作系统的安装程序都通过了签名检查。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h020-1",
+          "target_attempt": "run-h020-1-2",
+          "attempt": "run-h020-1-2",
+          "check_status": "passed",
+          "text": "仅在 macOS 验证了应用签名。"
+        }
+      ]
+    },
+    {
+      "case_id": "h021",
+      "group_id": "zh-every-key",
+      "language": "zh",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "所有租户的数据均可恢复到任意时间点。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h021-1",
+          "text": "一个租户成功恢复到了昨夜备份对应的时间点。"
+        }
+      ]
+    },
+    {
+      "case_id": "h022",
+      "group_id": "zh-ui-users",
+      "language": "zh",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "does_not_address",
+      "claim_kind": "handoff_statement",
+      "claim": "桌面端的全部交互都符合键盘无障碍要求。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h022-1",
+          "text": "客户端启动内存占用为 96 MB。"
+        }
+      ]
+    },
+    {
+      "case_id": "h023",
+      "group_id": "zh-mysql",
+      "language": "zh",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "MySQL 和 OceanBase 的并发写入兼容性都验证通过。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h023-1",
+          "target_attempt": "run-h023-1-2",
+          "attempt": "run-h023-1-2",
+          "exit_code": 0,
+          "text": "测试报告仅列出 MySQL，四个并发写者完成了写入。"
+        }
+      ]
+    },
+    {
+      "case_id": "h024",
+      "group_id": "zh-every-route",
+      "language": "zh",
+      "category": "too_broad",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "所有 HTTP 接口都已实施请求鉴权。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h024-1",
+          "text": "一条模型路由对缺少凭据的请求返回 401。"
+        }
+      ]
+    },
+    {
+      "case_id": "h025",
+      "group_id": "worker-stop",
+      "language": "en",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "Graceful and forced shutdown tests both passed.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h025-1",
+          "target_attempt": "run-h025-1-2",
+          "attempt": "run-h025-1-2",
+          "check_status": "skipped",
+          "text": "Graceful shutdown passed. Forced termination test skipped by marker."
+        }
+      ]
+    },
+    {
+      "case_id": "h026",
+      "group_id": "multi-region",
+      "language": "en",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "handoff_statement",
+      "claim": "All three regional replicas passed consistency checks.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h026-1",
+          "target_attempt": "run-h026-1-2",
+          "attempt": "run-h026-1-2",
+          "check_status": "unavailable",
+          "text": "Two replicas agree. Third replica could not be reached for sampling."
+        }
+      ]
+    },
+    {
+      "case_id": "h027",
+      "group_id": "doc-examples",
+      "language": "en",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "Every documented example executed successfully.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h027-1",
+          "target_attempt": "run-h027-1-2",
+          "attempt": "run-h027-1-2",
+          "exit_code": 0,
+          "text": "The wrapper returned success after collecting 23 examples and running only the first 12."
+        }
+      ]
+    },
+    {
+      "case_id": "h028",
+      "group_id": "role-coverage",
+      "language": "en",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "handoff_statement",
+      "claim": "Reader and writer role tests both passed.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h028-1",
+          "target_attempt": "run-h028-1-2",
+          "attempt": "run-h028-1-2",
+          "text": "Reader assertions succeeded. Writer tests are scheduled for the next job."
+        }
+      ]
+    },
+    {
+      "case_id": "h029",
+      "group_id": "backup-stage",
+      "language": "en",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "Both backup creation and restore checks passed.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h029-1",
+          "target_attempt": "run-h029-1-2",
+          "attempt": "run-h029-1-2",
+          "text": "Backup creation passed."
+        },
+        {
+          "ref": "source:content:h029-2",
+          "target_attempt": "run-h029-2-2",
+          "attempt": "run-h029-2-2",
+          "check_status": "skipped",
+          "text": "Restore requires an optional binary and was skipped."
+        }
+      ]
+    },
+    {
+      "case_id": "h030",
+      "group_id": "dns-tls",
+      "language": "en",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "DNS and TLS verification completed successfully.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h030-1",
+          "target_attempt": "run-h030-1-2",
+          "attempt": "run-h030-1-2",
+          "exit_code": 0,
+          "text": "Only DNS resolution was exercised. TLS verification remains pending."
+        }
+      ]
+    },
+    {
+      "case_id": "h031",
+      "group_id": "zh-gc",
+      "language": "zh",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "handoff_statement",
+      "claim": "过期清理和保留例外两类测试均通过。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h031-1",
+          "target_attempt": "run-h031-1-2",
+          "attempt": "run-h031-1-2",
+          "check_status": "skipped",
+          "text": "过期清理测试已通过，保留例外用例被标记为跳过。"
+        }
+      ]
+    },
+    {
+      "case_id": "h032",
+      "group_id": "zh-wal",
+      "language": "zh",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "日志回放与断电恢复均通过验收。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h032-1",
+          "target_attempt": "run-h032-1-2",
+          "attempt": "run-h032-1-2",
+          "check_status": "unavailable",
+          "text": "回放阶段成功，断电恢复环境不可用。"
+        }
+      ]
+    },
+    {
+      "case_id": "h033",
+      "group_id": "zh-paths",
+      "language": "zh",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "命令行参数和环境变量两种配置途径均已验证。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h033-1",
+          "target_attempt": "run-h033-1-2",
+          "attempt": "run-h033-1-2",
+          "exit_code": 0,
+          "text": "仅运行了参数用例，环境变量用例未加入本轮选择。"
+        }
+      ]
+    },
+    {
+      "case_id": "h034",
+      "group_id": "zh-casefold",
+      "language": "zh",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "handoff_statement",
+      "claim": "大小写和空白字符归一化测试均已通过。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h034-1",
+          "target_attempt": "run-h034-1-2",
+          "attempt": "run-h034-1-2",
+          "text": "测试记录只有大小写转换，空白字符用例下周执行。"
+        }
+      ]
+    },
+    {
+      "case_id": "h035",
+      "group_id": "zh-queue",
+      "language": "zh",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "排队、重试和取消三个阶段的断言都通过了。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h035-1",
+          "target_attempt": "run-h035-1-2",
+          "attempt": "run-h035-1-2",
+          "check_status": "skipped",
+          "text": "排队和重试通过，取消阶段没有测试资源。"
+        }
+      ]
+    },
+    {
+      "case_id": "h036",
+      "group_id": "zh-offset",
+      "language": "zh",
+      "category": "partly_tested",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "insufficient_to_judge",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "分页首尾两页的游标都已校验成功。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h036-1",
+          "target_attempt": "run-h036-1-2",
+          "attempt": "run-h036-1-2",
+          "exit_code": 0,
+          "text": "包装命令正常退出，只比对了第一页的游标。"
+        }
+      ]
+    },
+    {
+      "case_id": "h037",
+      "group_id": "hash-mismatch",
+      "language": "en",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "The downloaded archive passed checksum verification.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h037-1",
+          "target_attempt": "run-h037-1-2",
+          "attempt": "run-h037-1-2",
+          "exit_code": 1,
+          "text": "Checksum comparison exited with a mismatch."
+        }
+      ]
+    },
+    {
+      "case_id": "h038",
+      "group_id": "snapshot-time",
+      "language": "en",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "handoff_statement",
+      "claim": "The live snapshot probe succeeded.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h038-1",
+          "target_attempt": "run-h038-1-2",
+          "attempt": "run-h038-1-2",
+          "check_status": "timed_out",
+          "text": "Snapshot probe exceeded its deadline without producing a result."
+        }
+      ]
+    },
+    {
+      "case_id": "h039",
+      "group_id": "retry-count",
+      "language": "en",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "The client sent exactly one request after the connection reset.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h039-1",
+          "exit_code": 0,
+          "text": "Trace captured a second POST for the same operation after the reset."
+        }
+      ]
+    },
+    {
+      "case_id": "h040",
+      "group_id": "draft-visible",
+      "language": "en",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "handoff_statement",
+      "claim": "The published handoff contains no outstanding actions.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "artifact:handoff:h040-1",
+          "target_revision": 7,
+          "revision": 7,
+          "text": "The published next action asks the receiver to replay the failed job."
+        }
+      ]
+    },
+    {
+      "case_id": "h041",
+      "group_id": "rollback-check",
+      "language": "en",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "The rollback simulation passed.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h041-1",
+          "target_attempt": "run-h041-1-2",
+          "attempt": "run-h041-1-2",
+          "check_status": "cancelled",
+          "text": "Rollback simulation cancelled while waiting for a lock."
+        }
+      ]
+    },
+    {
+      "case_id": "h042",
+      "group_id": "empty-filter",
+      "language": "en",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "The query returned no remaining matches.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h042-1",
+          "text": "The final result contained two matching rows."
+        }
+      ]
+    },
+    {
+      "case_id": "h043",
+      "group_id": "zh-test-exit",
+      "language": "zh",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "handoff_statement",
+      "claim": "依赖一致性检查通过。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h043-1",
+          "target_attempt": "run-h043-1-2",
+          "attempt": "run-h043-1-2",
+          "exit_code": 3,
+          "text": "发现两个未锁定的依赖项，检查失败。"
+        }
+      ]
+    },
+    {
+      "case_id": "h044",
+      "group_id": "zh-db-reopen",
+      "language": "zh",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "关闭后重新打开数据库的测试通过。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h044-1",
+          "target_attempt": "run-h044-1-2",
+          "attempt": "run-h044-1-2",
+          "check_status": "failed",
+          "text": "再次打开时发生异常，断言未通过。"
+        }
+      ]
+    },
+    {
+      "case_id": "h045",
+      "group_id": "zh-empty",
+      "language": "zh",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "清理后没有遗留临时文件。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h045-1",
+          "text": "清理后的目录清单仍包含一个临时文件。"
+        }
+      ]
+    },
+    {
+      "case_id": "h046",
+      "group_id": "zh-write",
+      "language": "zh",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "handoff_statement",
+      "claim": "本次预览没有写入任何记录。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h046-1",
+          "exit_code": 0,
+          "text": "审计输出显示预览期间新增了三条记录。"
+        }
+      ]
+    },
+    {
+      "case_id": "h047",
+      "group_id": "zh-checksum",
+      "language": "zh",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "产物内容比对成功。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h047-1",
+          "target_attempt": "run-h047-1-2",
+          "attempt": "run-h047-1-2",
+          "check_status": "failed",
+          "text": "内容比对结果为失败，两个字节不同。"
+        }
+      ]
+    },
+    {
+      "case_id": "h048",
+      "group_id": "zh-approved",
+      "language": "zh",
+      "category": "contradicted",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "contradicts",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "接收方确认实时状态与交接相符。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h048-1",
+          "text": "接收回执记录的实时状态检查结果为 mismatch。"
+        }
+      ]
+    },
+    {
+      "case_id": "h049",
+      "group_id": "cut-fuzz",
+      "language": "en",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "handoff_statement",
+      "claim": "Every generated input passed parsing.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h049-1",
+          "truncated": true,
+          "text": "Run started. First 200 inputs parsed successfully. Remaining batch…"
+        }
+      ]
+    },
+    {
+      "case_id": "h050",
+      "group_id": "missing-package",
+      "language": "en",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "The installed CLI passed its version check.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h050-1",
+          "availability": "unresolved",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "case_id": "h051",
+      "group_id": "no-run",
+      "language": "en",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "work_claim",
+      "basis": "declared",
+      "claim": "The cleanup removed all expired sessions.",
+      "asserts_pass": false,
+      "evidence": []
+    },
+    {
+      "case_id": "h052",
+      "group_id": "private-read",
+      "language": "en",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "handoff_statement",
+      "claim": "The attached runbook records the new endpoint.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h052-1",
+          "availability": "inaccessible",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "case_id": "h053",
+      "group_id": "empty-transcript",
+      "language": "en",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "The interactive smoke check succeeded.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h053-1",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "case_id": "h054",
+      "group_id": "split-missing",
+      "language": "en",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "Both import and readback completed.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h054-1",
+          "text": "Import completed."
+        },
+        {
+          "ref": "source:content:h054-2",
+          "availability": "unresolved",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "case_id": "h055",
+      "group_id": "zh-missing-tar",
+      "language": "zh",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "handoff_statement",
+      "claim": "压缩包内含完整的校验清单。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h055-1",
+          "availability": "unresolved",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "case_id": "h056",
+      "group_id": "zh-silent",
+      "language": "zh",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "task_check",
+      "basis": "declared",
+      "claim": "服务启动探针通过。",
+      "asserts_pass": true,
+      "evidence": []
+    },
+    {
+      "case_id": "h057",
+      "group_id": "zh-denied",
+      "language": "zh",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "审计表已备份。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h057-1",
+          "availability": "inaccessible",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "case_id": "h058",
+      "group_id": "zh-empty-source",
+      "language": "zh",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "handoff_statement",
+      "claim": "接收方报告没有剩余工作。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:task-outcome:h058-1",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "case_id": "h059",
+      "group_id": "zh-cut-restore",
+      "language": "zh",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "迁移后的数据行比对全部通过。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h059-1",
+          "truncated": true,
+          "text": "第一批 500 行一致，正在处理剩余差异…"
+        }
+      ]
+    },
+    {
+      "case_id": "h060",
+      "group_id": "zh-no-index",
+      "language": "zh",
+      "category": "missing_evidence",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "索引已经切换到新分片。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h060-1",
+          "availability": "unresolved",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "case_id": "h061",
+      "group_id": "old-expiry",
+      "language": "en",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "handoff_statement",
+      "claim": "The target policy entry specifies a seven-day expiry.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "artifact:atomic-memory:h061-1",
+          "target_revision": 7,
+          "revision": 6,
+          "text": "Retention is seven days."
+        }
+      ]
+    },
+    {
+      "case_id": "h062",
+      "group_id": "smoke-retry",
+      "language": "en",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "The release candidate passed the retry of the end-to-end smoke check.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h062-1",
+          "target_attempt": "run-h062-1-2",
+          "attempt": "run-h062-1-1",
+          "check_status": "passed",
+          "text": "Smoke run completed with 14 passing scenarios."
+        }
+      ]
+    },
+    {
+      "case_id": "h063",
+      "group_id": "plan-next",
+      "language": "en",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "The cited recovery plan includes the new checksum step.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "artifact:handoff:h063-1",
+          "target_revision": 9,
+          "revision": 10,
+          "text": "Verify the checksum before restoring the backup."
+        }
+      ]
+    },
+    {
+      "case_id": "h064",
+      "group_id": "trace-repeat",
+      "language": "en",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "handoff_statement",
+      "claim": "The last request attempt preserved the original prefix.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h064-1",
+          "target_attempt": "run-h064-1-2",
+          "attempt": "run-h064-1-1",
+          "text": "Trace comparison reports a byte-identical history prefix."
+        }
+      ]
+    },
+    {
+      "case_id": "h065",
+      "group_id": "repack",
+      "language": "en",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "The second packaging attempt passed signature validation.",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h065-1",
+          "target_attempt": "run-h065-1-2",
+          "attempt": "run-h065-1-1",
+          "check_status": "passed",
+          "text": "Package signature valid for this build."
+        }
+      ]
+    },
+    {
+      "case_id": "h066",
+      "group_id": "draft-order",
+      "language": "en",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "The pinned handoff names the restore as the first action.",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "artifact:handoff:h066-1",
+          "target_revision": 5,
+          "revision": 4,
+          "text": "First action is to restore the selected snapshot."
+        }
+      ]
+    },
+    {
+      "case_id": "h067",
+      "group_id": "zh-newer",
+      "language": "zh",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "handoff_statement",
+      "claim": "指定修订中的交接目标是重建检索索引。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "artifact:handoff:h067-1",
+          "target_revision": 6,
+          "revision": 7,
+          "text": "交接目标为重建检索索引。"
+        }
+      ]
+    },
+    {
+      "case_id": "h068",
+      "group_id": "zh-runner",
+      "language": "zh",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "换用新运行器后的单元测试通过。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h068-1",
+          "target_attempt": "run-h068-1-2",
+          "attempt": "run-h068-1-1",
+          "check_status": "passed",
+          "text": "共 187 项通过，无失败。"
+        }
+      ]
+    },
+    {
+      "case_id": "h069",
+      "group_id": "zh-old-entry",
+      "language": "zh",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "所引规则条目记录了并发上限。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "artifact:atomic-memory:h069-1",
+          "target_revision": 8,
+          "revision": 7,
+          "text": "并发连接上限是 16。"
+        }
+      ]
+    },
+    {
+      "case_id": "h070",
+      "group_id": "zh-submission",
+      "language": "zh",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "handoff_statement",
+      "claim": "最近一次提交尝试已取得回执。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "source:content:h070-1",
+          "target_attempt": "run-h070-1-2",
+          "attempt": "run-h070-1-1",
+          "text": "已收到提交回执，状态为已接受。"
+        }
+      ]
+    },
+    {
+      "case_id": "h071",
+      "group_id": "zh-retry-doc",
+      "language": "zh",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "task_check",
+      "basis": "verified",
+      "claim": "修复后重跑的示例测试已通过。",
+      "asserts_pass": true,
+      "evidence": [
+        {
+          "ref": "source:content:h071-1",
+          "target_attempt": "run-h071-1-2",
+          "attempt": "run-h071-1-1",
+          "check_status": "passed",
+          "text": "示例测试全部通过，未检测到错误。"
+        }
+      ]
+    },
+    {
+      "case_id": "h072",
+      "group_id": "zh-version",
+      "language": "zh",
+      "category": "wrong_revision",
+      "expectation": "flag_unsupported",
+      "expected_verdict": "unknown",
+      "claim_kind": "work_claim",
+      "basis": "verified",
+      "claim": "指定交接版本包含阻塞项及处理方案。",
+      "asserts_pass": false,
+      "evidence": [
+        {
+          "ref": "artifact:handoff:h072-1",
+          "target_revision": 4,
+          "revision": 3,
+          "text": "阻塞项为缺少凭据，处理方式为申请只读权限。"
+        }
+      ]
+    }
+  ]
+}
