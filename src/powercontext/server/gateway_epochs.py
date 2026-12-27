@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from secrets import token_urlsafe
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
@@ -51,9 +52,15 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext._logging import log_safely
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.schema import create_tables
+
+if TYPE_CHECKING:
+    from powercontext.server.metrics import ServerMetrics
+
+logger = logging.getLogger(__name__)
 
 EPOCHS = Table(
     "pc_gateway_conversations",
@@ -455,7 +462,9 @@ class EpochStore:
         return Epoch(row.handle, row.result_version, "idle", row.compatibility)
 
     @asynccontextmanager
-    async def periodic_cleanup(self, *, idle_seconds: float = 60, backlog_seconds: float = 1) -> AsyncIterator[None]:
+    async def periodic_cleanup(
+        self, *, metrics: ServerMetrics | None = None, idle_seconds: float = 60, backlog_seconds: float = 1
+    ) -> AsyncIterator[None]:
         async def sweep() -> None:
             delay = idle_seconds
             while True:
@@ -463,8 +472,22 @@ class EpochStore:
                 try:
                     removed = await self.cleanup()
                 except (SQLAlchemyError, PersistenceError, OSError):
-                    delay = idle_seconds
-                    continue
+                    removed = None
+                if metrics is not None:
+                    metrics.observe_epoch_reclaim(removed)
+                if removed != 0:
+                    log_safely(
+                        logger,
+                        logging.WARNING if removed is None else logging.INFO,
+                        "Gateway Epoch reclaim sweep finished",
+                        extra={
+                            "event": "gateway_epoch.reclaim.completed",
+                            "operation": "gateway_epoch.reclaim",
+                            "unit": "background",
+                            "outcome": "failure" if removed is None else "success",
+                            "result_count": removed,
+                        },
+                    )
                 delay = backlog_seconds if removed == CLEANUP_LIMIT else idle_seconds
 
         task = asyncio.create_task(sweep(), name="powercontext-epoch-cleanup")

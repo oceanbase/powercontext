@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -39,6 +40,7 @@ from powercontext.server.gateway_epochs import (
     EpochStore,
     Session,
 )
+from powercontext.server.metrics import ServerMetrics
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, HttpConfig, McpConfig, ServerSettings
 
 SESSION = Session("deployment", "service:host", "scope", "powercontext:chat")
@@ -845,6 +847,52 @@ def test_transition_id_remains_idempotent_after_successor_changes(tmp_path) -> N
                 )
 
     asyncio.run(scenario())
+
+
+def test_periodic_cleanup_reports_storage_failure_and_recovers(tmp_path, caplog) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'reclaim.db'}", busy_timeout_ms=0)
+    caplog.set_level(logging.INFO, logger="powercontext.server.gateway_epochs")
+    metrics = ServerMetrics()
+
+    async def wait_for_sample(name, labels=None):
+        while True:
+            value = metrics.registry.get_sample_value(name, labels)
+            if value:
+                return value
+            await asyncio.sleep(0.01)
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            now = 1000
+            store = EpochStore(profile.database, clock=lambda: now)
+            await store.initialize()
+            expired = await store.open(SESSION, SPEC)
+            await store.close(SESSION, expired.handle, expired.version, "closed")
+            now += RECOVERY_SECONDS + 1
+            blocker = replace(SESSION, conversation="reclaim-blocker")
+            active = await store.open(blocker, SPEC.model_copy(update={"expires_at": now + 3600}))
+            lease = await store.acquire(blocker, active.handle, active.version, "reclaim-owner")
+            async with store.periodic_cleanup(metrics=metrics, idle_seconds=0.01), asyncio.timeout(5):
+                async with profile.database.transaction() as connection:
+                    await store.assert_execution(connection, blocker, lease)
+                    await wait_for_sample(
+                        "powercontext_server_gateway_epoch_reclaim_sweeps_total", {"outcome": "failure"}
+                    )
+                assert await wait_for_sample("powercontext_server_gateway_epoch_reclaimed_total") == 1
+                assert await store.resolve(blocker) == replace(
+                    active, execution_state="preparing", version=lease.version
+                )
+
+    asyncio.run(scenario())
+    events = [
+        record for record in caplog.records if getattr(record, "event", None) == "gateway_epoch.reclaim.completed"
+    ]
+    assert events[0].outcome == "failure"
+    assert events[0].exc_info is None
+    assert events[-1].outcome == "success"
+    assert events[-1].result_count == 1
+    assert "reclaim-owner" not in caplog.text
+    assert "database is locked" not in caplog.text
 
 
 def test_periodic_cleanup_drains_backlog_and_retains_owned_and_recoverable_epochs(tmp_path) -> None:
