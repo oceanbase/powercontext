@@ -53,6 +53,7 @@ from powercontext.builtin.plugins.host_protocol import (
     HostUpgraded,
     PipeChannel,
     PluginHostSpec,
+    SpoolBodyRef,
 )
 from powercontext.builtin.plugins.manifest import PluginConfigError, PluginManifest, load_plugin
 from powercontext.builtin.plugins.storage import open_plugin_resources
@@ -591,6 +592,13 @@ class _Host:
             scope_id = payload["path_params"][route.scope_param]
             await self.require(route.access, scope_id)
         body = request.body
+        body_file = None
+        if isinstance(body, SpoolBodyRef):
+            path = Path(body.path)
+            if route.stream_body:
+                body_file, body = path, None
+            else:
+                body = await asyncio.to_thread(path.read_bytes)
         if route.body == "json" and route.request_model is not None:
             body = route.request_model.model_validate(body)
         api_request = ApiRequest(
@@ -599,6 +607,7 @@ class _Host:
             path_params=payload["path_params"],
             query=payload["query"],
             body=body,
+            body_file=body_file,
             caller=self.caller(),
         )
         result = await getattr(self.plugin, route.handler)(api_request)

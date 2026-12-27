@@ -84,6 +84,10 @@ class HttpAdmissionMiddleware:
             release()
 
 
+class _RequestBodyTooLarge(Exception):
+    """An actual chunk crossed the deployment ceiling."""
+
+
 class _RequestBodyDisconnected(Exception):
     """The client left before its request body arrived."""
 
@@ -118,8 +122,11 @@ class HttpRequestBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         limit = self._limit(scope)
-        if self._declared_too_large(scope, limit):
+        if declared_too_large(scope, limit):
             await _reject_body(scope, receive, send)
+            return
+        if _PLUGIN_API.match(scope["path"]):
+            await self._stream_plugin(scope, receive, send, limit)
             return
         if is_bodyless_public_request(scope, dashboard_enabled=self._dashboard_enabled):
             await self.app(scope, receive, send)
@@ -128,6 +135,33 @@ class HttpRequestBodyLimitMiddleware:
         if body is None:
             return
         await self.app(scope, _replay_body(body, receive), send)
+
+    async def _stream_plugin(self, scope: Scope, receive: Receive, send: Send, limit: int) -> None:
+        received = 0
+        started = False
+
+        async def bounded_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.disconnect" and not started:
+                raise _RequestBodyDisconnected
+            received += len(message.get("body", b""))
+            if received > limit:
+                raise _RequestBodyTooLarge
+            return message
+
+        async def track_start(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, bounded_receive, track_start)
+        except _RequestBodyTooLarge:
+            if started:
+                raise
+            await _reject_body(scope, receive, send)
 
     async def _receive_body(self, scope: Scope, receive: Receive, send: Send, limit: int) -> bytearray | None:
         body = bytearray()
@@ -145,16 +179,18 @@ class HttpRequestBodyLimitMiddleware:
             if not message.get("more_body", False):
                 return body
 
-    @staticmethod
-    def _declared_too_large(scope: Scope, limit: int) -> bool:
-        for name, value in scope.get("headers", []):
-            if name == b"content-length":
-                try:
-                    if int(value) > limit:
-                        return True
-                except ValueError:
-                    continue
-        return False
+
+def declared_too_large(scope: Scope, limit: int) -> bool:
+    for name, value in scope.get("headers", []):
+        if name == b"content-length":
+            try:
+                if int(value) > limit:
+                    return True
+            except ValueError:
+                # Python caps decimal conversion length. Still reject a valid oversized integer.
+                if value.isdigit() and len(value.lstrip(b"0")) > len(str(limit)):
+                    return True
+    return False
 
 
 def _replay_body(body: bytearray, receive: Receive) -> Receive:

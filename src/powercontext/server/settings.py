@@ -44,6 +44,8 @@ from powercontext.limits import MAX_SOURCE_CONTENT_CHARS, MAX_SOURCE_CONTENT_CHA
 from powercontext.paths import default_database_path, default_seekdb_path, powercontext_data_dir, sqlite_url
 from powercontext.transport import is_loopback_host
 
+DEFAULT_PLUGIN_API_MAX_BODY_BYTES = 50_000_000
+
 _UNSAFE_BIND_MESSAGE = (
     "A non-loopback bind requires authentication; "
     "set allow_unauthenticated_non_loopback to opt in when TLS is "
@@ -259,7 +261,7 @@ class ServerSettings(BaseSettings):
     # How often each Server process rescans plugins_dir for added, changed, and removed plugins; 0 turns it off.
     plugins_rescan_seconds: float = Field(default=60, ge=0)
     # Ceiling on plugin route request and response bodies; a route may declare a lower limit.
-    plugin_api_max_body_bytes: int = Field(default=32 * 1024 * 1024, ge=1024)
+    plugin_api_max_body_bytes: int = Field(default=DEFAULT_PLUGIN_API_MAX_BODY_BYTES, ge=1024)
     # Per-plugin ceilings on host processes, by plugin name, replacing the plugin's declared host_processes.
     plugin_host_processes: dict[str, Annotated[int, Field(ge=1)]] = Field(default_factory=dict)
     # Ceiling on host processes of all plugins; each plugin's first process starts regardless.

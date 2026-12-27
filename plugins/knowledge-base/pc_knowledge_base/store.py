@@ -188,6 +188,25 @@ def _with_document_identifiers(lexical: str, identifiers) -> str:
     return " ".join([lexical, *missing]).strip() if missing else lexical
 
 
+def _lexical_key(block, ordinal, identifiers):
+    # The embedding prefix can clip a heading. Identifier extraction uses the full heading,
+    # and only the first posting carries the document's identifiers.
+    return (
+        block["index_text_hash"],
+        block["text"],
+        tuple(block.get("heading_path") or ()),
+        tuple(identifiers or ()) if ordinal == 0 else None,
+    )
+
+
+class ChunkArtifacts(dict[str, tuple[bytes, str]]):
+    """Vectors share a hash even when repeated passages need distinct lexical postings."""
+
+    def __init__(self):
+        super().__init__()
+        self.postings: dict[tuple[Any, ...], str] = {}
+
+
 def _build_prepare_rows(
     backend,
     scope,
@@ -198,18 +217,23 @@ def _build_prepare_rows(
     index_texts,
     doc_index_entry,
     link_entries,
+    cached=None,
 ):
     chunk_rows = []
     search_rows = []
     for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
         row_id = identity(scope, document, result, block["chunk_id"])
-        lexical = tokens(
-            block["text"],
-            index_text=index_texts[ordinal] if index_texts is not None else None,
-            heading_path=block.get("heading_path"),
-        )
-        if ordinal == 0 and doc_index_entry:
-            lexical = _with_document_identifiers(lexical, doc_index_entry.get("identifiers_json") or ())
+        identifiers = (doc_index_entry or {}).get("identifiers_json") or ()
+        lexical = cached.postings.get(_lexical_key(block, ordinal, identifiers)) if cached else None
+        if lexical is None:
+            lexical = tokens(
+                block["text"],
+                index_text=index_texts[ordinal] if index_texts is not None else None,
+                heading_path=block.get("heading_path"),
+            )
+            if ordinal == 0 and doc_index_entry:
+                lexical = _with_document_identifiers(lexical, identifiers)
+        blob = vector if isinstance(vector, bytes) else struct.pack(f"<{len(vector)}f", *vector)
         chunk_rows.append({
             "row_id": row_id,
             "scope_id": scope,
@@ -220,11 +244,13 @@ def _build_prepare_rows(
             "text": block["text"],
             "tokens": lexical,
             "details": {k: v for k, v in block.items() if k != "text"},
-            "embedding": struct.pack(f"<{len(vector)}f", *vector),
+            "embedding": blob,
         })
         if backend == "sqlite":
             search_rows.append({"id": row_id, "tokens": lexical})
         else:
+            if isinstance(vector, bytes):
+                vector = struct.unpack(f"<{len(vector) // 4}f", vector)
             search_rows.append({"id": row_id, "scope": scope, "tokens": lexical, "vector": canonical(vector)})
     link_rows = [
         {
@@ -524,6 +550,15 @@ class Store:
         async with self.engine.connect() as connection:
             return [dict(row) for row in (await connection.execute(statement)).mappings()]
 
+    async def active_requests(self, keys):
+        statement = select(resources.c.resource_key, resources.c.value).where(
+            resources.c.resource_kind == "request", resources.c.resource_key.in_(keys)
+        )
+        async with self.engine.connect() as connection:
+            return {
+                key for key, value in await connection.execute(statement) if value["state"] in {"pending", "processing"}
+            }
+
     async def observation(self, scope, key, **fields):
         for _ in range(10):
             row = await self.resource(scope, "request", key)
@@ -536,25 +571,41 @@ class Store:
                 return
         raise RuntimeError("processing observation changed too often")  # noqa: TRY003
 
-    async def cached_vectors(self, scope, document, result_id, *, embedding_profile):
-        """Return {index_text_hash: list[float]} from a prior result_id for incremental vector reuse."""
+    async def cached_chunk_artifacts(self, scope, document, result_id, *, embedding_profile) -> ChunkArtifacts:
+        cache = ChunkArtifacts()
         prior = await self.doc_index_row(scope, document, result_id) if result_id else None
         if not prior or prior["embedding_profile"] != embedding_profile:
-            return {}
+            return cache
         rows = await self.rows(chunks, scope_id=scope, document_id=document, result_id=result_id)
-        cache = {}
         for row in rows:
-            h = (row.get("details") or {}).get("index_text_hash")
-            blob = row.get("embedding")
-            if h and blob and len(blob) == self.dimension * 4:
-                cache[h] = list(struct.unpack(f"<{self.dimension}f", blob))
+            details = row["details"]
+            digest = details.get("index_text_hash")
+            blob = row["embedding"]
+            if digest and blob and len(blob) == self.dimension * 4:
+                cache[digest] = (bytes(blob), row["tokens"])
+                key = _lexical_key({**details, "text": row["text"]}, row["ordinal"], prior["identifiers_json"])
+                cache.postings[key] = row["tokens"]
         return cache
+
+    async def cached_vectors(self, scope, document, result_id, *, embedding_profile):
+        cache = await self.cached_chunk_artifacts(scope, document, result_id, embedding_profile=embedding_profile)
+        return {key: list(struct.unpack(f"<{self.dimension}f", blob)) for key, (blob, _) in cache.items()}
 
     async def _result_exists(self, scope, document, result, count):
         if not count:
             return await self.doc_index_row(scope, document, result) is not None
-        existing = await self.rows(chunks, scope_id=scope, document_id=document, result_id=result)
-        if existing and len(existing) != count:
+        statement = (
+            select(func.count())
+            .select_from(chunks)
+            .filter_by(
+                scope_id=scope,
+                document_id=document,
+                result_id=result,
+            )
+        )
+        async with self.engine.connect() as connection:
+            existing = await connection.scalar(statement)
+        if existing and existing != count:
             raise RuntimeError("incomplete immutable result")  # noqa: TRY003
         return bool(existing)
 
@@ -569,6 +620,7 @@ class Store:
         index_texts=None,
         doc_index_entry=None,
         link_entries=None,
+        cached=None,
     ):
         # A result is either entirely durable (including indexes & metadata), or entirely absent.
         if await self._result_exists(scope, document, result, len(blocks)):
@@ -586,6 +638,7 @@ class Store:
                 index_texts,
                 doc_index_entry,
                 link_entries,
+                cached,
             )
             async with self.engine.begin() as c:
                 for start in range(0, len(chunk_rows), batch_size):

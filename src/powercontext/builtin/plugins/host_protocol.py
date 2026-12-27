@@ -96,6 +96,12 @@ class HostFailed:
 
 
 @dataclass(frozen=True)
+class SpoolBodyRef:
+    path: str
+    size: int
+
+
+@dataclass(frozen=True)
 class HostRequest:
     id: str
     method: HostMethod
