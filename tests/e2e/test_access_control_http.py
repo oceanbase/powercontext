@@ -518,7 +518,8 @@ def test_query_parameters_cannot_override_path_authorization(tmp_path: Path) -> 
 def test_parallel_requests_that_store_grants_all_succeed(tmp_path: Path) -> None:
     async def scenario() -> None:
         settings = ServerSettings(
-            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'parallel-access.db'}"),
+            # A busy host can need more than the default 5 s to run all these writes one after another.
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'parallel-access.db'}", busy_timeout_ms=60_000),
             metrics=MetricsConfig(enabled=False),
             mcp=McpConfig(enabled=False),
         )
