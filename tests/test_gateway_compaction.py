@@ -338,3 +338,35 @@ def test_tool_receipt_survives_process_exit_and_prevents_reexecution(tmp_path, c
         if worker.is_alive():
             worker.kill()
             worker.join()
+
+
+def test_native_adoption_binds_retained_users_after_leading_instructions():
+    from powercontext.client.gateway_compaction import CodexAutoCompaction
+
+    def control(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"generation": "active"})
+        if request.url.path.endswith("/snapshot"):
+            return httpx.Response(200, json={"ticket": "handoff", "blocks": []})
+        assert json.loads(request.content)["adopted_history"] == retained
+        return httpx.Response(200, json={"handle": "next"})
+
+    retained = [
+        {"role": "user", "content": [{"type": "input_text", "text": text}]}
+        for text in ("first", "second", "wrapped\nsummary")
+    ]
+    history = [{"role": "developer", "content": "policy"}] * 2 + retained + [{"role": "user", "content": "new"}]
+    with httpx.Client(transport=httpx.MockTransport(control), base_url="http://core") as core:
+        host = CompactionHarness(
+            core, state_token=secrets.token_hex(), scope="scope", conversation="session", handle="old", history=[]
+        )
+        controller = CodexAutoCompaction(host, "thread")
+        params = {"threadId": "thread", "turnId": "turn", "item": {"type": "contextCompaction", "id": "cut"}}
+        controller.observe({"method": "item/started", "params": params})
+        controller.before_request({"store": False, "input": retained[:2]})
+        summary = {"role": "assistant", "content": [{"type": "output_text", "text": "summary"}]}
+        controller.observe({"method": "rawResponseItem/completed", "params": {**params, "item": summary}})
+        controller.observe({"method": "item/completed", "params": params})
+        controller.observe({"method": "item/completed", "params": {**params, "item": {"type": "userMessage"}}})
+        controller.before_request({"store": False, "input": history})
+        assert host.handle == "next"

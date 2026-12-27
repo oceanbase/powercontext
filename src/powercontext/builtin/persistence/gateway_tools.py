@@ -108,7 +108,8 @@ class ToolReceipts:
         self, session: Session, handle: str, identity: ToolIdentity, owner: str, result: dict[str, Any]
     ) -> None:
         async with self.epochs.database.transaction() as conn:
-            await self.epochs.lock_active(conn, session, handle)
+            # Claim ownership survives expiry. Never grant a new execution here.
+            await self.epochs.lock_active(conn, session, handle, completing_tool=True)
             await self.reconcile(conn, identity, _hash(owner), result)
 
     async def reconcile(

@@ -90,6 +90,7 @@ struct Peers {
     replay_blocks: Mutex<Vec<Value>>,
     reject_put: AtomicBool,
     truncate_page: AtomicBool,
+    epoch_steps: Mutex<Vec<String>>,
     fail_epoch_step: Mutex<Option<&'static str>>,
     epoch_unknown: tokio::sync::Notify,
     deny: Option<(&'static str, &'static str)>,
@@ -299,6 +300,7 @@ async fn advance_epoch(
     Json(request): Json<Value>,
 ) -> axum::http::StatusCode {
     let step = request["step"].as_str().unwrap();
+    peers.epoch_steps.lock().unwrap().push(step.to_owned());
     if Some(step) == *peers.fail_epoch_step.lock().unwrap() {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE;
     }
@@ -2639,7 +2641,28 @@ async fn epoch_durable_replay_requires_a_committed_write_before_handoff() {
         409
     );
     assert!(gateway.peers.sent.lock().unwrap().is_empty());
-    assert!(gateway.peers.checks.lock().unwrap().is_empty());
+    assert_eq!(
+        gateway.peers.checks.lock().unwrap()[0]["phase"],
+        "before_send"
+    );
+}
+
+#[tokio::test]
+async fn epoch_durable_replay_does_not_commit_rejected_turns() {
+    for decision in ["block", "withhold"] {
+        let gateway = replay_gateway(0).await;
+        gateway
+            .peers
+            .check_overrides
+            .lock()
+            .unwrap()
+            .insert(0, (decision, "context-refresh-required"));
+        let response = gateway.post_turn(&request("chat", "simple", false)).await;
+        assert!(!response.status().is_success());
+        assert_eq!(gateway.peers.checks.lock().unwrap().len(), 1);
+        assert!(gateway.peers.sent.lock().unwrap().is_empty());
+        assert!(gateway.peers.replay_blocks.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -2831,6 +2854,81 @@ async fn epoch_captures_use_normal_extraction_without_a_second_model_call() {
         "prefix_extraction_disabled"
     );
     assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn epoch_requires_a_terminal_chat_stream_event_before_release() {
+    let partial = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n".to_vec();
+    let complete = Reply::fixture("fantasy_chat_simple_streaming", 0);
+    for (enforcing, target_support) in [(false, false), (false, true), (true, true)] {
+        let gateway = Gateway::start_with_binding(
+            vec![
+                Reply {
+                    body: partial.clone(),
+                    content_type: "text/event-stream",
+                    status: 200,
+                },
+                Reply {
+                    body: complete.body.clone(),
+                    content_type: complete.content_type,
+                    status: complete.status,
+                },
+            ],
+            None,
+            &[("PC_GATEWAY_STATE_TOKEN", "test-state")],
+            enforcing,
+            target_support,
+            false,
+        )
+        .await;
+        let body = request("chat", "simple", true);
+        let response = gateway.post_turn(&body).await;
+        let case = format!("enforcing={enforcing}, target_support={target_support}");
+        assert_eq!(response.status(), 502, "{case}");
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["decision"],
+            "send_indeterminate"
+        );
+        let steps = gateway.peers.epoch_steps.lock().unwrap().clone();
+        assert!(steps.iter().any(|step| step == "unknown"), "{steps:?}");
+        assert!(
+            !steps
+                .iter()
+                .any(|step| step == "release_authorized" || step == "completed"),
+            "{steps:?}"
+        );
+        assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+
+        gateway.peers.epoch_steps.lock().unwrap().clear();
+        let response = gateway.post_turn(&body).await;
+        assert_eq!(response.status(), 200, "{case}");
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            complete.body.as_slice()
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if gateway
+                    .peers
+                    .epoch_steps
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|step| step == "completed")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let steps = gateway.peers.epoch_steps.lock().unwrap().clone();
+        assert!(
+            steps.iter().any(|step| step == "release_authorized"),
+            "{steps:?}"
+        );
+    }
 }
 
 #[tokio::test]

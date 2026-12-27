@@ -97,6 +97,7 @@ async fn codex_delivers_content_before_terminal_and_retains_replayable_output_on
         response
     );
     assert_eq!(observation.stream_complete, Some(true));
+    assert_eq!(observation.stream_ended, Some(true));
     assert_eq!(observation.stream_terminal, Some(true));
     assert_eq!(raw.usage.as_ref(), response.get("usage"));
     assert!(raw.upstream_payload.is_none());
@@ -131,6 +132,7 @@ async fn giant_event_still_delivers_and_counts_usage_when_retention_is_unavailab
     assert_eq!(body, wire.as_bytes());
     assert_eq!(raw.usage, Some(usage));
     assert_eq!(observation.stream_complete, Some(true));
+    assert_eq!(observation.stream_ended, Some(true));
     assert_eq!(observation.stream_terminal, Some(true));
     assert_eq!(raw.body.as_ref(), b"{}");
     drop(raw);
@@ -232,6 +234,7 @@ async fn explicit_errors_finish_live_delivery_without_completing_the_model_step(
             assert_eq!(reply.complete(), ended, "{path} {wire}");
             assert_eq!(reply.protocol_end(), ended);
             assert_eq!(observation.stream_complete, Some(false));
+            assert_eq!(observation.stream_ended, Some(ended), "{path} {wire}");
             assert_eq!(observation.stream_terminal, None);
             let SendOutcome::Delivered(raw) = outcome else {
                 panic!("missing streamed reply")
@@ -271,6 +274,7 @@ async fn buffered_chat_keeps_the_original_sse_and_projects_one_completion() {
             Some(json!({"prompt_tokens": 100, "completion_tokens": 2}))
         );
         assert_eq!(observation.stream_complete, Some(true));
+        assert_eq!(observation.stream_ended, Some(true));
         assert_eq!(observation.stream_terminal, Some(true));
         assert_eq!(observation.stream_usage, raw.usage);
         if kib == 1 {
@@ -319,6 +323,7 @@ async fn interrupted_buffered_chat_preserves_only_the_last_complete_usage_event(
         }))
     );
     assert_eq!(observation.stream_complete, Some(false));
+    assert_eq!(observation.stream_ended, Some(false));
     assert!(observation.stream_terminal.is_none());
     assert!(observation.stream_projection.is_none());
 }
@@ -361,6 +366,7 @@ async fn buffered_chat_counts_complete_usage_in_the_chunk_that_exceeds_either_li
         ));
         assert_eq!(observation.stream_usage.as_ref(), expected);
         assert_eq!(observation.stream_complete, Some(false));
+        assert_eq!(observation.stream_ended, Some(false));
         assert!(observation.stream_projection.is_none());
         assert!(observation.stream_terminal.is_none());
         assert_eq!(budget.available_permits(), kib);
@@ -434,6 +440,7 @@ async fn buffered_chat_keeps_reported_usage_on_cancellation_and_budget_exhaustio
         }
         assert_eq!(observation.stream_usage, Some(usage));
         assert_eq!(observation.stream_complete, Some(false));
+        assert_eq!(observation.stream_ended, Some(false));
         assert!(observation.stream_projection.is_none());
         assert!(observation.stream_terminal.is_none());
         assert_eq!(budget.available_permits(), 1);

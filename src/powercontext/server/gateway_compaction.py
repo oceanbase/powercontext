@@ -198,14 +198,22 @@ async def _operate(request, session, command, storage_key):
         source, _, _ = await _snapshot(request, session, command, storage_key, expected_version=expected["version"])
         if source != expected:
             raise EpochConflict from None
-        # The signed ticket may have expired while awaiting delivery or revalidating Recall.
-        codec.open(command.ticket, purpose=_PURPOSE, now=datetime.now(UTC))
         spec = EpochSpec(
             establishment_reference=reference, expires_at=source["expires"], compatibility=source["compatibility"]
         )
-        epoch = await store.transition(
-            session, command.handle, source["version"], transition, spec, expected_revision=source["revision"]
-        )
+        async with store.database.transaction() as connection:
+            epoch, created = await store.transition_in_transaction(
+                connection,
+                session,
+                command.handle,
+                source["version"],
+                transition,
+                spec,
+                expected_revision=source["revision"],
+            )
+            if created:
+                # A writer wait can outlive the ticket. Roll back both Epoch writes on expiry.
+                codec.open(command.ticket, purpose=_PURPOSE, now=datetime.now(UTC))
     else:
         epoch = await store.resolve(session, handle=existing.handle, establishment_reference=reference)
     return asdict(epoch)

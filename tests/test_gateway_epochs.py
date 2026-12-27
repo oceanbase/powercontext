@@ -34,6 +34,7 @@ from powercontext.server.gateway_epochs import (
     EPOCHS,
     RECOVERY_SECONDS,
     EpochConflict,
+    EpochLimits,
     EpochSpec,
     EpochStore,
     Session,
@@ -527,6 +528,201 @@ def test_authorized_delivery_can_complete_after_epoch_expiry(tmp_path) -> None:
             with pytest.raises(EpochConflict):
                 await store.acquire(SESSION, epoch.handle, lease.version, "retry")
             assert (await store.open(SESSION, replacement)).handle != epoch.handle
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("step", ["sending", "release_authorized"])
+def test_advance_rechecks_expiry_after_waiting_for_the_write_lock(tmp_path, step) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'advance-lock-{step}.db'}")
+
+    async def scenario() -> None:
+        now = 1000
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            store = EpochStore(profile.database, clock=lambda: now)
+            await store.initialize()
+            blocker = replace(SESSION, conversation="lock-holder")
+            blocker_epoch = await store.open(blocker, SPEC)
+            blocker_lease = await store.acquire(blocker, blocker_epoch.handle, blocker_epoch.version, "blocker")
+            target = replace(SESSION, conversation="advance-target")
+            epoch = await store.open(target, SPEC)
+            lease = await store.acquire(target, epoch.handle, epoch.version, "target")
+            if step == "release_authorized":
+                await store.advance(target, lease, "sending")
+            async with profile.database.transaction() as connection:
+                await store.assert_execution(connection, blocker, blocker_lease)
+                pending = asyncio.create_task(store.advance(target, lease, step))
+                await asyncio.sleep(0.05)
+                assert not pending.done()
+                now = SPEC.expires_at
+
+            with pytest.raises(EpochConflict):
+                await pending
+
+            async with profile.database.transaction() as connection:
+                row = (
+                    await connection.execute(
+                        select(EPOCHS.c.execution_state, EPOCHS.c.owner, EPOCHS.c.version).where(
+                            EPOCHS.c.handle == epoch.handle
+                        )
+                    )
+                ).one()
+            expected_state = "sending" if step == "release_authorized" else "preparing"
+            assert tuple(row) == (expected_state, "target", lease.version)
+
+    asyncio.run(scenario())
+
+
+def test_epoch_open_rejects_a_record_over_the_record_byte_budget(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'record-budget.db'}")
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            limits = EpochLimits(
+                max_record_bytes=2048,
+                max_session_records=4,
+                max_session_bytes=4096,
+                max_total_records=8,
+                max_total_bytes=16384,
+            )
+            store = EpochStore(profile.database, clock=lambda: 1000, limits=limits)
+            await store.initialize()
+            assert await store.open(SESSION, SPEC)
+            large = SPEC.model_copy(update={"establishment_reference": "large", "compatibility": "x" * 1024})
+            with pytest.raises(EpochConflict):
+                await store.open(replace(SESSION, conversation="large-record"), large)
+
+    asyncio.run(scenario())
+
+
+def test_epoch_open_rejects_retained_session_records_at_capacity(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'session-records.db'}")
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            limits = EpochLimits(
+                max_record_bytes=4096,
+                max_session_records=2,
+                max_session_bytes=8192,
+                max_total_records=8,
+                max_total_bytes=32768,
+            )
+            store = EpochStore(profile.database, clock=lambda: 1000, limits=limits)
+            await store.initialize()
+            first = await store.open(SESSION, SPEC)
+            await store.close(SESSION, first.handle, first.version, "closed")
+            second = await store.open(SESSION, SPEC.model_copy(update={"establishment_reference": "second"}))
+            with pytest.raises(EpochConflict):
+                await store.open(SESSION, SPEC.model_copy(update={"establishment_reference": "third"}))
+            assert await store.resolve(SESSION) == second
+            assert await store.open(replace(SESSION, conversation="other"), SPEC)
+
+    asyncio.run(scenario())
+
+
+def test_epoch_open_rejects_retained_session_bytes_at_capacity(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'session-bytes.db'}")
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            limits = EpochLimits(
+                max_record_bytes=2048,
+                max_session_records=8,
+                max_session_bytes=3000,
+                max_total_records=16,
+                max_total_bytes=16384,
+            )
+            store = EpochStore(profile.database, clock=lambda: 1000, limits=limits)
+            await store.initialize()
+            first = await store.open(SESSION, SPEC)
+            await store.close(SESSION, first.handle, first.version, "closed")
+            with pytest.raises(EpochConflict):
+                await store.open(SESSION, SPEC.model_copy(update={"establishment_reference": "second"}))
+            assert await store.open(replace(SESSION, conversation="other"), SPEC)
+
+    asyncio.run(scenario())
+
+
+def test_epoch_open_rejects_global_records_at_capacity(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'total-records.db'}")
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            limits = EpochLimits(
+                max_record_bytes=4096,
+                max_session_records=2,
+                max_session_bytes=8192,
+                max_total_records=2,
+                max_total_bytes=32768,
+            )
+            store = EpochStore(profile.database, clock=lambda: 1000, limits=limits)
+            await store.initialize()
+            assert await store.open(replace(SESSION, conversation="first"), SPEC)
+            assert await store.open(replace(SESSION, conversation="second"), SPEC)
+            with pytest.raises(EpochConflict):
+                await store.open(replace(SESSION, conversation="third"), SPEC)
+
+    asyncio.run(scenario())
+
+
+def test_epoch_open_rejects_global_bytes_at_capacity(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'total-bytes.db'}")
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            limits = EpochLimits(
+                max_record_bytes=2048,
+                max_session_records=4,
+                max_session_bytes=3000,
+                max_total_records=8,
+                max_total_bytes=3500,
+            )
+            store = EpochStore(profile.database, clock=lambda: 1000, limits=limits)
+            await store.initialize()
+            first = await store.open(replace(SESSION, conversation="first"), SPEC)
+            with pytest.raises(EpochConflict):
+                await store.open(replace(SESSION, conversation="second"), SPEC)
+            assert await store.resolve(replace(SESSION, conversation="first")) == first
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "seekdb"])
+def test_rejected_transition_preserves_predecessor_and_existing_results(short_tmp_path, backend) -> None:
+    if backend == "seekdb":
+        pytest.importorskip("pylibseekdb")
+        storage = SeekDBProfile.open(SeekDBConfig(path=short_tmp_path / "db"), tables=())
+    else:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{short_tmp_path / 'transition-budget.db'}")
+        storage = SQLiteProfile.open(config, tables=())
+
+    async def scenario() -> None:
+        async with storage as profile:
+            limits = EpochLimits(
+                max_record_bytes=4096,
+                max_session_records=3,
+                max_session_bytes=16384,
+                max_total_records=3,
+                max_total_bytes=65536,
+            )
+            store = EpochStore(profile.database, clock=lambda: 1000, limits=limits)
+            await store.initialize()
+            first = await store.open(SESSION, SPEC)
+            second_spec = SPEC.model_copy(update={"establishment_reference": "second"})
+            second = await store.transition(SESSION, first.handle, first.version, "t1", second_spec)
+            third_spec = SPEC.model_copy(update={"establishment_reference": "third"})
+            third = await store.transition(SESSION, second.handle, second.version, "t2", third_spec)
+
+            rejected_spec = SPEC.model_copy(update={"establishment_reference": "rejected"})
+            with pytest.raises(EpochConflict):
+                await store.transition(SESSION, third.handle, third.version, "t3", rejected_spec)
+
+            assert await store.resolve(SESSION) == third
+            assert await store.transition_result(SESSION, "t1") == second
+            assert await store.transition_result(SESSION, "t2") == third
+            with pytest.raises(EpochConflict):
+                await store.transition_result(SESSION, "t3")
+            assert await store.transition(SESSION, second.handle, second.version, "t2", third_spec) == third
 
     asyncio.run(scenario())
 

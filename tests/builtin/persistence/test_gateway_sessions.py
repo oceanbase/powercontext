@@ -500,3 +500,103 @@ def test_tool_claim_race_reconciliation_and_bounded_expiry(tmp_path: Path) -> No
                 await journal.complete(session, epoch.handle, keys[0], owner, result)
 
     asyncio.run(scenario())
+
+
+def test_expired_epoch_accepts_only_owned_tool_completion(tmp_path: Path) -> None:
+    from powercontext.builtin.persistence.gateway_tools import ToolConflict, ToolIdentity, ToolReceipts
+
+    async def scenario():
+        now = 1000
+        session = Session("deployment", "service:host", "scope", "conversation")
+        async with _open(tmp_path / "expiry.db") as profile:
+            store = EpochStore(profile.database, clock=lambda: now)
+            journal = ToolReceipts(store, b"k" * 32)
+            epoch = await store.open(
+                session, EpochSpec(establishment_reference="first", expires_at=1001, compatibility="chat")
+            )
+            key = ToolIdentity.bind(session, "thread", "turn", "call", "a" * 64)
+            owner = (await journal.lookup(session, epoch.handle, key, claim=True))["owner"]
+            now = 1001
+            with pytest.raises(EpochConflict):
+                await journal.lookup(session, epoch.handle, key, claim=True)
+            with pytest.raises(ToolConflict):
+                await journal.complete(session, epoch.handle, key, "wrong", {"success": True})
+            await journal.complete(session, epoch.handle, key, owner, {"success": True})
+            successor = await store.open(
+                session, EpochSpec(establishment_reference="next", expires_at=2000, compatibility="chat")
+            )
+            assert (await journal.lookup(session, successor.handle, key, claim=True))["result"] == {"success": True}
+
+    asyncio.run(scenario())
+
+
+def test_compaction_ticket_expires_while_waiting_for_writer(tmp_path: Path, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from sqlalchemy import event
+
+    from powercontext.builtin.runtime.context_bindings import BindingCodec, ContextBindingError
+    from powercontext.server import gateway_compaction as compaction
+
+    now = datetime.now(UTC)
+    monkeypatch.setattr(
+        compaction, "datetime", SimpleNamespace(now=lambda tz: now, fromtimestamp=datetime.fromtimestamp)
+    )
+
+    async def scenario():
+        nonlocal now
+        path = tmp_path / "ticket.db"
+        async with _open(path) as first, _open(path) as other:
+            store = EpochStore(first.database, clock=lambda: now.timestamp())
+            session = Session("deployment", "service:host", "scope", "conversation", store.generation)
+            spec = EpochSpec(
+                establishment_reference="first", expires_at=int(now.timestamp()) + 3600, compatibility="chat"
+            )
+            epoch = await store.open(session, spec)
+            runtime = SimpleNamespace(context_binding_codec=BindingCodec(), primary_database=first.database)
+            state = SimpleNamespace(application=runtime, gateway_epoch_store=store)
+            request = SimpleNamespace(app=SimpleNamespace(state=state))
+            command = compaction._Snapshot(
+                scope_id="scope",
+                conversation_id="conversation",
+                generation=store.generation,
+                handle=epoch.handle,
+                history_digest="a" * 64,
+            )
+
+            async def prepare():
+                snapshot = await compaction._operate(request, session, command, b"k" * 32)
+                return compaction._Adopt(
+                    **command.model_dump(),
+                    ticket=snapshot["ticket"],
+                    summary_digest=sha256(b"summary").hexdigest(),
+                    adopted_history=[{"role": "assistant", "content": "summary"}],
+                )
+
+            async def adopt(body):
+                return await compaction._operate(request, session, body, b"k" * 32)
+
+            body = await prepare()
+            waiting = asyncio.Event()
+
+            @event.listens_for(first.database.engine.sync_engine, "before_cursor_execute")
+            def observe(conn, cursor, statement, parameters, context, executemany):
+                if statement.startswith("UPDATE pc_gateway_conversations"):
+                    waiting.set()
+
+            async with other.database.transaction() as connection:
+                await connection.exec_driver_sql("BEGIN IMMEDIATE")
+                pending = asyncio.create_task(adopt(body))
+                await asyncio.wait_for(waiting.wait(), 3)
+                now += timedelta(minutes=6)
+            with pytest.raises(ContextBindingError, match="expired"):
+                await pending
+            assert (await store.resolve(session, handle=epoch.handle)).handle == epoch.handle
+            valid = await prepare()
+            successor = await adopt(valid)
+            now += timedelta(minutes=6)
+            assert await adopt(valid) == successor
+
+    asyncio.run(scenario())

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Apply optional Gateway replay storage through the registered MySQL DDL executor."""
+"""Install the shared Dream history index and optional Gateway replay storage."""
 
 from alembic import context
 

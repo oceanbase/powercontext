@@ -491,13 +491,13 @@ main {
   align-items: center;
   gap: var(--pc-space-2);
 }
-.menu-item.context-menu-create {
+.menu-item.context-menu-action {
   display: flex;
   align-items: center;
   gap: var(--pc-space-2);
   white-space: nowrap;
 }
-.context-menu-create > svg {
+.context-menu-action > svg {
   width: var(--pc-controls-icon-sm);
   height: var(--pc-controls-icon-sm);
   stroke-width: var(--pc-controls-icon-stroke);

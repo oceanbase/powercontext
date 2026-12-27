@@ -754,6 +754,12 @@ class CodexAutoCompaction:
                 raise ValueError("unexpected native instructions")  # noqa: TRY003
             position = instructions[0]
             history = history[:position] + history[position + 1 :]
+        # Some hosts put the instruction group before the retained users.
+        leading = 0
+        while leading < len(history) and history[leading].get("role") == "developer":
+            leading += 1
+        if leading:
+            history = history[leading:]
         # Local Codex compaction retains user messages followed by the wrapped summary.
         for index, entry in enumerate(history):
             if entry.get("role") != "user":
@@ -767,7 +773,11 @@ class CodexAutoCompaction:
                 and (
                     index + 1 == len(history)
                     if mid_turn
-                    else index + 1 < len(history) and history[index + 1].get("role") == "developer"
+                    else (
+                        index + 2 == len(history) and history[-1].get("role") == "user"
+                        if leading
+                        else index + 1 < len(history) and history[index + 1].get("role") == "developer"
+                    )
                 )
             ):
                 return deepcopy(history[: index + 1])
