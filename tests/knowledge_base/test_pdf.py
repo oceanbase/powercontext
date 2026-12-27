@@ -92,6 +92,26 @@ def test_aligned_native_lines_preserve_a_narrow_column_gutter(right_x):
     assert document.coverage.covered == 1
 
 
+@pytest.mark.parametrize("offset", [1000, 1500])
+def test_native_columns_keep_tj_offsets_after_trailing_spaces(offset):
+    commands = (
+        f"BT /F1 12 Tf 20 TL 30 370 Td [(Left item 1 ) -{offset} (Right item 1)] TJ "
+        f"T* [(Left item 2 ) -{offset} (Right item 2)] TJ ET"
+    )
+    document = parse_pdf(pdf_bytes([commands]))
+
+    assert [block.text for block in document.blocks] == ["Left item 1\nLeft item 2", "Right item 1\nRight item 2"]
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+
+
+@pytest.mark.parametrize("padding", ["   ", "    "])
+def test_aligned_spaces_within_native_lines_keep_labels_with_their_values(padding):
+    commands = text(f"Status:{padding}Ready", 30, 370) + text(f"Status:{padding}Complete", 30, 350)
+    document = parse_pdf(pdf_bytes([commands]))
+
+    assert [block.text for block in document.blocks] == ["Status: Ready\nStatus: Complete"]
+
+
 @pytest.mark.parametrize("body_x", [None, 46, 50])
 def test_aligned_spaces_keep_step_numbers_with_their_instructions(body_x):
     def step(marker, instruction, baseline):

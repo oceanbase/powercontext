@@ -729,6 +729,8 @@ def _is_step_marker(value):
 def _column_starts(lines, *, aspect_ratio=1.0):
     """Find narrow gutters shared across baselines, excluding word and list spacing.
 
+    PDFium keeps one glyph for consecutive spaces. Allow up to four spaces of inline padding
+    when the remaining gap matches whole space advances.
     Gaps on one line are disjoint, so any interval overlapping more than itself has support on another line.
     """
     gaps = []
@@ -740,7 +742,11 @@ def _column_starts(lines, *, aspect_ratio=1.0):
             if start >= region.box[0]:
                 continue
             if previous.text_object_id == region.text_object_id and (previous.text.isspace() or region.text.isspace()):
-                continue
+                space = previous if previous.text.isspace() else region
+                advance = space.box[2] - space.box[0]
+                gap = region.box[0] - previous.box[2]
+                if any(math.isclose(gap, count * advance, abs_tol=1e-4) for count in (1, 2, 3)):
+                    continue
             prefix = "".join(part.text for part in line[run_start:index]).strip()
             run_start = index
             if _is_step_marker(prefix):
