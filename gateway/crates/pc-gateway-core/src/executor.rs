@@ -1093,11 +1093,6 @@ where
             Err(outcome) => return outcome,
         };
         let Some((admission, _)) = managed else {
-            if let Some(epoch) = &mut execution.epoch {
-                if let Err(error) = epoch.release_authorized().await {
-                    return epoch_outcome(error);
-                }
-            }
             if (200..300).contains(&raw.status) {
                 // Buffered subscription streams retain their original SSE for the client.
                 let output = recording
@@ -1114,6 +1109,19 @@ where
                     // The model already received the request, so never retry it.
                     if list_key == "messages" && call.request.stream && !state.complete {
                         return ManagedOutcome::SendIndeterminate;
+                    }
+                }
+                // An SSE EOF without the protocol terminal event is uncertain even
+                // though the HTTP exchange succeeded. Never authorize its release.
+                if execution.epoch.is_some()
+                    && call.request.stream
+                    && recording.stream_ended() == Some(false)
+                {
+                    return ManagedOutcome::SendIndeterminate;
+                }
+                if let Some(epoch) = &mut execution.epoch {
+                    if let Err(error) = epoch.release_authorized().await {
+                        return epoch_outcome(error);
                     }
                 }
                 let terminal = recording.stream_terminal().unwrap_or(state.terminal)
@@ -1154,6 +1162,10 @@ where
                             self.prefixes.clone(),
                         );
                     }
+                }
+            } else if let Some(epoch) = &mut execution.epoch {
+                if let Err(error) = epoch.release_authorized().await {
+                    return epoch_outcome(error);
                 }
             }
             return ManagedOutcome::Released {
@@ -1256,6 +1268,17 @@ where
                             continue;
                         }
                         if let Some(epoch) = &mut execution.epoch {
+                            if (200..300).contains(&raw.status)
+                                && call.request.stream
+                                && !crate::transcript::stream_protocol_complete(
+                                    &raw.body,
+                                    &raw.content_type,
+                                    list_key,
+                                    requested_choices.unwrap_or(1),
+                                )
+                            {
+                                return ManagedOutcome::SendIndeterminate;
+                            }
                             if let Err(error) = epoch.release_authorized().await {
                                 return epoch_outcome(error);
                             }
