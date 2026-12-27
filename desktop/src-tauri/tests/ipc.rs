@@ -340,6 +340,8 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
         .invoke_handler(tauri::generate_handler![
             commands::ops_inspect,
             commands::ops_agent_discover,
+            commands::ops_agent_verify,
+            commands::ops_cancel_agent_verify,
             commands::ops_config_validate,
             commands::ops_preflight,
             commands::ops_apply,
@@ -378,22 +380,34 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
     } else {
         "unsupported_platform"
     };
+    let missing_agent_host = if cfg!(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )) {
+        "unavailable"
+    } else {
+        "unsupported_platform"
+    };
+    let verification = json!({"input": {
+        "hostId": "codex",
+        "instanceRef": "a".repeat(64),
+        "endpointDigest": "b".repeat(64),
+        "probeNativeMcp": true,
+        "probeServer": true
+    }});
     for (command, body, expected_error) in [
         ("ops_inspect", json!({}), None),
         (
             "ops_agent_discover",
             json!({"input":{"refreshHostVersions":false}}),
-            Some(
-                if cfg!(all(
-                    any(target_os = "macos", target_os = "linux"),
-                    any(target_arch = "aarch64", target_arch = "x86_64")
-                )) {
-                    "unavailable"
-                } else {
-                    "unsupported_platform"
-                },
-            ),
+            Some(missing_agent_host),
         ),
+        (
+            "ops_agent_verify",
+            verification.clone(),
+            Some(missing_agent_host),
+        ),
+        ("ops_cancel_agent_verify", verification, None),
         ("ops_config_validate", json!({}), None),
         ("ops_references", json!({}), None),
         (

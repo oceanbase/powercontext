@@ -88,12 +88,13 @@ def _native(target: Instance) -> tuple[str, int | None]:
             _verify_discovery(result, installer.plugin)
             return "snapshot_verified", None
 
-        credential = target.root / "powercontext/credentials.json"
         status = _probe_codex_mcp_status(
             executable=str(target.executable),
+            node=target.node,
             mcp_url=endpoint + "/mcp/",
             plugin_version=target.status["plugin_version"],
-            credential_file=credential if target.status["credential_status"] == "configured" else None,
+            credential_file=target.credential_file,
+            authorization=target.authorization,
         )
         tools = status.get("tools")
         if isinstance(tools, dict) and _CODEX_REQUIRED_MCP_TOOLS.issubset(tools):

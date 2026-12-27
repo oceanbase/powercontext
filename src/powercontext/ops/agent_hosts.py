@@ -26,11 +26,18 @@ import stat
 import sys
 import tomllib
 from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
+from xml.parsers.expat import ExpatError
 
-from powercontext.cli.authorization import inspect_authorization
+from powercontext.cli.authorization import (
+    AuthorizationResolution,
+    codex_headers_helper,
+    inspect_authorization,
+    inspect_codex_header,
+)
 from powercontext.cli.installation import codex_cache
 from powercontext.cli.minimax_config import endpoint_url, mcp_entry, private_enabled
 from powercontext.ops.agent_files import Directory, mapping
@@ -44,6 +51,7 @@ HOSTS = {
 }
 
 
+_SYSTEM_PREFIXES = (Path("/opt/homebrew"), Path("/usr/local"), Path("/usr"))
 _VERSION = re.compile(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}")
 
 
@@ -96,10 +104,11 @@ def _repair(status: dict[str, Any], code: str) -> None:
     status.update(integration_status="needs_repair", diagnostic_code=code)
 
 
-def _codex_mcp(status: dict[str, Any], entry: dict[str, Any]) -> None:
+def _codex_mcp(root: Directory, status: dict[str, Any], entry: dict[str, Any]) -> None:
     if "command" not in entry:
         _mcp(status, entry)
         status["diagnostic_code"] = "mcp_only"
+        status["credential_status"] = _codex_headers(root, Path("config.toml"), entry).status
         return
     command = entry["command"]
     args = entry.get("args", [])
@@ -117,7 +126,15 @@ def _codex_mcp(status: dict[str, Any], entry: dict[str, Any]) -> None:
     _repair(status, "unsupported_transport")
 
 
-def codex(root: Directory, status: dict[str, Any]) -> bool:
+@dataclass(frozen=True)
+class CodexCredentials:
+    """Only the native source selected for this local probe. Never part of a discovery reply."""
+
+    credential_file: Path | None = None
+    authorization: str | None = field(default=None, repr=False)
+
+
+def codex(root: Directory, status: dict[str, Any]) -> tuple[bool, CodexCredentials | None]:
     """A standalone MCP table is not evidence of a plugin or its credential helper."""
     config = mapping(tomllib.loads((root.optional("config.toml") or b"").decode("utf-8")))
     plugins = mapping(config.get("plugins", {}))
@@ -127,35 +144,37 @@ def codex(root: Directory, status: dict[str, Any]) -> bool:
         if registered:
             _repair(status, "target_conflict")
         else:
-            _codex_mcp(status, mapping(servers["powercontext"]))
-        return False
+            _codex_mcp(root, status, mapping(servers["powercontext"]))
+        return False, None
     if not registered:
-        return False
+        return False, None
     if len(registered) != 1:
         _repair(status, "target_conflict")
-        return False
+        return False, None
     key = registered[0]
     return _codex_plugin(root, status, key.partition("@")[2], mapping(plugins[key]))
 
 
-def _codex_plugin(root: Directory, status: dict[str, Any], market: str, registration: dict[str, Any]) -> bool:
+def _codex_plugin(
+    root: Directory, status: dict[str, Any], market: str, registration: dict[str, Any]
+) -> tuple[bool, CodexCredentials | None]:
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,95}", market):
         raise ValueError
     cache = codex_cache(market)
     versions = [name for name in root.names(cache, limit=32) if _VERSION.fullmatch(name)]
     if len(versions) != 1:
         _repair(status, "multiple_plugin_versions" if versions else "plugin_damaged")
-        return False
+        return False, None
     plugin = cache / versions[0]
     manifest = root.json(plugin / ".codex-plugin/plugin.json")
     if not manifest or _plugin_version(status, manifest) != versions[0]:
         _repair(status, "plugin_damaged")
-        return False
+        return False, None
     status["plugin_enabled"] = _enabled(registration)
     mcp = mapping(root.json(plugin / ".mcp.json").get("mcpServers", {}))
     if "powercontext" not in mcp or manifest.get("mcpServers") != "./.mcp.json":
         _repair(status, "plugin_damaged")
-        return False
+        return False, None
     entry = mapping(mcp["powercontext"])
     if entry.get("type") != "http":
         raise ValueError
@@ -163,34 +182,92 @@ def _codex_plugin(root: Directory, status: dict[str, Any], market: str, registra
     hooks = mapping(root.json(plugin / "hooks/hooks.json").get("hooks", {}))
     if not all(hooks.get(event) for event in ("SessionStart", "PreToolUse", "UserPromptSubmit")):
         _repair(status, "plugin_damaged")
-        return False
+        return False, None
     status["capture_prompts"] = True
     if not status["plugin_enabled"]:
         status["integration_status"] = "disabled"
     if market != "powercontext":
         status["diagnostic_code"] = "external_ownership"
-        return False
-    return _codex_credentials(root, status, entry)
+        return False, None
+    return _codex_credentials(root, plugin, status, entry)
 
 
-def _codex_credentials(root: Directory, status: dict[str, Any], entry: dict[str, Any]) -> bool:
-    credentials = "powercontext/credentials.json"
+def _authorization_header(headers: object) -> str | None:
+    values = [value for key, value in mapping(headers).items() if key.lower() == "authorization"]
+    if len(values) > 1 or (values and not isinstance(values[0], str)):
+        raise ValueError
+    return values[0] if values else None
+
+
+def _codex_headers(root: Directory, config: Path, entry: dict[str, Any]) -> AuthorizationResolution:
+    def resolve(value: str | None, *, token_only: bool = False) -> AuthorizationResolution:
+        if value is None:
+            return AuthorizationResolution("not_configured", None)
+        state = inspect_codex_header(value, token_only=token_only)
+        header = f"Bearer {value}" if token_only else value
+        return AuthorizationResolution(state, header if state == "configured" else None)
+
+    literal = _authorization_header(entry.get("http_headers", {}))
+    variable = _authorization_header(entry.get("env_http_headers", {}))
+    token = entry.get("bearer_token_env_var")
+    if literal is not None:
+        try:
+            root.size(config, private=True)
+        except PermissionError:
+            return AuthorizationResolution("unsafe_permissions", None)
+    if token is not None:
+        if not isinstance(token, str) or not token or literal is not None or variable is not None:
+            return AuthorizationResolution("invalid", None)
+        return resolve(os.environ.get(token), token_only=True)
+    if variable is not None:
+        if not variable:
+            return AuthorizationResolution("invalid", None)
+        value = os.environ.get(variable)
+        if value is not None:
+            return resolve(value)
+    return resolve(literal)
+
+
+def _codex_credentials(
+    root: Directory, plugin: Path, status: dict[str, Any], entry: dict[str, Any]
+) -> tuple[bool, CodexCredentials | None]:
+    credentials = Path("powercontext/credentials.json")
     helper = entry.get("http_headers_helper")
     if helper is not None:
-        # Setup may preserve a symlink in HOME's ancestors. Accept only the
-        # two default spellings, without resolving a path supplied by the helper.
-        expected = {str(root.path / credentials), str(Path.home() / ".codex" / credentials)}
+        # Setup resolves the plugin but may preserve a symlink in HOME's ancestors
+        # for credentials. Never resolve or execute a command supplied by the host.
+        project = root.path / plugin
+        script = project / "mcp_headers.py"
         args = shlex.split(helper) if isinstance(helper, str) else []
-        if len(args) < 3 or args[-2] != "--credential-file" or args[-1] not in expected:
+        defaults = (root.path, Path.home() / ".codex")
+        if not any(args == codex_headers_helper(project, script, base / credentials) for base in defaults):
             _repair(status, "target_conflict")
-            return False
-    # Reject redirected credential files before inspecting their content. A malformed
-    # record is a credential issue; a redirected path invalidates the target itself.
+            return False, None
+        # The bundled helper loads the plugin's own settings before reading the
+        # file. Its required environment mapping must survive manual edits.
+        if (
+            not root.size(plugin / "mcp_headers.py")
+            or entry.get("env_http_headers") != {"Authorization": "POWERCONTEXT_CODEX_AUTHORIZATION"}
+            or "required" not in entry
+        ):
+            _repair(status, "plugin_damaged")
+            return False, None
+    # Even when an explicit native header overrides storage, a redirected
+    # credential file invalidates the default target.
     root.size(credentials)
-    status["credential_status"] = inspect_authorization(
+    native = _codex_headers(root, plugin / ".mcp.json", entry)
+    status["credential_status"] = native.status
+    if native.status != "not_configured":
+        return True, CodexCredentials(authorization=native.authorization)
+    stored = inspect_authorization(
         lambda: root.read(credentials, private=True), server_url=status["configured_endpoint"]
     )
-    return True
+    if helper is None:
+        if stored != "not_configured":
+            _repair(status, "plugin_damaged" if stored == "configured" else stored)
+        return True, None
+    status["credential_status"] = stored
+    return True, CodexCredentials(credential_file=root.path / credentials) if stored == "configured" else None
 
 
 def _plugin_enabled(root: Directory) -> bool | None:
@@ -319,35 +396,44 @@ def _headers(root: Directory, status: dict[str, Any], entry: dict[str, Any], pat
         status["credential_status"] = "configured"
 
 
-def executable(home: Directory, host: str, status: dict[str, Any]) -> Path | None:
-    """Search fixed launch locations only. Never execute a candidate to identify it."""
+def _binary(prefix: Path, name: str) -> Path | None:
+    try:
+        resolved = (prefix / "bin" / name).resolve(strict=True)
+        if resolved.is_relative_to(prefix) and _trusted_binary(resolved) and os.access(resolved, os.X_OK):
+            return resolved
+    except (OSError, RuntimeError):
+        # pathlib reports symlink cycles as RuntimeError before Python 3.13.
+        pass
+    return None
+
+
+def launcher(home: Directory, host: str, status: dict[str, Any]) -> tuple[Path | None, Path | None]:
+    """Resolve the launcher and its optional interpreter without consulting shell PATH."""
     name, npm = ("codex", "@openai/codex") if host == "codex" else ("mcode", "@minimax-ai/code")
-    prefixes = [
-        home.path / ".local",
-        home.path / ".npm-global",
-        Path("/opt/homebrew"),
-        Path("/usr/local"),
-        Path("/usr"),
-    ]
+    prefixes = (home.path / ".local", home.path / ".npm-global", *_SYSTEM_PREFIXES)
     for prefix in prefixes:
-        candidate = prefix / "bin" / name
-        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+        resolved = _binary(prefix, name)
+        if resolved is None:
             continue
-        resolved = candidate.resolve(strict=True)
-        if not resolved.is_relative_to(prefix) or not _trusted_binary(resolved):
-            continue
+        status["install_state"] = "installed"
         package = prefix / "lib/node_modules" / npm
-        try:
+        with suppress(ValueError, OSError):
             if resolved.is_relative_to(package):
                 metadata = _metadata(package / "package.json")
                 if metadata.get("name") == npm:
                     status["host_version"] = version(metadata.get("version"))
             elif resolved.parent.parent.parent == prefix / "Caskroom" / name:
                 status["host_version"] = version(resolved.parent.parent.name)
-        except (ValueError, OSError):
-            pass
-        return resolved
-    return _codex_app(home, status) if sys.platform == "darwin" and host == "codex" else None
+        if host == "codex" and resolved == package / "bin/codex.js":
+            # npm's env-based shebang cannot rely on Desktop's restricted PATH.
+            for runtime in dict.fromkeys((prefix, *prefixes)):
+                if node := _binary(runtime, "node"):
+                    return resolved, node
+            return None, None
+        return resolved, None
+    if sys.platform == "darwin" and host == "codex":
+        return _codex_app(home, status), None
+    return None, None
 
 
 def _trusted_binary(path: Path) -> bool:
@@ -361,7 +447,7 @@ def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
         if not contents.is_dir() or contents.resolve() != contents:
             continue
         status["install_state"] = "installed"
-        with suppress(ValueError, OSError, plistlib.InvalidFileException):
+        with suppress(ValueError, OSError, ExpatError, plistlib.InvalidFileException):
             status["host_version"] = version(_metadata(contents / "Info.plist").get("CFBundleShortVersionString"))
         candidate = contents / "Resources/codex"
         if (
@@ -375,7 +461,8 @@ def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
 
 
 def _metadata(path: Path) -> dict[str, Any]:
-    if path.resolve(strict=True) != path or not _trusted_binary(path):
+    # Reject links with lstat before resolving any potentially cyclic target.
+    if not _trusted_binary(path) or path.resolve(strict=True) != path:
         raise ValueError
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:

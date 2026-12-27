@@ -541,7 +541,7 @@ def _codex_plugin_runtime_diagnostic(plugin: dict[str, Any]) -> Diagnostic:
 def _codex_endpoint_updates(marketplace: str, plugin_version: str, server_url: str) -> dict[Path, bytes]:
     """Keep the installed native MCP and Hook endpoint and saved credential source identical."""
 
-    from powercontext.cli.authorization import credential_path
+    from powercontext.cli.authorization import codex_headers_helper, credential_path
 
     path = _codex_plugin_root(marketplace, plugin_version) / ".mcp.json"
     try:
@@ -552,18 +552,9 @@ def _codex_endpoint_updates(marketplace: str, plugin_version: str, server_url: s
         entry["url"] = server_url.rstrip("/") + "/mcp/"
         # Codex filters the helper environment, including CODEX_HOME. Pass only the
         # absolute credential path; the helper shares the Hook's URL-bound reader.
-        helper = [
-            "uv",
-            "run",
-            "--frozen",
-            "--quiet",
-            "--project",
-            str(path.parent.resolve()),
-            "python",
-            str((path.parent / "mcp_headers.py").resolve()),
-            "--credential-file",
-            str(credential_path("codex").absolute()),
-        ]
+        helper = codex_headers_helper(
+            path.parent.resolve(), (path.parent / "mcp_headers.py").resolve(), credential_path("codex").absolute()
+        )
         entry["http_headers_helper"] = (
             subprocess.list2cmdline(helper) if sys.platform == "win32" else shlex.join(helper)
         )
@@ -1033,11 +1024,15 @@ def _probe_codex_mcp_status(
     authorization: str | None = None,
     credential_file: Path | None = None,
     executable: str | None = None,
+    node: Path | None = None,
     plugin_version: str | None = None,
 ) -> dict[str, Any]:
     """Project just the selected HTTP integration into a disposable Codex profile."""
     command = _codex_command("app-server", "--listen", "stdio://", executable=executable)
     command[0] = os.path.abspath(command[0])
+    if node is not None:
+        # Desktop resolves npm's interpreter alongside the launcher. Keep the probe PATH restricted.
+        command.insert(0, str(node))
     deadline = monotonic() + PROBE_SECONDS
     with tempfile.TemporaryDirectory(prefix="powercontext-codex-doctor-") as directory:
         home = Path(directory)

@@ -22,7 +22,7 @@ import re
 import sqlite3
 import sys
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,9 @@ class Instance:
     root: Path
     executable: Path | None
     status: dict[str, Any]
+    node: Path | None = None
+    credential_file: Path | None = None
+    authorization: str | None = field(default=None, repr=False)
 
 
 def _supported() -> bool:
@@ -94,6 +97,19 @@ def _connection(home: Directory, host: str, root: Path, notices: list[dict[str, 
     return saved
 
 
+def _installation_records(
+    home: Directory, directory: Path, defaults: dict[str, str], names: list[str]
+) -> list[tuple[str, dict[str, Any]]]:
+    records = []
+    for name in names:
+        record = home.json(directory / name)
+        _check_version(record)
+        if record.get("data_dir") != defaults[name]:
+            raise ValueError
+        records.append((name, record))
+    return records
+
+
 def _installation(
     home: Directory, root: Path, notices: list[dict[str, Any]], *, notices_only: bool = False
 ) -> dict[str, Any]:
@@ -115,14 +131,14 @@ def _installation(
             notices.append({"host_id": "minimax", "source": "installation_record", "location_hint": None})
     if notices_only or not matches:
         return {}
-    if len(matches) != 1:
+    records = _installation_records(home, directory, defaults, matches)
+    if len(records) == 1:
+        return records[0][1]
+    inventories = [mapping(record.get("files", {})) for _, record in records]
+    if any(inventory != inventories[0] for inventory in inventories[1:]):
         raise ValueError
-    name = matches[0]
-    record = home.json(directory / name)
-    _check_version(record)
-    if record.get("data_dir") != defaults[name]:
-        raise ValueError
-    return record
+    preferred = installation_filename(root)
+    return next(record for name, record in records if name == preferred)
 
 
 def _alternate_notices(home: Directory, host: str, path: Path, notices: list[dict[str, Any]]) -> None:
@@ -178,21 +194,24 @@ def _status(host: str) -> dict[str, Any]:
     }
 
 
-def _inspect_default(home: Directory, root: Directory, status: dict[str, Any], notices: list[dict[str, Any]]) -> bool:
-    """Return whether these local facts identify a manageable default target."""
+def _inspect_default(
+    home: Directory, root: Directory, status: dict[str, Any], notices: list[dict[str, Any]]
+) -> tuple[bool, agent_hosts.CodexCredentials | None]:
+    """Identify a manageable default and the credential source its native MCP uses."""
     host = status["host_id"]
     saved = _connection(home, host, root.path, notices)
     if host == "codex":
-        owned = agent_hosts.codex(root, status)
+        owned, credentials = agent_hosts.codex(root, status)
     else:
         record = _installation(home, root.path, notices)
         owned = agent_hosts.minimax(root, status, record)
+        credentials = None
     if not _apply_connection(status, saved):
-        return False
+        return False, None
     if any(n["host_id"] == host and n["source"] == "connection_record" for n in notices):
         status["diagnostic_code"] = "target_conflict"
-        return False
-    return owned
+        return False, None
+    return owned, credentials
 
 
 def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
@@ -206,23 +225,24 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
         )
         return Instance(Path(), None, status)
     executable = None
+    node = None
+    credentials = None
     path = Path()
     try:
         with user_home() as home:
             path = home.path / f".{host}"
-            executable = agent_hosts.executable(home, host, status)
-            if executable:
-                status["install_state"] = "installed"
+            executable, node = agent_hosts.launcher(home, host, status)
             try:
                 path.lstat()
             except FileNotFoundError:
                 _alternate_notices(home, host, path, notices)
-                return Instance(path, executable, status)
+                return Instance(path, executable, status, node)
             if status["install_state"] != "installed":
                 status["install_state"] = "config_only_cli_not_found"
             status["integration_status"] = "installed_not_configured"
             with home.child(path.name) as root:
-                if _inspect_default(home, root, status, notices):
+                owned, credentials = _inspect_default(home, root, status, notices)
+                if owned:
                     status["instance_ref"] = _reference(host, root)
                     if executable:
                         status["supported_actions"] = ["verify"]
@@ -239,7 +259,14 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
             binding_scope_kind="unknown",
             configured_endpoint=None,
         )
-    return Instance(path, executable, status)
+    return Instance(
+        path,
+        executable,
+        status,
+        node,
+        credential_file=credentials.credential_file if credentials else None,
+        authorization=credentials.authorization if credentials else None,
+    )
 
 
 def revalidate_instance(host_id: str, instance_ref: str) -> Instance:

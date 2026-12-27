@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import sqlite3
 import sys
@@ -150,17 +151,29 @@ def test_replaced_default_never_launches_probe(home):
     assert not (home / "unexpected").exists()
 
 
-@pytest.mark.parametrize("redirect", [False, True])
-def test_codex_result_is_redacted_and_bound_to_discovery(home, redirect):
+@pytest.mark.parametrize(("redirect", "npm"), [(False, False), (True, False), (False, True)])
+def test_codex_result_is_redacted_and_bound_to_discovery(home, redirect, npm):
     root = _codex(home)
     with _service(redirect=redirect) as (endpoint, requests):
         config = next(root.rglob(".mcp.json"))
         _write(config, {"mcpServers": {"powercontext": {"type": "http", "url": endpoint + "/mcp/"}}})
         launcher = home / ".local/bin/codex"
+        if npm:
+            package = home / ".local/lib/node_modules/@openai/codex"
+            script = package / "bin/codex.js"
+            _write(package / "package.json", {"name": "@openai/codex", "version": "0.179.0"})
+            _write(script, "#!/usr/bin/env node\n")
+            script.chmod(0o700)
+            launcher.unlink()
+            launcher.symlink_to(script)
+            launcher = home / ".local/bin/node"
         _write(
             launcher,
             f"""#!{sys.executable} -S
-import json,sys
+import json,os,sys
+if {npm}:
+    assert sys.argv[1].endswith("/@openai/codex/bin/codex.js")
+    assert os.environ["PATH"] == ""
 print("secret", file=sys.stderr)
 for line in sys.stdin:
     msg = json.loads(line)
@@ -172,12 +185,63 @@ for line in sys.stdin:
 """,
         )
         request = _verify_request()
+        launcher.chmod(0o700)
         result = _launch(home, protocol.canonical(request), CODEX_HOME=str(home / "alternate"))
         assert result["verification_status"] == ("failed" if redirect else "verified")
         assert result["diagnostic_code"] == ("server_unavailable" if redirect else None)
         assert result["checks"][-2] == {"id": "mcp_tools", "code": "tools_discovered", "count": 3, "status": "ok"}
         assert requests == ["/team-a/health/live"]
         assert not (home / "alternate").exists()
+
+
+@pytest.mark.parametrize("source", ["unbound", "literal", "env", "token", "helper"])
+def test_codex_probe_uses_only_the_native_credential_source(home, source):
+    root = _codex(home, helper=source == "helper")
+    with _service() as (endpoint, _):
+        config = next(root.rglob(".mcp.json"))
+        entry = json.loads(config.read_bytes())["mcpServers"]["powercontext"]
+        entry["url"] = endpoint + "/mcp/"
+        env = {}
+        if source == "literal":
+            entry["http_headers"] = {"Authorization": "Bearer secret-native"}
+        elif source == "env":
+            env["POWERCONTEXT_CODEX_AUTHORIZATION"] = "Bearer secret-native"
+        elif source == "token":
+            del entry["env_http_headers"]
+            entry["bearer_token_env_var"] = "CODEX_TEST_AUTH"  # noqa: S105 - environment variable name
+            env["CODEX_TEST_AUTH"] = "secret-native"
+        _write(config, {"mcpServers": {"powercontext": entry}})
+        config.chmod(0o600)
+        saved = root / "powercontext/credentials.json"
+        _write(saved, {"version": 1, "authorization": "Bearer secret", "server_url": endpoint})
+        saved.chmod(0o600)
+        # An authenticated service only exposes tools to a configured native client.
+        _write(
+            home / ".local/bin/codex",
+            f"""#!{sys.executable} -S
+import json, os, sys
+from pathlib import Path
+config = next(Path(os.environ["CODEX_HOME"]).rglob(".mcp.json"))
+entry = json.loads(config.read_text())["mcpServers"]["powercontext"]
+uses_helper = bool(entry.get("http_headers_helper"))
+uses_header = os.environ.get("POWERCONTEXT_CODEX_AUTHORIZATION") == "Bearer secret-native"
+valid = (uses_helper, uses_header) == ({source == "helper"}, {source in {"env", "literal", "token"}})
+tools = {{"remember_memory": {{}}, "search_memory": {{}}}} if valid and (uses_helper or uses_header) else {{}}
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("id") == 1:
+        print(json.dumps(dict(id=1, result={{}})), flush=True)
+    if msg.get("id") == 2:
+        print(json.dumps(dict(id=2, result=dict(data=[dict(name="powercontext", tools=tools)]))), flush=True)
+""",
+        )
+        result = _launch(home, protocol.canonical(_verify_request()), **env)
+        if source == "unbound":
+            assert result["verification_status"] == "failed"
+            assert not any(check["code"] in {"tools_discovered", "credential_valid"} for check in result["checks"])
+        else:
+            assert result["verification_status"] == "verified"
+            assert any(check["code"] == "tools_discovered" for check in result["checks"])
 
 
 def test_minimax_wal_preserves_private_mcp_and_verifies_only_snapshot(home):
