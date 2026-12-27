@@ -4561,8 +4561,36 @@ def _source_target_response(target: Any) -> SourceTarget:
     })
 
 
+_SENSITIVE_KEYS = frozenset({
+    "access_token",
+    "api_key",
+    "apikey",
+    "bearer_token",
+    "credential",
+    "credentials",
+    "password",
+    "provider_secret",
+    "refresh_token",
+    "secret",
+    "token",
+})
+
+
+def _contains_target_credentials(value: object, key: str = "") -> bool:
+    normalized = key.casefold().replace("-", "_")
+    sensitive_suffixes = ("_api_key", "_credential", "_credentials", "_password", "_secret", "_token")
+    if (normalized in _SENSITIVE_KEYS or normalized.endswith(sensitive_suffixes)) and value is not None and value != "":
+        return True
+    if normalized == "authorization" and isinstance(value, str) and value.casefold().startswith(("bearer ", "basic ")):
+        return True
+    if isinstance(value, dict):
+        return any(_contains_target_credentials(child, str(name)) for name, child in value.items())
+    if isinstance(value, list):
+        return any(_contains_target_credentials(child, key) for child in value)
+    return False
+
+
 def _target_key(manager: Any, capability: str, parameters: dict[str, Any]) -> str:
-    from powercontext.builtin.portability.bundle import BundleFormatError, require_exportable_target_parameters
     from powercontext.sources.collection import InvalidTargetParameters, target_key, validate_parameters
 
     found = manager.source_plugin(capability)
@@ -4574,13 +4602,11 @@ def _target_key(manager: Any, capability: str, parameters: dict[str, Any]) -> st
         key = target_key(capability, parameters, declared.target.identity)
     except InvalidTargetParameters as error:
         raise PluginCallError(422, "invalid_parameters", str(error)) from None
-    try:
-        # Targets are stored centrally, shown to the Scope's readers, and exported with the Scope.
-        require_exportable_target_parameters(parameters)
-    except BundleFormatError:
+    # Targets are stored centrally and shown to the Scope's readers.
+    if _contains_target_credentials(parameters):
         raise PluginCallError(
             422, "invalid_parameters", "Target parameters cannot hold credentials; the plugin reads them on its runner."
-        ) from None
+        )
     return key
 
 

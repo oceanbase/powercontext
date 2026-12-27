@@ -10,7 +10,6 @@
     "connect-remote-server",
     "database-migrations",
     "artifact-processing-migration",
-    "portable-archive",
     "context-protection",
     "atomic-memory-migration",
     "observability",

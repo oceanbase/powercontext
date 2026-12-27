@@ -33,7 +33,6 @@ from powercontext.builtin.runtime import (
     BuiltinConfig,
     InferenceConfig,
     RuntimeConfig,
-    open_builtin_contexts,
     open_builtin_runtime,
 )
 from powercontext.builtin.scope import ScopeDraft
@@ -383,45 +382,5 @@ def test_embedded_runtime_rejects_tag_writes_above_the_configured_limit(tmp_path
             current = await records.get_tags(target)
             with pytest.raises(InvalidBaseAccessRequestError, match="2-label"):
                 await records.replace_tags(target, ("one", "two", "three"), expected_etag=current.etag)
-
-    asyncio.run(scenario())
-
-
-def test_export_survives_a_lowered_write_limit(tmp_path: Path) -> None:
-    archive = tmp_path / "lowered.pcb"
-    database_url = f"sqlite+aiosqlite:///{tmp_path / 'lowered.db'}"
-
-    async def scenario() -> None:
-        async def authorize(_scopes: tuple[str, ...]) -> None:
-            pass
-
-        async with open_builtin_contexts(
-            BuiltinConfig(
-                database=SQLiteConfig(url=database_url),
-                runtime=RuntimeConfig(artifact_processing_families=(), tag_max_per_artifact=64),
-            )
-        ) as contexts:
-            scope = await contexts.scopes.create(
-                ScopeDraft(title="Export limit", summary="lowered", idempotency_key="export-limit")
-            )
-            created = await contexts.records.create_artifact(
-                scope.scope_id, "profile", ArtifactWrite(content={"content": "# Profile\n\nExport limit."})
-            )
-            target = ArtifactTagTarget(family="profile", artifact_id=created.artifact_id)
-            current = await contexts.records.get_tags(scope.scope_id, target)
-            await contexts.records.replace_tags(
-                scope.scope_id, target, tuple(f"label-{index}" for index in range(40)), expected_etag=current.etag
-            )
-            await contexts.portability.export([scope.scope_id], archive, authorize=authorize)
-
-        async with open_builtin_contexts(
-            BuiltinConfig(
-                database=SQLiteConfig(url=database_url),
-                runtime=RuntimeConfig(artifact_processing_families=(), tag_max_per_artifact=32),
-            )
-        ) as contexts:
-            second = tmp_path / "lowered-second.pcb"
-            await contexts.portability.export([scope.scope_id], second, authorize=authorize)
-            assert second.exists()
 
     asyncio.run(scenario())

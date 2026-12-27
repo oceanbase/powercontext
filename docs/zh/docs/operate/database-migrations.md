@@ -76,7 +76,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_5_0_002` | 新增 Source 证据绑定、Atomic Memory 证据快照与结构标记，并校验历史证据；未声明的既有记录保持中性（`untrusted`/`unknown`）。runtime bundle 对应写入 `p0005` |
 | `v1_5_0_003` | 登记可丢弃的精确 revision 证据副本 `pc_atomic_memory_evidence`，由保留历史派生并可重建 |
 | `v1_5_0_004` | 登记可选关系表 `pc_artifact_source_locators`（见[Source 引用位置](../workflows/sources.md)）；保留既有血缘与历史向量，不重新生成 embedding |
-| `v1_5_0_005` | 移除旧 Artifact 插件框架存储并新增可空的 `pc_artifacts.metadata`；存在旧插件数据时拒绝升级，卸载插件或导出归档不会清除框架记录 |
+| `v1_5_0_005` | 移除旧 Artifact 插件框架存储并新增可空的 `pc_artifacts.metadata`；存在旧插件数据时拒绝升级，卸载插件或删除插件目录不会清除框架记录 |
 | `v1_5_0_006` | 新增 Source 采集用表 `pc_source_runners` 与 `pc_source_collect_targets`（见[Source 插件](../workflows/source-plugins.md)），并删除空表 `pc_source_write_plugins`；旧 Source 管理服务的独立 SQLite 不迁移 |
 
 </details>
@@ -85,7 +85,8 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 - **普通启动与初始化**：普通 Server 启动只做只读就绪检查，不修补已有库。空的本地持久 SQLite/seekDB 可按同一版本链初始化；OceanBase 须先执行显式迁移命令初始化。内存 SQLite 仅作临时运行时存储。
 - **Server Identity**：受管库上的 identity 初始化只检查已登记表，不执行 DDL；首次创建与已停止副本的显式轮换沿用原有事务语义。
-- **归档恢复中断**：[可移植归档恢复](portable-archive.md)中断后，请使用同一校验通过的归档重新执行 `powercontext archive restore <bundle> --yes`；普通启动与 worker 会拒绝检索索引不完整的库。
+- **已有 .pcb 文件**：PowerContext 已移除可移植归档命令。请妥善保管现有 `.pcb` 文件。如需检查文件，请在独立环境中使用最后一个提供这些命令的版本 PowerContext 1.6.4。
+- **归档恢复中断**：如果恢复在投影准备就绪前中断，普通启动和 worker 会继续拒绝启动。请停止所有写入操作，使用 PowerContext 1.6.4、同一份校验通过的 `.pcb` 文件和原数据库配置重新执行 `powercontext archive restore <bundle> --yes`。如曾使用 `--env-file`，请继续使用同一配置文件。完成恢复后再升级，保留 `pc_portable_restore_receipts` 中的回执。
 - **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已受管无向量库不可直接切换启用向量，缺少 Code 表的受管库不可隐式扩展。
 - **seekDB 依赖版本**：嵌入式 seekDB 必须固定使用 `pylibseekdb==1.4.0.post2`（含恢复事务锁修复）。
 - **局部原型 Bundle**：`--bundle artifacts`（自 `p0001` 起）与 `--bundle topic-memory-recovery` 仅处理各自登记布局，输出 `server_ready=false`，不得将其版本号标记为完整 Server 版本。

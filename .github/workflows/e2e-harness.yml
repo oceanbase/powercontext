@@ -724,7 +724,7 @@ jobs:
           echo "POWERCONTEXT_TEST_OCEANBASE_URL=$POWERCONTEXT_TEST_OCEANBASE_URL" >> "$GITHUB_ENV"
           echo "POWERCONTEXT_TEST_MIGRATION_OCEANBASE_URL=$POWERCONTEXT_TEST_MIGRATION_OCEANBASE_URL" >> "$GITHUB_ENV"
 
-      - name: Verify OceanBase Atomic Memory, HTTP and archive regressions
+      - name: Verify OceanBase Atomic Memory and HTTP regressions
         id: native_acceptance
         timeout-minutes: 60
         if: matrix.native
@@ -758,8 +758,7 @@ jobs:
             tests/e2e/test_plugin_content_projection.py \
             tests/e2e/test_server_metrics_oceanbase.py \
             tests/e2e/test_runtime_server.py \
-            'tests/e2e/test_portable_archive.py::test_archive_batches_validation_and_rechecks_after_dry_run[server]' \
-            -k 'oceanbase or archive_batches' \
+            -k 'oceanbase' \
             --junitxml="$RUNNER_TEMP/oceanbase-acceptance/junit.xml"
           uv run --locked --extra server python - <<'PY'
           import json
@@ -772,9 +771,9 @@ jobs:
           for suite in suites:
               for key in counts:
                   counts[key] += int(suite.get(key, "0"))
-          print("OceanBase Atomic Memory, HTTP and archive results:", json.dumps(counts))
+          print("OceanBase Atomic Memory and HTTP results:", json.dumps(counts))
           if not counts["tests"] or any(counts[key] for key in ("failures", "errors", "skipped")):
-              raise SystemExit("OceanBase Atomic Memory, HTTP and archive regressions must execute without failures, errors, or skips")
+              raise SystemExit("OceanBase Atomic Memory and HTTP regressions must execute without failures, errors, or skips")
           PY
 
       - name: Collect OceanBase native diagnostics

@@ -117,12 +117,12 @@ Source 引用可附带可选的 `locator`（使用 `name` 代替 `source_type` �
 ### 提取与传播行为
 
 - **自动附加与原样保留**：Atomic Memory 提取会为内置 Content Source 及无更细位置的 Source 按持久化采集位置附加 journal locator；若适配器在 `LocatedTextEvidence.locator` 中上报 sequence locator，则以实际持久化 journal 位置为准。适配器上报的行范围会随远程 Worker observation 原样保存并在提取时保留，须对应准确证据文本。
-- **全链路透传**：`locator` 随 Candidate 负载、Artifact 血缘、Handoff 引用、HTTP/MCP 读取及便携备份导出恢复全程保留。同一 Source 的不同位置视为不同引用；省略 `locator` 时序列化保持向后兼容，精确 Artifact Revision 与 Source 使用校验继续生效。
+- **全链路透传**：`locator` 随 Candidate 负载、Artifact 血缘、Handoff 引用、HTTP/MCP 读取全程保留。同一 Source 的不同位置视为不同引用；省略 `locator` 时序列化保持向后兼容，精确 Artifact Revision 与 Source 使用校验继续生效。
 
 <details>
 <summary>展开查看插件 Schema 版本要求与 v1_5_0_004 数据库迁移细节</summary>
 
 - **插件 Schema 演进**：`TextEvidence`（别名 `TextEvidenceV1`）保留原有结构；需要上报位置的插件须显式采用 `LocatedTextEvidence` 并先升级 Source Definition 版本再注册。内置 Content 与 OpenDAL 的 v1 定义保持不变，其 journal locator 在提取时附加。读取时不扫描文本或回填推测位置。
-- **数据库迁移与备份兼容**：Server 修订 `v1_5_0_004` 新增可选表 `pc_artifact_source_locators`，按 Artifact Revision 与来源序号关联。已有托管库须在启动前按[数据库迁移流程](../operate/database-migrations.md)升级，不重写已有血缘行。Atomic Memory 向量不含位置元数据，升级不导致向量失效；Handoff 新增 locator 会改变内容摘要。旧版程序会拒绝含新 `artifact_source_locator` 记录的便携备份，不含该记录的旧备份继续受支持。
+- **数据库迁移**：Server 修订 `v1_5_0_004` 新增可选表 `pc_artifact_source_locators`，按 Artifact Revision 与来源序号关联。已有托管库须在启动前按[数据库迁移流程](../operate/database-migrations.md)升级，不重写已有血缘行。Atomic Memory 向量不含位置元数据，升级不导致向量失效；Handoff 新增 locator 会改变内容摘要。
 
 </details>

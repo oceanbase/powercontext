@@ -119,9 +119,17 @@ def startup_data_validated(connection, *, embedding_profile, revision=None) -> b
     )
 
 
-def check_server_schema(
-    connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False, _bundle=None
-):
+class IncompleteRestoreError(RuntimeError):
+    """An interrupted legacy restore left incomplete projections."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Portable restore projections are incomplete. Use PowerContext 1.6.4 to retry "
+            "powercontext archive restore <bundle> --yes with the same .pcb file and database configuration."
+        )
+
+
+def check_server_schema(connection, *, _startup=False, _spawned_worker: bool = False, _bundle=None):
     bundle = check_server_layout(connection) if _bundle is None else _bundle
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
@@ -129,21 +137,11 @@ def check_server_schema(
         "SELECT 1 FROM pc_portable_restore_receipts WHERE projections_ready = false LIMIT 1"
     ).first()
     if pending_restore is not None:
-        if _archive_recovery and not _spawned_worker:
-            # Only the explicit archive restore path may open an incomplete
-            # projection set. Its registered schema is still checked above.
-            return
-        from powercontext.builtin.portability import BundleRecoveryRequiredError
-
-        raise BundleRecoveryRequiredError()
+        raise IncompleteRestoreError()
     if _spawned_worker:
         return
     stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
-    if (
-        _startup
-        and not _archive_recovery
-        and startup_data_validated(connection, embedding_profile=stored, revision=bundle.head)
-    ):
+    if _startup and startup_data_validated(connection, embedding_profile=stored, revision=bundle.head):
         return
     backend = "sqlite" if connection.dialect.name == "sqlite" else "seekdb"
     configuration = {"embedding_profile": stored.model_dump(mode="json")} if stored is not None else {}

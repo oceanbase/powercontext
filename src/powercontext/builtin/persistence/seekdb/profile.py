@@ -161,14 +161,11 @@ class SeekDBProfile:
         config: SeekDBConfig,
         *,
         tables: tuple[Table, ...],
-        _archive_recovery: bool = False,
         _spawned_worker: bool = False,
     ) -> AsyncIterator[SeekDBProfile]:
         """Start seekdb locally and connect through its async Unix socket."""
 
-        async with cls._connect(
-            config, tables=tables, provision=True, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
-        ) as profile:
+        async with cls._connect(config, tables=tables, provision=True, _spawned_worker=_spawned_worker) as profile:
             yield profile
 
     @classmethod
@@ -192,7 +189,6 @@ class SeekDBProfile:
         *,
         tables: tuple[Table, ...],
         provision: bool,
-        _archive_recovery: bool = False,
         _spawned_worker: bool = False,
     ) -> AsyncIterator[SeekDBProfile]:
         from powercontext.builtin.persistence.migrations.locking import assert_no_local_migration
@@ -219,9 +215,7 @@ class SeekDBProfile:
                     )
                 else:
                     await require_existing_database(engine, name=config.database)
-                await assert_dream_schema_ready(
-                    engine, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
-                )
+                await assert_dream_schema_ready(engine, _spawned_worker=_spawned_worker)
                 if tables:
                     await prepare_topic_memory_recovery_schema(
                         engine, initialize=any(table.name == BUDGET for table in tables)

@@ -182,6 +182,12 @@ def test_cli_help_exits_successfully(arguments: list[str]) -> None:
     assert result.exit_code == 0
 
 
+def test_cli_retires_portable_archive_commands() -> None:
+    result = CliRunner().invoke(create_cli(), ["archive", "--help"])
+    assert result.exit_code == 2
+    assert "No such command" in unstyle(result.output)
+
+
 def test_skill_cli_exposes_the_target_based_export_command() -> None:
     cli = create_cli([])
     runner = CliRunner()

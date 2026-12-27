@@ -99,7 +99,7 @@ Revision `v1_4_1_005` adds nullable `pc_atomic_memory_current.description` metad
 
 Revision `v1_5_0_004` registers `pc_artifact_source_locators`, an optional relation keyed by the existing Artifact Revision and Source-edge ordinal. Existing managed databases require explicit migration before Server startup. The migration preserves existing lineage rows, exact identities and historical payloads without rewriting them or backfilling locators. Atomic Memory embeddings remain unchanged; no re-embedding is required. See [Source citation locators](../workflows/sources.md) for locator behavior.
 
-Revision `v1_5_0_005` removes the previous Artifact plugin-framework storage and adds nullable `pc_artifacts.metadata`. The upgrade refuses to proceed while old plugin registrations or data remain. There is currently no supported in-place upgrade path for these databases. Unloading plugins, deleting plugin directories, or exporting archives does not clear the retained framework records, even when no Artifacts were generated. Keep the database on the previous version until a supported migration is available. A separate fresh database can use the new version, but this does not migrate old plugin data; do not manually delete framework records to bypass the check. The immutable revision keeps its original `1.5.0` numbering.
+Revision `v1_5_0_005` removes the previous Artifact plugin-framework storage and adds nullable `pc_artifacts.metadata`. The upgrade refuses to proceed while old plugin registrations or data remain. There is currently no supported in-place upgrade path for these databases. Unloading plugins or deleting plugin directories does not clear the retained framework records, even when no Artifacts were generated. Keep the database on the previous version until a supported migration is available. A separate fresh database can use the new version, but this does not migrate old plugin data; do not manually delete framework records to bypass the check. The immutable revision keeps its original `1.5.0` numbering.
 
 Revision `v1_5_0_006` adds `pc_source_runners` and `pc_source_collect_targets` for Source collection and drops the empty `pc_source_write_plugins`; it rewrites no records. While `pc_source_write_plugins` still holds records (after `source load --kind write`), the upgrade is refused with `unsupported_plugin_data` and the database stays unchanged. The previous version has no operation that removes these registrations, so such a database currently has no supported in-place upgrade path: keep using the previous version or move to a new database, and do not delete the records by hand to bypass the check. The previous Source management service's own SQLite is not migrated. See [Source plugins](../workflows/source-plugins.md).
 
@@ -120,10 +120,13 @@ The runtime bundle stamps `pc_atomic_memory_evidence_schema.schema_version` with
 tables; the Server chain registers that shape as `v1_5_0_002`. Operator messages name both so a runtime deployment and a
 managed Server deployment can each apply the revision they own.
 
-An interrupted [portable restore](portable-archive.md) keeps normal startup and workers blocked until its projections
-are complete. Retry `powercontext archive restore <bundle> --yes` with the same validated bundle. Only this explicit
-recovery path can open an incomplete projection set, after validating the registered layout and the configured vector
-profile; it does not start workers. Recovery without a pending restore receipt still performs full readiness checks.
+PowerContext has retired the Portable Archive commands. Keep existing `.pcb` files protected. To inspect one,
+use the last release with these commands, PowerContext 1.6.4, in a separate environment.
+
+If a restore stopped before its projections were ready, normal startup and workers remain blocked. Stop all
+writers and use PowerContext 1.6.4 to retry `powercontext archive restore <bundle> --yes` with the same validated
+`.pcb` file and original database configuration, including the same `--env-file` if used. Complete the restore
+before upgrading. Keep the receipts in `pc_portable_restore_receipts` intact.
 
 Ordinary Server startup checks readiness without repairing an existing database. Empty local persistent SQLite/seekDB storage initializes through the same revision chain; OceanBase requires an explicit maintenance job first. In-memory SQLite remains transient runtime storage. A changed schema or inconsistent projection requires maintenance, not restart-based repair.
 

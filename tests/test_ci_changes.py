@@ -97,7 +97,6 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["e2e/bub/scenarios/new.json"], {"harness"}),
         (["tests/e2e/test_runtime_server.py"], {"tests", "oceanbase_acceptance"}),
         (["tests/e2e/test_server_metrics_oceanbase.py"], {"tests", "oceanbase_acceptance"}),
-        (["tests/e2e/test_portable_archive.py"], {"tests", "oceanbase_acceptance"}),
         (["tests/e2e/test_atomic_memory_read_snapshot.py"], {"tests", "database", "oceanbase_acceptance"}),
         (["tests/builtin/runtime/test_recall_sufficiency.py"], {"tests"}),
         (["tests/builtin/runtime/test_statistics.py"], {"tests"}),
