@@ -65,6 +65,67 @@ struct ChatChoice {
     finish: Option<String>,
 }
 
+// Derived structs also accept positional arrays. Only objects are valid at
+// these levels of a Chat event, including on the borrowed text path.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct Fields<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Fields<T> {
+            type Value = T;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        decoder
+            .deserialize_map(Fields(std::marker::PhantomData))
+            .map(Object)
+    }
+}
+
+// No ignored subtrees. Unknown fields, escaped content, non-null usage,
+// multiple choices and terminal events all require the full projection.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextEvent<'a> {
+    #[serde(borrow)]
+    choices: [Object<TextChoice<'a>>; 1],
+    #[serde(rename = "id", borrow)]
+    _id: Option<&'a str>,
+    #[serde(rename = "object", borrow)]
+    _object: Option<&'a str>,
+    #[serde(rename = "model", borrow)]
+    _model: Option<&'a str>,
+    #[serde(rename = "created")]
+    _created: Option<u64>,
+    #[serde(rename = "system_fingerprint", borrow)]
+    _fingerprint: Option<&'a str>,
+    #[serde(rename = "usage")]
+    _usage: Option<()>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextChoice<'a> {
+    index: u64,
+    #[serde(borrow)]
+    delta: Object<TextDelta<'a>>,
+    #[serde(rename = "finish_reason")]
+    _finish: Option<()>,
+    #[serde(rename = "logprobs")]
+    _logprobs: Option<()>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextDelta<'a> {
+    content: &'a str,
+}
+
 fn function_delta(function: &mut Value, delta: &Value) -> Option<()> {
     if let Some(name) = delta.get("name").filter(|v| v.is_string()) {
         function["name"] = name.clone();
@@ -338,6 +399,28 @@ impl StreamProjection {
             .or_else(|| event.response?.usage.filter(Value::is_object))
     }
 
+    fn append_plain_text(&mut self, data: &[u8]) -> Option<()> {
+        // The first event establishes the header, choice and retention charge.
+        if self.chat.is_empty() || self.invalid || self.ended || self.responses.terminal.is_some() {
+            return None;
+        }
+        let Object(TextEvent {
+            choices: [Object(choice)],
+            ..
+        }) = serde_json::from_slice(data).ok()?;
+        if self.choice_finished(choice.index) {
+            return None;
+        }
+        let current = self.chat.get_mut(&choice.index)?;
+        if !current.tools.is_empty() || !current.function.is_null() {
+            return None;
+        }
+        let text = choice.delta.0.content;
+        current.text.push_str(text);
+        self.retained = self.retained.saturating_add(text.len());
+        Some(())
+    }
+
     /// Accept one blank-line-terminated SSE event. A later cumulative usage
     /// replaces an earlier value. Never sum snapshots or infer missing usage.
     pub fn event(&mut self, name: &str, data: &[u8]) {
@@ -350,6 +433,9 @@ impl StreamProjection {
         }
         if self.omitted {
             self.metadata_only(name, data);
+            return;
+        }
+        if self.append_plain_text(data).is_some() {
             return;
         }
         let Some(mut value) = crate::json::unambiguous_value(data).filter(Value::is_object) else {
@@ -900,6 +986,65 @@ impl<'de> Deserialize<'de> for OutputFacts {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[test]
+    fn chat_text_preserves_header_unicode_usage_and_completion() {
+        let mut stream = StreamProjection::default();
+        stream.event(
+            "",
+            br#"{"id":"first","choices":[{"index":0,"delta":{"role":"assistant"}}]}"#,
+        );
+        let retained = stream.retained_bytes();
+        stream.event("", r#"{"id":"later","model":"m","created":1,"choices":[{"index":0,"delta":{"content":"江河"},"finish_reason":null,"logprobs":null}],"usage":null}"#.as_bytes());
+        assert_eq!(stream.retained_bytes() - retained, "江河".len());
+        stream.event(
+            "",
+            br#"{"choices":[{"index":0,"delta":{"content":"\nnext"}}]}"#,
+        );
+        stream.event("", br#"{"choices":[{"index":0,"delta":{"content":"!"},"finish_reason":"stop"}],"usage":{"total_tokens":42}}"#);
+        let result: Value = serde_json::from_slice(&stream.into_response().unwrap()).unwrap();
+        assert_eq!(result["id"], "first");
+        assert_eq!(result["choices"][0]["message"]["content"], "江河\nnext!");
+        assert_eq!(result["usage"]["total_tokens"], 42);
+    }
+
+    #[test]
+    fn text_deltas_cannot_hide_duplicates_or_extend_a_finished_choice() {
+        let text = br#"{"choices":[{"index":0,"delta":{"content":"ok"}}]}"#;
+        let done = br#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#;
+        for data in [
+            &br#"{"choices":[{"index":0,"delta":{"content":"a","c\u006fntent":"b"}}]}"#[..],
+            br#"{"choices":[{"index":0,"delta":{"content":"a"}}],"usage":null,"usage":null}"#,
+            br#"{"choices":[{"index":0,"delta":{"content":"a"}}]} true"#,
+        ] {
+            let mut stream = StreamProjection::default();
+            for event in [&text[..], data, &done[..]] {
+                stream.event("", event);
+            }
+            assert!(stream.into_response().is_none());
+        }
+        let mut stream = StreamProjection::default();
+        for event in [&text[..], &done[..], &text[..]] {
+            stream.event("", event);
+        }
+        assert!(stream.into_response().is_none());
+    }
+
+    #[test]
+    fn positional_arrays_are_not_chat_text_objects() {
+        let mut stream = StreamProjection::default();
+        stream.event(
+            "",
+            br#"{"choices":[{"index":0,"delta":{"content":"first"}}]}"#,
+        );
+        stream.event("", br#"{"choices":[{"index":0,"delta":["ignored"]}]}"#);
+        stream.event(
+            "",
+            br#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        );
+        let result: Value = serde_json::from_slice(&stream.into_response().unwrap()).unwrap();
+        assert_eq!(result["choices"][0]["message"]["content"], "first");
+    }
 
     #[test]
     fn completed_responses_keep_bounded_identities_without_retaining_output() {
