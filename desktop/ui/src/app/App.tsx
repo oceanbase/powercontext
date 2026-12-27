@@ -1607,21 +1607,21 @@ export function App() {
               onDeployLocal={openLocalSetup}
               onServiceOperation={openLocalService}
               localServiceRevision={localServiceRevision}
-              onCreateSpace={
-                canCreateSpace
-                  ? (trigger) => {
-                      if (contextSwitchPending) return;
-                      scopeReturnFocus.current = trigger;
-                      setCreateScopeOpen(true);
-                    }
-                  : undefined
-              }
               onRenameSpace={
                 canUpdateSpace && displayedDesktop?.active?.scope
                   ? (trigger) => {
                       if (contextSwitchPending) return;
                       scopeReturnFocus.current = trigger;
                       setRenameScopeOpen(true);
+                    }
+                  : undefined
+              }
+              onCreateSpace={
+                canCreateSpace
+                  ? (trigger) => {
+                      if (contextSwitchPending) return;
+                      scopeReturnFocus.current = trigger;
+                      setCreateScopeOpen(true);
                     }
                   : undefined
               }
