@@ -256,7 +256,6 @@ export function App() {
     browserPreviewState === "local-only";
   const previewMode = browserPreviewMode;
   const discovery = useAgentDiscovery(page, previewMode);
-  const [stoppedEndpoint, setStoppedEndpoint] = useState<string>();
   const [previewConnected, setPreviewConnected] = useState(
     browserPreviewConnected,
   );
@@ -1442,7 +1441,7 @@ export function App() {
                 state={displayedDesktop}
                 language={language}
                 discovery={discovery}
-                stoppedEndpoint={stoppedEndpoint}
+                stoppedEndpoint={discovery.homeStoppedEndpoint}
               />
             </div>
           )}
@@ -1525,7 +1524,6 @@ export function App() {
           {page === "connections" && (
             <ServiceAgentWorkspace
               discovery={previewMode ? undefined : discovery}
-              onStoppedEndpointChange={setStoppedEndpoint}
               state={displayedDesktop}
               language={language}
               onState={receiveUserState}

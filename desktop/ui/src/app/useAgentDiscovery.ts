@@ -15,8 +15,18 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentDiscoveryReply } from "../generated/ipc";
+import type { AgentDiscoveryReply, OpsComponents } from "../generated/ipc";
 import { opsApi } from "../shared/ops";
+
+const FOCUS_DELAY = 10_000;
+const POLL_INTERVAL = 30_000;
+
+// A missing report or an unreachable endpoint alone cannot establish a stop.
+export function stoppedServiceEndpoint(components?: OpsComponents | null) {
+  return components?.manager === "inactive" && components.liveness !== "live"
+    ? components.endpoint
+    : undefined;
+}
 
 type Discovery = {
   reply: AgentDiscoveryReply | null;
@@ -36,7 +46,7 @@ function failureStatus(error: unknown): Discovery["status"] {
 }
 
 // Keep the last complete local read across navigation and service/account changes.
-// No service records or account-specific evidence are cached here.
+// The service observation belongs only to the current Home refresh.
 export function useAgentDiscovery(page: string, preview: boolean) {
   const [state, setState] = useState<Discovery>({
     reply: null,
@@ -44,6 +54,16 @@ export function useAgentDiscovery(page: string, preview: boolean) {
   });
   const pending = useRef<{ manual: boolean } | null>(null);
   const lastRead = useRef(-Infinity);
+  const homeInspection = useRef(0);
+  const [homeStoppedEndpoint, setHomeStoppedEndpoint] = useState<string>();
+
+  const inspectHome = useCallback(async () => {
+    const request = ++homeInspection.current;
+    setHomeStoppedEndpoint(undefined);
+    const report = await opsApi.inspect().catch(() => null);
+    if (homeInspection.current === request && report?.outcome === "succeeded")
+      setHomeStoppedEndpoint(stoppedServiceEndpoint(report.components));
+  }, []);
 
   const read = useCallback(
     async (manual: boolean) => {
@@ -52,6 +72,7 @@ export function useAgentDiscovery(page: string, preview: boolean) {
       const ticket = { manual };
       pending.current = ticket;
       lastRead.current = Date.now();
+      if (page === "home") void inspectHome();
       setState((previous) => ({ ...previous, status: "checking" }));
       try {
         const reply = await opsApi.agentDiscover({
@@ -68,20 +89,36 @@ export function useAgentDiscovery(page: string, preview: boolean) {
         if (pending.current === ticket) pending.current = null;
       }
     },
-    [preview],
+    [page, preview, inspectHome],
   );
 
   useEffect(() => {
     if (preview || (page !== "home" && page !== "connections")) return;
+    // Discovery can be shared across navigation. Home still needs its own
+    // inspection if the Services page already started the local read.
+    if (page === "home" && pending.current) void inspectHome();
     void read(false);
-    function focus() {
-      if (Date.now() - lastRead.current >= 10_000) void read(false);
+    let deferredFocus: number | undefined;
+    function refresh() {
+      if (Date.now() - lastRead.current >= FOCUS_DELAY) void read(false);
     }
+    function focus() {
+      window.clearTimeout(deferredFocus);
+      const remaining = FOCUS_DELAY - (Date.now() - lastRead.current);
+      if (remaining > 0) deferredFocus = window.setTimeout(refresh, remaining);
+      else refresh();
+    }
+    const timer = window.setInterval(refresh, POLL_INTERVAL);
     window.addEventListener("focus", focus);
-    return () => window.removeEventListener("focus", focus);
-  }, [page, preview, read]);
+    return () => {
+      ++homeInspection.current;
+      window.clearInterval(timer);
+      window.clearTimeout(deferredFocus);
+      window.removeEventListener("focus", focus);
+    };
+  }, [page, preview, read, inspectHome]);
 
-  return { ...state, refresh: () => void read(true) };
+  return { ...state, homeStoppedEndpoint, refresh: () => void read(true) };
 }
 
-export type AgentDiscovery = ReturnType<typeof useAgentDiscovery>;
+export type AgentDiscovery = Discovery & { refresh: () => void };
