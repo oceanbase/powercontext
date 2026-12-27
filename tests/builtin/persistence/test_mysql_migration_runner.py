@@ -1282,6 +1282,7 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
     [
         ("CREATE TABLE pc_retained_dream_candidate_versions", "s1300"),
         ("ALTER TABLE pc_artifact_candidate_versions RENAME TO pc_candidate_versions", "s1300"),
+        ("ALTER TABLE pc_artifact_candidate_heads RENAME TO pc_candidate_heads", "s1300"),
         ("UPDATE pc_artifact_processing_schema SET config_manifest", "s1300"),
         ("CREATE TABLE pc_memory_artifact_archive", "s1400"),
         ("CREATE TABLE pc_atomic_memory_evidence_schema", "v1_5_0_001"),
@@ -1289,7 +1290,8 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
     ],
     ids=(
         "retained-copy",
-        "candidate-rename",
+        "candidate-rename-versions",
+        "candidate-rename-heads",
         "domain-processing",
         "next-revision",
         "evidence-marker",

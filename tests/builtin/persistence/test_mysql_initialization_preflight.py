@@ -35,10 +35,22 @@ from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
+from tests.builtin.persistence.test_portable_storage_migration import previous_bundle
+
+
+def _model_database(monkeypatch, connections, connection, identity, inventory):
+    # These historical steps use semantic layouts. Native SHOW CREATE and
+    # reviewed DDL are exercised separately on a real backend.
+    for module in (migration, mysql_schema):
+        monkeypatch.setattr(
+            module, "mysql_inventory", lambda _connection, *, definitions=None: copy.deepcopy(inventory)
+        )
+    monkeypatch.setattr(connections, "run", lambda operation, **_options: operation(connection, identity, lambda: None))
+    monkeypatch.setattr(connections, "coordination", lambda _identity: {})
 
 
 @pytest.mark.parametrize("backend", ["seekdb", "oceanbase"])
-@pytest.mark.parametrize("damage", [None, "missing-evidence", "independent-table"])
+@pytest.mark.parametrize("damage", [None, "missing-evidence", "independent-table", "native-without-intent"])
 def test_initialization_recovery_defers_seed_checks_only_for_registered_prefix(tmp_path, monkeypatch, backend, damage):
     directory = tmp_path / "evidence"
     config = (
@@ -49,9 +61,16 @@ def test_initialization_recovery_defers_seed_checks_only_for_registered_prefix(t
     connections = MaintenanceConnections(
         config, evidence_directory=directory, lock_coordination="single-host" if backend == "oceanbase" else None
     )
+    # Only historical bundles initialize through s1300. The native initializer
+    # requires a per-statement intent before resuming an unversioned database.
+    bundle = (
+        server_bundle()
+        if damage == "native-without-intent"
+        else previous_bundle(tmp_path / "historical", None, through="v1_6_4")
+    )
     runner = migration.MySQLMigrationRunner(
         connections,
-        server_bundle(),
+        bundle,
         evidence_directory=directory,
         configuration={
             "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
@@ -102,13 +121,8 @@ def test_initialization_recovery_defers_seed_checks_only_for_registered_prefix(t
             # run. Domain preflight cannot validate this intermediate state yet.
             with pytest.raises(MigrationError, match="domain_validation_failed"):
                 runner.bundle.domains.preflight(connection, None, backend=backend, configuration=runner.configuration)
-            monkeypatch.setattr(migration, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
-            monkeypatch.setattr(mysql_schema, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
-            monkeypatch.setattr(
-                connections, "run", lambda operation, **_options: operation(connection, identity, lambda: None)
-            )
-            monkeypatch.setattr(connections, "coordination", lambda _identity: {})
-            if damage == "missing-evidence":
+            _model_database(monkeypatch, connections, connection, identity, inventory)
+            if damage in {"missing-evidence", "native-without-intent"}:
                 with pytest.raises(MigrationError, match="recovery_required"):
                     runner.plan()
             else:
@@ -120,7 +134,7 @@ def test_initialization_recovery_defers_seed_checks_only_for_registered_prefix(t
                 assert not plan.compatibility_steps
                 native_execute = runner.schema.execute
 
-                def execute_revision(connection, _config, _source, target, guard):
+                def execute_revision(connection, _config, _source, target, guard, _journal, _evidence):
                     # Model native DDL with the matching frozen SQLite schema
                     # revisions. The public runner still uses its real domain
                     # checks and durable evidence throughout plan/apply/verify.
@@ -244,12 +258,7 @@ def test_evidence_recovery_resumes_before_final_schema_marker(tmp_path, monkeypa
                 connection.exec_driver_sql(statement)
             connection.commit()
             assert connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == predecessor
-            monkeypatch.setattr(migration, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
-            monkeypatch.setattr(mysql_schema, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
-            monkeypatch.setattr(
-                connections, "run", lambda operation, **_options: operation(connection, identity, lambda: None)
-            )
-            monkeypatch.setattr(connections, "coordination", lambda _identity: {})
+            _model_database(monkeypatch, connections, connection, identity, inventory)
             before = database.read_bytes(), journal.path.read_bytes()
             plan = runner.plan()
             assert plan.state == "recovery_required" and plan.source_revision == predecessor
@@ -260,7 +269,7 @@ def test_evidence_recovery_resumes_before_final_schema_marker(tmp_path, monkeypa
             assert (database.read_bytes(), journal.path.read_bytes()) == before
             assert connection.exec_driver_sql("SELECT schema_version FROM pc_atomic_memory_evidence_schema").all() == []
 
-            def execute_revision(connection, _config, _source, target, guard):
+            def execute_revision(connection, _config, _source, target, guard, _journal, _evidence):
                 # Model the remaining native DDL, retaining the real domain work,
                 # version advancement, and original durable recovery evidence.
                 config = runner.bundle.config(connection)

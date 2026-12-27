@@ -555,6 +555,12 @@ class MySQLSchema:
             raise MigrationError("incompatible_schema", "Cannot validate data for an unknown MySQL revision.")
         if self.bundle.readiness_scope == "server":
             expected = _business_inventory(mysql_inventory(connection))
+        # The recorded revision lags committed DDL. Historical renames need
+        # the reflected prefix's keys. Starting with the predecessor of the
+        # native transition, some physical keys may already have been dropped.
+        use_logical_keys = any(
+            self.revisions.index(revision) >= self.revisions.index(target) - 1 for target in self.native_resources
+        )
         for name, table in expected["tables"].items():
             for check in table["checks"].values():
                 expression = _expression_sql(check["expression"])
@@ -565,14 +571,10 @@ class MySQLSchema:
                 ).first()
                 if violation is not None:
                     raise MigrationError("data_integrity_error", "Existing rows violate a registered CHECK constraint.")
-            # A partially committed transition can already have removed some
-            # native constraints. Always use the full registered relation set.
-            registered = self._schemas[revision]["tables"].get(name, table)["foreign_keys"]
-            if self.native_resources and any(
-                self.revisions.index(revision) >= self.revisions.index(r) for r in self.native_resources
-            ):
-                registered = self.logical_keys.get(name, registered)
-            for foreign_key in registered:
+            keys = table["foreign_keys"]
+            if use_logical_keys:
+                keys = self.logical_keys.get(name, keys)
+            for foreign_key in keys:
                 columns = foreign_key["columns"]
                 referred = foreign_key["referred_columns"]
                 nonnull = " AND ".join(f"s.{_quote(column)} IS NOT NULL" for column in columns)

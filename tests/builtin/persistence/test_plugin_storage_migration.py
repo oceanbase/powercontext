@@ -27,7 +27,7 @@ import pytest
 from powercontext.builtin.persistence.migrations.bundle import MigrationBundle
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
-from powercontext.builtin.persistence.migrations.mysql_schema import MySQLSchema
+from powercontext.builtin.persistence.migrations.mysql_schema import MySQLSchema, _parse_table
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
@@ -79,7 +79,7 @@ def test_mysql_plugin_cleanup_recovers_only_completed_ddl(completed):
     if completed == 9:
         tables["pc_artifacts"]["columns"]["metadata"] = metadata
     # Independently owned storage remains allowed at every migration boundary.
-    tables["plugin_owned"] = schema.required(PREVIOUS)["tables"]["pc_scopes"]
+    tables["plugin_owned"] = _parse_table("CREATE TABLE plugin_owned (id INT NOT NULL, PRIMARY KEY (id))")[1]
     tables["pc_artifact_processing_binding_states"]["columns"]["plugin_extension"] = metadata
 
     recovery = schema.recovery(inventory, PREVIOUS)
@@ -90,6 +90,17 @@ def test_mysql_plugin_cleanup_recovers_only_completed_ddl(completed):
     else:
         with pytest.raises(MigrationError, match="incompatible_schema"):
             schema.verify(inventory, "v1_5_0_005")
+
+
+def test_mysql_plugin_cleanup_rejects_external_references_to_managed_storage():
+    schema = MySQLSchema(server_bundle())
+    inventory = schema.required(PREVIOUS)
+    inventory["tables"]["plugin_owned"] = _parse_table(
+        "CREATE TABLE plugin_owned (id INT NOT NULL, scope_id VARCHAR(256), PRIMARY KEY (id), "
+        "FOREIGN KEY (scope_id) REFERENCES pc_scopes (scope_id))"
+    )[1]
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        schema.recovery(inventory, PREVIOUS)
 
 
 @pytest.mark.parametrize("retained", ["table", "column"])
