@@ -130,7 +130,7 @@ async function inspect(executable, home, profile, prospective, desktopAnchor, re
   if (warnings.some(warning => warning.includes(plugin))) fail('A PowerContext patch could not be applied', dir)
   const matches = []
   const petRows = new Map([[petPackage, []], [petAdapter, []]])
-  let includeApi, includeYaml
+  let includeApi, parseIncludeYaml
   const includeStack = new Set()
   async function includeEntries(config, baseUrl, location) {
     if (!config || typeof config !== 'object' || Array.isArray(config) || '__jsExpr' in config
@@ -165,21 +165,31 @@ async function inspect(executable, home, profile, prospective, desktopAnchor, re
         const nativeRequire = createRequire(bootPath)
         const includePath = nativeRequire.resolve('@deepseek-ai/cordis-plugin-include')
         includeApi = await import(pathToFileURL(includePath).href)
-        includeYaml = createRequire(includePath)('js-yaml')
+        // Use the selected loader's YAML dialect, including its unevaluated !!js nodes.
+        if (typeof includeApi.parseEntryYaml === 'function') {
+          parseIncludeYaml = includeApi.parseEntryYaml
+        } else if (includeApi.entryListSchema) {
+          const yaml = createRequire(includePath)('js-yaml')
+          parseIncludeYaml = text => yaml.load(text, { schema: includeApi.entryListSchema })
+        }
       } catch {
         fail('Installed DSH cannot provide its native include inspection APIs; upgrade or reinstall DSH', location)
       }
-      if (typeof includeApi.applyEntryPatches !== 'function' || !includeApi.entryListSchema) {
+      if (typeof includeApi.applyEntryPatches !== 'function' || !parseIncludeYaml) {
         fail('Installed DSH cannot provide its native include inspection APIs; upgrade or reinstall DSH', location)
       }
     }
     const entries = read(file, () => {
       const text = readFileSync(file, 'utf8')
       const data = extname(file) === '.json' ? JSON.parse(text)
-        : includeYaml.load(text, { schema: includeApi.entryListSchema })
+        : parseIncludeYaml(text)
       if (!Array.isArray(data)) fail('Native DSH include file must contain an entry list', file)
       // Include patches target this tree, not the outer profile's entries.
-      return includeApi.applyEntryPatches(data, config.patches, () => {})
+      // Include 1.2 returns the entry list alongside its patch ownership index.
+      const patched = includeApi.applyEntryPatches(data, config.patches, () => {})
+      const entries = Array.isArray(patched) ? patched : patched?.data
+      if (!Array.isArray(entries)) fail('Cannot inspect the patched DSH include entries', file)
+      return entries
     })
     return { entries, file, canonical, baseUrl: new URL('.', pathToFileURL(file)).href }
   }
