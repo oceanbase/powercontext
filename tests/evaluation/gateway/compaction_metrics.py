@@ -42,22 +42,59 @@ def validate(events):
     require(len(cuts) >= 3 and not requests[-1]["summary"], "insufficient compaction or no continuation")
     require(all(0 <= r["cached"] <= r["input"] and r["input"] > 0 for r in requests), "invalid usage")
     require([r["turn"] for r in requests] == sorted(r["turn"] for r in requests), "unordered requests")
-    require(sum(not r["summary"] for r in requests) == 21 + len(select("extra_tool")), "missing usage")
+    validate_dispatches(arm, requests, select("dispatch"), select("injection"))
     if arm == "managed":
         assembly = select("assembly")
         require(not select("item/started") and len(assembly) == len(requests), "mixed compaction or missing assembly")
-        require(any(e["recall"] for e in assembly), "missing recall")
+        require({e["turn"] for e in select("recall") if e["hit"]} == set(range(18)), "missing fresh recall")
+        applied = select("cut")
+        require([e["turn"] for e in applied] == cuts, "missing applied cut")
+        require(all(e["applied"] and not e["failed"] and e["cut"] for e in applied), "failed compaction")
+        require(len({e["cut"] for e in applied}) == len(cuts), "repeated cut")
         for i, r in enumerate(requests):
             require((r["turn"], r["summary"]) == (assembly[i]["turn"], assembly[i]["summary"]), "assembly mismatch")
             if r["summary"]:
                 require(assembly[i + 1]["cut"], "summary marker absent")
     else:
         require(arm in {"native", "current"}, "unknown arm")
+        validate_order(events)
         for kind in ("item/started", "item/completed"):
             require([e["turn"] for e in select(kind)] == cuts, "unconfirmed Codex cuts")
         if arm == "native":
             require([e["turn"] for e in select("history") if e["adopted"]] == cuts, "missing epoch switch")
             require(any(e["nonempty"] >= 2 for e in select("history")), "no retained history")
+
+
+def validate_dispatches(arm, requests, dispatches, evidence):
+    require([d["dispatch"] for d in dispatches] == list(range(1, len(requests) + 1)), "missing dispatch")
+    for d, r in zip(dispatches, requests, strict=True):
+        require(all(d[k] == r[k] for k in ("dispatch", "turn", "summary")), "usage mismatch")
+    for turn in range(18):
+        ordinary = [d for d in dispatches if d["turn"] == turn and not d["summary"]]
+        require(len(ordinary) >= 1 + int(turn % 6 == 0), "missing turn usage")
+    if arm == "current":
+        require(len(evidence) == len(requests), "missing injection evidence")
+        for d, e in zip(dispatches, evidence, strict=True):
+            require(d["dispatch"] == e["dispatch"] and not e["failed"], "failed preparation")
+            require((d["kind"] == "summary") == d["summary"], "invalid dispatch kind")
+            if d["kind"] == "user":
+                require(min(e["prepared"], e["contexts"], e["size"]) > 0, "missing admitted recall")
+        require([d["turn"] for d in dispatches if d["kind"] == "user"] == list(range(18)), "missing user dispatch")
+
+
+def validate_order(events):
+    compacting = False
+    dispatched = False
+    for e in events:
+        if e["event"] == "item/started":
+            require(not compacting, "nested compaction")
+            compacting = True
+        elif e["event"] == "dispatch":
+            require(e["summary"] == compacting and not dispatched, "ambiguous summary dispatch")
+            dispatched = compacting
+        elif e["event"] == "item/completed":
+            require(dispatched, "unconfirmed summary")
+            compacting = dispatched = False
 
 
 def totals(rows):

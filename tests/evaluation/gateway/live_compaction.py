@@ -21,13 +21,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import re
 import secrets
 import subprocess
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,76 @@ CALL_LIMIT = 32
 
 def emit(event, **data):
     print(json.dumps({"event": event, **data}), flush=True)
+
+
+class CurrentRequests:
+    """Bind HTTP dispatch to the corresponding app-server notification."""
+
+    def __init__(self):
+        self.ready = queue.Queue()
+        self.pending = None
+        self.tools = set()
+        self.condition = threading.Condition()
+
+    def observe(self, method, params):
+        with self.condition:
+            self._observe(method, params)
+            self.condition.notify_all()
+
+    def _observe(self, method, params):
+        item = params.get("item", {})
+        kind = item.get("type")
+        if kind == "contextCompaction" and method == "item/started":
+            if self.pending or not item.get("id"):
+                message = "ambiguous compaction start"
+                raise ValueError(message)
+            self.pending = (params["turnId"], item["id"])
+            self.ready.put("summary")
+        elif kind == "contextCompaction" and method == "item/completed":
+            if self.pending != (params["turnId"], item["id"]):
+                message = "unmatched compaction completion"
+                raise ValueError(message)
+            self.pending = None
+            if self.tools:
+                self.tools.clear()
+                self.ready.put("continuation")
+        elif method == "item/completed" and kind == "userMessage":
+            if self.pending:
+                message = "user message during compaction"
+                raise ValueError(message)
+            self.ready.put("user")
+        elif method == "rawResponseItem/completed" and kind == "function_call_output":
+            self.tools.add(item["call_id"])
+
+    def classify(self, body):
+        last = body["input"][-1]
+        if last.get("type") == "function_call_output":
+            with self.condition:
+                if not self.condition.wait_for(lambda: last["call_id"] in self.tools, timeout=5) or self.pending:
+                    message = "unconfirmed tool continuation"
+                    raise ValueError(message)
+                self.tools.clear()
+            return "continuation"
+        kind = self.ready.get(timeout=5)
+        if (kind == "summary") != bool(self.pending):
+            message = "ambiguous request ordering"
+            raise ValueError(message)
+        return kind
+
+
+def counters(gw):
+    response = gw.get("/gateway/metrics")
+    response.raise_for_status()
+    values = dict(line.split()[:2] for line in response.text.splitlines() if line.startswith("powercontext_gateway_"))
+    return tuple(
+        int(values["powercontext_gateway_" + name])
+        for name in (
+            'prepare_total{result="prepared"}',
+            'prepare_total{result="failed"}',
+            "injected_contexts_total",
+            "injected_bytes_total",
+        )
+    )
 
 
 def seed(core, scope):
@@ -144,7 +215,8 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
     local = secrets.token_hex(24)
     marker = secrets.token_hex(8)
     turn = -1
-    compacting = False
+    current = CurrentRequests()
+    model_lock = threading.Lock()
     controller = None
     remaining = CALL_LIMIT
     real_server = t._running_server
@@ -186,8 +258,7 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
                 return self.data({"status": "ok", "auth_mode": "dev", "version": "0.6.0"})
             self.send_error(404)
 
-        def do_POST(self):  # noqa: C901 - relay checks both wire protocols
-            nonlocal remaining
+        def do_POST(self):
             if self.headers.get("Authorization") != "Bearer " + local and self.headers.get("X-API-Key") != local:
                 self.send_error(403)
                 return
@@ -200,8 +271,22 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
             if self.path != ("/v1/responses" if arm == "managed" else "/gateway/v1/responses") or remaining <= 0:
                 self.send_error(403)
                 return
+            if not model_lock.acquire(blocking=False):
+                emit("failure", kind="concurrent_dispatch")
+                self.send_error(409)
+                return
+            try:
+                self.forward(body)
+            except Exception as error:
+                emit("failure", kind=type(error).__name__)
+                raise
+            finally:
+                model_lock.release()
+
+        def forward(self, body):  # noqa: C901 - keep dispatch and usage on the same request
+            nonlocal remaining
             remaining -= 1
-            summary = not body.get("stream") if arm == "managed" else compacting
+            summary = arm == "managed" and not body.get("stream")
             if arm == "managed":
                 emit(
                     event="assembly",
@@ -213,7 +298,11 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
                 body["stream"] = True
             body["instructions"] = "Trial " + marker + "\n" + body.get("instructions", "")
             body["prompt_cache_key"] = marker
+            kind = None
             try:
+                if arm == "current":
+                    kind = current.classify(body)
+                    summary = kind == "summary"
                 if controller is not None:
                     body, extra = controller.before_request(body)
                 else:
@@ -223,6 +312,9 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
                 emit("failure", kind=type(e).__name__)
                 self.send_error(409)
                 return
+            dispatch = CALL_LIMIT - remaining
+            baseline = counters(gw) if kind else None
+            emit("dispatch", turn=turn, summary=bool(extra), dispatch=dispatch, kind=kind)
             start = time.monotonic()
             res = gw.post(
                 "/gateway/v1/responses",
@@ -230,6 +322,11 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
                 headers={**extra, "Authorization": "Bearer " + t._KEY, "X-PowerContext-Conversation-ID": "native"},
                 timeout=80,
             )
+            if baseline is not None:
+                delta = [a - b for a, b in zip(counters(gw), baseline, strict=True)]
+                emit(
+                    "injection", dispatch=dispatch, prepared=delta[0], failed=delta[1], contexts=delta[2], size=delta[3]
+                )
             if res.status_code != 200:
                 emit("failure", status=res.status_code, turn=turn)
             response = None
@@ -243,6 +340,7 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
                     u = response["usage"]
                     emit(
                         event="request",
+                        dispatch=dispatch,
                         turn=turn,
                         summary=bool(extra),
                         input=u["input_tokens"],
@@ -283,14 +381,16 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
         _, gw, _ = stack.enter_context(
             t._gateway(Path(os.environ["GATEWAY_BINARY"]), directory, uds, TARGET, scope, extra_env=settings)
         )
-        server = stack.enter_context(HTTPServer(("127.0.0.1", 0), Relay))
+        server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Relay))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
         bridge = f"http://127.0.0.1:{server.server_port}"
         url = bridge + "/gateway"
         if arm == "managed":
             url = stack.enter_context(
-                import_module("openviking_arm").managed(directory, bridge, local, MODEL, threshold)
+                import_module("openviking_arm").managed(
+                    directory, bridge, local, MODEL, threshold, lambda **data: emit("cut", turn=turn, **data)
+                )
             )
         d = directory
         work = d / "empty"
@@ -404,8 +504,9 @@ def run(directory, arm, threshold):  # noqa: C901 - one isolated lifecycle for t
                     if controller is not None:
                         controller.observe(ev)
                     if item.get("type") == "contextCompaction" and method in ("item/started", "item/completed"):
-                        compacting = method == "item/started"
                         emit(event=method, turn=turn)
+                    if arm == "current" and params.get("threadId") == thread["id"]:
+                        current.observe(method, params)
                     if method == "item/tool/call":
                         if (
                             not tool
