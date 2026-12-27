@@ -45,6 +45,7 @@ HOSTS = {
 }
 
 
+_SYSTEM_PREFIXES = (Path("/opt/homebrew"), Path("/usr/local"), Path("/usr"))
 _VERSION = re.compile(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}")
 
 
@@ -320,35 +321,44 @@ def _headers(root: Directory, status: dict[str, Any], entry: dict[str, Any], pat
         status["credential_status"] = "configured"
 
 
-def executable(home: Directory, host: str, status: dict[str, Any]) -> Path | None:
-    """Search fixed launch locations only. Never execute a candidate to identify it."""
+def _binary(prefix: Path, name: str) -> Path | None:
+    try:
+        resolved = (prefix / "bin" / name).resolve(strict=True)
+        if resolved.is_relative_to(prefix) and _trusted_binary(resolved) and os.access(resolved, os.X_OK):
+            return resolved
+    except (OSError, RuntimeError):
+        # pathlib reports symlink cycles as RuntimeError before Python 3.13.
+        pass
+    return None
+
+
+def launcher(home: Directory, host: str, status: dict[str, Any]) -> tuple[Path | None, Path | None]:
+    """Resolve the launcher and its optional interpreter without consulting shell PATH."""
     name, npm = ("codex", "@openai/codex") if host == "codex" else ("mcode", "@minimax-ai/code")
-    prefixes = [
-        home.path / ".local",
-        home.path / ".npm-global",
-        Path("/opt/homebrew"),
-        Path("/usr/local"),
-        Path("/usr"),
-    ]
+    prefixes = (home.path / ".local", home.path / ".npm-global", *_SYSTEM_PREFIXES)
     for prefix in prefixes:
-        candidate = prefix / "bin" / name
-        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+        resolved = _binary(prefix, name)
+        if resolved is None:
             continue
-        resolved = candidate.resolve(strict=True)
-        if not resolved.is_relative_to(prefix) or not _trusted_binary(resolved):
-            continue
+        status["install_state"] = "installed"
         package = prefix / "lib/node_modules" / npm
-        try:
+        with suppress(ValueError, OSError):
             if resolved.is_relative_to(package):
                 metadata = _metadata(package / "package.json")
                 if metadata.get("name") == npm:
                     status["host_version"] = version(metadata.get("version"))
             elif resolved.parent.parent.parent == prefix / "Caskroom" / name:
                 status["host_version"] = version(resolved.parent.parent.name)
-        except (ValueError, OSError):
-            pass
-        return resolved
-    return _codex_app(home, status) if sys.platform == "darwin" and host == "codex" else None
+        if host == "codex" and resolved == package / "bin/codex.js":
+            # npm's env-based shebang cannot rely on Desktop's restricted PATH.
+            for runtime in dict.fromkeys((prefix, *prefixes)):
+                if node := _binary(runtime, "node"):
+                    return resolved, node
+            return None, None
+        return resolved, None
+    if sys.platform == "darwin" and host == "codex":
+        return _codex_app(home, status), None
+    return None, None
 
 
 def _trusted_binary(path: Path) -> bool:
@@ -376,7 +386,8 @@ def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
 
 
 def _metadata(path: Path) -> dict[str, Any]:
-    if path.resolve(strict=True) != path or not _trusted_binary(path):
+    # Reject links with lstat before resolving any potentially cyclic target.
+    if not _trusted_binary(path) or path.resolve(strict=True) != path:
         raise ValueError
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:

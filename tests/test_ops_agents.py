@@ -158,15 +158,30 @@ sys.addaudithook(audit)
     assert before == {file: file.stat().st_mtime_ns for file in home.rglob("*")}
 
 
-def test_broken_codex_app_plist_does_not_abort_other_host(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("broken", ["xml", "cycle"])
+def test_broken_codex_app_plist_does_not_abort_other_host(
+    home: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
     (home / ".local/bin/codex").unlink()
-    _write(home / "Applications/Codex.app/Contents/Info.plist", '<?xml version="1.0"><plist>')
+    plist = home / "Applications/Codex.app/Contents/Info.plist"
+    if broken == "cycle":
+        plist.parent.mkdir(parents=True)
+        plist.symlink_to(plist.name)
+    else:
+        _write(plist, '<?xml version="1.0"?><plist>')
+    binary = plist.parent / "Resources/codex"
+    _write(binary, "#!/bin/sh\nexit 1")
+    binary.chmod(0o700)
+    _codex(home)
     _minimax(home)
+    monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_PREFIXES", ())
     monkeypatch.setattr(agents.agent_hosts.sys, "platform", "darwin")
 
     codex, minimax = agents.discover()["hosts"]
 
     assert codex["install_state"] == "installed"
+    assert codex["host_version"] is None
+    assert agents.revalidate_instance("codex", codex["instance_ref"]).executable == binary
     assert minimax["integration_status"] == "configured"
 
 
@@ -335,7 +350,8 @@ def test_unqualified_platform_and_release_pins(monkeypatch: pytest.MonkeyPatch) 
 
 def test_external_plugin_stale_record_and_missing_launcher(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _minimax(home)
-    monkeypatch.setattr(agents.agent_hosts, "executable", lambda *_: None)
+    (home / ".local/bin/mcode").unlink()
+    monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_PREFIXES", ())
     current = agents.discover(["minimax"])["hosts"][0]
     assert current["install_state"] == "config_only_cli_not_found"
     assert current["configured_endpoint"] == _ENDPOINT and current["supported_actions"] == []
@@ -359,6 +375,56 @@ def test_static_npm_version_for_one_requested_host(home: Path) -> None:
     selected = _launch(home, protocol.canonical(_REQUEST | {"hosts": ["minimax"], "refresh_host_versions": True}))
     assert len(selected["hosts"]) == 1 and selected["hosts"][0]["host_version"] == "0.8.8"
     assert not (home / "unexpected").exists()
+
+
+def test_cyclic_npm_metadata_does_not_abort_discovery(home: Path) -> None:
+    _minimax(home)
+    package = home / ".local/lib/node_modules/@minimax-ai/code"
+    package.mkdir(parents=True)
+    (package / "package.json").symlink_to("package.json")
+    binary = home / ".local/bin/mcode"
+    binary.symlink_to(binary.rename(package / "mcode"))
+    _codex(home)
+    minimax, codex = agents.discover(["minimax", "codex"])["hosts"]
+    assert minimax["host_version"] is None and minimax["integration_status"] == "configured"
+    assert codex["integration_status"] == "configured"
+
+
+@pytest.mark.parametrize("runtime", [".npm-global", ".local", "brew"])
+def test_npm_codex_revalidates_node_without_shell_path(
+    home: Path, monkeypatch: pytest.MonkeyPatch, runtime: str
+) -> None:
+    _codex(home)
+    (home / ".local/bin/codex").unlink()
+    prefix = home / ".npm-global"
+    script = prefix / "lib/node_modules/@openai/codex/bin/codex.js"
+    _write(script, "#!/usr/bin/env node\n")
+    script.chmod(0o700)
+    (prefix / "bin").mkdir()
+    (prefix / "bin/codex").symlink_to(script)
+    _write(script.parents[1] / "package.json", {"name": "@openai/codex", "version": "0.174.0"})
+    monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_PREFIXES", (home / "brew",))
+    monkeypatch.setenv("PATH", str(home / "untrusted"))
+    outside = home / "untrusted/node"
+    _write(outside, "#!/bin/sh\nexit 1")
+    outside.chmod(0o700)
+    node = home / runtime / "bin/node"
+    node.parent.mkdir(parents=True, exist_ok=True)
+    target = home / runtime / "Cellar/node/24/bin/node"
+    _write(target, '#!/bin/sh\necho executed > "$HOME/unexpected"\n')
+    target.chmod(0o700)
+    node.symlink_to(target)
+    status = agents.discover(["codex"])["hosts"][0]
+    assert status["host_version"] == "0.174.0"
+    instance = agents.revalidate_instance("codex", status["instance_ref"])
+    assert instance.executable == script and instance.node == target
+    assert not (home / "unexpected").exists()
+    node.unlink()
+    node.symlink_to(outside)
+    current = agents.discover(["codex"])["hosts"][0]
+    assert current["install_state"] == "installed" and not current["supported_actions"]
+    with pytest.raises(protocol.OpsError, match="instance_changed"):
+        agents.revalidate_instance("codex", status["instance_ref"])
 
 
 def test_symlinked_root_is_never_a_second_managed_configuration(home: Path) -> None:

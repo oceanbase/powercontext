@@ -40,6 +40,7 @@ class Instance:
     root: Path
     executable: Path | None
     status: dict[str, Any]
+    node: Path | None = None
 
 
 def _supported() -> bool:
@@ -219,18 +220,17 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
         )
         return Instance(Path(), None, status)
     executable = None
+    node = None
     path = Path()
     try:
         with user_home() as home:
             path = home.path / f".{host}"
-            executable = agent_hosts.executable(home, host, status)
-            if executable:
-                status["install_state"] = "installed"
+            executable, node = agent_hosts.launcher(home, host, status)
             try:
                 path.lstat()
             except FileNotFoundError:
                 _alternate_notices(home, host, path, notices)
-                return Instance(path, executable, status)
+                return Instance(path, executable, status, node)
             if status["install_state"] != "installed":
                 status["install_state"] = "config_only_cli_not_found"
             status["integration_status"] = "installed_not_configured"
@@ -252,7 +252,7 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
             binding_scope_kind="unknown",
             configured_endpoint=None,
         )
-    return Instance(path, executable, status)
+    return Instance(path, executable, status, node)
 
 
 def revalidate_instance(host_id: str, instance_ref: str) -> Instance:
