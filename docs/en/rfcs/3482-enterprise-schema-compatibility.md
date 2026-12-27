@@ -15,6 +15,10 @@ This proposal follows the versioning model in [RFC 1771](1771-unified-database-m
 
 Consider a deployment that prohibits foreign keys and requires comments on every table and column. Business tables must also record who created and last modified each row, and when, with millisecond precision. A DBA can get the SQL through review only to find that the application rejects the database at restart or during the next upgrade. Disabling all checks could let the application run with missing unique constraints, incorrect column precision, or an incomplete migration.
 
+A ban on foreign keys blocks approval of the generated DDL. Removing constraints manually also conflicts with the registered schema at startup. These are deployment constraints. We have no evidence that native foreign keys are a performance bottleneck or that PowerContext needs application-level sharding. SQL export, DBA execution, compatible extension columns and a single migration chain can all work with native foreign keys. The separate decision in this proposal is to use one physical target for all managed MySQL-compatible deployments, including those that prohibit foreign keys. This makes every such deployment pay for application checks. SQLite retains its native constraints.
+
+A worker rebuilding a search index cannot identify the author of a memory. Use Sources, Artifact revisions and access audit events to explain provenance and actions. A deployment adding audit columns defines whose identity they record. Choose the precision of each new timestamp from its ordering, lease or audit requirements.
+
 Suppose a DBA adds four nullable audit columns to `pc_scopes`. When the next release adds a business column, maintainers should write the operation once. The migration must detect name collisions before the upgrade and preserve existing audit values. Deleting a parent Scope must still leave no orphaned child Scopes. The design must meet all three requirements to remain maintainable.
 
 # Guide-level explanation
@@ -39,7 +43,7 @@ The inventory uses the [PowerContext 1.6.4 migration resources](https://github.c
 | --- | --- | --- | --- |
 | Default managed tables | 74 tables and 663 columns, including 2 tables retained for Dream history | Provide meaningful comments for every table and column. Preserve existing nonempty comments | No business data backfill. Retained tables keep their contents and identities |
 | Foreign keys | 24 child tables and 32 relationships, with 27 distinct tables across both sides | Retain existing indexes, add 12 indexes for reference lookups and drop physical foreign keys after the application takes over enforcement. Of these relationships, 14 cascade deletes, 18 restrict deletes, and all restrict parent key updates | Check for orphaned records during migration without triggering business deletes or automatically repairing inconsistent data |
-| Business timestamps | 10 tables with 17 `DATETIME` columns and 9 tables with 13 `DATETIME(6)` columns | Preserve all existing precision. Use `DATETIME(3)` for new millisecond audit timestamps | No timestamp conversion. Existing sort order, lease boundaries, and archived values stay intact |
+| Business timestamps | 10 tables with 17 `DATETIME` columns and 9 tables with 13 `DATETIME(6)` columns | Preserve all existing precision. An optional audit timestamp may use `DATETIME(3)` when milliseconds suffice | No timestamp conversion. Existing sort order, lease boundaries, and archived values stay intact |
 | Four audit fields | Of the 74 default tables, 10 already use a subset of `created_by`, `created_at`, `updated_by` and `updated_at` | DBAs check existing column semantics and add extensions to applicable tables only. No bulk addition of four columns | Leave unknown historical values null. Never substitute the upgrade time or current account for historical facts |
 | Revision control table | Count `pc_schema_revision(version_num)` separately | Add table and column comments, retain the single-column primary key and revision semantics, and prohibit extra columns and triggers | Only the migration runner advances the revision |
 | Optional objects | The vector configuration adds 3 tables and 15 columns and changes the layout of `pc_atomic_memory_current.embedding`. Embedded seekdb Code adds 3 tables and 25 columns | Process only enabled objects. With both features enabled, the total is 80 tables and 703 columns, still excluding the revision table | Preserve configuration, vectors, indexes and Code data. Two Topic vector tables may require copying existing rows |
@@ -268,7 +272,8 @@ Implement comment parsing, extension preservation and conflict detection first. 
 | Conflicts and recovery | Detect name collisions, unknown defaults, unexpected remaining foreign keys and local index dependencies before writes. Interrupt after DDL commits, during initialization registration and at table cutover. Verify safe recovery or explicit refusal |
 | Referential integrity | Cover all 32 relationships, null references, self-references and multilevel cascades. Race child insertion against parent deletion and verify rollback, orphan detection and restricted deletes |
 | Historical data | Compare Scopes, Artifact revisions, timestamp precision, pagination, queues and retrieval results before and after upgrade. Read old vectors and preserve original business identities |
-| Cost | Measure DDL, relationship checks and copying separately at representative sizes. Publish the elapsed time, lock waits and peak space used to estimate the maintenance window |
+| Runtime cost | Compare identical Source-linked memory writes with native foreign keys and application checks on the same backend. Alternate the order, verify orphan rejection in both cases and report SQL counts and median and p95 transaction latency. Test concurrent writes separately |
+| Upgrade cost | Measure DDL, relationship checks and copying separately at representative sizes. Publish the elapsed time, lock waits and peak space used to estimate the maintenance window |
 
 # Drawbacks
 
@@ -276,6 +281,8 @@ Existing deployments without extensions also need a maintenance window. Removing
 
 # Rationale and alternatives
 
+- **Retain native foreign keys and seek an exception**. This keeps database enforcement for all writers and avoids application lookups. Deployments with a strict prohibition still cannot install the schema. Whether to accept that limitation should be weighed against the extra cost for every managed writer.
+- **Defer comments on existing vector columns**. This avoids a table copy where the engine cannot alter a non-null vector in place. It leaves existing installations short of full comment coverage. The proposed upgrade skips the copy when the column already has a nonempty comment.
 - **Separate migrations per deployment type**. Each new table, data repair and recovery operation would require checking two histories, increasing the chance of omissions.
 - **Relax startup checks alone**. Table creation reviews and subsequent upgrades could still fail. Data would lose protection when physical foreign keys disappear.
 - **Require the same four columns and millisecond precision everywhere**. Every deployment would inherit local naming conventions, ambiguous historical attribution and reduced time precision.
