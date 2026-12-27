@@ -224,7 +224,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MIN_CANDIDATES` | `5` | Minimum historical recall count when the threshold returns too few candidates |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_MAX_WORKERS` | `10` | Topic Worker quota; `ARTIFACT_PROCESSING_MAX_WORKERS` is its compatibility alias |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Scope invocation timeout, including child startup; old `ARTIFACT_PROCESSING_WORKER_TIMEOUT_SECONDS` is its alias |
-| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` (see [Deployment layouts](#deployment-layouts)) |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` owns one Lease; `dedicated` owns one Lease per registered Family |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | inferred from models | JSON Family list; API-only instances can declare capabilities without model credentials |
 | `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | Linux only. When enabled, an eligible built-in Worker process handles up to 8 assignments for the same binding, artifact family and Supervisor group. Other platforms still start a fresh process per assignment. Worker concurrency limits are unchanged. Server tracing supports reuse and captures fresh trace context for each assignment. |
@@ -626,6 +626,93 @@ Experience incubation has its own Supervisor binding and persisted Source cursor
 finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
 `"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
 
+### Deployment layouts
+
+All processes of a deployment use one database, and each process has a role: `all` (the default) serves the API and
+runs background processing, `api` only serves the API, and `background` only runs background processing. SQLite and
+embedded seekdb support one `all` process. The `oceanbase` database kind, which also connects to a standalone seekdb
+server, supports any number of processes in each role. The processing queue decides which processes run Workers:
+
+| Layout | Database kind | Queue | Processes that run Workers |
+| --- | --- | --- | --- |
+| Single process | Any | `memory` (default) | The `all` process |
+| Leader and standbys | `oceanbase` | `memory` (default) | The `all` or `background` process that holds the Lease; the others stand by and take over when it stops |
+| Shared database queue | `oceanbase` | `database` | Every `all` and `background` process |
+| Shared Redis queue | `oceanbase`, plus a Redis server | `redis` | Every `all` and `background` process |
+
+The table assumes the default `global` Supervisor mode. In `dedicated` mode each Family has its own Lease, so with the
+`memory` queue the Workers of each Family run in the process that holds that Family's Lease.
+
+With several processes, start them all from one environment file, so that they share these settings:
+
+- **Database.** `DATABASE_KIND=oceanbase` and the same `DATABASE_URL`. Before the first start, prepare the database and
+  run `server db-migrate` with this file; see [Use OceanBase](../get-started/install-and-run.md#use-oceanbase).
+- **Processing configuration.** `db-migrate` records the Supervisor mode and the processing Families. Each process
+  compares its own with that record at startup and stops with `Processing configuration differs from the completed
+  maintenance manifest` when they differ. The Families are inferred from the model settings, so a process without a
+  model infers none. Give every process the same model settings, or set the same `ARTIFACT_PROCESSING_FAMILIES` list
+  on every process, which lets API processes run without model settings. Changing the mode or the Families takes
+  [processing configuration maintenance](database-migrations.md#processing-configuration-maintenance).
+- **Cursor signing secret.** Set `CURSOR_SIGNING_SECRET`. Without it, each host creates its own key, and a pagination
+  cursor issued by a process on one host is rejected by the processes on other hosts.
+- **Queue.** `ARTIFACT_PROCESSING_QUEUE` and its Redis URL are read only by `all` and `background` processes, which
+  must all use the same value.
+
+Per process, set only:
+
+- **Role.** `server run --role all|api|background`, or `ARTIFACT_PROCESSING_ROLE`.
+- **Ports, when processes share a host.** Each `all` or `api` process listens on its own `--port` (`HTTP_PORT`, default
+  `8000`). While metrics are enabled, each `background` process serves `/metrics` and `/health/live` on its own
+  `METRICS_BACKGROUND_PORT` (default `8001`).
+
+**Single process.** `powercontext server run` starts one `all` process with the `memory` queue, on SQLite in the user
+data directory. Background processing runs once a generation model is configured. An `oceanbase` database works with a
+single process too.
+
+**Leader and standbys.** The shared environment file:
+
+```dotenv
+POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
+POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encoded-password@host:2881/powercontext?charset=utf8mb4'
+POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET='<random secret of at least 32 bytes>'
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=provider:model-name
+# Plus the provider's credentials, such as OPENAI_API_KEY
+```
+
+One API process and two background processes on one host:
+
+```bash
+powercontext server run --env-file deployment.env --role api --port 8000
+POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT=8001 powercontext server run --env-file deployment.env --role background
+POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT=8002 powercontext server run --env-file deployment.env --role background
+```
+
+The process environment takes precedence over the file, so each background process gets its own port. More `api`
+processes behind a load balancer add request capacity. More `background` processes add standbys but no Workers.
+
+**Shared database queue.** Add one line to the environment file and start the same processes:
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database
+```
+
+Every background process now runs Workers up to its own `*_MAX_WORKERS`, so each one added raises the deployment's
+Worker capacity.
+
+**Shared Redis queue.** Instead of `database`:
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=redis
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL='redis://:<password>@redis.internal:6379/0'
+```
+
+Install the `redis` extra wherever `all` and `background` processes run; the Docker image includes it.
+
+To move between the last three layouts, stop every `all` and `background` process and start them with the new queue;
+no database maintenance is needed. [Processing in several processes](#processing-in-several-processes) describes how
+the shared queues behave and how to tune them. On Kubernetes, the Helm chart runs `api` and `background` Pods on
+OceanBase and selects the queue with `background.queue`; see [Deploy on Kubernetes](kubernetes.md).
+
 ### Processing in several processes
 
 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` or `redis` lets every `all` or `background` process
@@ -637,6 +724,8 @@ one process at a time.
 - **All background processes use the same value.** To switch the queue implementation, stop every `all` and
   `background` process and start them with the new setting. Queue contents need no migration: the Leader puts the
   pending Scopes again from their processing intents.
+- **Kubernetes.** The Helm chart sets the queue of its background Pods from `background.queue`; see
+  [Deploy on Kubernetes](kubernetes.md).
 - **Worker quotas are per process.** `*_MAX_WORKERS` limits each process, and the deployment runs the sum. Lower the
   quota by the number of background processes when the model provider limits your request rate.
 - **Takeover after a crash.** The claim of a crashed process expires after the Worker timeout plus 60 seconds, and
@@ -659,9 +748,12 @@ The Redis queue:
   server need different database numbers in the URL.
 - **No persistence needed.** Messages lost to a Redis restart, a flush, or an eviction are put again by the Leader from
   the processing intents, so Redis can run without AOF or RDB.
-- **Outages.** While Redis cannot be reached, running Workers continue, and new work waits until Redis is back. Each
-  call gives up after 2 seconds and is tried again at the next interval. Connection options such as `socket_timeout`
-  can be set in the URL's query string.
+- **Outages.** While Redis cannot be reached, running Workers continue, and new work waits until Redis is back.
+  Opening a connection and waiting for each reply time out separately, after 2 seconds each by default
+  (`socket_connect_timeout` and `socket_timeout`). These limits apply to each step, not to a whole call: on a new
+  connection, a call also waits for the connection setup before its command, so it can take longer than 2 seconds to
+  fail. A failed call is tried again at the next interval. Both options can be set in the URL's query string, for
+  example `?socket_timeout=1`.
 
 Tuning:
 
