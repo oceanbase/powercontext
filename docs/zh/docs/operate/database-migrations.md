@@ -26,7 +26,7 @@ powercontext server db-migrate apply --bundle gateway-state --env-file .env
 powercontext server db-migrate verify --bundle gateway-state --env-file .env
 ```
 
-该组件校验 `pc_gateway_conversations`、`pc_gateway_replay_blocks` 以及 Epoch 过期索引和重放排序索引。后续运行默认迁移会保留这两张表及其数据。配置存储不会启用模型路由或开发用 IPC 接口。
+该组件校验 `pc_gateway_conversations`、`pc_gateway_replay_blocks` 以及 Epoch 过期索引和重放排序索引。MySQL 还通过 `pc_gateway_epoch_admission` 中的单行记录串行执行容量检查，即使尚无 Epoch 也生效。后续运行默认迁移会保留这些表及其数据。配置存储不会启用模型路由或开发用 IPC 接口。
 
 应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，最终到达相同的受管目标结构。
 

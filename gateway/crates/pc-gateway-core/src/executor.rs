@@ -1176,6 +1176,15 @@ where
             };
         };
         let send_binding_for_release = admission.binding;
+        let incomplete_epoch_stream = execution.epoch.is_some()
+            && (200..300).contains(&raw.status)
+            && call.request.stream
+            && !crate::transcript::stream_protocol_complete(
+                &raw.body,
+                &raw.content_type,
+                list_key,
+                requested_choices.unwrap_or(1),
+            );
         let release_body = match String::from_utf8(raw.body.clone().to_vec()) {
             Ok(text) => text,
             Err(_) => {
@@ -1236,7 +1245,7 @@ where
                     }
                     Err(outcome) => matches!(outcome, ManagedOutcome::GateRejected { .. }),
                 };
-                if refused {
+                if refused && !incomplete_epoch_stream {
                     epoch.release_refused();
                 }
             }
@@ -1268,15 +1277,7 @@ where
                             continue;
                         }
                         if let Some(epoch) = &mut execution.epoch {
-                            if (200..300).contains(&raw.status)
-                                && call.request.stream
-                                && !crate::transcript::stream_protocol_complete(
-                                    &raw.body,
-                                    &raw.content_type,
-                                    list_key,
-                                    requested_choices.unwrap_or(1),
-                                )
-                            {
+                            if incomplete_epoch_stream {
                                 return ManagedOutcome::SendIndeterminate;
                             }
                             if let Err(error) = epoch.release_authorized().await {

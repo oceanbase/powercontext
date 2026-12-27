@@ -798,7 +798,11 @@ class MySQLMigrationRunner:
             )
         if replay:
             fields["domain_steps"] = (*fields["domain_steps"], "gateway_replay")
-            fields["affected_objects"] = (*fields["affected_objects"], *self.bundle.gateway_replay["objects"])
+            fields["affected_objects"] = (
+                *fields["affected_objects"],
+                *self.bundle.gateway_replay["objects"],
+                "pc_gateway_epoch_admission",
+            )
         return MigrationPlan.model_validate({"plan_id": digest(fields), **fields})
 
     def _initializing(self, current: str | None, evidence: _Evidence | None) -> bool:

@@ -302,48 +302,6 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> Res
     }
 }
 
-/// Project a buffered SSE body and report whether it reached its terminal event.
-fn sse_ended(body: &[u8], expected: u64) -> bool {
-    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
-    let mut projection = StreamProjection::default();
-    projection.expect_chat_choices(expected);
-    let mut name = Vec::new();
-    let mut data = Vec::new();
-    let mut has_data = false;
-    let mut rest = body;
-    while let Some(position) = rest.iter().position(|byte| matches!(byte, b'\r' | b'\n')) {
-        let line = &rest[..position];
-        let mut next = position + 1;
-        if rest[position] == b'\r' && rest.get(next) == Some(&b'\n') {
-            next += 1;
-        }
-        rest = &rest[next..];
-        if line.is_empty() {
-            if has_data {
-                let event_name = std::str::from_utf8(&name).unwrap_or("");
-                projection.event(event_name, &data);
-            }
-            name.clear();
-            data.clear();
-            has_data = false;
-            continue;
-        }
-        if let Some(value) = line.strip_prefix(b"event:") {
-            name.clear();
-            let value = value.strip_prefix(b" ").unwrap_or(value);
-            name.extend_from_slice(&value[..value.len().min(128)]);
-        } else if let Some(value) = line.strip_prefix(b"data:") {
-            let value = value.strip_prefix(b" ").unwrap_or(value);
-            if has_data {
-                data.push(b'\n');
-            }
-            data.extend_from_slice(value);
-            has_data = true;
-        }
-    }
-    projection.ended()
-}
-
 /// Whether a buffered streaming response reached its protocol terminal event.
 /// A Chat JSON fallback must also carry complete choices before ingress can synthesize [DONE].
 pub(crate) fn stream_protocol_complete(
@@ -354,7 +312,7 @@ pub(crate) fn stream_protocol_complete(
 ) -> bool {
     let mime = content_type.split(';').next().unwrap_or("").trim();
     if mime.eq_ignore_ascii_case("text/event-stream") {
-        sse_ended(body, expected)
+        pc_gateway_transport::buffered_sse_ended(body, expected)
     } else if list_key == "messages" {
         response_state(body, list_key, expected).complete
     } else {
