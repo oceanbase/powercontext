@@ -38,8 +38,10 @@ from powercontext.server.cli import app as server_app
 from powercontext.server.context_diagnostics import (
     DiagnosticsRetentionPolicy,
     DiagnosticsSweep,
+    DiagnosticsSweepCapacityError,
     PrepareDiagnosticsRetention,
     _payload_bytes,
+    _require_sweep_pool_capacity,
     _sqlite_lock_path,
     _sqlite_memory_identity,
     retention_monitor,
@@ -329,6 +331,27 @@ def test_sqlite_lock_path_resolves_uri_and_memory_urls(tmp_path: Path) -> None:
         file_alias = make_url(f"sqlite+aiosqlite:///file:{file_path.as_posix()}?uri={alias}")
         assert _sqlite_lock_path(file_alias) == file_path
 
+    nul_url = make_url("sqlite+aiosqlite:///file:%3Amemory%3A%00tail?uri=true")
+    assert _sqlite_lock_path(nul_url) is None
+    assert _sqlite_memory_identity(nul_url) == ":memory:"
+
+
+def test_sweep_reports_minimum_pool_capacity_before_checkout(tmp_path: Path) -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from powercontext.builtin.persistence.database import AsyncDatabase
+
+    async def scenario() -> None:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'capacity.db'}", pool_size=1, max_overflow=0)
+        database = AsyncDatabase.own(engine)
+        try:
+            with pytest.raises(DiagnosticsSweepCapacityError, match="at least two"):
+                _require_sweep_pool_capacity(database)
+        finally:
+            await database.close()
+
+    asyncio.run(scenario())
+
 
 def test_sweep_counters_pass_the_logging_allowlist() -> None:
     from powercontext.server.logging import JsonFormatter
@@ -482,6 +505,20 @@ def test_cli_cleanup_dry_run_does_not_create_missing_sqlite_database(tmp_path: P
     assert result.exit_code != 0
     assert not database_path.exists()
     assert not list(tmp_path.glob("missing.db*"))
+
+
+def test_dry_run_does_not_create_sqlite_lock_sidecar(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(_seed(database, [_record(index, finished_at=now - timedelta(hours=index)) for index in range(3)]))
+        lock_path = tmp_path / "diagnostics.db.prepare-diagnostics.lock"
+        assert not lock_path.exists()
+        planned = asyncio.run(
+            PrepareDiagnosticsRetention().sweep(database, DiagnosticsRetentionPolicy(max_records=1), dry_run=True)
+        )
+        assert planned.deleted_rows == 2
+        assert not lock_path.exists()
 
 
 def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) -> None:

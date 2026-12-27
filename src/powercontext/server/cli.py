@@ -69,7 +69,11 @@ from powercontext.server.configuration import (
     resolve_server_environment_file,
     server_settings_context,
 )
-from powercontext.server.context_diagnostics import DiagnosticsRetentionPolicy, PrepareDiagnosticsRetention
+from powercontext.server.context_diagnostics import (
+    DiagnosticsRetentionPolicy,
+    DiagnosticsSweepCapacityError,
+    PrepareDiagnosticsRetention,
+)
 from powercontext.server.database_migration import app as database_migration_app
 from powercontext.server.identity import open_server_identity_repository
 from powercontext.server.inference_notice import write_inference_capability_notice
@@ -206,7 +210,10 @@ def diagnostics_cleanup(
             async with _diagnostics_database(settings, dry_run=dry_run) as database:
                 return await PrepareDiagnosticsRetention(chunk_size).sweep(database, policy, dry_run=dry_run)
 
-        report = asyncio.run(cleanup())
+        try:
+            report = asyncio.run(cleanup())
+        except DiagnosticsSweepCapacityError as error:
+            raise typer.BadParameter(str(error)) from error
     typer.echo(json.dumps(asdict(report), sort_keys=True))
 
 

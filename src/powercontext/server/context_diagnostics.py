@@ -29,7 +29,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import delete, func, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -38,6 +37,7 @@ from sqlalchemy.types import LargeBinary
 from powercontext._logging import log_safely
 from powercontext.builtin.persistence.context_prepare_diagnostics import ContextPrepareDiagnosticsRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.sqlite.profile import sqlite_effective_target
 from powercontext.builtin.persistence.tables import CONTEXT_PREPARE_DIAGNOSTICS_TABLE
 from powercontext.builtin.runtime.application import BuiltinRuntime
 from powercontext.server.context import current_principal, current_request_id
@@ -88,62 +88,26 @@ _SWEEP_LOCKS: dict[str, threading.Lock] = {}
 _SWEEP_LOCKS_GUARD = threading.Lock()
 
 
-def _sqlite_query(url) -> dict[str, str]:
-    return {name: str(value).lower() for name, value in url.query.items()}
-
-
-def _sqlite_uri_mode(url) -> bool:
-    # Ask the SQLAlchemy SQLite dialect, which parses all boolean aliases
-    # (true/t/y/yes/on/1) exactly as the driver connection will.
-    _, options = url.get_dialect()().create_connect_args(url)
-    return bool(options.get("uri"))
-
-
-def _sqlite_is_memory_uri(url) -> bool:
-    raw = url.database or ""
-    query = _sqlite_query(url)
-    if not raw or raw == ":memory:":
-        return True
-    if not _sqlite_uri_mode(url) or not raw.startswith("file:"):
-        return False
-    if query.get("mode") == "memory" or query.get("vfs") == "memdb":
-        return True
-    return unquote(raw[5:]) in {"", ":memory:"}
-
-
-def _sqlite_filename(raw: str, *, uri_mode: bool) -> str:
-    if uri_mode and raw.startswith("file:"):
-        parsed = urlsplit(raw)
-        value = unquote(parsed.path)
-        if parsed.netloc and parsed.netloc.lower() != "localhost":
-            value = f"//{parsed.netloc}{value}"
-        return value
-    return raw
-
-
 def _sqlite_lock_path(url) -> Path | None:
-    """Return the effective SQLite filename, or None for in-memory databases."""
+    """Return the effective SQLite filename, or None for non-file databases."""
 
-    if _sqlite_is_memory_uri(url):
+    filename, _, kind = sqlite_effective_target(url)
+    if kind != "persistent":
         return None
-    return Path(_sqlite_filename(url.database or "", uri_mode=_sqlite_uri_mode(url))).resolve()
+    return Path(filename).resolve()
 
 
 def _sqlite_memory_identity(url) -> str | None:
     """Identify a shared-memory URI; private :memory: uses the wrapper identity."""
 
-    if not _sqlite_is_memory_uri(url):
+    filename, uri_mode, kind = sqlite_effective_target(url)
+    if kind != "memory" or not uri_mode:
         return None
-    raw = url.database or ""
-    if raw in {"", ":memory:"}:
-        return None
-    value = _sqlite_filename(raw, uri_mode=_sqlite_uri_mode(url))
-    if value in {"", ":memory:"}:
+    if filename in {"", ":memory:"}:
         return ":memory:"
-    # file:/name, file:///name and file://localhost/name are spellings of
-    # the same SQLite database; normalize the effective filename so they
-    # share one mutex.
-    return str(Path(value).resolve())
+    # Effective URI filenames normalize file:/name, file:///name and
+    # file://localhost/name to the same path; resolve relative names too.
+    return str(Path(filename).resolve())
 
 
 def _process_sweep_lock(key: str) -> threading.Lock:
@@ -194,10 +158,34 @@ def _release_sqlite_file_lock(handle) -> None:
         handle.close()
 
 
+class DiagnosticsSweepCapacityError(RuntimeError):
+    """The database pool cannot hold the serialization lock and a work connection."""
+
+
+def _require_sweep_pool_capacity(database: AsyncDatabase) -> None:
+    pool = database.engine.pool
+    size = getattr(pool, "size", None)
+    overflow = getattr(pool, "_max_overflow", None)
+    if callable(size) and isinstance(overflow, int) and overflow >= 0 and size() + overflow < 2:
+        raise DiagnosticsSweepCapacityError(  # noqa: TRY003
+            "prepare diagnostics cleanup requires at least two database pool connections "
+            "(pool_size + max_overflow >= 2)"
+        )
+
+
 @asynccontextmanager
-async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]:  # noqa: C901
+async def _sweep_serialization(  # noqa: C901
+    database: AsyncDatabase,
+    *,
+    preview: bool = False,
+) -> AsyncIterator[None]:
     """Keep one sweep budget active per database across processes."""
 
+    if preview:
+        # A dry run is read-only and must work in a read-only directory without
+        # creating the SQLite lock sidecar or holding a second pool connection.
+        yield
+        return
     dialect = database.engine.dialect.name
     if dialect == "sqlite":
         database_path = _sqlite_lock_path(database.engine.url)
@@ -231,6 +219,7 @@ async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]: 
                 handle.close()
         return
     if dialect in {"mysql", "oceanbase"}:
+        _require_sweep_pool_capacity(database)
         # Lock a schema-revision row as a portable mutex; OceanBase GET_LOCK
         # can allow two sessions to acquire the same fresh lock name. The row
         # lock is released automatically when this transaction closes.
@@ -287,7 +276,7 @@ class PrepareDiagnosticsRetention:
         dry_run: bool = False,
         max_chunks: int | None = None,
     ) -> DiagnosticsSweep:
-        async with _sweep_serialization(database):
+        async with _sweep_serialization(database, preview=dry_run):
             return await self._sweep(database, policy, dry_run=dry_run, max_chunks=max_chunks)
 
     async def _sweep(
@@ -632,6 +621,8 @@ def _sweep_error_category(error: Exception) -> str:
     # Keep failure records content-free: paths and driver messages are not logged.
     if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
         return "timeout"
+    if isinstance(error, DiagnosticsSweepCapacityError):
+        return "configuration"
     if isinstance(error, PermissionError):
         return "configuration"
     return "internal"
