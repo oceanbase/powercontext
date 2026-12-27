@@ -217,12 +217,20 @@ def log_prefixed_extraction(
 ) -> None:
     """Report whether a window's model input was read from the agent's prefix or sent the normal way."""
 
+    if reason == "gateway_key_rejected":
+        message = (
+            "Prefixed Atomic Memory extraction fell back. Set "
+            "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS to use the PC_GATEWAY_API_KEY value"
+        )
+    elif reason is None:
+        message = "Prefixed Atomic Memory extraction completed"
+    else:
+        message = "Prefixed Atomic Memory extraction fell back"
+
     log_safely(
         logger,
         logging.INFO,
-        "Prefixed Atomic Memory extraction completed"
-        if reason is None
-        else "Prefixed Atomic Memory extraction fell back",
+        message,
         extra={
             "event": "atomic_memory.prefixed_extraction",
             "operation": operation,

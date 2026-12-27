@@ -67,6 +67,7 @@ EXTRACT_PATH = "/gateway/v1/extract"
 
 # Gateway refusals that name their cause; other refusals are reported by kind.
 _GATEWAY_REASONS = {
+    "invalid_gateway_key": "gateway_key_rejected",
     "prefix_extraction_disabled": "disabled",
     "prefix_unavailable": "prefix_unavailable",
     "target_mismatch": "target_mismatch",

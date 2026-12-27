@@ -858,24 +858,25 @@ snapshot is a user message.
 
 The steps above apply to every model DSH uses. To send only some sessions through the gateway, let the plugin
 register the gateway as a model route and keep the plugin's defaults. Before starting DSH, set the gateway address
-and the models to offer:
+and models. For a local installation, load the [saved Gateway key](../operate/install-gateway.md#set-up-the-gateway-key)
+from `gateway.env` into `PC_GATEWAY_KEY`.
 
 ```bash
 export POWERCONTEXT_DSH_GATEWAY_URL=http://127.0.0.1:8787/gateway/v1
 export POWERCONTEXT_DSH_GATEWAY_MODELS=approved-model
+export PC_GATEWAY_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")"
 export POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV=PC_GATEWAY_KEY
 dsh web
 ```
 
 The plugin patch setting `gateway` (`baseUrl`, `api`, `apiKeyEnv`, `models`) does the same; the environment wins.
 `api` defaults to `openai-responses` and can be set to `openai-completions`. The gateway itself still runs as
-described in [Configure the gateway](#configure-the-gateway), and `PC_GATEWAY_KEY` is exported as above.
+described in [Configure the gateway](#configure-the-gateway).
 
-When the gateway runs without `PC_GATEWAY_API_KEY`, leave `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` unset. DSH's
-adapter requires a key for every provider, so the plugin makes the route name the placeholder credential
-`POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED` and stores it in DSH's credential store. A profile without the
-credentials service, such as headless, needs that variable exported, with any nonempty value, in the environment
-that starts DSH.
+Leave both `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` and `gateway.apiKeyEnv` unset only for an older Gateway that
+accepts model requests without a key. The plugin then stores the placeholder `POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED`
+in DSH's credential store. For a profile without the credentials service, such as headless, export that variable
+with any nonempty value before starting DSH.
 
 Give `maxTokens` and `contextWindow` for models whose limits are known. The route is a custom provider and does not
 inherit the limits DSH's model catalog holds for a model of the same name; a model without limits gets DSH's generic
@@ -935,14 +936,12 @@ default. Set:
 
 - `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the target's `endpoint`, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
   provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`.
-- `PC_GATEWAY_API_KEY` to the key that DSH sends through `apiKeyEnv`. A non-loopback listener requires it.
-- When Core enforces authentication, `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
-  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
-  and `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope that requests
-  select with `X-PowerContext-Scope-ID`. With the model route or `POWERCONTEXT_DSH_GATEWAY_PROVIDER`, those are the
-  workspace Scopes that the plugin sends. Because the gateway captures turns, use `scope.contributor` rather than
-  `scope.viewer`. See
-  [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
+- `PC_GATEWAY_API_KEY` to the key that DSH sends through `apiKeyEnv`. Model routes require it even on loopback.
+- `PC_GATEWAY_CORE_TOKEN` to the Gateway service identity's token in a managed deployment. Grant that identity
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`).
+  Grant `gateway.user` (`gateway.invoke`) on `PC_GATEWAY_DEFAULT_SCOPE` and every workspace Scope the plugin sends
+  in `X-PowerContext-Scope-ID`. This guide enables capture, so also grant `scope.contributor` (includes `scope.read`)
+  on each of those Scopes. See [Gateway service permissions](../operate/deploy-server.md#gateway-service-permissions).
 - `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
 - `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests that carry no Scope header. Without the model route and with
   `POWERCONTEXT_DSH_GATEWAY_PROVIDER` unset, set it to the Scope this plugin resolves for the workspace, which `/pc`
@@ -1027,7 +1026,7 @@ Desktop-installed dsh, or rerun removal with `--dsh-command /path/to/Desktop/res
 | `POWERCONTEXT_DSH_GATEWAY_URL` | unset | The gateway's API root; when set, the plugin registers the `powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) |
 | `POWERCONTEXT_DSH_GATEWAY_MODELS` | unset | Models the route offers: names separated by commas, or a JSON array with `contextWindow` and `maxTokens` |
 | `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | Protocol of the route; `openai-completions` is also accepted |
-| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | unset | Name of the credential DSH uses as the gateway access key, not the key itself; leave unset when the gateway requires no key |
+| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | unset | Name of the environment variable holding the Gateway key, such as `PC_GATEWAY_KEY`. Only older keyless Gateways can use the placeholder. |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
 | `POWERCONTEXT_DSH_OWNER_LOCAL` | unset | `true` asserts that a loopback DSH Web host is your own, so the [status sidebar](#sidebar-status-and-diagnostics) accepts it; same as the patch setting `ownerLocal` |
 

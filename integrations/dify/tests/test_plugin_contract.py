@@ -231,6 +231,7 @@ def test_sdk_registers_exact_catalog_and_json_text_inputs(registry):
             "scope_id",
             "tag_filter",
             "expected_revision",
+            "expected_gateway_identity",
             "max_bytes",
             "include_code",
             "assembly",
@@ -249,6 +250,7 @@ def test_sdk_registers_exact_catalog_and_json_text_inputs(registry):
     "tool,parameters,name,value",
     [
         ("pc_prepare_context", {"query": "scope"}, "scope_id", "scope-B"),
+        ("pc_prepare_context", {"query": "scope"}, "expected_gateway_identity", {}),
         ("pc_prepare_context", {"query": "scope"}, "max_bytes", 1),
         ("pc_prepare_context", {"query": "scope"}, "include_code", True),
         ("pc_prepare_context", {"query": "scope"}, "include_reuse", True),

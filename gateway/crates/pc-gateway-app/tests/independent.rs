@@ -266,6 +266,7 @@ impl Gateway {
         command
             .env_clear()
             .env("PC_GATEWAY_CORE_BASE", &url)
+            .env("PC_GATEWAY_API_KEY", "independent-gateway-key")
             .env("PC_GATEWAY_UPSTREAM_PROXY", proxy)
             .env("PC_GATEWAY_UPSTREAM_URL_CHAT", format!("{url}/chat"))
             .env(
@@ -310,6 +311,7 @@ impl Gateway {
     fn request(&self, path: &str) -> reqwest::RequestBuilder {
         self.client
             .post(format!("{}/gateway/v1/{path}", self.base))
+            .bearer_auth("independent-gateway-key")
             .header("thread-id", "main")
     }
 
@@ -449,6 +451,47 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
 }
 
 #[tokio::test]
+async fn independent_core_needs_no_core_token_and_gateway_auth_stays_enabled() {
+    let gateway = Gateway::configured(None, "direct", "off", "off", false).await;
+    gateway.peer.ready.store(true, Ordering::SeqCst);
+    timeout(Duration::from_secs(5), async {
+        while !gateway.ready().await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let probes = gateway.peer.discoveries.load(Ordering::SeqCst);
+
+    gateway.peer.ready.store(false, Ordering::SeqCst);
+    let readiness = gateway
+        .client
+        .get(format!("{}/readyz", gateway.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(readiness.status(), 200);
+    let reply = gateway
+        .request("chat/completions")
+        .json(&json!({"model":"test-model","messages":[{"role":"user","content":"hello"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+
+    let unauthorized = gateway
+        .client
+        .post(format!("{}/gateway/v1/chat/completions", gateway.base))
+        .bearer_auth("incorrect-gateway-key")
+        .json(&json!({"model":"test-model","messages":[{"role":"user","content":"hello"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), 401);
+    assert_eq!(gateway.peer.discoveries.load(Ordering::SeqCst), probes);
+}
+
+#[tokio::test]
 async fn an_independent_deployment_limit_is_visible_to_both_upload_styles() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let gw = Gateway::start(Some(1024)).await;
@@ -475,6 +518,58 @@ async fn an_independent_deployment_limit_is_visible_to_both_upload_styles() {
         .unwrap()
         .contains("request_body_too_large"));
     assert!(gw.peer.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_independent_default_allows_uploads_that_fit_the_memory_budget() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    const UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+
+    async fn upload_status(gateway: &Gateway) -> String {
+        let mut socket = tokio::net::TcpStream::connect(gateway.base.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        socket
+            .write_all(
+                format!(
+                    "POST /gateway/v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer independent-gateway-key\r\nExpect: 100-continue\r\nContent-Length: {UPLOAD_BYTES}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut status = String::new();
+        timeout(
+            Duration::from_secs(5),
+            BufReader::new(socket).read_line(&mut status),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        status
+    }
+
+    // A header-only upload lets both Gateways apply the host's memory budget
+    // without buffering a 20 MiB test payload.
+    let configured = Gateway::start(Some(UPLOAD_BYTES)).await;
+    let expected = upload_status(&configured).await;
+    assert!(
+        expected.starts_with("HTTP/1.1 100 ") || expected.starts_with("HTTP/1.1 413 "),
+        "{expected}"
+    );
+    drop(configured);
+
+    let gateway = Gateway::start(None).await;
+    gateway.peer.ready.store(true, Ordering::SeqCst);
+    timeout(Duration::from_secs(5), async {
+        while !gateway.ready().await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(upload_status(&gateway).await, expected);
 }
 
 #[tokio::test]
@@ -1254,6 +1349,7 @@ async fn distinct_headerless_histories_do_not_wait_for_each_others_capture() {
         let submit = |input: Value| {
             gw.client
                 .post(format!("{}/gateway/v1/responses", gw.base))
+                .bearer_auth("independent-gateway-key")
                 .json(&json!({"model":"test-model","input":input}))
                 .send()
         };

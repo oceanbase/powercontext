@@ -34,14 +34,14 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _PREFIX = re.compile(r"^[ \t]*(?:export[ \t]+)?")
 
 
-def update_document(content: str, updates: Mapping[str, str | None], *, language: str) -> str:
+def update_document(content: str, updates: Mapping[str, str | None], *, language: str | None = None) -> str:
     """Change only explicitly selected assignments, retaining unrelated bytes.
 
     Values are quoted as literal shell words. Neither the old document nor new
     values are evaluated, and duplicate assignments are rejected before editing.
     """
 
-    if language not in {"en", "zh"}:
+    if language is not None and language not in {"en", "zh"}:
         raise EnvironmentFileError("unsupported wizard language")  # noqa: TRY003
     if any(_NAME.fullmatch(name) is None for name in updates):
         raise EnvironmentFileError("invalid environment name in wizard update")  # noqa: TRY003
@@ -52,15 +52,15 @@ def update_document(content: str, updates: Mapping[str, str | None], *, language
     pending = {name: value for name, value in updates.items() if name in current and value != current[name]}
     additions = {name: value for name, value in updates.items() if name not in current}
     output, language_written = _apply_records(records, pending, additions, language, newline)
-    if not content:
+    if not content and language is not None:
         output.extend((f"{_BEGIN}{newline}", f"# config-version=1{newline}"))
     appended = _new_assignments(additions, newline)
-    if not language_written:
+    if language is not None and not language_written:
         appended.append(f"{_LANGUAGE}{language}{newline}")
     if appended and output and not output[-1].endswith(("\r", "\n")):
         output.append(newline)
     output.extend(appended)
-    if not content:
+    if not content and language is not None:
         output.append(f"{_END}{newline}")
     result = "".join(output)
     parse_environment(result)
@@ -71,7 +71,7 @@ def _apply_records(
     records: list[tuple[str | None, str]],
     pending: dict[str, str | None],
     additions: dict[str, str | None],
-    language: str,
+    language: str | None,
     newline: str,
 ) -> tuple[list[str], bool]:
     output: list[str] = []
@@ -79,13 +79,13 @@ def _apply_records(
     for name, raw in records:
         if name is not None:
             output.append(_replace_assignment(name, raw, pending))
-        elif raw.strip().startswith(_LANGUAGE):
+        elif language is not None and raw.strip().startswith(_LANGUAGE):
             if not language_written:
                 output.append(f"{_LANGUAGE}{language}{newline}")
                 language_written = True
         elif raw.strip() == _END:
             output.extend(_new_assignments(additions, newline))
-            if not language_written:
+            if language is not None and not language_written:
                 output.append(f"{_LANGUAGE}{language}{newline}")
                 language_written = True
             output.append(raw)

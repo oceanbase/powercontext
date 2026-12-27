@@ -157,9 +157,60 @@ Install a [prebuilt Gateway](install-gateway.md) to use the Rust executable with
 
 ### Gateway authentication boundaries
 
-`PC_GATEWAY_API_KEY` protects `/gateway/v1/chat/completions`, `/gateway/v1/responses` and model discovery at `/gateway/v1/models`, `/v1/models` and `/models`. A non-loopback Gateway listener requires a valid, nonempty key; that startup check does not authenticate other routes. In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials. Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules. The Gateway key does not grant Core API access, and UDS does not replace Core authentication.
+`PC_GATEWAY_API_KEY` protects `/gateway/v1/chat/completions`, `/gateway/v1/responses`, and model discovery at
+`/gateway/v1/models` and its aliases `/v1/models` and `/models`.
+When model traffic is enabled, every Gateway listener requires a valid, nonempty key.
+In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials.
+Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules.
+The Gateway key does not grant Core API access, and UDS does not replace Core authentication.
 
-Before exposing a combined deployment, set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and configure valid Core authentication credentials, as in the UDS example above. Clients of protected Core routes must use Core credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls; the reverse proxy does not substitute it for client credentials.
+Managed Gateway deployments require Core access control in `enforced` mode and a valid authentication credential for
+the Gateway service identity, even when inference privacy protection is `disabled`, `shadow`, or `advisory`. Configure
+`POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and a supported authentication provider before starting the Gateway.
+When Core explicitly advertises
+`powercontext.gateway-independent.v1`, the Gateway forwards model traffic without a bound Core identity or per-request
+Core checks. Leave `PC_GATEWAY_CORE_TOKEN` unset for that local setup and keep the Gateway API key. In managed
+deployments `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls and must differ from `PC_GATEWAY_API_KEY`.
+Clients of protected Core routes use their own Core credentials. The
+reverse proxy does not substitute the Gateway's Core token for client credentials.
+
+For TCP Core calls (`PC_GATEWAY_CORE_BASE`), use HTTPS or an explicit loopback IP over HTTP, such as
+`http://127.0.0.1:8000` or `http://[::1]:8000`. Plain HTTP hostnames, including `http://localhost:8000`, are rejected;
+DNS resolution does not establish loopback trust. All TCP Core calls bypass ambient HTTP proxies, so the Core address
+must be directly reachable. Alternatively, use `PC_GATEWAY_CORE_UDS`.
+
+### Gateway service permissions
+
+Every dedicated Gateway service principal needs `gateway.user` (`gateway.invoke`) on every Scope that clients select
+with `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` (`server.observe`) on the
+Server resource for that deployment. With capture off, grant `scope.viewer` (`scope.read`) for preparation. If
+`PC_GATEWAY_SEDIMENT=on`, grant `scope.contributor` instead; it includes both `scope.read` and `scope.contribute` for
+preparation and Source capture.
+
+The Server token generated during bootstrap is mapped to the built-in administrator and receives static Scope roles.
+In the single-token setup, grant it `gateway.user` on every Scope clients select; administrator authority covers the
+Server observer check and its static Scope preset includes viewer/contributor roles. Prefer a dedicated, least-privilege
+service identity in managed deployments. With the built-in writable Access Provider, identify the Gateway Principal
+using its token, then use an Access administrator's credential to create the required bindings:
+
+```bash
+curl --fail "$CORE_URL/v1/access/me" -H "Authorization: Bearer $PC_GATEWAY_CORE_TOKEN"
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"server","deployment_id":"powercontext"},"role":"server.observer","idempotency_key":"gateway-observer-powercontext"}'
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"scope.contributor","idempotency_key":"gateway-contributor-<scope_id>"}'
+```
+
+Replace `server-token` with the returned `service` identity and `<scope_id>` with each allowed Scope. The Server resource's
+deployment ID comes from `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Replace it if different.
+Use `scope.viewer` instead of `scope.contributor` when capture is off. The bootstrap Server token does not need the
+dedicated identity's observer or Scope reader bindings. For other Access Providers, use their corresponding role-binding
+mechanism.
 
 ### Gateway OAuth subscriptions
 
@@ -173,6 +224,7 @@ install -d -m 700 /path/to/private/oauth
 
 PC_GATEWAY_CORE_UDS=/path/to/core.sock \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
+PC_GATEWAY_API_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")" \
 PC_GATEWAY_SUBSCRIPTION=qwen \
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/path/to/private/oauth/qwen.json \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
@@ -209,7 +261,7 @@ The Gateway reads `/v1/capabilities` at startup. When both access control and in
 
 ### Gateway request Scope
 
-Send `X-PowerContext-Scope-ID` on `/gateway/v1/chat/completions` or `/gateway/v1/responses` to select the Scope for recall, both Core checks, and turn capture. Send one Scope ID of 1–256 visible ASCII characters, excluding commas. An invalid or repeated value returns HTTP 400 with `invalid_scope_id`. When the header is absent, the Gateway uses `PC_GATEWAY_DEFAULT_SCOPE` (defaults to `gateway:default`). Clients should send the same Scope on every request in a conversation. The Gateway partitions prepared context replay by Scope and conversation ID.
+Send `X-PowerContext-Scope-ID` on `/gateway/v1/chat/completions` or `/gateway/v1/responses` to select the Scope for recall, both Core checks, and turn capture. Send one Scope ID of 1–256 visible ASCII characters, excluding commas. An invalid or repeated value returns HTTP 400 with `invalid_scope_id`. `PC_GATEWAY_DEFAULT_SCOPE` (defaults to `gateway:default`) only applies when the header is absent. Core authorizes the selected Scope using the Gateway service principal; a denied request never falls back to the default. Grant that principal the required permissions on each allowed Scope. One Gateway can serve those Scopes without a separate instance or a Gateway allowlist, but one Gateway key does not isolate different users. Clients should send the same Scope on every request in a conversation. Prepared context replay and extraction callbacks reuse only data from the selected Scope.
 
 Use a Gateway with clients trusted to select the Scopes available to its Core credential. Core checks access under that credential according to its configured access mode. A client or a trusted proxy can set the header on each request.
 
@@ -232,7 +284,7 @@ When none of these headers supplies an ID, the gateway can identify a full-histo
 
 A request that carries `X-PowerContext-Turn: internal` is not a conversation turn: the gateway does not infer an ID, prepare, inject or replay context, does not add steering guidance, and does not capture the response as a turn. Managed routes still run the before-send check, and the gateway does not forward the header upstream. Only a single, case-insensitive `internal` is accepted; an empty, repeated or other value is rejected with `400 invalid_turn_header` instead of silently treating the request as a turn.
 
-The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) inject only when `PC_GATEWAY_INJECTION` is `on` or `conversations`; `conversations` matches the combined default. An empty or failed preparation sends the request without injection. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
+The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) inject only when `PC_GATEWAY_INJECTION` is `on` or `conversations`; `conversations` matches the combined default. If preparation is empty or fails, the request proceeds without injection and remains subject to the send check. A Core authentication or authorization rejection during preparation stops the request. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
 
 Set `PC_GATEWAY_INJECTION_CODE=on` to include code evidence from the Scope's code index in the prepared context; it is off by default and requires a configured repository for the Scope. When a replayed value no longer passes the check because a cited source changed (for example, the agent edited a cited file), the gateway discards that conversation's replay and prepares once more for the request instead of returning the withhold.
 
@@ -264,11 +316,50 @@ The response body ends when the provider's body ends. A client that disconnects 
 
 A forwarded reply that exceeds the response buffer limit is forwarded to its end, but it is not captured and gets no release record; the call record is `withheld` with a `buffer_limit_exceeded` attempt. A release check that fails or a Core that becomes unavailable after the reply was forwarded cannot recall it: the call record shows that outcome together with `early_release`, and the turn is not captured.
 
+### Gateway health probes
+
+Discovery first reads `/v1/capabilities`. For independent execution Core explicitly advertises
+`powercontext.gateway-independent.v1`, and that single response configures the routes. For managed execution the Gateway
+resolves the service identity and reads `/v1/capabilities` and `/v1/server-info` bound to the same identity. Core must
+advertise a compatible `gateway.bound-execution` 1.0 contract with `prepare_context` and `check_context`. Required target
+binding also needs `powercontext.context-target.v1`. Managed batch capture needs `capture_content_sources` and a positive
+batch limit. Core authorizes the selected Scope on each managed model send and response release.
+
+Each discovery attempt has a ten-second budget. Core connection failures, timeouts, HTTP 408, HTTP 429 and 5xx keep
+model routes paused while the Gateway retries. Gateway health and configured Core/MCP forwarding remain available.
+Discovery stops once the model routes are configured. Restart to pick up a new Core identity or changed capabilities.
+
+Both Gateway probes are unauthenticated and exempt from the model and fallback concurrency limits. Use `GET /healthz`
+only for process liveness and `GET /readyz` for model instance readiness. In combined UDS deployments the Gateway still
+forwards Core's `/health/live` and `/health/ready` unchanged; Gateway readiness does not call either endpoint.
+
+`GET /readyz` returns HTTP 200 with `status: ready` when model routes are running, including during a later Core outage.
+Managed requests still follow Core's send and release checks. It returns HTTP 503 with
+`status: not_ready` and a `reason` otherwise:
+
+| `reason` | Meaning |
+| --- | --- |
+| `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` or all channels have both Chat and Responses disabled in compatible mode. Required mode can use Core-resolved targets. |
+| `core_unavailable` | Initial Core discovery is pending or retrying. |
+| `core_identity_rejected` | Core rejected authentication or did not confirm the fixed deployment and service Principal. |
+| `core_permission_denied` | Core denied a required permission such as `server.observe`. |
+| `core_contract_incompatible` | Core did not advertise the required compatible contract and capabilities. |
+
+If `restart_required` is true, fix the configuration or Core condition and restart the Gateway. Invalid local
+configuration and a required startup incompatibility can also be reported directly at process startup.
+`default_scope` reports `not_checked`. Provision the Scope grants during setup and use a model request to verify them.
+
 ### Gateway byte capacity
 
-The Rust gateway discovers `context_protection` once at startup through `/v1/capabilities`. Model routes require the complete `ContextProtectionCapabilities` DTO defined by OpenAPI: `check_versions`, `payload_versions`, `reuse_versions`, `reuse_families`, `enforcing`, and `limits` with `payload_bytes`, `binding_bytes`, `prepared_contexts`, `dependencies`, `send_seconds`, and `correlate_seconds`. Missing or mistyped required fields pause admission even when the input capacity is present. The check/payload versions must include v1, and `limits.payload_bytes` must be a positive integer. A failed query, incompatible version, incomplete DTO, or invalid capacity pauses both model routes with HTTP 503; `/healthz` and configured Core/MCP forwarding remain available. The Gateway retries unsuccessful discovery. After successful discovery, restart to apply configuration changes. The following check limits and absolute deadlines apply to managed routes.
+Independent routes use the Gateway's memory budget for model input. Set `PC_GATEWAY_MAX_BODY_BYTES` to impose a lower
+limit. Managed routes use the smallest of the Core-advertised capacity, the 1 MiB parser ceiling and the configured
+limit (16 MiB when unset). Both Content-Length and chunked input are limited. Initial-body overflow returns HTTP 413.
+On managed routes the final UTF-8 JSON body includes context injection, steering and protocol rendering. Overflow
+at that stage returns HTTP 403 `request_payload_too_large` before sending to the provider.
 
-`PC_GATEWAY_MAX_BODY_BYTES` defaults to 16 MiB (1 MiB = 1,048,576 bytes). The effective model input limit is the minimum of that setting, the advertised input capacity, and the current 1 MiB complete-body parser ceiling. A zero deployment limit disables model input with HTTP 503 and `input_capacity_disabled`; it does not indicate a Core discovery failure. Both Content-Length and consumed chunked request bytes are limited. The executor also measures the final UTF-8 JSON body after prepared-context injection/replay, steering instructions and protocol rendering. For both Chat and Responses, steering instructions count toward the effective input limit. A client body that fits before injection can exceed that limit after steering is added. Initial-body overflow returns HTTP 413; final-body overflow returns HTTP 403 with `request_payload_too_large`, before any model send. Enlarging configuration cannot bypass the parser ceiling.
+Setting `PC_GATEWAY_MAX_BODY_BYTES=0` disables model input with HTTP 503 `input_capacity_disabled`. Health and Core
+forwarding stay available with the default 16 MiB forwarding limit. Model keys, upstreams and subscriptions are optional
+in this configuration.
 
 Provider response buffering defaults to at most 1 MiB for both fixed-length and chunked/SSE responses. The transport's explicit buffer limit can reduce this ceiling. Input `payload_bytes` does **not** declare an output allowance. Core's response configuration, content checks and the JSON/RPC envelope impose their own limits, so even a body below 1 MiB may be refused. The UDS client's 8 MiB RPC-response parser ceiling is a separate direction and is not model-body capacity.
 
@@ -308,9 +399,14 @@ provider's prompt cache for the agent's conversation instead of sending the tran
   that offers batch capture. When the Server's capabilities do not report
   `context_protection.limits.capture_batch_sources`, the gateway logs an error at startup and does not capture turns;
   other requests are unaffected. A turn with more parts than that limit is not captured either.
-- **Server:** `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` set to the gateway's listen address, and
-  `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` set to `{"Authorization": "Bearer <PC_GATEWAY_API_KEY>"}`
-  when the gateway requires a key. A generation model is still required, because normal extraction is the fallback.
+- **Server:** set `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` to the Gateway's loopback address and port.
+  Place `gateway.env` beside the Server environment file for [automatic callback key synchronization](install-gateway.md#set-up-the-gateway-key).
+  For a separately configured remote callback, set `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` to
+  `{"Authorization": "Bearer <PC_GATEWAY_API_KEY>"}`. Keep a generation model configured for ordinary extraction fallback.
+
+If the Server logs `atomic_memory.prefixed_extraction` with `fallback_reason=gateway_key_rejected`, rerun
+`powercontext service install` with the original `--env-file` for a local personal service. For a separately configured
+callback, check the target Gateway key and reload the Server environment.
 
 With `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` configured, the Server defaults Atomic Memory processing to `one_pass` unless a mode was explicitly supplied. Set `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate` to retain per-candidate extraction, or `one_pass` to select one-pass explicitly. A Server without the callback URL and direct SDK configurations keep their existing `per_candidate` default. The gateway cannot discover or configure this URL for a separately started Server.
 

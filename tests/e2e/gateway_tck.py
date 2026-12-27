@@ -96,8 +96,42 @@ def process(command, env, health, log):
 
 
 @contextmanager
-def core_and_recordings():
+def core_and_recordings(*, feature_contracts=None):
     """Script only Core verdicts and model I/O; production code owns proxy behavior."""
+
+    if feature_contracts is None:
+        feature_contracts = {
+            "gateway.bound-execution": {
+                "version": {"major": 1, "minor": 0},
+                "operations": ["prepare_context", "check_context"],
+            }
+        }
+    discovery = {
+        "/v1/connection/identity": {
+            "server_id": "scripted-core",
+            "authentication": "authenticated",
+            "access_mode": "enforced",
+            "principal": {"type": "service", "id": "scripted-service"},
+        },
+        "/v1/server-info": {"server_id": "scripted-core", "feature_contracts": feature_contracts},
+        "/v1/capabilities": {
+            "context_protection": {
+                "enforcing": True,
+                "check_versions": ["powercontext.context-check.v1"],
+                "payload_versions": ["powercontext.model-json-payload.v1"],
+                "reuse_versions": [],
+                "reuse_families": [],
+                "limits": {
+                    "payload_bytes": 1_048_576,
+                    "binding_bytes": 8192,
+                    "prepared_contexts": 16,
+                    "dependencies": 256,
+                    "send_seconds": 60,
+                    "correlate_seconds": 300,
+                },
+            }
+        },
+    }
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002 - Match the standard library override signature.
@@ -107,33 +141,13 @@ def core_and_recordings():
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            if self.headers.get("x-powercontext-expected-gateway-identity") is not None:
+                self.send_header("x-powercontext-gateway-identity-bound", "true")
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path == "/v1/capabilities":
-                # The gateway pauses model routes unless startup discovery returns the complete v1
-                # capability document, including the input capacity limits; this scripted Core
-                # advertises the same ceiling as Core's complete-body parser.
-                body = {
-                    "context_protection": {
-                        "enforcing": True,
-                        "check_versions": ["powercontext.context-check.v1"],
-                        "payload_versions": ["powercontext.model-json-payload.v1"],
-                        "reuse_versions": [],
-                        "reuse_families": [],
-                        "limits": {
-                            "payload_bytes": 1_048_576,
-                            "binding_bytes": 8192,
-                            "prepared_contexts": 16,
-                            "dependencies": 256,
-                            "send_seconds": 60,
-                            "correlate_seconds": 300,
-                        },
-                    }
-                }
-            else:
-                body = {"object": "list", "data": [{"id": "gpt-4o-mini", "object": "model"}]}
+            body = discovery.get(self.path, {"object": "list", "data": [{"id": "gpt-4o-mini", "object": "model"}]})
             self.send_body(json.dumps(body).encode())
 
         def do_POST(self):
@@ -181,6 +195,7 @@ def target(name, args, upstream, core, directory):
     env = {
         "PC_GATEWAY_LISTEN": f"127.0.0.1:{port}",
         "PC_GATEWAY_CORE_BASE": core,
+        "PC_GATEWAY_CORE_TOKEN": "core-test-key",
         "PC_GATEWAY_UPSTREAM_URL_CHAT": f"{upstream}/chat/completions",
         "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"{upstream}/responses",
         "PC_GATEWAY_UPSTREAM_API_KEY": "provider-test-key",

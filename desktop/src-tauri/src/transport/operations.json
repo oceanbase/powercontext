@@ -1,5 +1,5 @@
 {
-  "contractSha256": "d65277a2bb553bef8b10fb4b6eff90cc8e544666fb0ce711a0d541a2c0ce33bb",
+  "contractSha256": "93a46a976d3d443951030cc383a85164c0356f7147b867df949f8a9623c4f440",
   "operations": {
     "list_atomic_memories": {
       "method": "POST",
@@ -86,6 +86,10 @@
         "minor": 0
       },
       "memory.explicit": {
+        "major": 1,
+        "minor": 0
+      },
+      "gateway.bound-execution": {
         "major": 1,
         "minor": 0
       }

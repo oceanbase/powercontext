@@ -270,16 +270,17 @@ def test_disambiguation_respects_enforcing_core_output_limit(
                 )
                 assert created.status_code == 201, created.text
                 scope = created.json()["scope_id"]
-                granted = core.post(
-                    "/v1/access/bindings/create",
-                    json={
-                        "subject": {"type": "service", "id": "server-token"},
-                        "resource": {"type": "scope", "scope_id": scope},
-                        "role": "scope.contributor",
-                        "idempotency_key": "gateway-recall-contributor",
-                    },
-                )
-                assert granted.status_code == 201, granted.text
+                for role in ("scope.contributor", "gateway.user"):
+                    granted = core.post(
+                        "/v1/access/bindings/create",
+                        json={
+                            "subject": {"type": "service", "id": "server-token"},
+                            "resource": {"type": "scope", "scope_id": scope},
+                            "role": role,
+                            "idempotency_key": f"gateway-recall-{role}",
+                        },
+                    )
+                    assert granted.status_code == 201, granted.text
                 with _gateway(gateway_binary, tmp_path, uds, endpoint, scope, disambiguation=True) as (_, client, _):
                     body = {"model": "test", limit: 256, items: [{"role": "user", "content": "Continue."}]}
                     if protocol == "openai-responses":
@@ -344,16 +345,17 @@ def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tm
                 },
             )
             assert created.status_code == 201, created.text
-            granted = core.post(
-                "/v1/access/bindings/create",
-                json={
-                    "subject": {"type": "service", "id": "server-token"},
-                    "resource": {"type": "scope", "scope_id": created.json()["scope_id"]},
-                    "role": "scope.contributor",
-                    "idempotency_key": "gateway-contributor",
-                },
-            )
-            assert granted.status_code == 201, granted.text
+            for role in ("scope.contributor", "gateway.user"):
+                granted = core.post(
+                    "/v1/access/bindings/create",
+                    json={
+                        "subject": {"type": "service", "id": "server-token"},
+                        "resource": {"type": "scope", "scope_id": created.json()["scope_id"]},
+                        "role": role,
+                        "idempotency_key": f"gateway-{role}",
+                    },
+                )
+                assert granted.status_code == 201, granted.text
             with _gateway(gateway_binary, tmp_path, uds, endpoint, created.json()["scope_id"]) as (
                 address,
                 client,
@@ -551,16 +553,17 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
             )
             assert created.status_code == 201, created.text
             scope = created.json()["scope_id"]
-            granted = core.post(
-                "/v1/access/bindings/create",
-                json={
-                    "subject": {"type": "service", "id": "server-token"},
-                    "resource": {"type": "scope", "scope_id": scope},
-                    "role": "scope.contributor",
-                    "idempotency_key": "shutdown-contributor",
-                },
-            )
-            assert granted.status_code == 201, granted.text
+            for role in ("scope.contributor", "gateway.user"):
+                granted = core.post(
+                    "/v1/access/bindings/create",
+                    json={
+                        "subject": {"type": "service", "id": "server-token"},
+                        "resource": {"type": "scope", "scope_id": scope},
+                        "role": role,
+                        "idempotency_key": f"shutdown-{role}",
+                    },
+                )
+                assert granted.status_code == 201, granted.text
             with _gateway(
                 gateway_binary,
                 tmp_path,

@@ -20,7 +20,7 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,8 +56,16 @@ def write_bytes(path: Path, value: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def publish(replacements=(), writes=None, *, action: Callable[[], object] | None = None) -> None:  # noqa: C901
+def publish(replacements=(), writes=None, *, action: Callable[[], object] | None = None) -> None:
     """Publish local changes, restoring previous contents if writing or the action fails."""
+    with published(replacements, writes):
+        if action is not None:
+            action()
+
+
+@contextmanager
+def published(replacements=(), writes=None, *, preserve_inodes: bool = False) -> Iterator[None]:  # noqa: C901
+    """Keep the previous files available until the caller commits their registration."""
     previous: list[tuple[Path, Path | None]] = []
     changes = [(target, source) for source, target in replacements] + list((writes or {}).items())
     for target, value in changes:
@@ -74,6 +82,9 @@ def publish(replacements=(), writes=None, *, action: Callable[[], object] | None
                 backup = target.with_name(f".{target.name}.{uuid4().hex}.bak")
                 if value is None or (target.is_dir() and not target.is_symlink()):
                     os.replace(target, backup)
+                elif preserve_inodes:
+                    # A registered Server checks the original env file identity on every start.
+                    os.link(target, backup, follow_symlinks=False)
                 else:
                     shutil.copy2(target, backup, follow_symlinks=False)
             previous.append((target, backup))
@@ -81,8 +92,7 @@ def publish(replacements=(), writes=None, *, action: Callable[[], object] | None
                 os.replace(value, target)
             elif value is not None:
                 write_bytes(target, value)
-        if action is not None:
-            action()
+        yield
     except BaseException as error:
         for target, backup in reversed(previous):
             try:
@@ -90,6 +100,9 @@ def publish(replacements=(), writes=None, *, action: Callable[[], object] | None
                     _remove(target)
                 if backup is not None:
                     os.replace(backup, target)
+                    if preserve_inodes:
+                        # rename is a no-op when a failed write left both names on the same inode.
+                        backup.unlink(missing_ok=True)
             except OSError:
                 error.add_note(f"Could not restore {target}; previous contents remain at {backup}")
         raise

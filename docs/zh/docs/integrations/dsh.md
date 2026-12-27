@@ -471,8 +471,8 @@ dsh web
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway 并配置以下变量：
 
 - `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
-- `PC_GATEWAY_API_KEY`：设为 DSH 通过 `apiKeyEnv` 发送的密钥（监听非环回地址时必填）。
-- `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及每个通过 `X-PowerContext-Scope-ID` 选择的目标 Scope 上授予 `scope.contributor`（包含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。
+- `PC_GATEWAY_API_KEY` 设为 DSH 通过 `apiKeyEnv` 发送的密钥。模型路由即使监听回环地址也需要密钥。
+- 受管部署中，将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务身份的令牌。在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上为该身份授予 `server.observer`，在 `PC_GATEWAY_DEFAULT_SCOPE` 及插件通过 `X-PowerContext-Scope-ID` 发送的每个工作区 Scope 上授予 `gateway.user`（`gateway.invoke`）。本指南开启了采集，因此还需在这些 Scope 上分别授予 `scope.contributor`（包含 `scope.read`）。见 [Gateway 服务权限](../operate/deploy-server.md#gateway-服务权限)。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
 - `PC_GATEWAY_DEFAULT_SCOPE`：设为不带 Scope 请求头的请求所用的 Scope（未启用模型路由且未设置 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 时，设为插件为该工作区解析的 Scope）。
 
@@ -481,16 +481,18 @@ dsh web
 
 ### 按会话选择 gateway：模型路由
 
-上面的做法对 DSH 的所有模型生效。如果只想让一部分会话经过 gateway，可以让插件把 gateway 登记为一条模型路由，并保留插件的默认设置。启动 DSH 前设置 gateway 的地址和可选的模型：
+上面的做法对 DSH 的所有模型生效。如果只想让一部分会话经过 gateway，可以让插件把 gateway 登记为一条模型路由，并保留插件的默认设置。启动 DSH 前设置 gateway 的地址和可选的模型。本机安装时，从 `gateway.env` 读取[已保存的 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)，并导出为 `PC_GATEWAY_KEY`。
 
 ```bash
 export POWERCONTEXT_DSH_GATEWAY_URL=http://127.0.0.1:8787/gateway/v1
 export POWERCONTEXT_DSH_GATEWAY_MODELS=approved-model
+export PC_GATEWAY_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")"
 export POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV=PC_GATEWAY_KEY
 dsh web
 ```
 
-- **配置与认证**：插件 patch 配置 `gateway`（`baseUrl`、`api`、`apiKeyEnv`、`models`）的作用相同，环境变量优先。`api` 默认是 `openai-responses`，也可以设为 `openai-completions`。gateway 本身仍按[配置 gateway](#4-配置-gateway)运行，`PC_GATEWAY_KEY` 的导出方式与上文相同。若 gateway 未设置 `PC_GATEWAY_API_KEY`，不要设置 `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV`；插件会让路由引用占位凭据 `POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED` 并存入 DSH 凭据存储（无凭据服务的 headless profile 需在环境中导出该变量为任意非空字符串）。
+- 插件 patch 配置 `gateway`（`baseUrl`、`api`、`apiKeyEnv`、`models`）的作用相同，环境变量优先。`api` 默认是 `openai-responses`，也可以设为 `openai-completions`。gateway 本身仍按[配置 gateway](#4-配置-gateway)运行。
+- 仅在使用允许无密钥模型请求的旧版 Gateway 时，才可同时省略 `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` 和 `gateway.apiKeyEnv`。此时插件将占位凭据 `POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED` 存入 DSH 凭据存储。对于没有凭据服务的 profile（如 headless），请在启动 DSH 前将该变量导出为任意非空字符串。
 - **模型上限**：自定义 provider 不继承 DSH 模型目录中同名模型的上限（默认输出 128,000 token，可能超过模型实际接受的上限），请为已知上限的模型在 patch `gateway.models` 或 `POWERCONTEXT_DSH_GATEWAY_MODELS` JSON 数组中显式给出 `contextWindow` 与 `maxTokens`（逗号分隔的模型名沿用 `gateway.models` 上限，profile 中已有上限默认保留）：
 
   ```bash
@@ -570,7 +572,7 @@ powercontext setup dsh --remove --profile desktop
 | `POWERCONTEXT_DSH_GATEWAY_URL` | 未设置 | gateway 的 API 根地址；设置后插件登记 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由) |
 | `POWERCONTEXT_DSH_GATEWAY_MODELS` | 未设置 | 路由提供的模型：用逗号分隔的模型名，或带 `contextWindow`、`maxTokens` 的 JSON 数组 |
 | `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | 路由使用的协议，也可以是 `openai-completions` |
-| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | 未设置 | DSH 用作 gateway 访问密钥的凭据名，不是密钥本身；gateway 不要求密钥时不设置 |
+| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | 未设置 | 保存 Gateway 密钥的环境变量名，例如 `PC_GATEWAY_KEY`。仅允许无密钥访问的旧版 Gateway 可使用占位凭据。 |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 | `POWERCONTEXT_DSH_OWNER_LOCAL` | 未设置 | `true` 声明 loopback 上的 DSH Web 宿主属于你自己，[侧栏状态](#侧栏状态与诊断)因此接受它；与 patch 配置 `ownerLocal` 相同 |
 

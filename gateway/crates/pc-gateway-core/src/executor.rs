@@ -43,10 +43,11 @@ use pc_gateway_transport::{
     AdmittedSend, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
 };
 use pc_gateway_types::{
-    parse_rfc3339_ms, CheckDecision, CheckPhase, ContextCheckRequest, ContextCheckResult,
-    ModelJsonPayload, ModelJsonTextLocation, PrepareContextRequest, PreparedContextLocation,
-    TurnKind,
+    parse_rfc3339_ms, CheckDecision, CheckPhase, ContextAssembly, ContextCheckRequest,
+    ContextCheckResult, ExpectedGatewayIdentity, ModelJsonPayload, ModelJsonTextLocation,
+    PrepareContextRequest, PreparedContextLocation, TurnKind,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::{
@@ -202,6 +203,29 @@ enum CallPurpose<'a> {
     Disambiguation,
 }
 
+#[derive(Clone)]
+pub struct GatewayDeploymentIdentity {
+    core: Option<ExpectedGatewayIdentity>,
+    generation: String,
+}
+
+impl GatewayDeploymentIdentity {
+    pub fn generate(core: Option<ExpectedGatewayIdentity>) -> Result<Self, getrandom::Error> {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random)?;
+        let generation = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(Self { core, generation })
+    }
+
+    pub fn core(&self) -> Option<&ExpectedGatewayIdentity> {
+        self.core.as_ref()
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+}
+
 impl RecallPolicy<'_> {
     fn record_query(&mut self, path: RecallQueryPath) {
         if let Some(evidence) = self.query_evidence.take() {
@@ -220,6 +244,8 @@ pub struct Executor<G, T> {
     captures: CaptureQueue,
     prepare_backoff: Mutex<Option<tokio::time::Instant>>,
     transport: T,
+    deployment: Option<GatewayDeploymentIdentity>,
+    recall_assembly: ContextAssembly,
     max_attempts: NonZeroU32,
     model_admission: ModelAdmission,
     handoff: Mutex<()>,
@@ -331,6 +357,8 @@ where
             captures: CaptureQueue::default(),
             prepare_backoff: Mutex::new(None),
             transport,
+            deployment: None,
+            recall_assembly: ContextAssembly::memory_only(),
             max_attempts,
             model_admission: ModelAdmission::default(),
             handoff: Mutex::new(()),
@@ -344,6 +372,16 @@ where
             turn_counters: TurnCounters::default(),
             context_disambiguation: false,
         }
+    }
+
+    /// Replay and prefix stores are private to this executor's immutable deployment identity.
+    pub fn with_deployment_identity(mut self, deployment: GatewayDeploymentIdentity) -> Self {
+        self.deployment = Some(deployment);
+        self
+    }
+
+    pub fn deployment_identity(&self) -> Option<&GatewayDeploymentIdentity> {
+        self.deployment.as_ref()
     }
 
     /// Enable only after verifying independent execution in the configured Core's capabilities.
@@ -377,8 +415,14 @@ where
         model: &str,
         exceeds: bool,
     ) -> bool {
+        // The omission key must match the deployment-scoped replay identity
+        // used by `branch`, otherwise a terminal turn never retires it.
+        let id = match &self.deployment {
+            Some(deployment) => Cow::Owned(format!("{}:{id}", deployment.generation())),
+            None => Cow::Borrowed(id),
+        };
         self.replays
-            .omit_guidance(scope, id, anchor, model, exceeds)
+            .omit_guidance(scope, &id, anchor, model, exceeds)
     }
 
     pub fn capture_stats(&self) -> CaptureStats {
@@ -398,6 +442,11 @@ where
     /// of the host's local URL. Required mode never permits degraded sends.
     pub fn with_target_binding(mut self, required: bool) -> Self {
         self.require_target_binding = required;
+        self
+    }
+
+    pub fn with_recall_limit(mut self, limit: u32) -> Self {
+        self.recall_assembly = ContextAssembly::memory_only_with_limit(limit);
         self
     }
 
@@ -655,7 +704,11 @@ where
 
         let conversation = call.conversation_id.clone();
         let identity = conversation.as_deref().or(replay_identity);
-        let turn = identity.and_then(|id| {
+        let replay_conversation = identity.map(|id| match &self.deployment {
+            Some(deployment) => Cow::Owned(format!("{}:{id}", deployment.generation())),
+            None => Cow::Borrowed(id),
+        });
+        let turn = replay_conversation.as_deref().and_then(|id| {
             let anchor = match guidance_anchor {
                 Some(anchor) => anchor,
                 None if call.inject_context => message_anchor(&pristine_request)?,
@@ -699,15 +752,19 @@ where
                     Some(branch) => Some(branch.preparing.lock().await),
                     None => None,
                 };
-                self.enrich(
-                    &mut call,
-                    &mut recall,
-                    replay,
-                    renderer,
-                    recording,
-                    execution,
-                )
-                .await;
+                if let Err(outcome) = self
+                    .enrich(
+                        &mut call,
+                        &mut recall,
+                        replay,
+                        renderer,
+                        recording,
+                        execution,
+                    )
+                    .await
+                {
+                    return outcome;
+                }
             } else {
                 recall.record_query(RecallQueryPath::Bypass);
                 evidence.record_prepare(PrepareResult::Skipped);
@@ -1289,7 +1346,7 @@ where
         renderer: &R,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) {
+    ) -> Result<(), ManagedOutcome> {
         let cached = replay.and_then(|(conversation, anchor)| {
             self.replays
                 .get(&call.scope_id, conversation, anchor, now_ms())
@@ -1302,7 +1359,7 @@ where
                 turn_kind = policy.kind.as_str(),
                 "skipping prepare for a non-user turn without a replay entry"
             );
-            return;
+            return Ok(());
         }
         let prepared = match cached {
             Some(prepared) => {
@@ -1313,7 +1370,7 @@ where
             None => {
                 let Some(original) = last_user_text(&call.request) else {
                     policy.record_query(RecallQueryPath::Bypass);
-                    return;
+                    return Ok(());
                 };
                 let decision = if self.context_disambiguation
                     && !policy.reprepare
@@ -1327,9 +1384,7 @@ where
                 } else {
                     None
                 };
-                if execution.checkpoint().is_err() {
-                    return;
-                }
+                execution.checkpoint()?;
                 let (prepared, expires_at) = match decision {
                     Some(RecallDecision::Skip) => {
                         policy.record_query(RecallQueryPath::Skip);
@@ -1354,11 +1409,11 @@ where
                         let query = policy.rewritten_query.clone().unwrap_or(original);
                         let (mut prepared, expires_at) = match self
                             .prepare_turn(call, query, rewritten, recording, execution)
-                            .await
+                            .await?
                         {
                             Some(result) => result,
                             None if self.independent() => (None, None),
-                            None => return,
+                            None => return Ok(()),
                         };
                         if let Some(block) = &mut prepared {
                             block.rewritten_query = policy.rewritten_query.clone();
@@ -1397,10 +1452,11 @@ where
             rewritten_query,
         }) = prepared
         else {
-            return;
+            return Ok(());
         };
         policy.rewritten_query = rewritten_query;
         self.inject(call, &block, &binding, renderer.message_list_key());
+        Ok(())
     }
 
     async fn disambiguate<R: WireRenderer>(
@@ -1465,7 +1521,7 @@ where
         decision
     }
 
-    /// 调用 prepare：失败返回 None（不缓存、不阻塞主请求）；
+    /// 已绑定部署的认证或授权失败会暂停请求；其他 prepare 失败不注入也不缓存。
     /// 成功返回（可注入的块，复用绑定到期时间）。
     async fn prepare_turn(
         &self,
@@ -1474,11 +1530,9 @@ where
         rewritten: bool,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) -> Option<(Option<PreparedBlock>, Option<String>)> {
+    ) -> Result<Option<(Option<PreparedBlock>, Option<String>)>, ManagedOutcome> {
         let evidence = recording.sink();
-        if execution.checkpoint().is_err() {
-            return None;
-        }
+        execution.checkpoint()?;
         if self.independent()
             && self
                 .prepare_backoff
@@ -1488,7 +1542,7 @@ where
         {
             recording.prepare_skipped();
             evidence.record_prepare(PrepareResult::Skipped);
-            return None;
+            return Ok(None);
         }
         let timer = StageTimer::new(evidence, CallStage::Prepare);
         let prepared = self
@@ -1501,18 +1555,16 @@ where
                 include_code: call.include_code,
                 // P2 review：限定 memory-only（#2313 reuse 只支持 atomic-memory），
                 // 防止 Experience/Topic 加入后 check 拒绝导致注入静默失效。
-                assembly: Some(pc_gateway_types::ContextAssembly::memory_only()),
+                assembly: Some(self.recall_assembly.clone()),
             })
             .await;
         drop(timer);
-        if execution.checkpoint().is_err() {
-            return None;
-        }
+        execution.checkpoint()?;
         let prepared = match prepared {
             Ok(p) => p,
             Err(error) => {
                 if self.independent() {
-                    match error {
+                    match &error {
                         GateError::GateUnavailable(_) => {
                             *self
                                 .prepare_backoff
@@ -1532,8 +1584,16 @@ where
                     evidence.record_rewritten_prepare(PrepareResult::Failed, 0);
                 }
                 recording.prepare_failed();
+                if self
+                    .deployment_identity()
+                    .and_then(GatewayDeploymentIdentity::core)
+                    .is_some()
+                    && matches!(error, GateError::GateRejected(ref rejection) if matches!(rejection.status, 401 | 403))
+                {
+                    return Err(ManagedOutcome::GatePaused(classify_gate_error(error)));
+                }
                 tracing::warn!("prepare failed; injecting nothing");
-                return None;
+                return Ok(None);
             }
         };
         let expires_at = prepared.expires_at().map(str::to_owned);
@@ -1577,7 +1637,7 @@ where
             let bytes = block.as_ref().map_or(0, |block| block.block.len() as u64);
             evidence.record_rewritten_prepare(result, bytes);
         }
-        Some((block, expires_at))
+        Ok(Some((block, expires_at)))
     }
 
     /// 把准备好的块注入最后一条用户消息，并声明它在渲染后请求体中的位置。
@@ -1900,6 +1960,7 @@ fn classify_gate_error(e: GateError) -> String {
         GateError::GateUnavailable(_) => "gate_unavailable".into(),
         GateError::Malformed(_) => "malformed_gate_response".into(),
         GateError::GateRejected(rejection) => format!("gate rejected: HTTP {}", rejection.status),
+        GateError::GatewayIdentityMismatch => "gateway_identity_mismatch".into(),
     }
 }
 
@@ -1955,6 +2016,15 @@ pub(crate) fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_generation_is_preserved_by_cloning_but_not_by_new_startup() {
+        let deployment = GatewayDeploymentIdentity::generate(None).unwrap();
+        let restarted = GatewayDeploymentIdentity::generate(None).unwrap();
+        assert_eq!(deployment.generation(), deployment.clone().generation());
+        assert_ne!(deployment.generation(), restarted.generation());
+    }
+
     use pc_gateway_evidence::{fingerprint, BufferedEvidenceSink};
     use pc_gateway_transport::NotSentReason;
     use std::future::Future;

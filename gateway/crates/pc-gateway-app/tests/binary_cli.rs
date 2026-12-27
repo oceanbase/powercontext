@@ -74,6 +74,7 @@ fn timeout_env_rejects_equal_or_inverted_shutdown_budgets_and_non_utf8_values() 
             .env_clear()
             .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
             .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:1")
+            .env("PC_GATEWAY_API_KEY", "test-gateway-key")
             .env("PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS", drain);
         if let Some(exit) = exit {
             command.env("PC_GATEWAY_SHUTDOWN_EXIT_SECONDS", exit);
@@ -101,6 +102,7 @@ fn timeout_env_rejects_equal_or_inverted_shutdown_budgets_and_non_utf8_values() 
                 .env_clear()
                 .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
                 .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:1")
+                .env("PC_GATEWAY_API_KEY", "test-gateway-key")
                 .env(name, OsStr::from_bytes(b"\xff"))
                 .output()
                 .unwrap();

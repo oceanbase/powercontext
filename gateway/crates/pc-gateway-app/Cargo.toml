@@ -56,6 +56,7 @@ libc = "0.2"
 signal-hook-registry = "1"
 
 [dev-dependencies]
+base64 = { workspace = true }
 futures-util = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
