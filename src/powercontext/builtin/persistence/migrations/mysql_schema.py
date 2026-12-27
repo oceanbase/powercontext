@@ -250,9 +250,12 @@ class MySQLSchema:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
             if self.bundle.gateway_state and "gateway_state" in entry:
-                name, table = _parse_table(entry["gateway_state"])
-                statements.append(entry["gateway_state"])
-                changes.append({name: table})
+                for statement in entry["gateway_state"]:
+                    name, table = _parse_table(statement)
+                    statements.append(statement)
+                    changes.append({name: table})
+                    if name not in self.affected_objects:
+                        self.affected_objects = (*self.affected_objects, name)
             if (
                 (not statements and "gateway_state" not in entry)
                 or len(statements) != len(changes)

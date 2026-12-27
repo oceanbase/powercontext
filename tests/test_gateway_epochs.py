@@ -645,6 +645,28 @@ def test_epoch_open_rejects_global_records_at_capacity(tmp_path) -> None:
     asyncio.run(scenario())
 
 
+def test_concurrent_seekdb_opens_share_global_capacity_from_empty(short_tmp_path) -> None:
+    pytest.importorskip("pylibseekdb")
+    config = SeekDBConfig(path=short_tmp_path / "db")
+
+    async def scenario() -> None:
+        async with SeekDBProfile.open(config, tables=()) as profile:
+            limits = EpochLimits(max_session_records=4, max_total_records=4)
+            store = EpochStore(profile.database, clock=lambda: 1000, limits=limits)
+            await store.initialize()
+            sessions = [replace(SESSION, conversation=f"concurrent-{index}") for index in range(8)]
+            results = await asyncio.gather(*(store.open(session, SPEC) for session in sessions), return_exceptions=True)
+            assert sum(isinstance(result, EpochConflict) for result in results) == 4
+            for session, result in zip(sessions, results, strict=True):
+                if isinstance(result, EpochConflict):
+                    with pytest.raises(EpochConflict):
+                        await store.resolve(session)
+                else:
+                    assert await store.resolve(session) == result
+
+    asyncio.run(scenario())
+
+
 def test_epoch_open_rejects_global_bytes_at_capacity(tmp_path) -> None:
     config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'total-bytes.db'}")
 
