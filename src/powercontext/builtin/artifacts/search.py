@@ -118,8 +118,10 @@ def _tokenizer() -> jieba.Tokenizer:
     return jieba.Tokenizer()
 
 
+# Both typographic quote pairs stop at the next opener. Otherwise each unmatched
+# opener scans the entire remaining query looking for a closing quote.
 _QUOTED_QUERY_TEXT = re.compile(
-    r"""(`[^`]*`|"[^"]*"|“[^”]*”|‘(?:[^‘’]|(?<=\w)’(?=\w))*’|"""  # noqa: RUF001
+    r"""(`[^`]*`|"[^"]*"|“[^“”]*”|‘(?:[^‘’]|(?<=\w)’(?=\w))*’|"""  # noqa: RUF001
     r"""(?<!\w)'(?:[^']|(?<=\w)'(?=\w))*'(?!\w))"""
 )
 _EXECUTION_SENTENCE = re.compile(
