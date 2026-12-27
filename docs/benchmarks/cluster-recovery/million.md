@@ -1,6 +1,6 @@
 # Restart and recovery with one million pending Scopes
 
-[中文](million_CN.md) · [Measurements by run](million-results.json) · [100,000 Scopes and fault injection](README.md) · [RFC 3481](https://github.com/oceanbase/powercontext/pull/3481)
+[中文](million_CN.md) · [Measurements by run](million-results.json) · [100,000 Scopes and fault injection](README.md) · [RFC 3481](https://github.com/oceanbase/powercontext/pull/3481) · [Million-Scope queue refill](million-refill.md)
 
 2026-12-25. The first 1,100 of one million pending Topic requests had deferred on the same dependency. After an application restart during the outage, **repeat dispatches of these requests fell from 1,100 to zero** with both queues. After recovery, deferred work alternated with ordinary work. The last deferred request finished at acknowledgement 2,199. The full recovery window took longer in both restart runs with the change.
 

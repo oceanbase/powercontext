@@ -1,6 +1,6 @@
 # 百万 Scope 积压下的故障重启与恢复
 
-[English](million.md) · [分组数据](million-results.json) · [10 万 Scope 与故障注入](README_CN.md) · [RFC 3481](https://github.com/oceanbase/powercontext/pull/3481)
+[English](million.md) · [分组数据](million-results.json) · [10 万 Scope 与故障注入](README_CN.md) · [RFC 3481](https://github.com/oceanbase/powercontext/pull/3481) · [百万 Scope 队列补充](million-refill_CN.md)
 
 2026-12-25。在 100 万条待处理 Topic 请求中，队首 1,100 条已因同一依赖故障延期。故障期间重启后，内存和数据库队列对这批任务的**重复分派均从 1,100 次降至 0 次**。恢复后，延期任务与普通任务交替完成，最后一条延期任务在第 2,199 次确认时完成。两版在恢复窗口的总耗时有差异，优化版在两组重启实验中都更慢。
 
