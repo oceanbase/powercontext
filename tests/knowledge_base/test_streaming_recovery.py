@@ -23,11 +23,19 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import create_autospec, mock_open
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
-from pc_knowledge_base.content import EXTENSIONS, PARSERS, ContentError, Snapshots, temporary_file
+from pc_knowledge_base.content import (
+    EXTENSIONS,
+    PARSERS,
+    SNAPSHOT_IO_CHUNK_BYTES,
+    ContentError,
+    Snapshots,
+    temporary_file,
+)
 from pc_knowledge_base.parser_contract import ParseWarning, PreflightCounts
 from pc_knowledge_base.service import KnowledgeBase
 from pc_knowledge_base.store import Store
@@ -64,6 +72,19 @@ def test_local_and_uploaded_snapshot_limits(tmp_path):
         assert active.exists()
     assert not list(temporary.iterdir())
     assert snapshots.read(key, digest) == body
+
+
+@pytest.mark.parametrize("size", [0, 11, 12, 2 * SNAPSHOT_IO_CHUNK_BYTES])
+def test_invalid_image_signature_stops_at_first_complete_header(tmp_path, size):
+    snapshots = Snapshots(tmp_path / "snapshots", [])
+    source = create_autospec(Path, instance=True)
+    source.open = mock_open(read_data=b"x" * size)
+    with pytest.raises(ContentError, match="Invalid image signature"):
+        snapshots.save_file(source, source_format="webp")
+    if size >= 12:
+        source.open.return_value.read.assert_called_once_with(SNAPSHOT_IO_CHUNK_BYTES)
+    assert not list((snapshots.root / "temporary").iterdir())
+    assert not list((snapshots.root / "sha256").glob("*/*"))
 
 
 class Writer:
@@ -245,6 +266,11 @@ def test_same_parse_across_equal_dimension_embedding_profiles(tmp_path):
             assert not await kb.store.cached_chunk_artifacts(
                 "s", document, first["result_id"], embedding_profile=OtherModel.profile
             )
+            key, result = receipt["request_id"], first["result_id"]
+            vectors = await kb.store.cached_vectors("s", document, result, embedding_profile=Embedding.profile)
+            head = kb.checkpoints.save(key, Embedding.profile, result, vectors, None)
+            assert kb.checkpoints.load(key, Embedding.profile, result, Embedding.dimension) == (vectors, head)
+            assert kb.checkpoints.load(key, OtherModel.profile, result, OtherModel.dimension) == ({}, None)
 
         # A separately configured library can share the parse cache without switching a live model.
         other = Writer()

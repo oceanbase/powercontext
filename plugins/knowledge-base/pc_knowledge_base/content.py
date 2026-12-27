@@ -74,6 +74,7 @@ from pc_knowledge_base.parser_contract import (
 
 MAX_SNAPSHOT_BYTES = 50_000_000
 SNAPSHOT_IO_CHUNK_BYTES = 64 * 1024
+_IMAGE_SIGNATURE_BYTES = 12  # WebP needs both the RIFF marker and the WEBP tag.
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_HTML_BYTES = 4 * MAX_FILE_BYTES
 MAX_IMAGE_PIXELS = 25_000_000
@@ -246,10 +247,14 @@ class Snapshots:
                     size += len(chunk)
                     check_size(size, max_bytes)
                     if len(head) < 64:
-                        head += chunk[: 64 - len(head)]
+                        previous = len(head)
+                        head += chunk[: 64 - previous]
+                        if previous < _IMAGE_SIGNATURE_BYTES <= len(head):
+                            check_magic(head, source_format)
                     checksum.update(chunk)
                     output.write(chunk)
-                check_magic(head, source_format)
+                if len(head) < _IMAGE_SIGNATURE_BYTES:
+                    check_magic(head, source_format)
                 output.flush()
                 os.fsync(output.fileno())
             digest = checksum.hexdigest()
