@@ -22,11 +22,14 @@ import shlex
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
+import tests.e2e.test_local_model_persistence_e2e as live_test
 from powercontext.service.model import ServiceError
 from tests.e2e.test_local_model_persistence_e2e import (
     _build_live_workspace,
+    _http_failure,
     _plan_step,
     _step_failure,
     _unused_port,
@@ -82,8 +85,7 @@ def test_real_server_adapter_retains_start_error_and_log_marker_on_nonzero_exit(
     assert adapter.start_error is not None
     assert str(exc_info.value) == adapter.start_error
     assert "exit=17" in adapter.start_error
-    assert marker in adapter.start_error
-    assert marker in adapter.failure_detail()
+    assert adapter.failure_detail().count(marker) == 1
     assert marker in adapter.log_path.read_text(encoding="utf-8")
 
 
@@ -132,3 +134,45 @@ def test_first_preflight_failure_includes_adapter_diagnostics(tmp_path: Path) ->
     assert json.dumps(result, indent=2, sort_keys=True) in detail
     assert "previous startup failed" in detail
     assert "server log marker" in detail
+
+
+def test_startup_timeout_terminates_process_and_reports_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_failing_powercontext_shim(tmp_path, monkeypatch, marker="unused", exit_code=17)
+    _, adapter, *_ = _build_live_workspace(tmp_path, "ws-timeout", _unused_port(), start_immediately=False)
+    monkeypatch.setattr(live_test, "SERVER_STARTUP_TIMEOUT_SECONDS", 0.0)
+
+    with pytest.raises(ServiceError, match=r"readiness timeout \(0s\)"):
+        adapter.start(reload_definition=False)
+
+    assert adapter.process is None
+    assert "readiness timeout (0s)" in adapter.failure_detail()
+
+
+def test_failed_start_diagnostics_survive_successful_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    marker = "original startup failure"
+    _install_failing_powercontext_shim(tmp_path, monkeypatch, marker=marker, exit_code=17)
+    _, adapter, *_ = _build_live_workspace(tmp_path, "ws-rollback", _unused_port(), start_immediately=False)
+
+    with pytest.raises(ServiceError):
+        adapter.start(reload_definition=False)
+
+    def rollback_start() -> None:
+        with adapter.log_path.open("a", encoding="utf-8") as log:
+            log.write("rollback started\n")
+
+    monkeypatch.setattr(adapter, "_start_server", rollback_start)
+    adapter.start(reload_definition=False)
+    detail = adapter.failure_detail()
+    assert "exit=17" in detail
+    assert detail.count(marker) == 1
+
+
+def test_http_failure_reports_response_and_workspace_log(tmp_path: Path) -> None:
+    _, adapter, *_ = _build_live_workspace(tmp_path, "ws-http", _unused_port(), start_immediately=False)
+    adapter.log_path.write_text("workspace log marker\n", encoding="utf-8")
+    response = httpx.Response(503, text="response marker")
+
+    detail = _http_failure(response, adapter)
+    assert "503" in detail
+    assert "response marker" in detail
+    assert "workspace log marker" in detail

@@ -41,6 +41,7 @@ from powercontext.builtin.artifacts.topic_memory import (
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
     OceanBaseTopicMemoryFTSIndex,
+    OceanBaseTopicMemoryIndex,
     OceanBaseTopicMemoryVectorIndex,
 )
 from powercontext.builtin.persistence.tables import (
@@ -51,9 +52,6 @@ from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_REVISION_PUBLICATIONS_TABLE,
 )
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
-from powercontext.builtin.persistence.topic_memory_index import (
-    CompositeTopicMemoryIndex,
-)
 
 
 def _embedding_profile() -> EmbeddingProfile:
@@ -298,7 +296,7 @@ def test_live_oceanbase_topic_vector_hybrid_and_detail_search() -> None:
         embedding_profile = _embedding_profile()
         vector = (1.0, 0.0, 0.0)
         vector_index = OceanBaseTopicMemoryVectorIndex(embedding_profile)
-        index = CompositeTopicMemoryIndex(OceanBaseTopicMemoryFTSIndex(), vector_index)
+        index = OceanBaseTopicMemoryIndex(embedding_profile)
         repository = TopicMemoryRepository(index=index)
         database_name = f"pc_test_{uuid4().hex}"
         database_created = False

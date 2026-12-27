@@ -22,7 +22,7 @@ import logging
 import os
 from collections.abc import Iterator
 from contextlib import nullcontext, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
@@ -734,13 +734,19 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
             if exhausted_window:
                 from sqlalchemy import insert, select, update
 
-                from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+                from powercontext.builtin.persistence.processing_intents import (
+                    ArtifactProcessingIntentRepository,
+                    BlockedReport,
+                    FailureReport,
+                )
+                from powercontext.builtin.persistence.supervision import database_utc_now
                 from powercontext.builtin.persistence.tables import (
                     ARTIFACT_PROCESSING_INTENTS_TABLE,
                     SOURCE_JOURNAL_HEADS_TABLE,
                     TOPIC_MEMORY_WORK_BUDGETS_TABLE,
                 )
                 from powercontext.builtin.persistence.topic_memory_budget import MAX_TOPIC_MEMORY_WORK_ATTEMPTS
+                from tests.processing_claims import claim_intent
 
                 async with runtime._provider.database.transaction() as connection:
                     await ArtifactProcessingIntentRepository().mark_dirty(
@@ -771,6 +777,34 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
                         )
                         .values(consecutive_dream_attempts=4)
                     )
+                    # The block as a worker node stores it after its check. Its recheck is minutes away, so the Dream
+                    # below runs within the wait of process_pending only if accepting it lifts the block. The block
+                    # carries an earlier failure whose backoff has passed.
+                    intents = ArtifactProcessingIntentRepository()
+                    stored = await intents.schedule(connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+                    assert stored is not None
+                    now = await database_utc_now(connection)
+                    carried = FailureReport(
+                        failures=4,
+                        failed_at=now - timedelta(hours=1),
+                        request_generation=stored.requested_generation,
+                        error_code="inference_unavailable",
+                        stage="topic_memory",
+                    )
+                    await claim_intent(connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "checker")
+                    await intents.release(
+                        connection,
+                        scope_id,
+                        TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
+                        "checker",
+                        report=BlockedReport(
+                            blocked_at=now,
+                            request_generation=stored.requested_generation,
+                            block_code="window_attempt_limit",
+                            stage="topic_memory",
+                            failure=carried,
+                        ),
+                    )
             run = await runtime.dream.for_scope(scope_id).create(
                 CreateDreamRunRequest(
                     operation="revise_topic_memory",
@@ -780,6 +814,16 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
                     idempotency_key="topic-correction",
                 )
             )
+            if exhausted_window:
+                from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+
+                async with runtime._provider.database.transaction() as connection:
+                    lifted = await ArtifactProcessingIntentRepository().schedule(
+                        connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+                    )
+                # Lifting the block keeps the failure it carried, so a later failure continues from its count.
+                assert lifted is not None and lifted.report is not None
+                assert lifted.report.category == "failure" and lifted.report.failures == 4
             await process_pending(runtime)
             completed = await runtime.dream.for_scope(scope_id).get(GetDreamRunRequest(run_id=run.run_id))
             assert completed.outcome == "proposed" and completed.candidate is not None
@@ -2747,7 +2791,10 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
     from sqlalchemy import update
 
     from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
-    from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkerOutcome
+    from powercontext.builtin.runtime.processing_contracts import (
+        ArtifactProcessingWorkerCompletion,
+        ArtifactProcessingWorkerOutcome,
+    )
     from tests.e2e.dream_support import Controller, Handle
 
     class LateGenerator(Generator):
@@ -2841,10 +2888,10 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
                             await asyncio.sleep(0.02)
                     assert run.status == "succeeded"
                     assert run.attempt_count == run.usage.model_calls == 2
-                    await asyncio.wait_for(delayed.cancel_received.wait(), timeout=10)
-                    await asyncio.wait_for(original_controller.termination_interrupted.wait(), timeout=10)
+                    # The superseded node does not cancel its Worker: the model request is still
+                    # outstanding, and the claim it ran under was cleared by the new term.
                     assert not worker.done()
-                    assert not delayed.returned.is_set()
+                    assert not delayed.returned.is_set() and not delayed.cancel_received.is_set()
                     delayed.release.set()
                     with suppress(asyncio.CancelledError):
                         await asyncio.wait_for(worker, timeout=10)
@@ -2852,10 +2899,11 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
                     assert all(
                         handle.task.done() and not handle.task.cancelled() for handle in original_controller.handles
                     )
-                    assert all(
-                        handle.task.result().outcome is ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST
-                        for handle in original_controller.handles
-                    )
+                    # The successor already handled the request, so the late commit finds nothing left
+                    # to do and changes nothing.
+                    assert [handle.task.result() for handle in original_controller.handles] == [
+                        ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.SUCCEEDED)
+                    ]
                     assert await recovered.dream.for_scope(scope).get(GetDreamRunRequest(run_id=run.run_id)) == run
                     candidates = await recovered.review.for_scope(scope).list(ListCandidatesRequest())
                     assert len(candidates.candidates) == 1

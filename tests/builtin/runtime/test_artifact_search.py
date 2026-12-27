@@ -50,7 +50,7 @@ from powercontext.builtin.runtime import (
     open_builtin_runtime,
 )
 from powercontext.builtin.runtime.artifact_search import ArtifactSearchService
-from powercontext.builtin.scope import ScopeDraft, ScopeNotFoundError
+from powercontext.builtin.scope import ScopeDescriptor, ScopeDraft, ScopeNotFoundError
 
 
 async def _scope(runtime: BuiltinRuntime) -> str:
@@ -169,8 +169,8 @@ class _UnusedProvider:
 
 
 class _Scopes:
-    async def get(self, _scope_id: str, /) -> Any:
-        return object()
+    async def get(self, scope_id: str, /) -> ScopeDescriptor:
+        return ScopeDescriptor(scope_id=scope_id, title="Test", summary="Test scope", version=1)
 
 
 def test_runtime_facade_preserves_custom_family_outcome_and_optional_injection() -> None:

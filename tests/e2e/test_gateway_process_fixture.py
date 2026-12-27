@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import socket
 import sys
@@ -62,8 +63,11 @@ def _request(size: int = 1024) -> bytes:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("target_binding_required", [False, True], ids=["compatible", "core-bound"])
 @pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason=SKIP_GATEWAY_REASON)
-async def test_fixture_uses_real_listeners_and_checks_configured_upstream(tmp_path: Path) -> None:
+async def test_fixture_uses_real_listeners_and_checks_configured_upstream(
+    tmp_path: Path, target_binding_required: bool
+) -> None:
     request = _request()
     response = (
         b'{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"model":"bench-model"}'
@@ -75,6 +79,8 @@ async def test_fixture_uses_real_listeners_and_checks_configured_upstream(tmp_pa
         output_dir=tmp_path,
         response_bytes=1024,
         provider_delay_ms=0,
+        target_binding_required=target_binding_required,
+        upstream_chat_override=("http://127.0.0.1:1/v1/chat/completions" if target_binding_required else None),
     ) as fixture:
         assert fixture.core_process is not None
         assert fixture.gateway_process is not None
@@ -218,6 +224,41 @@ async def test_provider_probe_counts_unauthorized_requests() -> None:
         assert response.status_code == 401
         assert probe.received_count == 1
         assert probe.last_request_sha256 == hashlib.sha256(body).hexdigest()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.anyio
+async def test_provider_probe_verifies_registered_json_without_retaining_body() -> None:
+    server = _Provider(response_bytes=128, delay_ms=0)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        probe = ProviderProbe(server)
+        expected = {"model": "bench-model", "messages": [{"content": "x" * 120}], "stream": False}
+        probe.expect_request_json(expected, len(json.dumps(expected, separators=(",", ":")).encode()))
+        async with httpx.AsyncClient(trust_env=False) as client:
+            reordered = {"stream": False, "messages": expected["messages"], "model": "bench-model"}
+            await client.post(
+                f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+                content=json.dumps(reordered, separators=(",", ":")).encode(),
+            )
+            assert probe.request_mismatches == 0
+            assert probe.last_request_bytes == len(json.dumps(expected, separators=(",", ":")).encode())
+            shortened = {"stream": False, "messages": [{"content": "x" * 119}], "model": "bench-model"}
+            await client.post(
+                f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+                content=json.dumps(shortened, separators=(",", ":")).encode(),
+            )
+            assert probe.request_mismatches == 1
+            altered = {"stream": False, "messages": [{"content": "y" * 120}], "model": "bench-model"}
+            await client.post(
+                f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+                content=json.dumps(altered, separators=(",", ":")).encode(),
+            )
+            assert probe.request_mismatches == 2
     finally:
         server.shutdown()
         server.server_close()

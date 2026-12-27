@@ -212,7 +212,6 @@ _PRIVATE_WORKER_ERROR = "private worker diagnostic sentinel"
     ],
 )
 def test_worker_execution_span_preserves_failure_category(monkeypatch, failure, category) -> None:
-    from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
     from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
     from powercontext.server.worker_tracing import WorkerTracing
 
@@ -229,9 +228,6 @@ def test_worker_execution_span_preserves_failure_category(monkeypatch, failure, 
         scope_id="invalid-output",
         artifact_family="memory",
         claimed_request_generation=1,
-        fence=ArtifactProcessingFence(
-            supervisor_group="global", holder_id="owner", supervisor_generation=1, lease_mode="single-process"
-        ),
         worker_id="worker-attempt",
     )
     with pytest.raises(type(failure)):

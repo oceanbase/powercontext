@@ -46,7 +46,7 @@ export type AgentServiceRelation = "active_service" | "saved_service" | "other_s
 export type AgentEndpointMatch = "exact" | "loopback_alias";
 export type OpsOptions = { httpPort?: number, dashboardEnabled?: boolean, startOnLogin?: boolean, restart?: boolean, generationModel?: string, generationBaseUrl?: string, generationProtocol?: ModelProtocol, generationUseEnvCredential?: boolean, generationClear?: boolean, embeddingModel?: string, embeddingBaseUrl?: string, embeddingProtocol?: ModelProtocol, embeddingDimension?: number, embeddingProfileId?: string, embeddingSendDimensions?: boolean, embeddingUseEnvCredential?: boolean, embeddingClear?: boolean, };
 export type OpsResumeReference = { operationId: string, expectedAttempt: number, };
-export type OpsPreflightInput = { operation: OpsOperation, options: OpsOptions, resume?: OpsResumeReference, };
+export type OpsPreflightInput = { operation: OpsOperation, options: OpsOptions, resume?: OpsResumeReference, setup?: boolean, previousOperationId?: string, };
 export type OpsApprovalInput = { approvalId: string, planId: string, };
 export type OpsStatusInput = { operationId: string, };
 export type OpsCancelInput = { operationId: string, attempt: number, };
@@ -57,7 +57,7 @@ export type OpsInspectionReply = { outcome: OpsOutcome, components?: OpsComponen
 export type OpsValidationReply = { outcome: OpsOutcome, configuration: OpsConfigurationState, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
 export type OpsConfigurationState = "valid" | "missing_or_invalid" | "unknown";
 export type OpsPlanApproval = { approvalId: string, planId: string, operation: OpsOperation, options: OpsOptions, target: OpsTargetSummary, effects: OpsPlanEffects, installation?: OpsInstallationSummary, };
-export type OpsPreflightReply = { outcome: OpsOutcome, approval?: OpsPlanApproval, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
+export type OpsPreflightReply = { outcome: OpsOutcome, approval?: OpsPlanApproval, connect?: boolean, previous?: OpsOperationReply, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
 export type OpsTargetSummary = { targetId: string, pythonExecutable: string, packageVersion: string, envFile: string, endpoint?: string, dataDir?: string, startOnLogin: boolean, };
 export type OpsPlanEffects = { mayStart: boolean, preservesData: boolean, };
 export type OpsInstallationSummary = { classification: OpsInstallationClassification, resources: OpsInstallationResources, database: OpsDatabaseClassification, spaceRequired: number, verifyRunning: boolean, preserveStopped: boolean, registrationPresent: boolean, };
@@ -67,7 +67,7 @@ export type OpsDatabaseClassification = "new" | "existing_unknown" | "existing_r
 export type OpsComponents = { support?: OpsSupportState, registration?: OpsRegistrationState, definition?: OpsDefinitionState, managerOwnership?: OpsManagerOwnership, manager?: OpsManagerState, liveness?: OpsLivenessState, readiness?: OpsReadinessState, endpoint?: string, maintenance?: OpsMaintenancePhase, resources?: OpsRuntimeResources, configuration?: OpsConfigurationState, installationId?: string, resourceId?: string, resourceDigest?: string, database?: OpsDatabaseClassification, connectionCompatibility?: OpsConnectionCompatibility, installationStage?: OpsServicePhase, installationObservation?: OpsObservationState, };
 export type OpsProgress = { approvalId?: string, requestId: string, operationId: string, attempt: number, sequence: number | null, phase: OpsServicePhase | null, accepted: boolean, };
 export type OpsOperationReply = { operationId: string, outcome: OpsOutcome, attempt?: number, exitCode?: number, error?: OpsErrorCode, bridgeError?: OpsBridgeError, status?: OpsOperationStatus, };
-export type OpsOperationStatus = { operationId: string, attempt: number, phase: OpsAttemptPhase, executor: OpsExecutor, executionState: OpsExecutionState, outcome: OpsOutcome, cancelRequested?: boolean, result?: OpsStoredResult, observation: OpsObservation, history: Array<OpsAttemptSummary>, recoveryActions: Array<OpsRecoveryAction>, };
+export type OpsOperationStatus = { operationId: string, attempt: number, phase: OpsAttemptPhase, executor: OpsExecutor, executionState: OpsExecutionState, outcome: OpsOutcome, cancelRequested?: boolean, result?: OpsStoredResult, observation?: OpsObservation, history: Array<OpsAttemptSummary>, recoveryActions: Array<OpsRecoveryAction>, };
 export type OpsExecutor = { pid?: number, observation: OpsExecutorObservation, };
 export type OpsObservation = { state?: OpsObservationState, components?: OpsComponents, error?: OpsErrorCode, };
 export type OpsAttemptSummary = { attempt: number, outcome?: OpsOutcome, };
@@ -184,6 +184,7 @@ restored_from_revision?: number | null,
  * Reason recorded for a rollback.
  */
 reason?: string | null, };
+export type AtomicMemoryChannelScores = { text?: AtomicMemoryTextScore, vector?: AtomicMemoryVectorScore, };
 export type AtomicMemoryContentSchema = "powercontext.atomic-memory.v1";
 export type AtomicMemoryInput = { artifact: ArtifactReference, state_version: number, };
 export type AtomicMemoryLifecycleRequest = { scope_id: string, target: AtomicMemoryInput, state: AtomicMemoryLifecycleState, };
@@ -192,12 +193,34 @@ export type AtomicMemoryMutationResponse = { changed: boolean, records: Array<At
 export type AtomicMemoryRecord = { artifact: ArtifactReference, kind: string, text: string, state: AtomicMemoryState, state_version: number, merged_into_id: string | null, };
 export type AtomicMemorySearchHit = { memory: AtomicMemoryRecord,
 /**
- * Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights.
+ * Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits.
  */
-score: number, matched_by: Array<MatchedBy>, };
+score: number, matched_by: Array<MatchedBy>, scores?: AtomicMemoryChannelScores, };
 export type AtomicMemorySearchMode = "text" | "vector" | "hybrid";
 export type AtomicMemoryState = "active" | "forgotten" | "merged" | "retired";
 export type AtomicMemoryStateResponse = { artifact: ArtifactReference, state: AtomicMemoryState, state_version: number, merged_into_id: string | null, };
+export type AtomicMemoryTextScore = {
+/**
+ * The lexical score normalized to 0 to 1, where higher is a stronger match.
+ */
+relevance: number,
+/**
+ * The score as the lexical backend reported it. Its range depends on the backend.
+ */
+raw: number,
+/**
+ * The lexical backend that produced raw.
+ */
+metric: string, };
+export type AtomicMemoryVectorScore = {
+/**
+ * Cosine similarity between the query and the memory vectors. Higher is a stronger match.
+ */
+similarity: number,
+/**
+ * The Euclidean distance between the unit vectors, as the index reported it.
+ */
+distance: number, };
 export type AtomicMemoryWriteContent = { schema?: AtomicMemoryContentSchema, kind: string,
 /**
  * Memory text is NFC-normalized and trimmed before enforcing an 8192 UTF-8 byte limit.
@@ -329,7 +352,7 @@ export type FamilyCount = { family: string, total: number, };
 export type FeatureContract = { version: ContractVersion, operations: Array<string>, };
 export type GetStatsRequest = { selection: ScopeSelection, period?: StatsPeriod,
 /**
- * Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
+ * Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history.
  */
 include_processing?: boolean, };
 export type HandoffArtifactCitation = { kind: HandoffArtifactCitationKind, artifact_ref: ArtifactReference, };
@@ -363,7 +386,7 @@ export type OutputKind = "candidate" | "tag_candidate";
 export type PreparedContextSchema = "powercontext.prepared-context.v1";
 export type ProcessingObservation = { binding: string, family?: string | null, state: ProcessingState, observed_at: string, scheduler_observed?: boolean, reason?: ProcessingReason, requested_generation?: number, handled_generation?: number, dirty_generation?: number, clean_generation?: number,
 /**
- * Local lower bound, not the durable age of all pending work.
+ * When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work.
  */
 pending_since?: string | null, running_seconds?: number | null,
 /**
@@ -371,7 +394,7 @@ pending_since?: string | null, running_seconds?: number | null,
  */
 next_check_seconds?: number | null, worker_id?: string | null, attempt_generation?: number | null, retry_failures?: number | null, block_code?: string | null,
 /**
- * Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message.
+ * Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message.
  */
 last_error_code?: string | null,
 /**
@@ -379,15 +402,15 @@ last_error_code?: string | null,
  */
 last_error_stage?: string | null,
 /**
- * UTC time the local supervisor observed this failure, not the child event time or a durable history.
+ * UTC database time at which the failure was reported, not the child event time or a durable history.
  */
 last_error_at?: string | null,
 /**
- * Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label.
+ * Existing execution identity of the invocation that reported the failure. Not a metric label.
  */
 last_error_worker_id?: string | null,
 /**
- * Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation.
+ * Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report.
  */
 last_error_trace_id?: string | null, };
 export type ProcessingReason = "unobserved" | "waiting_schedule" | "waiting_dispatch" | "waiting_capacity" | "executing" | "retry_backoff" | "policy_block" | "idle";

@@ -212,7 +212,6 @@ def test_large_provider_report_drains_before_process_join(tmp_path, monkeypatch)
     import asyncio
     import sys
 
-    from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
     from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
     from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 
@@ -243,9 +242,6 @@ def test_large_provider_report_drains_before_process_join(tmp_path, monkeypatch)
             scope_id="scope-fixture",
             artifact_family="memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global", holder_id="fixture", supervisor_generation=1, lease_mode="single-process"
-            ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
         ready = tmp_path / "provider-worker-ready"

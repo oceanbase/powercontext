@@ -289,9 +289,9 @@ The four generation counters belong to the durable invocation. For Topic Memory,
 | Handoff | Not applicable | `refresh_handoff` |
 | Prompt | Not applicable | `revise_prompt` |
 
-The drawer shows the last failed attempt for this Scope and binding when the local supervisor has a known failure category and timestamp. It also shows the stage when available. A later successful acknowledgement clears that observation.
+The drawer shows the last failed attempt for this Scope and binding when the processing intent records a known failure category and timestamp. It also shows the stage when available. A later successful acknowledgement clears that record.
 
-Each page also includes `revise_tags` runs targeting that family. Invocation counters come from the Scope’s processing intent. The executor observation comes from the local supervisor for that binding.
+Each page also includes `revise_tags` runs targeting that family. Invocation counters and the executor state both come from the Scope’s processing intent: its claim and its latest failure or block report decide the executor state.
 
 The details drawer shows safe diagnostic reasons and each dimension's source and time, without raw errors, private input or worker identifiers. Budget-derived blocks are distinguished from retained block records. Execution observations apply only to this process, Scope and shared binding; they do not identify a specific Dream run or establish other workers' activity. After 30 seconds, a local execution snapshot is marked stale without polling.
 
@@ -359,7 +359,7 @@ The evidence drawer maps each displayed fact to its owner:
 | Profile policy and pending review | `pc_profile_policies`, keyed by Scope | Show whether Source-window generation is enabled, the activation policy, and whether a pending candidate pointer exists. An absent Policy does not enable generation. The section exposes no candidate body or identity. |
 | Configured processing capability | Assembled Runtime declarations, registered processors, and injected generation pipelines | A declaration does not establish a live worker. API-only composition can declare externally executed capabilities. An injected Runtime without this declaration reports configuration unavailable. Disabling automatic scheduling does not itself disable explicit invocation or recovery of accepted requests. |
 | Current execution, scheduling reason, running seconds, next-check seconds, retry failures | `observe_scope()` for the selected Scope, filtered to the exact processing family and binding | Accept only scheduler observations sampled within five seconds. Display their separate observation time and local origin. Missing, stale, failed, or external observations remain unavailable. Local admission blocking is not a durable recovery record. |
-| Durable evidence observation time | Time captured by the passive inspector | The cursor, head, intent, Policy, and Scope authorization share a consistent read snapshot. The timestamp identifies inspection, not the historical time when a counter changed. Local scheduling is sampled separately. |
+| Durable evidence observation time | Time captured by the passive inspector | The cursor, head, intent, Policy, and Scope authorization share a consistent read snapshot. The timestamp identifies inspection, not the historical time when a counter changed. The scheduling state comes from the processing intent in the same snapshot. |
 | Dedicated target / flush counters | Not applicable | Topic Memory pending watermarks and flush generations do not govern these three Source-consumption paths. They are not fabricated from intent generations. |
 | Publication / explicit no-change outcome | Unavailable from these records | A saved Artifact list, cursor movement, acknowledged request, or candidate creation cannot establish the current invocation's publication or no-change outcome. |
 

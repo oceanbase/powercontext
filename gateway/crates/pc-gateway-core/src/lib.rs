@@ -47,7 +47,8 @@ pub use gate_client::*;
 pub use http_gate_client::*;
 pub use lifecycle::*;
 pub use prefix_store::{
-    PrefixEntry, PrefixOutput, SharedMemoryBudget, PREFIX_TTL_MS, UPSTREAM_SESSION_HEADER,
+    PrefixBudget, PrefixEntry, PrefixOutput, SharedMemoryBudget, PREFIX_TTL_MS,
+    UPSTREAM_SESSION_HEADER,
 };
 pub use replay_cache::message_anchor;
 pub use transcript::source_token_limit;

@@ -35,6 +35,7 @@ from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment as ScopeAssignment
 from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWorkerSpec, _open_topic_memory_processor
 from powercontext.builtin.sources import ContentCapture
+from tests.processing_claims import claim_intent
 
 _EVENT = "inference.generation.streaming_not_applied"
 
@@ -105,16 +106,15 @@ def test_topic_memory_worker_sends_streamed_requests_when_auto_is_configured(tmp
                 scope = await contexts.get("scope-a")
                 await scope.sources.capture(ContentCapture(source_id="worker-stream", content="streaming evidence"))
                 async with contexts.database.transaction() as connection:
-                    term = await contexts.repositories.processing_leases.start_single_process_term(connection, "holder")
                     await ArtifactProcessingIntentRepository().request(
                         connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING
                     )
+                    await claim_intent(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                 assignment = ScopeAssignment(
                     binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
                     scope_id="scope-a",
                     artifact_family="topic-memory",
                     claimed_request_generation=1,
-                    fence=term.fence("single-process"),
                     worker_id="worker-a",
                 )
                 async with _open_topic_memory_processor(TopicMemoryWorkerSpec(config=config), "scope-a") as processor:

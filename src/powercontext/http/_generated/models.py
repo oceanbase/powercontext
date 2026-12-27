@@ -117,6 +117,42 @@ class MatchedByEnum(StrEnum):
     VECTOR = "vector"
 
 
+class AtomicMemoryTextScore(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    relevance: Annotated[
+        StrictFloat,
+        Field(description="The lexical score normalized to 0 to 1, where higher is a stronger match.", ge=0.0, le=1.0),
+    ]
+    raw: Annotated[
+        StrictFloat,
+        Field(description="The score as the lexical backend reported it. Its range depends on the backend."),
+    ]
+    metric: Annotated[StrictStr, Field(description="The lexical backend that produced raw.")]
+
+
+class AtomicMemoryVectorScore(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    similarity: Annotated[
+        StrictFloat,
+        Field(
+            description="Cosine similarity between the query and the memory vectors. Higher is a stronger match.",
+            ge=-1.0,
+            le=1.0,
+        ),
+    ]
+    distance: Annotated[
+        StrictFloat, Field(description="The Euclidean distance between the unit vectors, as the index reported it.")
+    ]
+
+
+class AtomicMemorySearchFusion(StrEnum):
+    RRF = "rrf"
+
+
 class AtomicMemoryRestorationItem(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1442,7 +1478,10 @@ class ProcessingObservation(BaseModel):
     dirty_generation: Annotated[StrictInt, Field(ge=0)] = 0
     clean_generation: Annotated[StrictInt, Field(ge=0)] = 0
     pending_since: Annotated[
-        AwareDatetime | None, Field(description="Local lower bound, not the durable age of all pending work.")
+        AwareDatetime | None,
+        Field(
+            description="When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work."
+        ),
     ] = None
     running_seconds: Annotated[StrictFloat | None, Field(ge=0.0)] = None
     next_check_seconds: Annotated[
@@ -1456,7 +1495,7 @@ class ProcessingObservation(BaseModel):
     last_error_code: Annotated[
         StrictStr | None,
         Field(
-            description="Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message."
+            description="Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message."
         ),
     ] = None
     last_error_stage: Annotated[
@@ -1468,19 +1507,19 @@ class ProcessingObservation(BaseModel):
     last_error_at: Annotated[
         AwareDatetime | None,
         Field(
-            description="UTC time the local supervisor observed this failure, not the child event time or a durable history."
+            description="UTC database time at which the failure was reported, not the child event time or a durable history."
         ),
     ] = None
     last_error_worker_id: Annotated[
         StrictStr | None,
         Field(
-            description="Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label."
+            description="Existing execution identity of the invocation that reported the failure. Not a metric label."
         ),
     ] = None
     last_error_trace_id: Annotated[
         StrictStr | None,
         Field(
-            description="Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation."
+            description="Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report."
         ),
     ] = None
 
@@ -5081,28 +5120,22 @@ class SearchAtomicMemoryRequest(BaseModel):
     tags: Annotated[list[Tag] | None, Field(max_length=64)] = None
     tag_match: TagMatch | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=100)] = 20
-
-
-class AtomicMemorySearchHit(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    memory: AtomicMemoryRecord
-    score: Annotated[
-        StrictFloat,
+    min_similarity: Annotated[
+        StrictFloat | None,
         Field(
-            description="Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights."
+            description="Minimum cosine similarity for vector matches. Set mode to vector or hybrid to apply it. The default text mode ignores it. In vector and hybrid modes, omit it or pass null to use the default (0.3). With approximate vector search, coverage depends on the candidates found by the index. Text matching, the final limit, and any configured reranker still apply.",
+            ge=0.0,
+            le=1.0,
         ),
-    ]
-    matched_by: list[MatchedByEnum]
+    ] = None
 
 
-class SearchAtomicMemoryResponse(BaseModel):
+class AtomicMemoryChannelScores(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    mode: AtomicMemorySearchMode
-    hits: list[AtomicMemorySearchHit]
+    text: AtomicMemoryTextScore | None = None
+    vector: AtomicMemoryVectorScore | None = None
 
 
 class MergeAtomicMemoryRequest(BaseModel):
@@ -5450,13 +5483,18 @@ class ArtifactProcessingExecutor(BaseModel):
     retry_failures: Annotated[StrictInt | None, Field(ge=0)]
     last_error_code: Annotated[
         StrictStr | None,
-        Field(description="Known failure category from the last observed failed attempt for this Scope and binding."),
+        Field(
+            description="Known failure category of the failure report stored on this Scope and binding's processing intent."
+        ),
     ] = None
     last_error_stage: Annotated[
         StrictStr | None, Field(description="Safe observation boundary of that failure, when known.")
     ] = None
     last_error_at: Annotated[
-        AwareDatetime | None, Field(description="Time of that failed attempt in the current local retry cycle.")
+        AwareDatetime | None,
+        Field(
+            description="Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds."
+        ),
     ] = None
 
 
@@ -5580,7 +5618,7 @@ class GetStatsRequest(BaseModel):
     include_processing: Annotated[
         StrictBool,
         Field(
-            description="Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history."
+            description="Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history."
         ),
     ] = False
 
@@ -6166,14 +6204,6 @@ class SearchMemoryRequest(BaseModel):
     mode: MemorySearchMode = MemorySearchMode.AUTO
 
 
-class SearchMemoryResponse(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    mode: AtomicMemorySearchMode
-    hits: list[AtomicMemorySearchHit]
-
-
 class TopicMemoryArtifact(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6308,6 +6338,36 @@ class ListAccessAuditRequest(BaseModel):
     time_range: AccessAuditTimeRange | None = None
     cursor: Annotated[StrictStr | None, Field(max_length=2048)] = None
     limit: Annotated[StrictInt, Field(ge=1, le=500)] = 100
+
+
+class AtomicMemorySearchHit(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    memory: AtomicMemoryRecord
+    score: Annotated[
+        StrictFloat,
+        Field(
+            description="Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits."
+        ),
+    ]
+    matched_by: list[MatchedByEnum]
+    scores: AtomicMemoryChannelScores | None = None
+
+
+class SearchAtomicMemoryResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mode: AtomicMemorySearchMode
+    fusion: AtomicMemorySearchFusion | None = None
+    reranked: Annotated[
+        StrictBool | None,
+        Field(
+            description="True when a reranker decided the order of hits. score is the RRF value of each hit before that step, so it does not follow the order."
+        ),
+    ] = None
+    hits: list[AtomicMemorySearchHit]
 
 
 class CreateSubjectSourceResponse(BaseModel):
@@ -6531,6 +6591,14 @@ class PrepareContextRequest(BaseModel):
             pattern="^[\\x21-\\x7E]+$",
         ),
     ] = None
+
+
+class SearchMemoryResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mode: AtomicMemorySearchMode
+    hits: list[AtomicMemorySearchHit]
 
 
 class CreatePromptArtifactRequest(BaseModel):

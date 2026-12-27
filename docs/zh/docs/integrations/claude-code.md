@@ -116,7 +116,19 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_scope.py" \
   --cwd "$PWD" --bind-scope "SCOPE_ID"
 ```
 
-脚本仅将工作区路径哈希用作外部 binding key，不会根据 Git remote 或目录自动生成 Scope ID。由于 workspace 指向 Git 根目录，主仓库的绑定会自动覆盖子目录及未单独绑定的 linked Git worktree；如需让某个 worktree 使用独立 Scope，请在该 worktree 目录内单独执行绑定。
+脚本仅将工作区路径哈希用作外部 binding key，不会根据 Git remote 或目录自动生成 Scope ID。
+
+- **绑定一次，所有宿主共用**：workspace 指向 Git 根目录，绑定写入跨宿主的 `shared` workspace 键（解析时优先于旧的 `claude-code` workspace 键），因此子目录与本机所有 PowerContext 宿主都会使用该 Scope。
+- **清除绑定**：清除会同时删除 `shared` 绑定与 Claude Code 的旧 workspace 绑定，其他宿主在该 checkout 上也随之解绑；仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+- **Linked worktree**：未单独绑定的 linked Git worktree 使用主仓库的绑定。如需让某个 worktree 使用独立 Scope，请在该 worktree 目录内单独执行绑定；在那里绑定或清除只改动该 worktree 自己的绑定。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ## 使用显式 Memory 和 Handoff 操作
 
@@ -147,6 +159,19 @@ claude
 - 仅当需要显式覆盖持久绑定和 Server 默认 Scope 时，再设置 `POWERCONTEXT_CLAUDE_SCOPE_ID`。
 - `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE=true` 会让 Hook 同步等待 Source 处理完成，仅建议在调试或测试时开启。
 - 超时与 flush 控制见[环境变量](#环境变量)；这些配置作用于 Hook 进程，MCP 客户端仍由 Claude Code 管理。
+
+### 关闭提示词召回
+
+每次提交提示词时，`UserPromptSubmit` Hook 会准备上下文并注入当前轮次。若只想停止自动召回、保留提示词采集，可为单次启动设置：
+
+```bash
+export POWERCONTEXT_CLAUDE_PROMPT_RECALL=false
+claude
+```
+
+如需长期关闭，请在 `~/.claude/settings.json` 中将 `pluginConfigs["powercontext@powercontext"].options.prompt_recall` 设为 `false`；重新运行 setup 会保留该选项。
+
+关闭后，Hook 不再发送准备请求，也不注入 Prepared Context，但仍会采集提示词，并添加简短的任务结果记录指引。若同时关闭采集，Hook 不发送任何请求，也不添加任何内容。启动上下文与 MCP 工具不受影响，模型仍可在需要时检索 Memory。
 
 ## 连接启用认证的 Server
 
@@ -220,6 +245,7 @@ powercontext setup claude-code --remove
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` | `false` | 在支持的 `SessionStart` 事件中注入精选启动 profile |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_MAX_BYTES` | `4096` | 启动上下文总预算；有效范围为 512 到 8192 bytes |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF` | 未设置 | 一个 exact committed Handoff 的 JSON 身份，例如 `{"artifact_id":"...","revision":3}` |
+| `POWERCONTEXT_CLAUDE_PROMPT_RECALL` | `true` | 为每个提示词准备并注入上下文 |
 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS` | `true` | 把用户 prompt 采集为普通 Source 证据 |
 | `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 | `POWERCONTEXT_CLAUDE_REQUEST_TIMEOUT_SECONDS` | `3` | Hook 单次请求超时 |

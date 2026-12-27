@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import errno
+import math
 import os
 import plistlib
 import re
@@ -94,7 +95,23 @@ def discard_busy_image(output: str, artifacts: Path) -> Path | None:
     return None
 
 
+def _retry_delay_seconds() -> float:
+    raw = os.environ.get("POWERCONTEXT_MACOS_RETRY_DELAY_SECONDS")
+    if raw is None:
+        return 5.0
+    try:
+        delay = float(raw)
+    except ValueError as error:
+        message = "POWERCONTEXT_MACOS_RETRY_DELAY_SECONDS must be a non-negative number"
+        raise ValueError(message) from error
+    if not math.isfinite(delay) or delay < 0:
+        message = "POWERCONTEXT_MACOS_RETRY_DELAY_SECONDS must be a non-negative number"
+        raise ValueError(message)
+    return delay
+
+
 def main() -> int:
+    retry_delay_seconds = _retry_delay_seconds()
     artifacts = DESKTOP / ".artifacts"
     artifacts.mkdir(exist_ok=True)
     pnpm = shutil.which("pnpm")
@@ -141,7 +158,7 @@ def main() -> int:
                 with Path(github_output).open("a", encoding="utf-8") as output_file:
                     output_file.write("retried=true\n")
             print("Retrying busy DMG packaging without recompilation.", flush=True)
-            time.sleep(attempt * 5)
+            time.sleep(attempt * retry_delay_seconds)
             command = [pnpm, "tauri", "bundle", "--ci", "--verbose"]
     return 1
 

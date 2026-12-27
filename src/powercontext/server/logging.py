@@ -65,7 +65,6 @@ _PROCESSING_FIELDS = (
     "request_generation",
     "queue_wait_ms",
     "supervisor_group",
-    "supervisor_generation",
     "trigger",
     "exception_type",
     "retry_count",

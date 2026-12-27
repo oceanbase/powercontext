@@ -59,7 +59,11 @@ pub(super) fn run(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command.spawn().map_err(|_| Error::ProcessFailure)?;
+    let mut child = {
+        #[cfg(all(test, target_os = "linux"))]
+        let _spawn = super::tests::HELPER_ACCESS.read().unwrap();
+        command.spawn().map_err(|_| Error::ProcessFailure)?
+    };
     let result = (|| {
         let mut stdout = child.stdout.take().ok_or(Error::ProcessFailure)?;
         let mut stderr = child.stderr.take().ok_or(Error::ProcessFailure)?;

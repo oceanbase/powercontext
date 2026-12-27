@@ -22,21 +22,29 @@ reused. Queue state and retry history are deliberately absent.
 ``is_requested`` and ``is_dirty`` mirror ``requested > handled`` and
 ``dirty > clean``. Each is written by the statement that changes its counters,
 so discovery and backlog counts can read an index range.
+
+``claim_token`` names the one invocation allowed to commit for the row and
+``last_report`` holds its last failure or block. Every assignment to
+``last_report``, including a clear, advances ``report_generation``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import cast
+from typing import Annotated, Literal, cast
 
-from pydantic import BaseModel, ConfigDict
-from sqlalchemy import bindparam, func, insert, select, true, update
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from sqlalchemy import ColumnElement, bindparam, false, func, insert, or_, select, true, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.builtin.persistence.errors import InvalidRepositoryArgumentError
+from powercontext.builtin.artifacts.memory.canonical import canonical_json
+from powercontext.builtin.persistence.errors import (
+    ArtifactProcessingClaimLostError,
+    InvalidRepositoryArgumentError,
+)
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_BINDING_STATES_TABLE,
     ARTIFACT_PROCESSING_INTENTS_TABLE,
@@ -83,6 +91,111 @@ _INTENT_COLUMNS = tuple(
 )
 
 
+class FailureReport(BaseModel):
+    """One real failure of an invocation, including a timeout and a missing completion."""
+
+    model_config = ConfigDict(frozen=True)
+
+    category: Literal["failure"] = "failure"
+    version: Literal[1] = 1
+    # Consecutive real failures, this one included.
+    failures: int = Field(ge=1)
+    # Naive UTC from the database clock.
+    failed_at: datetime
+    request_generation: int = Field(ge=0)
+    error_code: str
+    stage: str
+    worker_id: str | None = None
+    trace_id: str | None = None
+
+    @property
+    def reported_at(self) -> datetime:
+        return self.failed_at
+
+
+class BlockedReport(BaseModel):
+    """A domain block found by the block check or by the processor."""
+
+    model_config = ConfigDict(frozen=True)
+
+    category: Literal["blocked"] = "blocked"
+    version: Literal[1] = 1
+    # Naive UTC from the database clock: when the block was last confirmed.
+    blocked_at: datetime
+    request_generation: int = Field(ge=0)
+    block_code: str
+    stage: str
+    # The unresolved failure the block replaced. It stays visible while the Scope is blocked, and a
+    # failure after the block continues from its count.
+    failure: FailureReport | None = None
+
+    @property
+    def reported_at(self) -> datetime:
+        return self.blocked_at
+
+    @property
+    def failures(self) -> int:
+        return 0 if self.failure is None else self.failure.failures
+
+
+# ``category`` selects the structure and ``version`` is the version of that structure. A field that
+# readers may ignore is added without a new version, so unknown fields are accepted and dropped.
+ProcessingReport = Annotated[FailureReport | BlockedReport, Field(discriminator="category")]
+_REPORT = TypeAdapter(ProcessingReport)
+
+
+class StoredProcessingSchedule(BaseModel):
+    """The columns that decide whether and when one intent may run."""
+
+    model_config = ConfigDict(frozen=True)
+
+    binding_name: str
+    scope_id: str
+    pending_sequence: int
+    requested_generation: int
+    handled_generation: int
+    claim_token: str | None
+    claim_expires_at: datetime | None
+    report: ProcessingReport | None
+    report_generation: int
+
+
+# Frozen migration validation never calls the methods that read these columns.
+_SCHEDULE_COLUMNS = tuple(
+    ARTIFACT_PROCESSING_INTENTS_TABLE.c[name]
+    for name in (
+        "binding_name",
+        "scope_id",
+        "pending_sequence",
+        "requested_generation",
+        "handled_generation",
+        "claim_token",
+        "claim_expires_at",
+        "last_report",
+        "report_generation",
+    )
+)
+
+
+def stored_schedule(row: Mapping[str, object]) -> StoredProcessingSchedule:
+    """Read the scheduling columns out of a whole intent row."""
+
+    return _schedule({column.name: row[column.name] for column in _SCHEDULE_COLUMNS})
+
+
+def _schedule(row: dict[str, object]) -> StoredProcessingSchedule:
+    payload = row.pop("last_report")
+    report = None
+    if payload is not None:
+        try:
+            report = _REPORT.validate_json(cast(bytes, payload))
+        except ValidationError:
+            # A category or version this node does not know, such as one written by a newer node, counts as no
+            # report: the Scope may run without backoff, and one unreadable row cannot stop a scan.
+            report = None
+    return StoredProcessingSchedule.model_validate({**row, "report": report})
+
+
 class PendingInvocationObservation(BaseModel):
     """Global pending Scope count and the database snapshot time in naive UTC."""
 
@@ -107,10 +220,8 @@ class ArtifactProcessingIntentRepository:
         _require_key(scope_id, binding_name)
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
         condition = (table.c.scope_id == scope_id) & (table.c.binding_name == binding_name)
-        if for_update and connection.dialect.name == "sqlite":
-            # SQLite ignores FOR UPDATE. Even an unmatched UPDATE opens the
-            # real write transaction before the read, protecting first inserts.
-            await connection.execute(update(table).where(condition).values(dirty_generation=table.c.dirty_generation))
+        if for_update:
+            await _open_sqlite_write(connection, condition)
         statement = select(*_INTENT_COLUMNS).where(condition)
         if for_update:
             statement = statement.with_for_update()
@@ -246,9 +357,15 @@ class ArtifactProcessingIntentRepository:
         *,
         clean_generation: int | None = None,
         dream: bool = False,
+        claim_token: str | None = None,
     ) -> StoredArtifactProcessingIntent:
+        """Acknowledge an invocation; with ``claim_token``, as its holder, ending the claim and its report."""
+
         _require_nonnegative("generation", generation)
-        current = await self.load(connection, scope_id, binding_name, for_update=True)
+        if claim_token is None:
+            current = await self.load(connection, scope_id, binding_name, for_update=True)
+        else:
+            current = await self.require_claim(connection, scope_id, binding_name, claim_token)
         if current is None or generation > current.requested_generation:
             raise InvalidRepositoryArgumentError("generation", "cannot acknowledge an unaccepted invocation")
         if generation <= current.handled_generation:
@@ -271,9 +388,219 @@ class ArtifactProcessingIntentRepository:
                 # The row lock above keeps all four counters current for both markers.
                 is_requested=current.requested_generation > handled,
                 is_dirty=current.dirty_generation > clean,
+                **(
+                    {}
+                    if claim_token is None
+                    else {
+                        "claim_token": None,
+                        "claim_expires_at": None,
+                        "last_report": None,
+                        "report_generation": table.c.report_generation + 1,
+                    }
+                ),
             )
         )
         return cast(StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name))
+
+    async def schedule(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        binding_name: str,
+        /,
+        *,
+        for_update: bool = False,
+    ) -> StoredProcessingSchedule | None:
+        _require_key(scope_id, binding_name)
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        condition = (table.c.scope_id == scope_id) & (table.c.binding_name == binding_name)
+        if for_update:
+            await _open_sqlite_write(connection, condition)
+        statement = select(*_SCHEDULE_COLUMNS).where(condition)
+        if for_update:
+            statement = statement.with_for_update()
+        row = (await connection.execute(statement)).mappings().one_or_none()
+        return None if row is None else _schedule(dict(row))
+
+    async def scan_schedule(
+        self,
+        connection: AsyncConnection,
+        binding_name: str,
+        /,
+        *,
+        after_sequence: int = 0,
+        limit: int = 100,
+        upper_sequence: int | None = None,
+    ) -> tuple[StoredProcessingSchedule, ...]:
+        """Page through the Scopes with an unhandled request, in sequence order, up to ``upper_sequence``."""
+
+        _require_identifier("binding_name", binding_name, MAX_BINDING_NAME_LENGTH)
+        _require_nonnegative("after_sequence", after_sequence)
+        if upper_sequence is not None:
+            _require_nonnegative("upper_sequence", upper_sequence)
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise InvalidRepositoryArgumentError("limit", "must be a positive integer")
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        rows = (
+            await connection.execute(
+                select(*_SCHEDULE_COLUMNS)
+                .where(
+                    table.c.binding_name == binding_name,
+                    table.c.is_requested == true(),
+                    table.c.pending_sequence > after_sequence,
+                )
+                .order_by(table.c.pending_sequence)
+                .limit(limit)
+            )
+        ).mappings()
+        # The upper bound is applied to the ordered page for the same reason as in ``scan``.
+        return tuple(
+            _schedule(dict(row))
+            for row in rows
+            if upper_sequence is None or cast(int, row["pending_sequence"]) <= upper_sequence
+        )
+
+    async def claim(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        binding_name: str,
+        claim_token: str,
+        expires_at: datetime,
+        /,
+    ) -> None:
+        """Record the invocation that may commit for this row.
+
+        The caller holds the row lock from ``schedule(for_update=True)`` and has
+        decided that the row has an unhandled request and no unexpired claim.
+        The report and its generation stay, so failures accumulate across attempts.
+        """
+
+        _require_key(scope_id, binding_name)
+        _require_identifier("claim_token", claim_token, 36)
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        await connection.execute(
+            update(table)
+            .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
+            .values(claim_token=claim_token, claim_expires_at=expires_at)
+        )
+
+    async def require_claim(
+        self, connection: AsyncConnection, scope_id: str, binding_name: str, claim_token: str, /
+    ) -> StoredArtifactProcessingIntent:
+        """Lock the row and return it if ``claim_token`` still holds it.
+
+        Only the token is compared. A holder whose claim has expired but has not
+        been replaced may still commit; a successor replaces the token first.
+        """
+
+        _require_key(scope_id, binding_name)
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        condition = (table.c.scope_id == scope_id) & (table.c.binding_name == binding_name)
+        await _open_sqlite_write(connection, condition)
+        row = (
+            (await connection.execute(select(*_INTENT_COLUMNS, table.c.claim_token).where(condition).with_for_update()))
+            .mappings()
+            .one_or_none()
+        )
+        if row is None or row["claim_token"] != claim_token:
+            raise ArtifactProcessingClaimLostError(binding_name, scope_id, claim_token)
+        return StoredArtifactProcessingIntent.model_validate({
+            name: row[name] for name in StoredArtifactProcessingIntent.model_fields
+        })
+
+    async def release(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        binding_name: str,
+        claim_token: str,
+        /,
+        *,
+        report: ProcessingReport | None = None,
+    ) -> None:
+        """End the holder's claim, storing ``report`` when the attempt failed or was blocked.
+
+        Without a report the stored one and its generation are left as they are.
+        """
+
+        await self.require_claim(connection, scope_id, binding_name, claim_token)
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        values: dict[str, object] = {"claim_token": None, "claim_expires_at": None}
+        if report is not None:
+            values["last_report"] = canonical_json(report.model_dump(mode="json"))
+            values["report_generation"] = table.c.report_generation + 1
+        await connection.execute(
+            update(table).where(table.c.scope_id == scope_id, table.c.binding_name == binding_name).values(**values)
+        )
+
+    async def lift_block(self, connection: AsyncConnection, scope_id: str, binding_name: str, /) -> None:
+        """Lift a stored block for a manual disposition or an accepted Dream request, so the next scan puts the Scope.
+
+        Nothing else lifts a block before its recheck time. A failure report is left to its own backoff, and so is
+        the unresolved failure a block carries: it becomes the report again, with its count and failure time.
+        """
+
+        row = await self.schedule(connection, scope_id, binding_name, for_update=True)
+        if row is None or row.report is None or row.report.category != "blocked":
+            return
+        failure = row.report.failure
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        await connection.execute(
+            update(table)
+            .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
+            .values(
+                last_report=None if failure is None else canonical_json(failure.model_dump(mode="json")),
+                report_generation=table.c.report_generation + 1,
+            )
+        )
+
+    async def defer_claim(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        binding_name: str,
+        claim_token: str,
+        expires_at: datetime,
+        /,
+    ) -> None:
+        """Keep the holder's claim until ``expires_at`` instead of ending it now.
+
+        No node claims the row before then; the report and its generation stay as they are.
+        """
+
+        await self.require_claim(connection, scope_id, binding_name, claim_token)
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        await connection.execute(
+            update(table)
+            .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
+            .values(claim_expires_at=expires_at)
+        )
+
+    async def clear_claims(
+        self, connection: AsyncConnection, binding_names: Sequence[str], /, *, plugin_bindings: bool = False
+    ) -> int:
+        """Drop every claim of these bindings, and of every plugin binding when asked.
+
+        Claims exist only on rows with an unhandled request. A plugin binding is named ``plugin:<name>``.
+        """
+
+        for binding_name in binding_names:
+            _require_identifier("binding_name", binding_name, MAX_BINDING_NAME_LENGTH)
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        result = await connection.execute(
+            update(table)
+            .where(
+                or_(
+                    table.c.binding_name.in_(binding_names) if binding_names else false(),
+                    table.c.binding_name.startswith("plugin:") if plugin_bindings else false(),
+                ),
+                table.c.is_requested == true(),
+                table.c.claim_token.is_not(None),
+            )
+            .values(claim_token=None, claim_expires_at=None)
+        )
+        return int(result.rowcount)
 
     async def pending_observation(
         self, connection: AsyncConnection, binding_name: str, /
@@ -400,6 +727,14 @@ class ArtifactProcessingIntentRepository:
         return cast(StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name))
 
 
+async def _open_sqlite_write(connection: AsyncConnection, condition: ColumnElement[bool]) -> None:
+    if connection.dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. Even an unmatched UPDATE opens the
+        # real write transaction before the read, protecting first inserts.
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        await connection.execute(update(table).where(condition).values(dirty_generation=table.c.dirty_generation))
+
+
 def _require_key(scope_id: str, binding_name: str) -> None:
     _require_identifier("scope_id", scope_id, MAX_SCOPE_ID_LENGTH)
     _require_identifier("binding_name", binding_name, MAX_BINDING_NAME_LENGTH)
@@ -419,7 +754,12 @@ StoredIntent = StoredArtifactProcessingIntent
 
 __all__ = [
     "ArtifactProcessingIntentRepository",
+    "BlockedReport",
+    "FailureReport",
     "PendingInvocationObservation",
+    "ProcessingReport",
     "StoredArtifactProcessingIntent",
     "StoredIntent",
+    "StoredProcessingSchedule",
+    "stored_schedule",
 ]

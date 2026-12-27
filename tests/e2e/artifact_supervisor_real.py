@@ -298,10 +298,16 @@ async def _automatic_profile_state(contexts: RelationalContexts, supervisor) -> 
                 raise AcceptanceFailure("automatic-profile-control-dirty-input-lost")
             if intent.requested_generation or intent.handled_generation or intent.last_auto_scan_generation:
                 raise AcceptanceFailure("automatic-profile-ineligible-scope-admitted")
+            # A Scope that was started, failed or blocked leaves a claim or a report on its intent row.
+            schedule = await ArtifactProcessingIntentRepository().schedule(
+                connection, scope, PROFILE_SOURCE_WINDOW_BINDING
+            )
+            if schedule is None or schedule.claim_token is not None or schedule.report_generation:
+                raise AcceptanceFailure("automatic-profile-ineligible-worker-or-retry")
             controllers = getattr(supervisor, "supervisors", (supervisor,))
             for controller in controllers:
                 state = controller._families.get(PROFILE_SOURCE_WINDOW_BINDING)
-                if state is not None and any(scope in items for items in (state.running, state.queued, state.retries)):
+                if state is not None and scope in state.running:
                     raise AcceptanceFailure("automatic-profile-ineligible-worker-or-retry")
             controls[policy] = {
                 "requested_generation": intent.requested_generation,
