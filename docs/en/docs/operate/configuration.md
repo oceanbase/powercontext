@@ -623,8 +623,9 @@ generation model, semantic generation returns a capability error before persisti
 inspection and download, exact import, usage recording, and external Skill scan/list/resolve continue to work.
 
 Experience incubation has its own Supervisor binding and persisted Source cursor. Each invocation inspects a
-finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
-`"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+finite window controlled by `SOURCE_WINDOW_LIMIT`, at most 100 Sources, and exposes only Content Sources whose
+metadata contains `"kind": "task-outcome"` to the model. When the waiting Task Outcomes do not fit into one model
+request, the invocation handles the first ones that fit and leaves the rest to the next one. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
 
 ### Deployment layouts
 
