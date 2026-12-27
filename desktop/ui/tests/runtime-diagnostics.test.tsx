@@ -420,6 +420,105 @@ describe("Runtime status & session diagnostics", () => {
     ).toBeTruthy();
   });
 
+  test("allows an explicit readiness probe after denied discovery with verified identity", async () => {
+    const active = makeActiveView({
+      supportedOperations: ["get_connection_identity"],
+    });
+    active.report.anonymousAccess = false;
+    active.report.connectionIdentity = {
+      value: {
+        server_id: "server-alpha",
+        authentication: "authenticated",
+        access_mode: "enforced",
+        principal: { type: "user", id: "reader" },
+      },
+      error: null,
+    };
+    active.report.discovery = {
+      status: "denied",
+      reason: "discovery_denied",
+      error: { code: "forbidden", requestId: null, dispatched: true },
+      server: null,
+      operations: {
+        get_readiness: { status: "attemptable", reason: "discovery_denied" },
+      },
+    };
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      switch (command) {
+        case "observe_runtime_liveness":
+          return makeLivenessFact();
+        case "observe_runtime_capabilities":
+          return makeCapabilitiesFact();
+        case "probe_runtime_readiness":
+          return {
+            checkedAt: 1_760_000_200,
+            fact: { value: "ready", error: null },
+          } satisfies RuntimeFact<ReadinessStatus>;
+        default:
+          throw new Error(`Unexpected IPC command: ${String(command)}`);
+      }
+    });
+
+    render(<RuntimeDiagnostics active={active} language="en" />);
+    await openSection("Connected Server");
+    await screen.findByText("API process responded");
+    const target = { generation: active.generation };
+    expect(invoke).not.toHaveBeenCalledWith("probe_runtime_readiness", target);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Check readiness" }),
+    );
+    expect(invoke).toHaveBeenCalledWith("probe_runtime_readiness", target);
+    expect(await screen.findByText("Ready")).toBeTruthy();
+  });
+
+  test.each(["Check readiness", "Connected Server"])(
+    "keeps keyboard focus on %s after a cancelled probe settles",
+    async (expectedFocus) => {
+      const user = userEvent.setup();
+      const probe = deferred<RuntimeFact<ReadinessStatus>>();
+      vi.mocked(invoke).mockImplementation(async (command) => {
+        switch (command) {
+          case "observe_runtime_liveness":
+            return makeLivenessFact();
+          case "observe_runtime_capabilities":
+            return makeCapabilitiesFact();
+          case "probe_runtime_readiness":
+            return probe.promise;
+          case "cancel_runtime_reads":
+            return undefined;
+          default:
+            throw new Error(`Unexpected IPC command: ${String(command)}`);
+        }
+      });
+
+      render(<RuntimeDiagnostics active={makeActiveView()} language="en" />);
+      await openSection("Connected Server");
+      await screen.findByText("API process responded");
+      const trigger = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Check readiness",
+      });
+      await user.click(trigger);
+      screen.getByRole("button", { name: "Cancel request" }).focus();
+      await user.keyboard("{Enter}");
+      expect(invoke).toHaveBeenCalledWith("cancel_runtime_reads", {
+        generation: 7,
+      });
+      expect(trigger.disabled).toBe(true);
+      const section = screen.getByRole("button", { name: "Connected Server" });
+      if (expectedFocus === "Connected Server") section.focus();
+      probe.reject({
+        code: "stale_context",
+        requestId: null,
+        dispatched: true,
+      });
+      await screen.findByText("Server observation request cancelled.");
+      expect(trigger.disabled).toBe(false);
+      expect(document.activeElement).toBe(
+        expectedFocus === "Connected Server" ? section : trigger,
+      );
+    },
+  );
+
   test("shows read-only local service facts separately even when disconnected and provides link to Services & Agents without mutation controls", async () => {
     const user = userEvent.setup();
     const onManageServices = vi.fn();
@@ -744,6 +843,15 @@ describe("Runtime status & session diagnostics", () => {
       generation: 3,
       profiles: [
         {
+          id: "conn-2",
+          revision: 1,
+          name: "Other Service",
+          endpoint: "http://127.0.0.1:8001",
+          authentication: "unauthenticated_loopback",
+          caPem: null,
+          credentialState: "not_required",
+        },
+        {
           id: "conn-1",
           revision: 1,
           name: "Local Service",
@@ -857,6 +965,9 @@ describe("Runtime status & session diagnostics", () => {
     expect(
       await screen.findByRole("heading", { name: "运行状态与会话诊断" }),
     ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /^当前服务: Local Service,/ }),
+    ).toBeTruthy();
     await openSection("当前连接的 Server");
     expect(await screen.findByText("API 进程有响应")).toBeTruthy();
     expect(screen.getByRole("button", { name: "检查就绪状态" })).toBeTruthy();
@@ -868,6 +979,8 @@ describe("Runtime status & session diagnostics", () => {
             cmd === "probe_runtime_readiness" || cmd === "probe_readiness",
         ),
     ).toBe(false);
+    await user.click(screen.getByRole("button", { name: "返回设置" }));
+    expect(screen.queryByRole("button", { name: /^当前服务:/ })).toBeNull();
   });
 
   test("allows cancelling in-flight runtime reads and handles unqualified readiness and unsupported session schema", async () => {

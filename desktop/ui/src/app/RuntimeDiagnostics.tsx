@@ -18,6 +18,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -57,6 +58,7 @@ import {
 } from "@/components/ui/dialog";
 import { PageFeedback } from "@/components/ui/feedback";
 import { connectionErrorCode } from "./connection-messages";
+import { canAttemptOperation } from "./context";
 import { diagnosticsMessages, runtimeLabel } from "./diagnostics-messages";
 import { ErrorFeedback } from "./ErrorFeedback";
 import type { Language } from "./messages";
@@ -438,7 +440,7 @@ function ConnectedServerSection({
     };
   }, [contextPending, generation, runAction]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (cancelled && document.activeElement === document.body) {
       (triggerRef.current ?? refreshButtonRef.current)?.focus();
     }
@@ -457,8 +459,10 @@ function ConnectedServerSection({
     void desktopApi.cancelRuntime(generation).catch(() => {});
   }
 
-  const readinessQualified =
-    active?.report.supportedOperations.includes("get_readiness") ?? false;
+  const readinessQualified = canAttemptOperation(
+    active?.report,
+    "get_readiness",
+  );
 
   function renderServerBody(): ReactNode {
     if (contextPending) {

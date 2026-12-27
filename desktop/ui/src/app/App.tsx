@@ -1274,7 +1274,10 @@ export function App() {
           loading={stateLoading}
           contextPending={contextSwitchPending}
           preview={previewMode}
-          hideContent={page === "connections" || page === "settings"}
+          hideContent={
+            page === "connections" ||
+            (page === "settings" && !settingsDiagnosticsOpen)
+          }
           onState={receiveState}
           onManageConnections={(profileId) =>
             navigate("connections", { profileId })
