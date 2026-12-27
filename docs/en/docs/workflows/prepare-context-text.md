@@ -75,6 +75,11 @@ fields alongside `citation`. Markdown assembly shows the same information below 
 | Topic Memory | `published_at` | Published at | When the cited revision was published, in UTC |
 | Atomic Memory | `source_effective_at` | Source effective at | When the Source says this statement takes effect, preserving its ISO precision and offset if supplied |
 
+Publishing a Topic Memory or Experience to another Scope with `POST /v1/artifact-publications` creates
+a new revision in the target Scope. Its `published_at` (Topic Memory) or `revision_created_at`
+(Experience) records when the copy was made. Older guidance copied later can therefore have a
+later timestamp than newer guidance.
+
 For example, a rule recorded in June can take effect on May 1. The separate effective date requires
 a single direct content Source with an explicit `effective_at` and a matching statement and time in
 the memory. A date in prose alone, an event or recording time, or a combined history is insufficient.

@@ -65,6 +65,8 @@ SDK 和 HTTP API 自动在 `content` 中展示已知时间。默认 JSON 在各�
 | 主题记忆 | `published_at` | Published at | 所引版本的发布时间，使用 UTC |
 | 原子记忆 | `source_effective_at` | Source effective at | Source 声明该事实生效的时间，保留原始 ISO 精度和已有的时区偏移 |
 
+通过 `POST /v1/artifact-publications` 将主题记忆或经验发布到另一个 Scope 时，目标 Scope 会创建新版本。主题记忆的 `published_at` 或经验的 `revision_created_at` 记录的是创建副本的时间。因此，后来复制的旧指引可能比新指引显示更晚的时间。
+
 例如，6 月记录的规则可能从 5 月 1 日起生效。单独展示生效日需要唯一的直接内容 Source 明确提供 `effective_at`，且陈述和时间均与记忆正文对应。仅凭正文日期、事件时间、记录时间或合并后的多条历史事实，无法确定生效日。
 字段缺失表示未知。系统不会使用检索时间、索引时间或当前头版本的时间补齐。插件和代码证据沿用原有格式。
 
