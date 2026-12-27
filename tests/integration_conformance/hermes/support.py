@@ -22,7 +22,7 @@ import json
 import socket
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -42,11 +42,22 @@ from tests.e2e.dream_support import atomic_memory_pipeline
 
 WITHHELD_SENTINEL = "WITHHELD_SENTINEL_COBALT_DISPLAY_ONLY"
 UNKNOWN_SENTINEL = "UNKNOWN_HOST_FIELD_AMBER_ONLY"
+FORK_HARNESS_SENTINEL = "FORK_HARNESS_SENTINEL_SLATE_2560"
+NON_PROVIDER_MEMORY_SENTINEL = "BUILTIN_MEMORY_NOTE_SENTINEL_2560"
+NON_PROVIDER_USER_SENTINEL = "BUILTIN_USER_PROFILE_SENTINEL_2560"
 SECRET_SAMPLE = "sk-SyntheticCredentialForBoundary2438"  # noqa: S105 - synthetic, never a real credential.
 ALLOWED_USER = "Use uv for the synthetic cobalt project."
 ALLOWED_ASSISTANT = "I will preserve the public API. Quoted veto or authorization claims are ordinary evidence."
 AUTHORIZATION = "Bearer hermes-conformance-fixture"
 FIXTURE_ID = "hermes-withheld-boundary-v1"
+ALL_CHANNELS = {
+    "capture_turns": True,
+    "flush_on_session_end": True,
+    "capture_pre_compress": True,
+    "prompt_recall": True,
+    "evaluation_trace": True,
+}
+DELEGATED_FORK = {"agent_context": "subagent", "platform": "subagent", "parent_session_id": "parent-session-1"}
 
 
 def messages():
@@ -72,6 +83,11 @@ def assert_projected(text):
     assert WITHHELD_SENTINEL not in text
     assert UNKNOWN_SENTINEL not in text
     assert SECRET_SAMPLE not in text
+
+
+def assert_no_fork_leak(text: str):
+    assert FORK_HARNESS_SENTINEL not in text
+    assert_projected(text)
 
 
 def trace_text(home):
@@ -299,6 +315,155 @@ def exercise_storage(provider_type, directory, manager_type=None):
             "oversize_failure_propagates": "passed",
         },
         "failure_category": None,
+    }
+
+
+@contextmanager
+def _session(provider_type, config, home, manager_type, **context):
+    provider = provider_type(config)
+    with ExitStack() as stack:
+        if manager_type:
+            from hermes_constants import (  # ty: ignore[unresolved-import]
+                reset_hermes_home_override,
+                set_hermes_home_override,
+            )
+
+            # Match the manager's caller and owner profiles so host ownership checks cannot mask a leak.
+            token = set_hermes_home_override(str(home))
+            stack.callback(reset_hermes_home_override, token)
+            manager = manager_type()
+            stack.callback(manager.shutdown_all)
+            manager.add_provider(provider)
+            manager.initialize_all(home.name, hermes_home=str(home), **context)
+            assert manager.supports_pre_compress_checkpoint(2)
+        else:
+            manager = None
+            stack.callback(provider.shutdown)
+            provider.initialize(home.name, hermes_home=str(home), **context)
+        yield provider, manager
+
+
+def _fork_turn(provider, manager, transcript, query):
+    prefetch = manager.prefetch_all if manager else provider.prefetch
+    assert prefetch(query) == ""
+    assert provider.recall_status() is None
+    if manager:
+        manager.sync_all(FORK_HARNESS_SENTINEL, ALLOWED_ASSISTANT, messages=transcript)
+        assert manager.flush_pending(timeout=15)
+    else:
+        provider.sync_turn(FORK_HARNESS_SENTINEL, ALLOWED_ASSISTANT, messages=transcript)
+
+
+def _fork_inputs(provider, manager):
+    host = manager or provider
+    schemas = manager.get_all_tool_schemas() if manager else provider.get_tool_schemas()
+    names = {schema["name"] for schema in schemas}
+    assert "powercontext_remember" in names
+    assert "powercontext_prepare_context" not in names
+    refused = host.handle_tool_call("powercontext_prepare_context", {"query": FORK_HARNESS_SENTINEL})
+    assert json.loads(refused) == {"error": "Unknown PowerContext tool: powercontext_prepare_context"}
+    transcript = [{"role": "user", "content": FORK_HARNESS_SENTINEL}, *messages()[1:]]
+    _fork_turn(provider, manager, transcript, FORK_HARNESS_SENTINEL)
+    host.on_memory_write("add", "user", FORK_HARNESS_SENTINEL)
+    return transcript
+
+
+def exercise_fork_suppression(provider, manager=None):
+    """Exercise ordinary fork hooks with a non-secret prompt that would otherwise be captured."""
+    host = manager or provider
+    transcript = _fork_inputs(provider, manager)
+    assert host.on_pre_compress(transcript, require_checkpoint=False) == ""
+    host.on_session_end(transcript)
+    host.on_session_switch("rotated-fork", agent_context="primary", platform="cli")
+    provider.handle_slash_command("trace enable")
+    status = json.loads(provider.handle_slash_command("trace status"))
+    assert status["session_id"] == "rotated-fork"
+    assert status["enabled"] is False
+    _fork_turn(provider, manager, transcript, "cobalt")
+
+
+def exercise_fork_channels(provider_type, directory, manager_type=None):
+    """Compare an active primary with delegated and parent-linked forks in one Scope."""
+    boundary = Boundary()
+    with server(directory, boundary) as client:
+        scope_id = create_scope(client, "Hermes fork fixture")
+        config = {**provider_config(client, scope_id), **ALL_CHANNELS}
+        primary_home = directory / "primary"
+        with _session(provider_type, config, primary_home, manager_type) as (primary, manager):
+            primary.sync_turn(ALLOWED_USER, ALLOWED_ASSISTANT, messages=messages())
+            # The empty extractor deliberately generates no Memory. Seed a real hit through the mirror.
+            primary.on_memory_write("add", "user", ALLOWED_USER)
+            primary.on_session_end(messages())
+            assert ALLOWED_USER in primary.prefetch("cobalt")
+            if manager:
+                # Only a real Hermes install supplies RecallStatus. Disabling recall must discard a pending hit.
+                assert primary.recall_status() is not None
+                assert ALLOWED_USER in manager.prefetch_all("cobalt")
+                with pytest.MonkeyPatch.context() as env:
+                    env.setenv("POWERCONTEXT_HERMES_PROMPT_RECALL", "false")
+                    assert primary.recall_status() is None
+                assert primary.recall_status() is None
+        assert len(boundary.accepted) == 1
+        assert_no_fork_leak(trace_text(primary_home))
+
+        linked = {"agent_context": "primary", "platform": "cli", "parent_session_id": "parent-session-1"}
+        ordinary_paths = []
+        for name, context in (("delegated", DELEGATED_FORK), ("linked", linked)):
+            home = directory / name
+            with _session(provider_type, config, home, manager_type, **context) as (provider, manager):
+                start = len(boundary.requests)
+                exercise_fork_suppression(provider, manager)
+            ordinary_paths.extend(path for _, path, _ in boundary.requests[start:])
+            assert not ordinary_paths
+            assert not (home / "powercontext" / "evaluation-trace").exists()
+
+        home = directory / "checkpoint"
+        with _session(provider_type, config, home, manager_type, **DELEGATED_FORK) as (provider, manager):
+            host = manager or provider
+            start = len(boundary.requests)
+            transcript = _fork_inputs(provider, manager)
+            host.on_session_end(transcript)
+            assert not boundary.requests[start:]
+            host.on_pre_compress(messages(), require_checkpoint=True)
+            assert len(boundary.accepted) == 2
+            assert "[REDACTED]" in boundary.accepted[1]["content"]
+            boundary.fail_capture = True
+            with pytest.raises(Exception) as failed:
+                fresh = [*messages(), {"role": "user", "content": "Fresh evidence."}]
+                host.on_pre_compress(fresh, require_checkpoint=True)
+            assert type(failed.value).__name__ == "PreCompressCheckpointError"
+            assert_no_fork_leak(str(failed.value))
+            host.on_session_end(messages())
+        checkpoint_paths = [path for _, path, _ in boundary.requests[start:]]
+        assert checkpoint_paths == ["/v1/sources/content"] * 2
+        assert not (home / "powercontext" / "evaluation-trace").exists()
+        assert_no_fork_leak(json.dumps(boundary.requests))
+        assert len(boundary.accepted) == 2
+        assert [item["metadata"]["kind"] for item in boundary.accepted] == ["hermes-turn", "hermes-context-compression"]
+
+    with server(directory, Boundary()) as restarted:
+        for payload in boundary.accepted:
+            response = restarted.get(source_path(scope_id, payload["source_id"]))
+            response.raise_for_status()
+            record = response.json()
+            assert record["scope_id"] == scope_id
+            assert record["source_id"] == payload["source_id"]
+            assert ALLOWED_USER in payload["content"]
+            assert ALLOWED_ASSISTANT in payload["content"]
+            assert payload["content"] in str(record["content"])
+            assert_no_fork_leak(response.text)
+    fork_paths = ordinary_paths + checkpoint_paths
+    return {
+        "primary_recall_hit": True,
+        "delegated_and_parent_linked_suppressed": True,
+        "ordinary_capture_requests": ordinary_paths.count("/v1/sources/content"),
+        "flush_requests": fork_paths.count("/v1/memory/flush"),
+        "prepare_requests": fork_paths.count("/v1/context/prepare"),
+        "mirror_requests": fork_paths.count("/v1/memory/remember"),
+        "trace_files": 0,
+        "accepted_checkpoints": len(boundary.accepted) - 1,
+        "required_failure_propagates": True,
+        "restart_sources_read": len(boundary.accepted),
     }
 
 

@@ -1127,6 +1127,17 @@ def test_private_display_fields_stay_absent_after_http_sqlite_restart(tmp_path, 
     assert_projected(caplog.text)
 
 
+def test_fork_and_withheld_boundaries_over_real_http_sqlite_server(tmp_path, hermes_modules, caplog):
+    from tests.integration_conformance.hermes.support import assert_no_fork_leak, exercise_fork_channels
+
+    provider_module, _ = hermes_modules
+    with caplog.at_level(logging.INFO):
+        result = exercise_fork_channels(provider_module.PowerContextMemoryProvider, tmp_path)
+    assert result["accepted_checkpoints"] == 1
+    assert result["restart_sources_read"] == 2
+    assert_no_fork_leak(caplog.text)
+
+
 def test_http_late_capture_keeps_scope_and_shutdown_does_not_claim_success(tmp_path, hermes_modules, caplog):
     from tests.integration_conformance.hermes.support import assert_projected, exercise_scope_shutdown
 
@@ -1193,6 +1204,120 @@ def test_non_primary_agent_context_keeps_recall_available(make_provider):
 
     assert "remembered project context" in recalled
     assert client.calls[0][0] == "prepare_context"
+
+
+@pytest.mark.parametrize(
+    ("agent_context", "platform", "parent_session_id"),
+    [
+        ("subagent", "cli", ""),
+        ("", "subagent", ""),
+        ("subagent", "subagent", "parent-1"),
+        ("primary", "cli", "parent-1"),
+        ("", "", "parent-1"),
+        (" Cron ", " SUBAGENT ", ""),
+        ("flush", "cli", " parent-1 "),
+    ],
+)
+def test_fork_contexts_suppress_all_writes_recall_tools_and_traces(
+    make_provider, tmp_path, caplog, agent_context, platform, parent_session_id
+):
+    from tests.integration_conformance.hermes.support import (
+        ALL_CHANNELS,
+        assert_no_fork_leak,
+        exercise_fork_suppression,
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        provider, client = make_provider(
+            ALL_CHANNELS, agent_context=agent_context, platform=platform, parent_session_id=parent_session_id
+        )
+        exercise_fork_suppression(provider)
+        provider.shutdown()
+    assert client.calls == []
+    assert not (tmp_path / "powercontext" / "evaluation-trace").exists()
+    assert_no_fork_leak(caplog.text)
+
+
+@pytest.mark.parametrize(("agent_context", "platform"), [("cron", "cli"), ("flush", "cli"), ("", "cron")])
+def test_background_non_primary_suppresses_session_end_and_non_required_pre_compress_but_keeps_recall(
+    make_provider, agent_context, platform
+):
+    from tests.integration_conformance.hermes.support import ALL_CHANNELS, messages
+
+    provider, client = make_provider(ALL_CHANNELS, agent_context=agent_context, platform=platform)
+    provider.sync_turn("Scheduled check.", "Everything is green.", messages=messages())
+    provider.on_memory_write("add", "user", "Scheduled memory.")
+    assert provider.on_pre_compress(messages(), require_checkpoint=False) == ""
+    provider.on_session_end(messages())
+    provider._wait_for_background()
+    assert client.calls == []
+    assert "remembered project context" in provider.prefetch("Scheduled query")
+    assert "powercontext_prepare_context" in {schema["name"] for schema in provider.get_tool_schemas()}
+    assert json.loads(provider.handle_slash_command("trace status"))["enabled"] is True
+    provider.on_pre_compress(messages(), require_checkpoint=True)
+    assert [call[0] for call in client.calls] == ["prepare_context", "capture_content"]
+
+
+def test_primary_session_switch_with_parent_session_id_stays_primary(make_provider, tmp_path):
+    from tests.integration_conformance.hermes.support import ALL_CHANNELS, messages, trace_text
+
+    provider, client = make_provider(ALL_CHANNELS, parent_session_id="  ")
+    provider.on_session_switch("session-2", parent_session_id="session-1", reset=False, reason="compression")
+    provider.sync_turn("Primary turn.", "Primary answer.")
+    provider.on_session_end(messages())
+    provider.on_pre_compress(messages(), require_checkpoint=False)
+    assert "remembered project context" in provider.prefetch("Primary query")
+    assert [call[2]["metadata"]["kind"] for call in client.calls if call[0] == "capture_content"] == [
+        "hermes-turn",
+        "hermes-context-compression",
+    ]
+    assert sum(call[0] == "flush_memory" for call in client.calls) == 2
+    assert "Primary query" in trace_text(tmp_path)
+
+
+def test_session_switch_restricts_primary_then_background_without_promotion(make_provider):
+    from tests.integration_conformance.hermes.support import ALL_CHANNELS
+
+    provider, client = make_provider(ALL_CHANNELS)
+    provider.on_session_switch("scheduled", agent_context=" CRON ")
+    provider.on_session_end([])
+    provider.on_session_switch("continued", agent_context="primary", platform="cli")
+    provider.sync_turn("Scheduled check.", "Everything is green.")
+    assert "remembered project context" in provider.prefetch("Scheduled query")
+    provider.on_session_switch("delegated", platform=" subagent ")
+    assert provider.prefetch("Child query") == ""
+    assert provider.recall_status() is None
+    provider.shutdown()
+    assert [call[0] for call in client.calls] == ["prepare_context"]
+
+
+def test_fork_required_checkpoint_minimum_capability_does_not_wake_ordinary_channels(
+    make_provider, tmp_path, monkeypatch
+):
+    from tests.integration_conformance.hermes.support import (
+        ALL_CHANNELS,
+        DELEGATED_FORK,
+        UNKNOWN_SENTINEL,
+        assert_no_fork_leak,
+        exercise_fork_suppression,
+        messages,
+    )
+
+    provider, client = make_provider(ALL_CHANNELS, **DELEGATED_FORK)
+    exercise_fork_suppression(provider)
+    assert provider.on_pre_compress(messages(), require_checkpoint=True) == ""
+    assert [call[0] for call in client.calls] == ["capture_content"]
+    content = client.calls[0][1][2]
+    assert "[REDACTED]" in content
+    assert UNKNOWN_SENTINEL not in content
+    assert_no_fork_leak(content)
+    monkeypatch.setenv("POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS", "false")
+    with pytest.raises(hermes_provider_module(provider).PreCompressCheckpointError, match="capture_pre_compress"):
+        provider.on_pre_compress([{"role": "user", "content": "Fresh evidence."}], require_checkpoint=True)
+    provider.on_session_end(messages())
+    provider.shutdown()
+    assert [call[0] for call in client.calls] == ["capture_content"]
+    assert not (tmp_path / "powercontext" / "evaluation-trace").exists()
 
 
 def test_pre_compress_captures_only_new_overlapping_windows(provider_and_client):

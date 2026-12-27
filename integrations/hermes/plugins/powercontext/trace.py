@@ -68,7 +68,7 @@ def append_line(path: Path, event: dict[str, Any]) -> None:
 
 
 def record_event(provider: Any, event_type: str, *, session_id: str | None = None, **fields: Any) -> None:
-    if not provider._trace_enabled:
+    if not provider._trace_enabled or not provider._session_admission().allow_diagnostic_trace:
         return
     effective_session = (session_id or provider._session_id).strip()
     trace_path = session_path(provider, effective_session)
@@ -180,7 +180,7 @@ def command(provider: Any, args: list[str]) -> str:
     action = args[0].lower() if args else "status"
     if action == "status":
         result = {
-            "enabled": provider._trace_enabled,
+            "enabled": provider._trace_enabled and provider._session_admission().allow_diagnostic_trace,
             "session_id": provider._session_id,
             "parent_session_id": provider._parent_session_id or None,
             "trace_dir": str(provider._trace_dir) if provider._trace_dir else None,
@@ -188,6 +188,8 @@ def command(provider: Any, args: list[str]) -> str:
         }
         return json.dumps(result, ensure_ascii=False, indent=2)
     if action == "enable":
+        if not provider._session_admission().allow_diagnostic_trace:
+            return "PowerContext evaluation trace is unavailable in this session."
         provider._trace_enabled = True
         provider._record_trace_event("trace_enabled")
         return "PowerContext evaluation trace enabled for the current Hermes process."
@@ -197,18 +199,15 @@ def command(provider: Any, args: list[str]) -> str:
         return "PowerContext evaluation trace disabled for the current Hermes process."
     if action in {"sessions", "list"}:
         return json.dumps(sessions(provider), ensure_ascii=False, indent=2)
+    session_id = provider._session_id
+    if len(args) >= 3 and args[1] == "--session":
+        session_id = args[2]
     if action == "show":
-        session_id = provider._session_id
-        if len(args) >= 3 and args[1] == "--session":
-            session_id = args[2]
         trace_events = events(provider, session_id)
         while len(trace_events) > 1 and len(json.dumps(trace_events, ensure_ascii=False)) > MAX_TRACE_OUTPUT_CHARS:
             trace_events.pop(0)
         return json.dumps(trace_events, ensure_ascii=False, indent=2)
     if action == "clear":
-        session_id = provider._session_id
-        if len(args) >= 3 and args[1] == "--session":
-            session_id = args[2]
         clear_session(provider, session_id)
         return f"Cleared evaluation trace for session {session_id}."
     return "Usage: /pc trace {status|enable|disable|sessions|show [--session ID]|clear [--session ID]}"

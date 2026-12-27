@@ -42,10 +42,11 @@ def reject_checkout_dotenv(checkout: Path) -> None:
 
 def main():
     directory, output, checkout = map(Path, sys.argv[1:])
-    report = {
+    report: dict[str, dict[str, object]] = {
         "real-manager": {"status": "failed", "executed": False, "failure_category": "dependency_error"},
         "adapter-only": {"status": "unverified", "executed": False},
         "real-compaction": {"status": "unverified", "executed": False},
+        "real-fork": {"status": "unverified", "executed": False},
     }
     logs = io.StringIO()
     handler = logging.StreamHandler(logs)
@@ -58,7 +59,9 @@ def main():
         from agent.memory_provider import MemoryProvider  # ty: ignore[unresolved-import]
 
         from tests.integration_conformance.hermes.support import (
+            assert_no_fork_leak,
             assert_projected,
+            exercise_fork_channels,
             exercise_scope_shutdown,
             exercise_storage,
         )
@@ -85,10 +88,21 @@ def main():
         assert_projected(logs.getvalue())
         current = "real-compaction"
         report[current].update(status="failed", executed=True, failure_category="behavior_mismatch")
-        from tests.integration_conformance.hermes.compaction import exercise_compaction
+        from tests.integration_conformance.hermes.compaction import (
+            exercise_compaction,
+            exercise_fork_non_provider_and_compaction,
+        )
 
         report[current] = exercise_compaction(provider_type, directory / "compaction")
         assert_projected(logs.getvalue())
+        current = "real-fork"
+        report[current].update(status="failed", executed=True, failure_category="behavior_mismatch")
+        report[current]["channels"] = exercise_fork_channels(provider_type, directory / "fork", MemoryManager)
+        report[current]["compaction"] = exercise_fork_non_provider_and_compaction(
+            provider_type, directory / "fork-agent"
+        )
+        assert_no_fork_leak(logs.getvalue())
+        report[current].update(status="passed", failure_category=None, operational_logs_clean=True)
         return_code = 0
     except Exception as error:
         if isinstance(error, CheckoutLocalConfigError):

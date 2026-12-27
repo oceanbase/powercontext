@@ -18,7 +18,7 @@ pinned real manager below on Linux and Python 3.14, and fails unless the JSON re
 ## Run the pinned real manager
 
 Supply an existing Hermes Git checkout at commit
-`4131fd95700685444c3522bf1ea07578c4003523`. The harness requires that exact HEAD and
+`466591fe65d0257c96083df16fcd39636032304c`. The harness requires that exact HEAD and
 no tracked modifications. A checkout-root `.env` (including a dangling symlink) is
 rejected with `checkout_local_config` before any Hermes import, even when Git ignores
 it. Use a separate checkout without local configuration; the harness does not read,
@@ -82,13 +82,25 @@ This is **real host code + stub models**, not live-model end-to-end acceptance. 
 requests go only to the local HTTP stub. Messages are fixtures supplied to its manager; the test does not establish
 that an interactive Hermes UI produces those message shapes.
 
-The JSON distinguishes three evidence levels:
+The JSON distinguishes four evidence levels:
 
 | Level | Executed path and claim |
 | --- | --- |
 | `adapter-only` | HTTP barriers verify Scope A's late capture stays in A, B's capture and recall use B, and shutdown's active failed write and dropped queued write are not persisted. The default provider tests exercise this same scenario. |
 | `real-manager` | Real Hermes manager dispatch → current provider → actual HTTP Server → SQLite → new Server/runtime → authorized exact Scope/Source readback. Covers sync (a turn that still carries a credential assignment after Hermes' masking sends nothing), session end, pre-compress, required capture failure/oversize propagation and durable capture surviving an HTTP extraction failure. |
 | `real-compaction` | The real `AIAgent._compress_context` entry with `compression.checkpoint_required` enabled. A controlled HTTP capture rejection must preserve the live/SessionDB transcript and session identity, without a summary-model request. The same entry then accepts capture, calls the local summary-model stub, replaces the returned transcript and active SessionDB transcript, and reads back that replacement after reopening SessionDB. |
+| `real-fork` | The manager runs delegated and parent-linked sessions with all capture, recall, flush and trace switches on. Ordinary hooks send no requests after initialization and write no traces. A required checkpoint persists one projected Source without an extraction flush. The real fork agent excludes both built-in stores from its prompt and preserves its live and reopened history on checkpoint rejection. |
+
+The primary control captures a Source, mirrors a Memory and verifies a recall hit in the same Scope.
+The parent-linked case uses `agent_context="primary"` so the host dispatches the hooks to the provider.
+The default adapter suite also runs both fork cases, checks a failed required capture, and reads the exact
+primary and checkpoint Sources from a restarted Server. Separate synthetic values exercise fork input,
+withheld display metadata, unknown fields and credential handling.
+
+The prompt control loads `MEMORY.md` and `USER.md` for a primary agent in the same profile.
+With `memory_agent_context="subagent"`, `skip_memory=False` and `enabled_toolsets=[]`, the fork keeps its
+checkpoint provider while Hermes omits both files. Explicitly requesting the `memory` toolset can load them.
+Required checkpoints store eligible user and assistant text, including any harness text supplied as ordinary content.
 
 Hermes `pre_compaction` remains `unsupported` in the capability manifest. The compression
 evidence covers checkpoint-failure blocking and successful replacement for one synthetic
