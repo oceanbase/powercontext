@@ -232,11 +232,12 @@ curl --fail \
 | `413` | 选中的 Handoff Report 超过输出限制 |
 | `422` | JSON body 不符合传输或应用契约（含 Atomic Memory 正文超过 8192 UTF-8 字节） |
 | `428` | 新内容编辑请求缺少 `If-Match` 请求头 |
-| `503` | 必需的 Runtime 绑定或依赖不可用 |
+| `503` | 必需的 Runtime 绑定或依赖不可用、Server 达到并发上限，或数据库锁被另一次写入占用 |
 | `500` | Server 内部错误（响应已脱敏，不含内部细节） |
 
 并发与排障要点：
 
 - **旧 Memory 操作错误**：旧 citation 读取、修订、停用和集合级并发前提返回 `legacy_memory_operation_unsupported`，不要删除并发前提后自动重试，替代操作见[原子记忆](../workflows/atomic-memory.md)。
+- **可重试的 `503`**：有两个错误码要求客户端重试，响应带 `Retry-After`（秒）。`server_overloaded` 表示没有空闲的请求槽位，Server 未读取该请求；`storage_lock_contention` 表示另一次写入占用了数据库锁，Server 已回滚该事务。等待后重发同一请求，操作有 `idempotency_key`、`source_id` 或 `If-Match` 时保持不变。收到其他 `5xx` 时不要自动重复创建，Server 可能已经保存。
 - **请求追踪与乐观锁**：每个响应均携带 `X-PowerContext-Request-ID`，排障时请记录该 ID。编辑记忆须保留读取时的内容 ETag；遗忘须提供精确 `ArtifactRef` 和 `state_version`。
 - **Candidate 并发冲突**：审核写操作需要当前 `expected_version`；收到 `409` 后请先重新读取 Candidate，再决定是否重试。

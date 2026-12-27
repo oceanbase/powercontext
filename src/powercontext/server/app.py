@@ -43,6 +43,7 @@ from opentelemetry.trace import SpanKind
 from pydantic import JsonValue
 from pydantic import ValidationError as PydanticValidationError
 from scalar_fastapi import AgentScalarConfig, get_scalar_api_reference
+from sqlalchemy.exc import DBAPIError
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Lifespan
 from typing_extensions import override
@@ -231,6 +232,7 @@ from powercontext.builtin.persistence.artifact_governance import (
 )
 from powercontext.builtin.persistence.atomic_memory_identity import legacy_entry_artifact_id
 from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
+from powercontext.builtin.persistence.database import is_transaction_contention
 from powercontext.builtin.persistence.errors import (
     PersistenceError,
     RepositoryNotFoundError,
@@ -1615,6 +1617,8 @@ def create_app(
     @app.exception_handler(PersistenceError)
     async def application_error(request: Request, error: Exception) -> JSONResponse:
         return _application_error_response(error)
+
+    app.add_exception_handler(DBAPIError, _database_error_response)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
@@ -7519,6 +7523,18 @@ def _application_error_response(error: Exception) -> JSONResponse:
     return response
 
 
+async def _database_error_response(request: Request, error: Exception) -> JSONResponse:
+    if not _lost_database_lock(error):
+        # Another database error can leave the outcome unknown, so it stays an unexpected Server failure.
+        raise error
+    return _application_error_response(error)
+
+
+def _lost_database_lock(error: Exception) -> bool:
+    """Whether the database rolled the transaction back because of a lock held by another write."""
+    return isinstance(error, DBAPIError) and is_transaction_contention(error)
+
+
 def _error_response(
     response_status: int,
     *,
@@ -7542,7 +7558,7 @@ def _validation_error_details(error: RequestValidationError | PydanticValidation
 
 
 def _set_error_headers(response: Response, error: Exception) -> None:
-    if isinstance(error, DreamError) and error.code == "capacity_exceeded":
+    if _lost_database_lock(error) or (isinstance(error, DreamError) and error.code == "capacity_exceeded"):
         response.headers["Retry-After"] = "1"
     if isinstance(error, RemoteTargetAuthenticationError):
         response.headers["WWW-Authenticate"] = "Bearer"
@@ -8030,6 +8046,13 @@ def _map_domain_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
     inference_error = _map_context_inference_error(error)
     if inference_error is not None:
         return inference_error
+    if _lost_database_lock(error):
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "storage_lock_contention",
+            "The database is busy with another write. Retry the request.",
+            None,
+        )
     return status.HTTP_500_INTERNAL_SERVER_ERROR, "internal_error", "The Server failed.", None
 
 

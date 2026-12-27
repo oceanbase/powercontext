@@ -6814,10 +6814,12 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description A required Runtime binding or dependency is unavailable. */
+        /** @description A required Runtime binding or dependency is unavailable, HTTP admission rejected the request at capacity (error code server_overloaded), or a lock conflict with another database write rolled the transaction back (error code storage_lock_contention). */
         Unavailable: {
             headers: {
                 "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                /** @description Seconds to wait before retrying after server_overloaded or storage_lock_contention. */
+                "Retry-After"?: number;
                 [name: string]: unknown;
             };
             content: {
@@ -10046,6 +10048,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
         };
     };
     rename_remote_skill_target: {
@@ -10198,6 +10201,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
         };
     };
     download_remote_skill_package: {
@@ -10227,6 +10231,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
         };
     };
     record_remote_skill_receipt: {
@@ -10256,6 +10261,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
         };
     };
     scan_external_skills: {
