@@ -110,6 +110,6 @@ class PromptDemonstrationGenerator:
             )
         )
         result = await generator.generate(request)
-        values: dict[str, Any] = result.output.model_dump(mode="json")
+        values: dict[str, Any] = result.output.model_dump(mode="json", round_trip=True)
         values["prompt_key"] = definition.key
         return PromptDemonstrationResult.model_validate_json(json.dumps(values))

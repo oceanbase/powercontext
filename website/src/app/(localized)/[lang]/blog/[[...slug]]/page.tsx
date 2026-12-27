@@ -16,7 +16,9 @@
 
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { buttonClasses } from '@astrafoundry/design/ui';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
+import { Share2 } from 'lucide-react';
 import { AuthorSocialLinks } from '@/components/blog-author-socials';
 import { SiteFooter } from '@/components/site-footer';
 import {
@@ -87,6 +89,7 @@ const text = {
     years: 'Browse by year',
     all: 'All',
     contents: 'Contents',
+    shareOnX: 'Share on X',
     count: (n: number) => `${n} ${n === 1 ? 'post' : 'posts'}`,
     empty: 'Articles are coming soon.',
   },
@@ -100,6 +103,7 @@ const text = {
     years: '按年份查看',
     all: '全部',
     contents: '目录',
+    shareOnX: '分享到 X',
     count: (n: number) => `共 ${n} 篇`,
     empty: '文章即将发布。',
   },
@@ -120,6 +124,8 @@ export default async function BlogPage({ params }: Props) {
     const source = blogSource.getPage([post.slug], lang);
     if (!source) notFound();
     const Body = source.data.body;
+    const articleUrl = absoluteSiteUrl(`${root}/${post.slug}/`);
+    const shareParams = new URLSearchParams({ text: post.title, url: articleUrl });
     const markdownUrl = withBasePath(getPageMarkdownUrl({ ...source, slugs: ['blog', ...source.slugs] }).url);
     const headings = source.data.toc.filter((item) => item.depth === 2);
     const more = blog[lang].posts.filter((item) => item.slug !== post.slug).slice(0, MORE_POSTS);
@@ -127,8 +133,8 @@ export default async function BlogPage({ params }: Props) {
       <StructuredData data={{
         '@context': 'https://schema.org', '@type': 'BlogPosting',
         headline: post.title, description: post.description,
-        url: absoluteSiteUrl(`${root}/${post.slug}/`),
-        mainEntityOfPage: absoluteSiteUrl(`${root}/${post.slug}/`), inLanguage: lang,
+        url: articleUrl,
+        mainEntityOfPage: articleUrl, inLanguage: lang,
         datePublished: post.date, dateModified: post.updated ?? post.date,
         ...(post.cover ? { image: absoluteSiteUrl(`/docs-assets/${post.cover.slice(7)}`) } : {}),
         author: post.authors.map((id) => ({
@@ -141,7 +147,7 @@ export default async function BlogPage({ params }: Props) {
         itemListElement: [
           { name: 'PowerContext', item: absoluteSiteUrl(lang === 'en' ? '/' : '/zh/') },
           { name: copy.blog, item: absoluteSiteUrl(`${root}/`) },
-          { name: post.title, item: absoluteSiteUrl(`${root}/${post.slug}/`) },
+          { name: post.title, item: articleUrl },
         ].map((item, index) => ({ '@type': 'ListItem', position: index + 1, ...item })),
       }} />
       <main>
@@ -153,7 +159,18 @@ export default async function BlogPage({ params }: Props) {
             <p className={styles.postSummary}>{post.description}</p>
             <div className={styles.bylineRow}>
               <Byline lang={lang} post={post} />
-              <CopyPageButton lang={lang} markdownUrl={markdownUrl} />
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  className={buttonClasses('secondary', 'sm')}
+                  href={`https://x.com/intent/tweet?${shareParams}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Share2 aria-hidden="true" className="size-4" strokeWidth={1.75} />
+                  {copy.shareOnX}
+                </a>
+                <CopyPageButton lang={lang} markdownUrl={markdownUrl} />
+              </div>
             </div>
           </header>
           <div className={styles.postCover}><CoverImage post={post} priority /></div>

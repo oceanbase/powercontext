@@ -15,7 +15,7 @@
  */
 
 // Generated from openapi/powercontext.yaml. Do not edit.
-export const contractSha256 = "673e1338450a7ed5aa321f1e2019d45324dd69e759bd15fb58e0874344195a4c";
+export const contractSha256 = "d65277a2bb553bef8b10fb4b6eff90cc8e544666fb0ce711a0d541a2c0ce33bb";
 export const operations = {
   "list_atomic_memories": {
     "method": "POST",

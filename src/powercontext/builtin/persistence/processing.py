@@ -58,7 +58,8 @@ class StoredArtifactProcessingAutoWaveTarget(BaseModel):
 async def lock_source_head(connection: AsyncConnection, scope_id: str) -> None:
     """Freeze the existing journal before locking processing intent or cursor rows.
 
-    Fenced workers must acquire their lease first via lock_source_window.
+    A transaction that checks the Supervisor term locks the Lease before this. Worker commits check their claim on
+    the intent row and never lock the Lease, so no transaction holds the journal while it waits for the Lease.
     The no-op update also starts SQLite's write transaction before savepoints.
     """
     await connection.execute(

@@ -38,6 +38,7 @@ _REQUEST_FIELDS = {
     "operation_status": {"operation_id"},
     "cancel": {"operation_id", "attempt"},
 }
+_REQUEST_FLAGS = {"preflight": "setup", "operation_status": "observe"}
 _OPTIONAL_REQUEST_FIELDS = {
     "apply": {"secrets"},
     "model_check": {"protocol", "model", "dimension", "use_env_credential", "secrets"},
@@ -130,6 +131,19 @@ def _agent_request(value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
+def _request_fields(action: str, value: dict[str, Any]) -> set[str]:
+    fields = {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action]
+    fields |= value.keys() & _OPTIONAL_REQUEST_FIELDS.get(action, set())
+    flag = _REQUEST_FLAGS.get(action)
+    if flag is not None and flag in value:
+        if type(value[flag]) is not bool:
+            raise OpsError("invalid_request")
+        fields.add(flag)
+    if action == "preflight" and value.get("setup") is True:
+        fields |= value.keys() & {"operation_id"}
+    return fields
+
+
 def request(value: object) -> dict[str, Any]:
     if isinstance(value, dict):
         version = value.get("protocol_version")
@@ -149,10 +163,7 @@ def server_request(value: object) -> dict[str, Any]:
     action = value.get("action")
     if not isinstance(action, str) or action not in _REQUEST_FIELDS:
         raise OpsError("unsupported_action")
-    required = {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action]
-    optional = _OPTIONAL_REQUEST_FIELDS.get(action, set())
-    if not required <= set(value) <= required | optional:
-        raise OpsError("invalid_request")
+    object_fields(value, _request_fields(action, value))
     identifier(value["request_id"])
     if "operation_id" in value:
         identifier(value["operation_id"])

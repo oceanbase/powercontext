@@ -200,7 +200,7 @@ Memory、Topic Memory、Experience 与 Profile 共用以下生命周期 span：
 | `artifact_processing.worker` | 单次有界 Scope 调用，涵盖进程拉起至持久化完成确认。 |
 | `artifact_processing.worker.start` | 创建并启动隔离的 Worker 子进程。 |
 | `artifact_processing.worker.wait` | 等待子进程返回或本次调用超时。 |
-| `artifact_processing.worker.acknowledge` | 核对当前 fence 及分配的请求代数是否已持久化确认。 |
+| `artifact_processing.worker.acknowledge` | 核对分配的请求代数是否已持久化确认。 |
 
 - 仅当请求已持久化确认（含已确认的 NOOP）时，根 span 记为 `success`；子进程正常退出但未持久化确认时记为 `failure`；其他状态包括 `cancelled`、`cursor_conflict` 与 `head_conflict`。每次重试产生新的独立根 span。
 - 生命周期 span 记录 `powercontext.artifact_processing.family`，失败根 span 附带 `powercontext.artifact_processing.failure` 类别（如 `timeout`、`worker_failed`、`missing_durable_acknowledgement`、`leadership_lost`），不含 Scope ID、request ID、Source 数据或模型正文。推理在隔离子进程中运行，因此模型 span 不会挂入父进程生命周期 trace。

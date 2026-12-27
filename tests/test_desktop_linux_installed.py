@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -159,11 +158,6 @@ def test_non_gnome_or_wrong_session_is_rejected(monkeypatch: pytest.MonkeyPatch)
         session_evidence("x11")
 
 
-def test_installed_acceptance_uses_the_normal_system_executable() -> None:
-    assert Path("/usr/bin/powercontext-desktop") == EXECUTABLE
-    assert os.path.isabs(EXECUTABLE)
-
-
 def test_linux_ui_harness_uses_the_packaged_tauri_capability() -> None:
     capabilities = UI_MODULE.tauri_capabilities(EXECUTABLE)
     assert capabilities == {
@@ -176,32 +170,63 @@ def test_linux_ui_harness_uses_the_packaged_tauri_capability() -> None:
     }
 
 
-def test_linux_ui_harness_accepts_the_linux_tauri_origin() -> None:
-    assert UI_MODULE.PACKAGED_ORIGIN == ("tauri", "localhost")
+@pytest.mark.parametrize("scenario", ["ready", "previous-profile", "page-unavailable", "navigation-unavailable"])
+def test_linux_ui_waits_for_the_persisted_profile_on_the_packaged_page(scenario: str) -> None:
+    profile = "Desktop persisted profile"
+    pending = scenario != "ready"
+
+    def webdriver(request: httpx.Request) -> httpx.Response:
+        nonlocal pending
+        assert request.url.path == "/session/test/execute/sync"
+        args = json.loads(request.content)["args"]
+        if not args:
+            # Older builds can expose the profile without a Services navigation button.
+            assert pending and scenario in {"previous-profile", "navigation-unavailable"}
+            pending = False
+            return httpx.Response(503 if scenario == "navigation-unavailable" else 200, json={"value": False})
+        assert args == [profile]
+        if pending and scenario == "page-unavailable":
+            pending = False
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "value": {
+                    "url": "tauri://localhost/",
+                    "title": "PowerContext Desktop",
+                    "body": "Overview" if pending else profile,
+                    "main": True,
+                    "profile": not pending,
+                }
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(webdriver), base_url="http://127.0.0.1") as client:
+        page = UI_MODULE.wait_packaged_page(client, "/session/test", profile)
+    assert not pending
+    assert page == {"url": "tauri://localhost/", "title": "PowerContext Desktop"}
 
 
-def test_linux_ui_harness_accepts_the_actual_packaged_page() -> None:
-    class Client:
-        def post(self, _path: str, **kwargs):
-            assert kwargs["json"]["args"] == ["Desktop persisted profile"]
-            return httpx.Response(
-                200,
-                request=httpx.Request("POST", "http://127.0.0.1/session/test/execute/sync"),
-                json={
-                    "value": {
-                        "url": "tauri://localhost/",
-                        "title": "PowerContext Desktop",
-                        "body": "Desktop persisted profile",
-                        "main": True,
-                        "profile": True,
-                    }
-                },
-            )
+def test_linux_ui_rejects_a_non_packaged_page() -> None:
+    def webdriver(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "value": {
+                    "url": "https://example.org/",
+                    "title": "PowerContext Desktop",
+                    "body": "Desktop persisted profile",
+                    "main": True,
+                    "profile": True,
+                }
+            },
+        )
 
-    assert UI_MODULE.wait_packaged_page(Client(), "/session/test", "Desktop persisted profile") == {
-        "url": "tauri://localhost/",
-        "title": "PowerContext Desktop",
-    }
+    with (
+        httpx.Client(transport=httpx.MockTransport(webdriver), base_url="http://127.0.0.1") as client,
+        pytest.raises(UI_MODULE.HarnessFailure, match="installed_resources_not_packaged"),
+    ):
+        UI_MODULE.wait_packaged_page(client, "/session/test", "Desktop persisted profile")
 
 
 def test_installed_workflow_opens_memories_before_the_scope_switcher(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,120 +261,38 @@ def test_installed_workflow_opens_memories_before_the_scope_switcher(monkeypatch
         workflow.exercise_memory(None, "/session/test", Server(), "scope-test")
 
 
-def test_installed_page_dismisses_the_scope_menu_with_escape(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_installed_page_dismisses_the_scope_menu_and_pastes_through_webdriver() -> None:
     workflow = sys.modules[UI_MODULE.exercise_memory.__module__]
-    page = workflow.InstalledPage(None, "/session/test")
-    calls: list[tuple[str, dict[str, object]]] = []
-    monkeypatch.setattr(page, "request", lambda path, payload: calls.append((path, payload)))
+    keys = []
+    focused = False
 
-    page.press_escape()
+    def webdriver(request: httpx.Request) -> httpx.Response:
+        nonlocal focused
+        path = request.url.path.removeprefix("/session/test")
+        if path == "/element":
+            return httpx.Response(200, json={"value": {workflow.ELEMENT: "input-1"}})
+        if path == "/element/input-1/enabled":
+            return httpx.Response(200, json={"value": True})
+        if path == "/actions":
+            (keyboard,) = json.loads(request.content)["actions"]
+            assert keyboard["type"] == "key"
+            keys.extend((action["type"], action["value"]) for action in keyboard["actions"])
+        elif path == "/element/input-1/click":
+            focused = True
+        elif path == "/element/input-1/value":
+            assert focused
+            keys.append(("text", json.loads(request.content)["text"]))
+        else:
+            pytest.fail(f"Unexpected WebDriver endpoint {path}")
+        return httpx.Response(200, json={"value": None})
 
-    assert calls == [
-        (
-            "/actions",
-            {
-                "actions": [
-                    {
-                        "type": "key",
-                        "id": "installed-ui-keyboard",
-                        "actions": [
-                            {"type": "keyDown", "value": "\ue00c"},
-                            {"type": "keyUp", "value": "\ue00c"},
-                        ],
-                    }
-                ]
-            },
-        )
-    ]
-
-
-def test_installed_page_pastes_through_webdriver_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    workflow = sys.modules[UI_MODULE.exercise_memory.__module__]
-    page = workflow.InstalledPage(None, "/session/test")
-    calls: list[tuple[str, dict[str, object]]] = []
-    monkeypatch.setattr(page, "element", lambda _xpath: "input-1")
-    monkeypatch.setattr(page, "request", lambda path, payload: calls.append((path, payload)))
-
-    page.paste("//input[@placeholder='搜索记忆']")
-
-    assert calls == [
-        ("/element/input-1/click", {}),
-        ("/element/input-1/value", {"text": "\ue009a\ue003"}),
-        ("/element/input-1/value", {"text": "\ue009v\ue000"}),
-    ]
-
-
-def test_linux_ui_harness_waits_for_previous_versions_profile_without_new_navigation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(UI_MODULE.time, "sleep", lambda _seconds: None)
-
-    class Client:
-        calls = 0
-
-        def post(self, _path: str, **kwargs):
-            self.calls += 1
-            if self.calls == 2:
-                assert "return Boolean(button)" in kwargs["json"]["script"]
-                value: object = False
-            else:
-                value = {
-                    "url": "tauri://localhost",
-                    "title": "PowerContext Desktop",
-                    "body": "Overview" if self.calls == 1 else "Desktop persisted profile",
-                    "main": True,
-                    "profile": self.calls == 3,
-                }
-            return httpx.Response(
-                200,
-                request=httpx.Request("POST", "http://127.0.0.1/session/test/execute/sync"),
-                json={"value": value},
-            )
-
-    client = Client()
-    assert UI_MODULE.wait_packaged_page(client, "/session/test", "Desktop persisted profile") == {
-        "url": "tauri://localhost",
-        "title": "PowerContext Desktop",
-    }
-    assert client.calls == 3
-
-
-@pytest.mark.parametrize("failed_call", [1, 2])
-def test_linux_ui_harness_retries_transient_webdriver_errors(monkeypatch: pytest.MonkeyPatch, failed_call: int) -> None:
-    monkeypatch.setattr(UI_MODULE.time, "sleep", lambda _seconds: None)
-
-    class Client:
-        calls = 0
-
-        def post(self, _path: str, **_kwargs):
-            self.calls += 1
-            request = httpx.Request("POST", "http://127.0.0.1/session/test/execute/sync")
-            if self.calls == failed_call:
-                return httpx.Response(503, request=request)
-            if failed_call == 2 and self.calls == 1:
-                value: object = {
-                    "url": "tauri://localhost",
-                    "title": "PowerContext Desktop",
-                    "body": "Overview",
-                    "main": True,
-                    "profile": False,
-                }
-            else:
-                value = {
-                    "url": "tauri://localhost",
-                    "title": "PowerContext Desktop",
-                    "body": "Desktop persisted profile",
-                    "main": True,
-                    "profile": True,
-                }
-            return httpx.Response(200, request=request, json={"value": value})
-
-    client = Client()
-    assert UI_MODULE.wait_packaged_page(client, "/session/test", "Desktop persisted profile") == {
-        "url": "tauri://localhost",
-        "title": "PowerContext Desktop",
-    }
-    assert client.calls == (2 if failed_call == 1 else 3)
+    with httpx.Client(transport=httpx.MockTransport(webdriver), base_url="http://127.0.0.1") as client:
+        page = workflow.InstalledPage(client, "/session/test")
+        page.press_escape()
+        assert keys == [("keyDown", "\ue00c"), ("keyUp", "\ue00c")]
+        keys.clear()
+        page.paste("//input[@placeholder='搜索记忆']")
+        assert keys == [("text", "\ue009a\ue003"), ("text", "\ue009v\ue000")]
 
 
 @pytest.mark.parametrize("value", [None, 42, [], "not base64!"])
@@ -475,9 +418,6 @@ def test_linux_ui_reports_only_the_installed_workflows_it_exercises(
     monkeypatch.setattr(UI_MODULE, "EXECUTABLE", executable)
     monkeypatch.setattr(UI_MODULE, "session_evidence", lambda _session: {"session_type": "x11"})
     monkeypatch.setattr(UI_MODULE, "verify_package", lambda *_args, **_kwargs: {"package": {"version": "0.1.0"}})
-    monkeypatch.setattr(UI_MODULE, "seed_profile", lambda root: root / "profiles.json")
-    monkeypatch.setattr(UI_MODULE, "read_seeded_profile", lambda _path: {})
-    monkeypatch.setattr(UI_MODULE, "exact_memory_text", lambda *_args: "desktop UI upgrade record")
     monkeypatch.setattr(UI_MODULE, "optional_version", lambda *_args: "")
     state = {"installed": False}
     monkeypatch.setattr(UI_MODULE, "package_status", lambda: "install ok installed" if state["installed"] else "")
@@ -489,35 +429,40 @@ def test_linux_ui_reports_only_the_installed_workflows_it_exercises(
         lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, stdout="/usr/bin/powercontext-desktop\n"),
     )
 
-    class Server:
-        def post(self, _path: str, **_kwargs):
-            return httpx.Response(
-                200,
-                request=httpx.Request("POST", "http://127.0.0.1/v1/memory/remember"),
-                json={"records": [{"artifact": {"family": "atomic-memory", "artifact_id": "test", "revision": 1}}]},
-            )
+    def memory(request: httpx.Request) -> httpx.Response:
+        reference = {"family": "atomic-memory", "artifact_id": "test", "revision": 1}
+        if request.method == "POST":
+            assert request.url.path == "/v1/memory/remember"
+            return httpx.Response(200, json={"records": [{"artifact": reference}]})
+        assert request.url.path == "/v1/scopes/scope-test/artifacts/atomic-memory/test/revisions/1"
+        return httpx.Response(
+            200,
+            json={
+                **reference,
+                "scope_id": "scope-test",
+                "content": {"schema": "powercontext.atomic-memory.v1", "text": "desktop UI upgrade record"},
+            },
+        )
 
     @contextmanager
     def fixture():
-        yield Server(), "scope-test", "wheel-digest"
+        with httpx.Client(transport=httpx.MockTransport(memory), base_url="http://127.0.0.1") as server:
+            yield server, "scope-test", "wheel-digest"
 
     monkeypatch.setattr(UI_MODULE, "isolated_server", fixture)
-    calls: list[tuple[object, object]] = []
 
     def startup_only(_exe, _environment, _artifacts, report, *, server=None, scope=None):
-        calls.append((server, scope))
         report["page"] = {"url": "tauri://localhost", "title": "PowerContext Desktop"}
-        if fixture_workflow:
+        if server is not None:
+            assert scope == "scope-test"
             report["workflow"] = {"clipboardContentPasteBack": True}
+        else:
+            assert scope is None
 
     monkeypatch.setattr(UI_MODULE, "run_ui", startup_only)
     report = UI_MODULE.qualify(package, "x11", exercise_fixture_workflow=fixture_workflow)
-    if fixture_workflow:
-        assert len(calls) == 1
-        assert isinstance(calls[0][0], Server)
-        assert calls[0][1] == "scope-test"
-    else:
-        assert calls == [(None, None)]
+    assert ("workflow" in report) is fixture_workflow
+    assert not state["installed"]
     assert report["status"] == "installed_ui_partial_passed"
     assert report["result"] == "partial"
     assert report["installation"]["upgrade_tested"] is False

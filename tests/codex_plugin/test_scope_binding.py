@@ -26,8 +26,7 @@ import time
 from http.client import BadStatusLine, HTTPMessage
 from pathlib import Path
 from types import ModuleType
-from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 from fastmcp import Client
@@ -35,7 +34,9 @@ from fastmcp import Client
 from powercontext.http._generated import operations as generated_operations
 from powercontext.server.app import create_app
 from powercontext.server.mcp import create_mcp_server
-from tests.git_worktree_support import ScopeBindings, check_worktree_fallback, make_git_layout
+from tests.codex_plugin.lifecycle import codex_server as codex_server
+from tests.codex_plugin.lifecycle import lifecycle_server as lifecycle_server
+from tests.lifecycle_support import BIND, CLEAR, RESOLVE, Reply, run_hook
 
 
 def _operations_with_scope_mode(scope_mode: str) -> frozenset[str]:
@@ -51,213 +52,96 @@ CURRENT_OPERATIONS = _operations_with_scope_mode("current")
 SELECTION_OPERATIONS = _operations_with_scope_mode("selection")
 
 
-def test_pre_tool_hook_overwrites_agent_scope_with_session_binding(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        bind_tools_module,
-        "resolve_scope_id",
-        lambda _host, _cwd, *, session_id, **_kwargs: f"scope-for-{session_id}",
-    )
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(
-            json.dumps({
-                "hook_event_name": "PreToolUse",
-                "session_id": "session-a",
-                "cwd": "/workspace",
-                "tool_name": "mcp__powercontext__remember_memory",
-                "tool_input": {"scope_id": "agent-selected", "kind": "decision", "text": "Use Scope binding."},
-            })
-        ),
-    )
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
+SESSION = {"integration": "codex", "kind": "session", "external_id": "session-a"}
 
-    assert bind_tools_module.main() == 0
-    result = json.loads(output.getvalue())["hookSpecificOutput"]
-    assert result["permissionDecision"] == "allow"
-    assert result["updatedInput"]["scope_id"] == "scope-for-session-a"
-    assert result["updatedInput"]["text"] == "Use Scope binding."
+
+def _payload(tool="search_memory", tool_input=None):
+    return {
+        "hook_event_name": "PreToolUse",
+        "session_id": "session-a",
+        "cwd": "/workspace",
+        "tool_name": f"mcp__powercontext__{tool}",
+        "tool_input": {"query": "current state"} if tool_input is None else tool_input,
+    }
+
+
+def _decision(module, tool="search_memory", tool_input=None):
+    output, err = run_hook(module, _payload(tool, tool_input))
+    assert not err
+    return json.loads(output)["hookSpecificOutput"]
+
+
+@pytest.fixture
+def bound_hook(bind_tools_module, monkeypatch):
+    # Keep the operation matrix independent of the network. The lookup and retry cases use HTTP below.
+    monkeypatch.setattr(bind_tools_module, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
+    return bind_tools_module
 
 
 @pytest.mark.parametrize("tool_input", [{}, {"scope_id": "agent-selected"}], ids=["omitted", "supplied"])
 @pytest.mark.parametrize("operation", sorted(CURRENT_OPERATIONS))
-def test_pre_tool_hook_binds_every_current_scope_operation(
-    operation: str,
-    tool_input: dict[str, str],
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(bind_tools_module, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(
-            json.dumps({
-                "session_id": "session-a",
-                "cwd": "/workspace",
-                "tool_name": f"mcp__powercontext__{operation}",
-                "tool_input": tool_input,
-            })
-        ),
-    )
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    updated = json.loads(output.getvalue())["hookSpecificOutput"]["updatedInput"]
-    assert updated["scope_id"] == "bound-scope"
+def test_pre_tool_hook_binds_every_current_scope_operation(bound_hook, operation, tool_input):
+    result = _decision(bound_hook, operation, tool_input)
+    assert result["permissionDecision"] == "allow"
+    assert result["updatedInput"]["scope_id"] == "bound-scope"
 
 
 @pytest.mark.parametrize("operation", sorted(SELECTION_OPERATIONS))
-def test_pre_tool_hook_binds_every_selection_scope_operation(
-    operation: str,
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(bind_tools_module, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(
-            json.dumps({
-                "session_id": "session-a",
-                "cwd": "/workspace",
-                "tool_name": f"mcp__powercontext__{operation}",
-                "tool_input": {"selection": {"mode": "all"}},
-            })
-        ),
-    )
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    updated = json.loads(output.getvalue())["hookSpecificOutput"]["updatedInput"]
-    assert updated["selection"] == {"mode": "exact", "scope_ids": ["bound-scope"]}
+@pytest.mark.parametrize("tool_input", [{}, {"selection": {"mode": "all"}}], ids=["omitted", "supplied"])
+def test_pre_tool_hook_binds_every_selection_scope_operation(bound_hook, operation, tool_input):
+    result = _decision(bound_hook, operation, tool_input)
+    assert result["permissionDecision"] == "allow"
+    assert result["updatedInput"]["selection"] == {"mode": "exact", "scope_ids": ["bound-scope"]}
 
 
-def test_pre_tool_hook_binds_every_mcp_tool_that_takes_a_scope(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A tool whose Scope the hook leaves to the Agent could read or write a Scope the Session is not bound to."""
-
-    async def list_tools() -> list[Any]:
+def test_pre_tool_hook_binds_every_mcp_tool_that_takes_a_scope(bound_hook):
+    async def list_tools():
         async with Client(create_mcp_server(create_app())) as client:
             return await client.list_tools()
 
-    explicit = (
-        bind_tools_module._HOST_OPERATIONS
-        | bind_tools_module._CONTROL_OPERATIONS
-        | bind_tools_module._RESOLVE_OPERATIONS
-    )
-    scoped = {
-        tool.name: set(tool.inputSchema.get("properties", {})) & {"scope_id", "selection"}
-        for tool in asyncio.run(list_tools())
-        if tool.name not in explicit
+    explicit = {
+        "create_scope",
+        "get_scope",
+        "list_scopes",
+        "publish_artifact",
+        "set_scope_binding",
+        "clear_scope_binding",
+        "resolve_scope_binding",
     }
-    monkeypatch.setattr(bind_tools_module, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
-    unbound = []
-    for name, fields in sorted(scoped.items()):
-        if not fields:
+    for tool in asyncio.run(list_tools()):
+        if tool.name in explicit:
             continue
-        tool_input = {"scope_id": "agent-selected"} if "scope_id" in fields else {"selection": {"mode": "all"}}
-        payload = {"session_id": "session-a", "cwd": "/workspace", "tool_name": f"mcp__powercontext__{name}"}
-        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**payload, "tool_input": tool_input})))
-        output = io.StringIO()
-        monkeypatch.setattr(sys, "stdout", output)
-        assert bind_tools_module.main() == 0
-        updated = json.loads(output.getvalue() or "{}").get("hookSpecificOutput", {}).get("updatedInput", {})
-        if updated.get("scope_id") != "bound-scope" and updated.get("selection") != {
+        fields = tool.inputSchema.get("properties", {})
+        if "scope_id" in fields:
+            payload = {"scope_id": "agent-selected"}
+        elif "selection" in fields:
+            payload = {"selection": {"mode": "all"}}
+        else:
+            continue
+        updated = _decision(bound_hook, tool.name, payload)["updatedInput"]
+        assert updated.get("scope_id") == "bound-scope" or updated.get("selection") == {
             "mode": "exact",
             "scope_ids": ["bound-scope"],
-        }:
-            unbound.append(name)
-
-    assert unbound == []
+        }, tool.name
 
 
-def test_pre_tool_hook_fixes_control_binding_to_current_session(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(
-            json.dumps({
-                "hook_event_name": "PreToolUse",
-                "session_id": "session-a",
-                "cwd": "/workspace",
-                "tool_name": "mcp__powercontext__set_scope_binding",
-                "tool_input": {
-                    "key": {"integration": "other", "kind": "session", "external_id": "session-b"},
-                    "scope_id": "target-scope",
-                },
-            })
-        ),
-    )
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    updated = json.loads(output.getvalue())["hookSpecificOutput"]["updatedInput"]
-    assert updated == {
-        "key": {"integration": "codex", "kind": "session", "external_id": "session-a"},
-        "scope_id": "target-scope",
-    }
+def test_pre_tool_hook_uses_current_session_for_control_and_resolution(bind_tools_module, tmp_path):
+    foreign = {"integration": "other", "kind": "session", "external_id": "session-b"}
+    control = _decision(bind_tools_module, "set_scope_binding", {"key": foreign, "scope_id": "target-scope"})
+    assert control["updatedInput"] == {"key": SESSION, "scope_id": "target-scope"}
+    payload = _payload("resolve_scope_binding", {"explicit_scope_id": "agent-selected", "binding_keys": [foreign]})
+    output, _ = run_hook(bind_tools_module, dict(payload, cwd=str(tmp_path)))
+    updated = json.loads(output)["hookSpecificOutput"]["updatedInput"]
+    assert updated["explicit_scope_id"] is None
+    session, shared, legacy = updated["binding_keys"]
+    assert session == SESSION
+    assert shared["kind"] == "workspace"
+    assert shared["integration"] == "shared"
+    assert legacy == dict(shared, integration="codex")
 
 
-def test_pre_tool_hook_resolves_only_the_current_session_scope(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        bind_tools_module,
-        "binding_keys",
-        lambda _host, cwd, *, session_id: [
-            {"integration": "codex", "kind": "session", "external_id": session_id},
-            {"integration": "codex", "kind": "workspace", "external_id": cwd},
-        ],
-    )
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(
-            json.dumps({
-                "hook_event_name": "PreToolUse",
-                "session_id": "session-a",
-                "cwd": "/workspace",
-                "tool_name": "mcp__powercontext__resolve_scope_binding",
-                "tool_input": {
-                    "explicit_scope_id": "agent-selected",
-                    "binding_keys": [{"integration": "other", "kind": "session", "external_id": "session-b"}],
-                },
-            })
-        ),
-    )
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    updated = json.loads(output.getvalue())["hookSpecificOutput"]["updatedInput"]
-    assert updated == {
-        "explicit_scope_id": None,
-        "binding_keys": [
-            {"integration": "codex", "kind": "session", "external_id": "session-a"},
-            {"integration": "codex", "kind": "workspace", "external_id": "/workspace"},
-        ],
-    }
-
-
-def test_pre_tool_hook_preserves_explicit_publication_boundaries(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tool_input = {
+def test_pre_tool_hook_preserves_explicit_publication_boundaries(bind_tools_module):
+    payload = {
         "source": {
             "scope_id": "source-scope",
             "artifact": {"family": "handoff", "artifact_id": "handoff", "revision": 3},
@@ -265,310 +149,187 @@ def test_pre_tool_hook_preserves_explicit_publication_boundaries(
         "target_scope_id": "target-scope",
         "idempotency_key": "handoff-3",
     }
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(
-            json.dumps({
-                "hook_event_name": "PreToolUse",
-                "session_id": "session-a",
-                "cwd": "/workspace",
-                "tool_name": "mcp__powercontext__publish_artifact",
-                "tool_input": tool_input,
-            })
-        ),
-    )
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    result = json.loads(output.getvalue())["hookSpecificOutput"]
+    result = _decision(bind_tools_module, "publish_artifact", payload)
     assert result["permissionDecision"] == "allow"
-    assert result["updatedInput"] == tool_input
+    assert result["updatedInput"] == payload
 
 
-def test_pre_tool_hook_limits_handoff_report_to_the_bound_scope(
+@pytest.mark.parametrize(
+    ("tool", "payload", "expected"),
+    [
+        (
+            "remember_memory",
+            {"scope_id": "agent-selected", "kind": "decision", "text": "Use Scope binding."},
+            {"scope_id": "scope:test", "kind": "decision", "text": "Use Scope binding."},
+        ),
+        (
+            "get_handoff_report",
+            {"selection": {"mode": "all"}, "format": "json"},
+            {"selection": {"mode": "exact", "scope_ids": ["scope:test"]}, "format": "json"},
+        ),
+        (
+            "search_memory",
+            {"scope_id": None, "query": "current state"},
+            {"scope_id": "scope:test", "query": "current state"},
+        ),
+    ],
+)
+def test_pre_tool_hook_recovers_only_the_current_session_scope(
+    codex_server, bind_tools_module, tool, payload, expected
+):
+    def resolve(request):
+        return Reply(503, {}) if len(codex_server.requests) == 1 else Reply(200, {"scope_id": "scope:test"})
+
+    codex_server.routes[RESOLVE] = resolve
+    result = _decision(bind_tools_module, tool, payload)
+    assert result["permissionDecision"] == "allow"
+    assert result["updatedInput"] == expected
+    first, retry = codex_server.bodies(RESOLVE)
+    assert first == retry
+    assert first["binding_keys"][0] == SESSION
+    assert not codex_server.bodies(BIND)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "reason"),
+    [
+        (401, None, "401"),
+        (403, None, "lacks permission"),
+        (404, "scope_not_found", "No Scope matched"),
+        (409, "scope_binding_target_missing", "missing Scope"),
+        (422, None, "HTTP 422"),
+        (500, None, "HTTP 500"),
+        (502, None, "HTTP 502"),
+        (503, None, "HTTP 503"),
+        (504, None, "HTTP 504"),
+        (404, "unrelated", "HTTP 404"),
+    ],
+)
+def test_failed_scope_lookup_denies_without_disclosing_server_content(
+    codex_server, bind_tools_module, status, code, reason
+):
+    codex_server.routes[RESOLVE] = Reply(status, {"error": {"code": code, "message": "private detail"}})
+    result = _decision(bind_tools_module)
+    assert result["permissionDecision"] == "deny"
+    message = result["permissionDecisionReason"]
+    assert reason in message
+    assert str(status) in message
+    assert "private" not in message
+    assert len(codex_server.requests) == (2 if status in {502, 503, 504} else 1)
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        (Reply(200, b"not JSON"), "invalid response"),
+        (Reply(200, {"scope_id": ""}), "invalid response"),
+        (Reply(403, b'{"error":', truncated="content-length"), "unavailable"),
+    ],
+)
+def test_bad_scope_response_denies_without_retry(codex_server, bind_tools_module, reply, reason):
+    codex_server.routes[RESOLVE] = reply
+    result = _decision(bind_tools_module)
+    assert result["permissionDecision"] == "deny"
+    assert reason in result["permissionDecisionReason"]
+    assert len(codex_server.requests) == 1
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("private"), URLError(TimeoutError("private"))])
+def test_pre_tool_hook_reports_a_lookup_timeout(
     bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: OSError,
+) -> None:
+    def fail(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
+    result = _decision(bind_tools_module)
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
+    assert "private" not in str(result["permissionDecisionReason"])
+
+
+@pytest.mark.parametrize("status", [403, 502])
+def test_pre_tool_hook_reports_timeout_reading_error_body(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+) -> None:
+    class StalledBody(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            raise TimeoutError("private")
+
+    def fail(*_args, **_kwargs):
+        raise HTTPError("http://private/resolve", status, "private", HTTPMessage(), StalledBody())
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
+    result = _decision(bind_tools_module)
+
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
+    assert "private" not in str(result["permissionDecisionReason"])
+
+
+def test_pre_tool_hook_reports_timeout_before_dispatch(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    now = 0.0
+
+    def slow_workspace_locations(cwd, **_kwargs):
+        nonlocal now
+        now += 0.6
+        return [(Path(cwd), Path(cwd))]
+
+    monkeypatch.setenv("POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS", "0.25")
+    monkeypatch.setattr(bind_tools_module, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "workspace_locations", slow_workspace_locations)
     monkeypatch.setattr(
-        bind_tools_module,
-        "resolve_scope_id",
-        lambda _host, _cwd, *, session_id, **_kwargs: f"scope-for-{session_id}",
+        scope_binding_client, "open_bounded", lambda *_args, **_kwargs: pytest.fail("unexpected request")
     )
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(
-            json.dumps({
-                "hook_event_name": "PreToolUse",
-                "session_id": "session-a",
-                "cwd": "/workspace",
-                "tool_name": "mcp__powercontext__get_handoff_report",
-                "tool_input": {"selection": {"mode": "all"}, "format": "json"},
-            })
-        ),
-    )
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
+    result = _decision(bind_tools_module)
 
-    assert bind_tools_module.main() == 0
-    updated = json.loads(output.getvalue())["hookSpecificOutput"]["updatedInput"]
-    assert updated == {
-        "selection": {"mode": "exact", "scope_ids": ["scope-for-session-a"]},
-        "format": "json",
-    }
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
 
 
-def _hook_payload() -> str:
-    return json.dumps({
-        "hook_event_name": "PreToolUse",
-        "session_id": "session-a",
-        "cwd": "/workspace",
-        "tool_name": "mcp__powercontext__search_memory",
-        "tool_input": {"query": "current state"},
-    })
-
-
-def _run_hook(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> dict[str, object]:
-    monkeypatch.setattr(sys, "stdin", io.StringIO(_hook_payload()))
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    return json.loads(output.getvalue())["hookSpecificOutput"]
-
-
-def _run_denied_binding_hook(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    error: Exception,
-) -> dict[str, object]:
-    def fail(*_args, **_kwargs):
+@pytest.mark.parametrize("error", [RuntimeError("private"), BadStatusLine("SSH-2.0-private")])
+def test_unexpected_binding_failure_still_denies(bind_tools_module, monkeypatch, error):
+    def fail(*args, **kwargs):
         raise error
 
     monkeypatch.setattr(bind_tools_module, "resolve_scope_id", fail)
-    return _run_hook(bind_tools_module, monkeypatch)
-
-
-def test_pre_tool_hook_denies_data_plane_when_binding_is_unavailable(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = _run_denied_binding_hook(
-        bind_tools_module,
-        monkeypatch,
-        sys.modules[bind_tools_module.resolve_scope_id.__module__].ScopeBindingError(),
-    )
-
+    result = _decision(bind_tools_module)
     assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
+    assert "could not resolve" in result["permissionDecisionReason"]
+    assert "private" not in result["permissionDecisionReason"]
 
 
-def test_pre_tool_hook_names_authentication_failure(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = _run_denied_binding_hook(
-        bind_tools_module,
-        monkeypatch,
-        bind_tools_module.ScopeBindingRejectedError(),
-    )
-
-    assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._AUTHENTICATION_FAILURE_REASON
-    assert "401" in str(result["permissionDecisionReason"])
-
-
-def test_pre_tool_hook_names_missing_permission_for_a_denied_credential(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = _run_denied_binding_hook(
-        bind_tools_module,
-        monkeypatch,
-        bind_tools_module.ScopeBindingStatusError(403, "/v1/scope-bindings/resolve"),
-    )
-
-    assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._AUTHORIZATION_DENIED_REASON
-    assert "lacks permission" in str(result["permissionDecisionReason"])
-    assert "403" in str(result["permissionDecisionReason"])
-
-
-def test_pre_tool_hook_keeps_the_binding_reason_for_a_transport_failure(
-    bind_tools_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = _run_denied_binding_hook(
-        bind_tools_module,
-        monkeypatch,
-        scope_binding_client.ScopeBindingUnavailableError(),
-    )
-
-    assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
-
-
-def test_pre_tool_hook_keeps_the_binding_reason_for_a_protocol_failure(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = _run_denied_binding_hook(
-        bind_tools_module,
-        monkeypatch,
-        BadStatusLine("SSH-2.0-OpenSSH_9.6"),
-    )
-
-    assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
-
-
-def test_pre_tool_hook_keeps_the_binding_reason_for_an_unclassified_status(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = _run_denied_binding_hook(
-        bind_tools_module,
-        monkeypatch,
-        bind_tools_module.ScopeBindingStatusError(500, "/v1/scope-bindings/resolve"),
-    )
-
-    assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
+@pytest.mark.parametrize("missing", [None, "session_id", "cwd", "tool_input"])
+def test_pre_tool_hook_denies_invalid_payloads(bind_tools_module, missing):
+    payload = _payload()
+    if missing:
+        del payload[missing]
+    output, _ = run_hook(bind_tools_module, payload if missing else [])
+    assert json.loads(output)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.parametrize(
-    ("status", "reason_attribute"),
+    "payload",
     [
-        (401, "_AUTHENTICATION_FAILURE_REASON"),
-        (403, "_AUTHORIZATION_DENIED_REASON"),
+        dict(_payload(), tool_name="mcp__other__search_memory"),
+        _payload("pc_source_runners", {"scope_id": None}),
+        _payload("pc_source_runners", {}),
+        _payload("future_selection_tool", {"selection": None}),
     ],
 )
-def test_pre_tool_hook_classifies_the_scope_service_status(
-    status: int,
-    reason_attribute: str,
-    bind_tools_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fail(*_args, **_kwargs):
-        raise HTTPError(
-            "http://server/v1/scope-bindings/resolve",
-            status,
-            "error",
-            HTTPMessage(),
-            io.BytesIO(b"{}"),
-        )
-
-    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
-    result = _run_hook(bind_tools_module, monkeypatch)
-
-    assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == getattr(bind_tools_module, reason_attribute)
-
-
-# Codex 0.167.2 runs the call with the Agent's own arguments when the hook exits without a decision, so a hook that
-# cannot bind a PowerContext call must deny it rather than stay silent.
-def test_pre_tool_hook_denies_a_payload_that_is_not_an_object(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(sys, "stdin", io.StringIO("[]"))
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    assert json.loads(output.getvalue())["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-
-@pytest.mark.parametrize("missing", ["session_id", "cwd", "tool_input"])
-def test_pre_tool_hook_denies_a_powercontext_call_it_cannot_bind(
-    missing: str,
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    payload = json.loads(_hook_payload())
-    del payload[missing]
-    monkeypatch.setattr(bind_tools_module, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    assert json.loads(output.getvalue())["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-
-def test_pre_tool_hook_leaves_other_tools_alone(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    payload = {**json.loads(_hook_payload()), "tool_name": "mcp__other__search_memory"}
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    assert output.getvalue() == ""
-
-
-@pytest.mark.parametrize(
-    ("tool", "tool_input"),
-    [
-        ("pc_source_runners", {"scope_id": None}),
-        ("pc_source_runners", {}),
-        ("future_selection_tool", {"selection": None}),
-    ],
-    ids=["null-scope", "omitted-scope", "null-selection"],
-)
-def test_pre_tool_hook_leaves_a_call_that_names_no_scope_unbound(
-    tool: str,
-    tool_input: dict[str, object],
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A null Scope argument names no Scope, so an unscoped call such as listing collection runners stays unscoped."""
-
-    monkeypatch.setattr(bind_tools_module, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
-    payload = {"session_id": "session-a", "cwd": "/workspace", "tool_name": f"mcp__powercontext__{tool}"}
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**payload, "tool_input": tool_input})))
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    assert output.getvalue() == ""
-
-
-def test_pre_tool_hook_binds_a_current_scope_operation_whose_scope_is_null(
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(bind_tools_module, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
-    payload = {"session_id": "session-a", "cwd": "/workspace", "tool_name": "mcp__powercontext__search_memory"}
-    tool_input = {"scope_id": None, "query": "current state"}
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**payload, "tool_input": tool_input})))
-    output = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", output)
-
-    assert bind_tools_module.main() == 0
-    updated = json.loads(output.getvalue())["hookSpecificOutput"]["updatedInput"]
-    assert updated == {"scope_id": "bound-scope", "query": "current state"}
-
-
-@pytest.mark.parametrize("error", [RuntimeError("unexpected"), KeyError("scope_id"), TypeError("unexpected")])
-def test_pre_tool_hook_denies_when_binding_fails_unexpectedly(
-    error: Exception,
-    bind_tools_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = _run_denied_binding_hook(bind_tools_module, monkeypatch, error)
-
-    assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
+def test_unscoped_and_other_tools_are_untouched(bind_tools_module, payload):
+    assert run_hook(bind_tools_module, payload) == ("", "")
 
 
 # A non-ASCII call read under an ASCII locale must not turn the load failure into an undecided exit.
@@ -577,7 +338,7 @@ def test_pre_tool_hook_denies_when_the_plugin_cannot_load(query: str, tmp_path: 
     plugin = tmp_path / "powercontext"
     shutil.copytree(PLUGIN_ROOT, plugin, ignore=shutil.ignore_patterns(".venv", "__pycache__"))
     (plugin / "powercontext_lifecycle" / "scope_binding.py").write_text('raise ImportError("synthetic load failure")\n')
-    payload = {**json.loads(_hook_payload()), "tool_input": {"query": query}}
+    payload = {**_payload(), "tool_input": {"query": query}}
 
     completed = subprocess.run(
         [sys.executable, str(plugin / "hooks" / "bind_tools.py")],
@@ -607,182 +368,28 @@ def test_pre_tool_hook_resolves_within_the_host_timeout(
         return "bound-scope"
 
     monkeypatch.setattr(bind_tools_module, "resolve_scope_id", resolve)
-    result = _run_hook(bind_tools_module, monkeypatch)
+    result = _decision(bind_tools_module)
 
     assert result["permissionDecision"] == "allow"
     # The hook's process start-up and its output also have to fit inside the host timeout.
     assert 0 < remaining[0] <= host_timeout - 2
 
 
-_CLI_SCOPE_BINDING_SETTINGS = object()
-
-
-class _CliSettings:
-    http_budget_seconds = 6.0
-
-    def scope_binding_settings(self) -> object:
-        return _CLI_SCOPE_BINDING_SETTINGS
-
-
-def test_bind_scope_puts_the_codex_workspace_key(
-    scope_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    requests: list[tuple[str, dict[str, object], str]] = []
-
-    def request(path, payload, *, host, settings, deadline, method="POST"):
-        requests.append((path, payload, method))
-        return {"scope_id": "scp_project_a"}
-
-    monkeypatch.setattr(scope_binding_client, "_request_json", request)
-    settings = scope_module.CodexPluginSettings().scope_binding_settings()
-
-    bound = scope_binding_client.bind_scope(
-        scope_module.CODEX, str(tmp_path), "scp_project_a", settings=settings, deadline=float("inf")
-    )
-    key = scope_binding_client.workspace_binding_key(scope_module.CODEX, str(tmp_path))
-
-    assert bound == "scp_project_a"
-    assert requests == [("/v1/scope-bindings", {"key": key, "scope_id": "scp_project_a"}, "PUT")]
-    assert key["integration"] == "codex"
-    assert key["kind"] == "workspace"
-    assert key["external_id"] != str(tmp_path)
-
-
-def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_own(
-    scope_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    layout = make_git_layout(tmp_path, monkeypatch)
-    bindings = ScopeBindings()
-
-    def request(path, payload, *, host, settings, deadline, method="POST"):
-        if path == "/v1/scope-bindings/resolve":
-            return {"scope_id": bindings.resolve(payload["binding_keys"])}
-        if path == "/v1/scope-bindings":
-            bindings.set(payload["key"], payload["scope_id"])
-            return {"scope_id": payload["scope_id"]}
-        return {"cleared": bindings.clear(payload["key"])}
-
-    monkeypatch.setattr(scope_binding_client, "_request_json", request)
-    host = scope_module.CODEX
-    options = {"settings": scope_module.CodexPluginSettings().scope_binding_settings(), "deadline": float("inf")}
-
-    check_worktree_fallback(
-        checkout=layout.checkout,
-        worktree=layout.worktree_sub,
-        bare_worktree=layout.bare_worktree,
-        resolve=lambda cwd: scope_binding_client.resolve_scope_id(host, str(cwd), session_id=None, **options),
-        bind=lambda cwd, scope_id: scope_binding_client.bind_scope(host, str(cwd), scope_id, **options),
-        clear=lambda cwd: scope_binding_client.clear_scope_binding(host, str(cwd), **options),
-    )
-    # The first workspace key is still the hash of the resolved Git top level, so existing bindings keep matching.
-    keys = scope_binding_client.binding_keys(host, str(layout.worktree_sub), session_id="session-a")
-    assert [key["external_id"] for key in keys] == [
-        "session-a",
-        hashlib.sha256(os.fsencode(layout.worktree)).hexdigest(),
-        hashlib.sha256(os.fsencode(layout.checkout)).hexdigest(),
-    ]
-    assert scope_binding_client.binding_keys(host, str(layout.checkout_sub), session_id=None) == [
-        {"integration": host.integration, "kind": "workspace", "external_id": keys[2]["external_id"]}
-    ]
-
-
-def test_bind_scope_rejects_a_different_server_scope(
-    scope_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    def request(path, payload, *, host, settings, deadline, method="POST"):
-        return {"scope_id": "scp_other"}
-
-    monkeypatch.setattr(scope_binding_client, "_request_json", request)
-    settings = scope_module.CodexPluginSettings().scope_binding_settings()
-
-    with pytest.raises(scope_binding_client.ScopeBindingError):
-        scope_binding_client.bind_scope(
-            scope_module.CODEX, str(tmp_path), "scp_project_a", settings=settings, deadline=float("inf")
-        )
-
-
-def test_clear_scope_binding_removes_only_the_workspace_key(
-    scope_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    requests: list[tuple[str, dict[str, object]]] = []
-
-    def request(path, payload, *, host, settings, deadline, method="POST"):
-        requests.append((path, payload))
-        return {"cleared": True}
-
-    monkeypatch.setattr(scope_binding_client, "_request_json", request)
-    settings = scope_module.CodexPluginSettings().scope_binding_settings()
-
-    cleared = scope_binding_client.clear_scope_binding(
-        scope_module.CODEX, str(tmp_path), settings=settings, deadline=float("inf")
-    )
-    key = scope_binding_client.workspace_binding_key(scope_module.CODEX, str(tmp_path))
-
-    assert cleared is True
-    assert requests == [("/v1/scope-bindings/clear", {"key": key})]
-
-
-def test_cli_bind_scope_prints_the_bound_scope_id(
-    scope_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    seen: dict[str, object] = {}
-
-    def bind(_host, cwd, scope_id, *, settings, deadline):
-        seen["cwd"] = cwd
-        seen["scope_id"] = scope_id
-        seen["settings"] = settings
-        return scope_id
-
-    monkeypatch.setattr(scope_module, "CodexPluginSettings", lambda: _CliSettings())
-    monkeypatch.setattr(scope_module, "bind_scope", bind)
-
-    assert scope_module.main(["--cwd", str(tmp_path), "--bind-scope", "scp_project_a"]) == 0
-
-    assert seen["cwd"] == str(tmp_path)
-    assert seen["scope_id"] == "scp_project_a"
-    assert seen["settings"] is _CLI_SCOPE_BINDING_SETTINGS
-    assert capsys.readouterr().out.strip() == "scp_project_a"
-
-
-def test_cli_clear_scope_prints_the_directory_resolution(
-    scope_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    calls: list[tuple[object, ...]] = []
-
-    def clear(_host, cwd, *, settings, deadline):
-        calls.append(("clear", cwd))
-        return True
-
-    def resolve(_host, cwd, *, session_id, settings, deadline, persist_session=False):
-        calls.append(("resolve", cwd, session_id, persist_session))
-        return "scp_default"
-
-    monkeypatch.setattr(scope_module, "CodexPluginSettings", lambda: _CliSettings())
-    monkeypatch.setattr(scope_module, "clear_scope_binding", clear)
-    monkeypatch.setattr(scope_module, "resolve_scope_id", resolve)
-
-    assert scope_module.main(["--cwd", str(tmp_path), "--clear-scope"]) == 0
-
-    assert calls == [
-        ("clear", str(tmp_path)),
-        ("resolve", str(tmp_path), None, False),
-    ]
-    assert capsys.readouterr().out.strip() == "scp_default"
+def test_workspace_cli_binds_and_clears_both_keys_before_resolving(codex_server, scope_module, tmp_path, capsys):
+    args = ["--cwd", str(tmp_path)]
+    assert scope_module.main([*args, "--bind-scope", "scope:test"]) == 0
+    assert capsys.readouterr().out.strip() == "scope:test"
+    (binding,) = codex_server.requests
+    key = {
+        "integration": "shared",
+        "kind": "workspace",
+        "external_id": hashlib.sha256(os.fsencode(tmp_path.resolve())).hexdigest(),
+    }
+    assert (binding.method, binding.path, binding.body) == ("PUT", BIND, {"key": key, "scope_id": "scope:test"})
+    codex_server.routes[CLEAR] = Reply(200, {"cleared": True})
+    codex_server.routes[RESOLVE] = Reply(200, {"scope_id": "scope:default"})
+    assert scope_module.main([*args, "--clear-scope"]) == 0
+    assert capsys.readouterr().out.strip() == "scope:default"
+    assert codex_server.bodies(CLEAR) == [{"key": key}, {"key": dict(key, integration="codex")}]
+    assert codex_server.requests[-1].path == RESOLVE
+    assert all(k["kind"] == "workspace" for k in codex_server.requests[-1].body["binding_keys"])

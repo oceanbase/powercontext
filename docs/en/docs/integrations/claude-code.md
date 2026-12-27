@@ -151,10 +151,13 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_scope.py" \
 The resolver hashes the workspace path only as an external binding key. It never generates a Scope ID from a Git
 remote or directory. Set an explicit Scope only when that separation or sharing is deliberate.
 
-The workspace is the Git root, so the binding covers the checkout's subdirectories. A linked Git worktree that has no
-workspace binding of its own uses its main checkout's binding, so a session started in such a worktree shares the
-checkout's Scope. Bind inside the worktree to give it a separate Scope. Binding and clearing there change only the
-worktree's own binding.
+The workspace is the Git root, so the binding covers the checkout's subdirectories and uses the cross-host `shared`
+workspace key (ahead of any legacy `claude-code` workspace key). Binding a checkout once therefore applies across every
+PowerContext host on the machine. Clearing removes both the shared binding and Claude Code's legacy workspace binding,
+which also unbinds the checkout for every other host (any host that still has an older per-host binding returns to it);
+to restore a shared Scope across hosts, re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding,
+so a session started in such a worktree shares the checkout's Scope. Bind inside the worktree to give it a separate
+Scope. Binding and clearing there change only the worktree's own binding.
 
 ## Use explicit Memory and Handoff operations
 
@@ -203,6 +206,23 @@ normal interactive use.
 The timeout and flush controls are listed in the
 [configuration reference](#environment-variables). They apply to the Hook process; the MCP
 client remains managed by Claude Code.
+
+### Turn off prompt-time recall
+
+Before each prompt, the `UserPromptSubmit` Hook prepares context and adds it to the turn. To stop this and keep prompt
+capture, set the variable for one launch:
+
+```bash
+export POWERCONTEXT_CLAUDE_PROMPT_RECALL=false
+claude
+```
+
+To keep it off, set `pluginConfigs["powercontext@powercontext"].options.prompt_recall` to `false` in
+`~/.claude/settings.json`. Running setup again keeps the option.
+
+The Hook then sends no preparation request and adds no prepared context. It still captures the prompt and adds
+PowerContext's short task outcome guidance. With capture off as well, it sends no request and adds nothing. Bootstrap
+context and the MCP tools keep working, so the model can still search Memory when it needs to.
 
 ## Connect an authenticated Server
 
@@ -296,6 +316,7 @@ keeps.
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` | `false` | Inject the curated bootstrap profile on supported `SessionStart` events |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_MAX_BYTES` | `4096` | Bootstrap package limit; valid values are 512 through 8192 bytes |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF` | unset | JSON identity of one exact committed Handoff, for example `{"artifact_id":"...","revision":3}` |
+| `POWERCONTEXT_CLAUDE_PROMPT_RECALL` | `true` | Prepare and inject context for each prompt |
 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS` | `true` | Capture user prompts as ordinary Source evidence |
 | `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
 | `POWERCONTEXT_CLAUDE_REQUEST_TIMEOUT_SECONDS` | `3` | Per-request Hook timeout |

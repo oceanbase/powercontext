@@ -149,9 +149,12 @@ def test_memory_extension_values_cannot_be_silently_lost(tmp_path):
     assert dump(runner.database) == before
 
 
-@pytest.mark.parametrize("column", ["is_requested", "is_dirty", "IS_DIRTY"])
+@pytest.mark.parametrize(
+    "column",
+    ["is_requested", "is_dirty", "IS_DIRTY", "claim_token", "claim_expires_at", "last_report", "report_generation"],
+)
 @pytest.mark.parametrize(("name", "intents"), [("memory-release", 0), ("evolved-atomic", 4)])
-def test_intent_column_named_like_a_processing_marker_is_not_replaced(tmp_path, name, intents, column):
+def test_intent_column_named_like_one_the_conversion_adds_is_not_replaced(tmp_path, name, intents, column):
     # The conversion adds and drops columns of these names. One that is already there is not its own.
     runner = source(tmp_path, name)
     with closing(sqlite3.connect(runner.database)) as connection, connection:

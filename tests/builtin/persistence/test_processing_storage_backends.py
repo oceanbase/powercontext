@@ -250,11 +250,19 @@ def test_live_interrupted_marker_upgrade_is_not_ready_until_resumed(backend: str
             async with profile.database.transaction() as connection:
                 await intents.request(connection, "pending", BINDING)
                 await intents.mark_dirty(connection, "pending", BINDING)
-            # The intents table as an earlier release left it: no marker columns or indexes.
+            # The intents table as an earlier release left it: no marker, claim or report columns and no marker indexes.
             async with profile.database.transaction() as connection:
                 for marker in ("requested", "dirty"):
                     await connection.exec_driver_sql(f"DROP INDEX ix_pc_processing_intent_{marker} ON {INTENTS.name}")
-                    await connection.exec_driver_sql(f"ALTER TABLE {INTENTS.name} DROP COLUMN is_{marker}")
+                for column in (
+                    "is_requested",
+                    "is_dirty",
+                    "claim_token",
+                    "claim_expires_at",
+                    "last_report",
+                    "report_generation",
+                ):
+                    await connection.exec_driver_sql(f"ALTER TABLE {INTENTS.name} DROP COLUMN {column}")
             with pytest.raises(_SimulatedCrash):
                 for _ in range(5):
                     async with profile.database.transaction() as connection:
