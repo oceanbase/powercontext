@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Register durable Atomic Memory input-budget recovery."""
+"""Register the shared Dream history index and Atomic Memory input-budget recovery."""
 
 import json
 from pathlib import Path

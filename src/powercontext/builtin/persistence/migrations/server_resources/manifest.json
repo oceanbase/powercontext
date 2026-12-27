@@ -127,7 +127,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "515d14a456c64e900c052dae635c982f0e330f2553d381ceb1c742f71c7079b1"
+      "6ca4f92c421a3afcc08b4a75234e203bf54f37635ad86d5a64a7b6a637c9e316"
     ]
   },
   "affected_objects": [
@@ -249,7 +249,8 @@
     "pc_topic_memory_work_budgets",
     "pc_source_runners",
     "pc_source_collect_targets",
-    "pc_memory_work_blocks"
+    "pc_memory_work_blocks",
+    "ix_pc_dream_operation_list"
   ],
   "readiness_scope": "server",
   "retained_objects": [
