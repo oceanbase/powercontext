@@ -766,6 +766,44 @@ def test_discovery_failure_logs_bypass_rate_limit(tmp_path, monkeypatch, caplog)
     asyncio.run(scenario())
 
 
+def test_stocked_queue_bounds_source_reconciliation_while_a_worker_is_busy(tmp_path, monkeypatch):
+    class Journal:
+        pages = 0
+
+        async def reconcile(self, after_scope_id, limit, *, fence):
+            self.pages += 1
+            return str(self.pages)
+
+    async def scenario():
+        clock = _SchedulerClock(monkeypatch)
+        async with _profile(tmp_path, "stocked-journal") as profile:
+            intents = ArtifactProcessingIntentRepository()
+            async with profile.database.transaction() as connection:
+                for index in range(16):
+                    await intents.request(connection, f"{index:02}", "memory-binding")
+            journal = Journal()
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={"00": gate})
+            binding = ArtifactProcessingBinding("memory-binding", "memory", launcher, pending_provider=journal)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(binding,),
+                lease_mode="single-process",
+                queue_limit=8,
+                discovery_page_size=8,
+                discovery_page_delay_seconds=0.05,
+            ):
+                # One vacancy with seven ready messages should allow the regular
+                # one-second poll, without a journal read every 50 ms.
+                await clock.settle_before(1.5, lambda: bool(launcher.assignments))
+                assert journal.pages == 2
+                gate.set()
+                await clock.settle_before(1.5, lambda: len(launcher.assignments) >= 2)
+                assert launcher.assignments[1].scope_id == "01"
+
+    asyncio.run(scenario())
+
+
 def test_saturated_discovery_completes_recovery_without_waiting_for_worker(tmp_path, monkeypatch):
     class Reconcile:
         failures = 3

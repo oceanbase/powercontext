@@ -931,6 +931,7 @@ class _FamilyState:
     running: dict[str, _RunningWorker] = field(default_factory=dict)
     # Produce side, meaningful only while this node holds the term.
     queue_size: int = 0
+    next_depth_check_at: float = 0
     # When the claims held after control conflicts end. A scan before then keeps the earliest as its deadline.
     conflict_holds: list[float] = field(default_factory=list)
     # Scopes the request scan skipped, by reason: counts of the last full pass and of the pass in progress.
@@ -1414,6 +1415,7 @@ class ArtifactProcessingSupervisor:
         self._status = ArtifactProcessingSupervisorStatus.LEADER
         for state in self._families.values():
             state.deferred = DeferredQueue(state.binding.binding_name)
+            state.next_depth_check_at = 0
             state.next_resume_at = 0
             state.discovery_pending = True
             state.automatic_pending = True
@@ -1600,13 +1602,41 @@ class ArtifactProcessingSupervisor:
         state.forget_old_hint(row.scope_id, row.requested_generation)
         return not self._blocked(state, row.scope_id, local=not self._queue.shared)
 
+    def _stocked(self, state: _FamilyState) -> bool:
+        # Only coalesce vacancies in an unfinished scan. Keep at least a full
+        # dispatch available, even for a small queue or a wide worker pool.
+        batch = min(self._discovery_page_size, self._queue_limit // 2)
+        return (
+            state.requested_after != 0
+            and state.queue_size >= state.binding.max_workers
+            and self._queue_limit - state.queue_size < batch
+        )
+
+    async def _refill_capacity(self, state: _FamilyState) -> int:
+        loop = asyncio.get_running_loop()
+        # Frequent worker completions should not each count a nearly full shared
+        # queue. A cached depth can only defer a refill, never authorize a put.
+        if loop.time() < state.next_depth_check_at and self._stocked(state):
+            return 0
+        previous_depth = state.queue_size
+        state.queue_size = await self._queue.size(state.binding.binding_name)
+        if self._stocked(state):
+            # Peers or discarded stale messages may have drained part of the
+            # head. Keep consuming on progress, but respect the poll interval
+            # when a fresh message is only being left for a healthy peer.
+            if state.queue_size < previous_depth:
+                state.consume_pending = True
+            state.next_depth_check_at = loop.time() + min(self._scan_interval, self._pop_interval)
+            return 0
+        state.next_depth_check_at = 0
+        return self._queue_limit - state.queue_size
+
     async def _put_requested(self, state: _FamilyState) -> None:
         """Put the next page of requested Scopes that may run now."""
 
         binding = state.binding
         loop = asyncio.get_running_loop()
-        state.queue_size = await self._queue.size(binding.binding_name)
-        capacity = self._queue_limit - state.queue_size
+        capacity = await self._refill_capacity(state)
         if capacity <= 0 or not self._can_dispatch:
             return
         limit = self._discovery_page_size
@@ -1890,6 +1920,11 @@ class ArtifactProcessingSupervisor:
                 items = tuple(item for item in items if item.scope_id not in held)
         # The room they leave lets the next scan page follow its short delay.
         state.queue_size = max(0, state.queue_size - len(items))
+        if state.next_depth_check_at and (len(items) < free or not self._stocked(state)):
+            # Recheck the real depth even if no worker will wake the producer.
+            state.next_depth_check_at = 0
+            state.discovery_pending = True
+            self._wake.set()
         # Claims and block checks of one pass share this allowance, so slow checks yield to the other
         # Families. It only decides whether the next message is started; each check keeps its own timeout.
         deadline = loop.time() + self._discovery_timeout_seconds
@@ -2853,7 +2888,9 @@ class ArtifactProcessingSupervisor:
         if self._fence is not None and not self._lease_lost:
             # An earlier scan for a Family that can put more: the next page, or a Scope whose claim is held briefly.
             for state in self._families.values():
-                if state.queue_size < self._queue_limit:
+                # A coalesced vacancy must not keep Source reconciliation on
+                # the fast page timer while a Worker waits on the provider.
+                if state.queue_size < self._queue_limit and not self._stocked(state):
                     wait = min(wait, state.next_discovery_at - now)
         return wait
 

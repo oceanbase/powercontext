@@ -1220,6 +1220,44 @@ def test_pops_follow_their_interval_when_scans_wake_the_node_in_between(tmp_path
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("peer_takes", [2, 7])
+def test_short_pop_rechecks_a_stocked_queue_without_waiting_for_another_completion(tmp_path, peer_takes):
+    async def scenario():
+        async with _profile(tmp_path, "peer-drain") as profile:
+            db = profile.database
+            peer = DatabaseArtifactProcessingQueue(db)
+            intents = ArtifactProcessingIntentRepository()
+            async with db.transaction() as connection:
+                for index in range(16):
+                    await intents.request(connection, f"{index:02}", BINDING)
+
+            class SharedQueue(DatabaseArtifactProcessingQueue):
+                raced = False
+
+                async def pop(self, binding_name, limit, **kwargs):
+                    if launcher.assignments and not self.raced:
+                        # Another consumer wins the delete race for our entire read.
+                        self.raced = True
+                        await peer.pop(binding_name, peer_takes)
+                        return ()
+                    return await super().pop(binding_name, limit, **kwargs)
+
+            next_scope = f"{peer_takes + 1:02}"
+            launcher = _Launcher(db, gates={next_scope: asyncio.Event()})
+            async with _default_intervals(
+                profile,
+                launcher,
+                queue=SharedQueue(db),
+                queue_limit=8,
+                scan_interval_seconds=60,
+                pop_interval_seconds=60,
+            ):
+                await _wait(lambda: (BINDING, next_scope) in launcher.active, timeout_seconds=10)
+                assert [work.scope_id for work in launcher.assignments] == ["00", next_scope]
+
+    asyncio.run(scenario())
+
+
 def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "popped-queue") as profile:

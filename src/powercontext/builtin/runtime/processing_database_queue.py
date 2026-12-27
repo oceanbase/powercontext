@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Row, delete, func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -117,14 +117,24 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
                     head = [row for row in head if row.scope_id not in deferred or row.put_at <= cutoff]
         if not head:
             return ()
+        return await self._take(binding_name, head, held, limit)
+
+    async def _take(
+        self, binding_name: str, head: Sequence[Row[tuple[object, ...]]], held: dict[str, bool], limit: int
+    ) -> tuple[QueuedScope, ...]:
+        table = ARTIFACT_PROCESSING_QUEUE_TABLE
         taken: list[QueuedScope] = []
         # The deletes share one short transaction. Nodes delete in the same order, so one that meets a
         # row another node is removing waits for that node's commit and then finds the row gone.
         async with self._database.transaction() as connection:
+            local_cleanup = limit
             for row in head:
                 if len(taken) == limit:
                     break
                 scope_id, report_generation, put_at = row.scope_id, row.report_generation, row.put_at
+                local_only = held.get(scope_id, False)
+                if local_only and not local_cleanup:
+                    continue
                 removed = await connection.execute(
                     delete(table).where(
                         table.c.binding_name == binding_name,
@@ -136,6 +146,11 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
                 )
                 # Drain stale ordinary copies even during a long pause so they
                 # cannot pin the queue head. The durable retry is untouched.
+                # A healthy peer can still serve a locally blocked request. Never
+                # use the overread as extra cleanup capacity, and yield the rest
+                # of this batch if another consumer is already draining the head.
+                if local_only:
+                    local_cleanup = local_cleanup - 1 if removed.rowcount == 1 else 0
                 if removed.rowcount == 1 and scope_id not in held:
                     taken.append(QueuedScope(scope_id, report_generation, put_at))
         return tuple(taken)

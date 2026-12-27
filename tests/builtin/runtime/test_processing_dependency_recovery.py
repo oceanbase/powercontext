@@ -151,6 +151,53 @@ def test_recovery_shares_one_slot_with_backlog_before_the_scan_wraps(tmp_path, q
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("queue_kind", ["database", "memory"])
+def test_paused_and_recovered_backlogs_refill_in_batches(tmp_path, queue_kind):
+    class Outage:
+        paused = True
+
+        def blocked(self, family, *, local, capability, stage):
+            return self.paused and capability == "generation" and stage == "global"
+
+    async def scenario():
+        async with _profile(tmp_path, "refill") as profile:
+            db = profile.database
+            health = Outage()
+            intents = _ObservedIntents()
+            async with db.transaction() as connection:
+                for i in range(48):
+                    await intents.request(connection, f"{i:03}", BINDING)
+
+            resume = asyncio.Event()
+            stop = asyncio.Event()
+
+            async def interrupt(work):
+                if health.paused and int(work.scope_id) < 4:
+                    raise DependencyInterrupted("paused", capability="generation", stage="global")
+
+            launcher = _Launcher(db, on_work=interrupt, gates={"012": resume, "024": stop})
+            queue = DatabaseArtifactProcessingQueue(db) if queue_kind == "database" else None
+            async with _supervisor(
+                profile, launcher, queue=queue, recovery=health, intents=intents, queue_limit=8
+            ) as sup:
+                await _wait(lambda: (BINDING, "012") in launcher.active, timeout_seconds=20)
+                paused_reads = intents.request_scans
+                health.paused = False
+                resume.set()
+                await _wait(lambda: (BINDING, "024") in launcher.active, timeout_seconds=20)
+                starts = [int(a.scope_id) for a in launcher.assignments]
+                assert starts[:13] == list(range(13))
+                assert [i for i in starts[13:] if i < 4] == list(range(4))
+                assert [i for i in starts[13:] if i >= 4] == list(range(13, 25))
+                assert sup.family_status["memory"]["failed"] == 0
+                # A stocked FIFO should not need a new schedule read for each single-slot completion.
+                assert paused_reads <= 6
+                assert intents.request_scans - paused_reads <= 6
+                stop.set()
+
+    asyncio.run(scenario())
+
+
 def test_standby_resumes_a_deferred_message_without_a_new_put(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "resume-standby") as profile:
@@ -194,6 +241,38 @@ def test_database_queue_leaves_a_fresh_message_for_healthy_peers(tmp_path):
                 QueuedScope("old", 0, old),
             )
             assert await queue.pop(BINDING, 2) == (QueuedScope("fresh", 0, now),)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("local_only", "peer_first", "remaining"), [(True, False, ("c",)), (True, True, ("b", "c")), (False, False, ())]
+)
+def test_database_queue_preserves_extra_peer_work_but_drains_cluster_stale_messages(
+    tmp_path, local_only, peer_first, remaining
+):
+    async def scenario():
+        async with _profile(tmp_path, "peer-overread") as profile:
+            db = profile.database
+            queue = DatabaseArtifactProcessingQueue(db)
+            async with db.transaction() as connection:
+                old = await database_utc_now(connection) - timedelta(hours=1)
+            await queue.put(BINDING, [QueuedScope(scope, 0) for scope in ("a", "b", "c", "ready")], old)
+
+            peer = DatabaseArtifactProcessingQueue(db)
+
+            async def interrupted(_connection, scopes):
+                if peer_first:
+                    # A peer takes the first message after this node read the head.
+                    assert await peer.pop(BINDING, 1) == (QueuedScope("a", 0, old),)
+                return {scope: local_only for scope in scopes if scope != "ready"}
+
+            # The extra candidates let this node reach ready work even though
+            # it cannot serve a, b or c. Only a healthy peer can make use of c.
+            assert await queue.pop(BINDING, 2, held_messages=interrupted, grace_seconds=1) == (
+                QueuedScope("ready", 0, old),
+            )
+            assert await peer.pop(BINDING, 2) == tuple(QueuedScope(scope, 0, old) for scope in remaining)
 
     asyncio.run(scenario())
 
