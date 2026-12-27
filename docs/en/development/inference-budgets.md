@@ -73,7 +73,7 @@ applying its own request count, timeout, input allowance, and output cap. Retry 
 | --- | --- | --- |
 | Atomic extraction / reconciliation | Keep contiguous windows and comparison batches; selection checks both legacy business limits and request allowances; final SDK input is checked separately | Only reducible rejections before any model call use existing window reduction; reject oversized single or minimum comparison inputs; never advance past unprocessed input |
 | Ordinary Profile generation | Preserve the previous Profile and select a contiguous Source prefix | One deadline spans local selections; an already-sent request or retry overflow never starts fresh generation; commit only the processed prefix |
-| Automatic Experience incubation | Keep complete Task Outcomes; reject oversized individual cases rather than slicing; check complete requests | Do not publish incomplete cases or advance failed input |
+| Automatic Experience incubation | Keep complete Task Outcomes and select a contiguous Source prefix; reject oversized individual cases rather than slicing; check complete requests | Only a rejection before any request was sent reduces the window; commit only the processed prefix; do not publish incomplete cases or advance failed input |
 | Explicit Experience / Skill generation | Caller-selected evidence is required; check both character bounds and the complete request | Reject rather than dropping evidence or creating a degraded Candidate |
 | Handoff | Count objective, rollover reasons, required evidence, and output instructions | Do not omit essential handoff information to fit |
 | Seven Topic stages | Preserve probe, planner, temporary, reduce, and related strategies; bind each operation and check retry history | Reuse one authoritative work budget, reservations, fence, cursor CAS, and atomic publication; retries neither replace ledgers nor reset allowances |
@@ -101,6 +101,10 @@ request, and when `embedding_input_tokens_per_batch_limit` is set the adapter pa
 request fits both ceilings. Every input text is checked before the first send: individual texts that exceed either the
 per-text limit or the per-batch token limit are rejected immediately without splitting the text or sending partial
 batches, and vector count, order, and profile stay unchanged.
+
+A query that is too long to embed, by these limits or by the provider's own, does not fail default retrieval. Context
+preparation and `auto` searches continue with text search, report `inference_unavailable`, and log the fallback with
+`failure_reason=context_overflow`. Explicit vector and hybrid searches still raise.
 
 Embedding `extra_body.input` overrides are unsupported, including null or empty values. Configuration rejects them,
 and injected Pydantic AI embedders check their effective model and Embedder settings before the first batch is sent,
