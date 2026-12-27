@@ -17,7 +17,10 @@ description: "通过生产 HTTP 接口建立可复现的知识库 RAG 两阶段�
    - **阶段一（non-LLM 检索实验）**：文档定位层采用信息检索领域公认的标准库 **`ir-measures`** 计算标准 IR 指标（`Recall@K`、`Precision@K`、`MRR@K`、`MAP@K`、`Hit@K`、可选 `NDCG@K`），零 LLM 成本、结果完全确定；证据片段诊断（交付上下文上的局部子串匹配）仅作为研发内部观测项，不参与跨产品胜负判定。阶段一不引入任何 LLM、模型凭证或 Ragas 依赖。PowerContext 侧只负责数据集适配、生产 HTTP 驱动、轨迹转换与运行清单落盘，不重写任何第三方指标定义。
    - **阶段二（with-LLM 生成实验）**：复用阶段一落盘的 `retrieval_trace.jsonl`，由评测侧调用**固定外部生成 LLM** 读取 `/retrieve` 交付上下文生成完整回答（无需等待知识库插件内置 QA 接口，可独立跑通），再由外部裁判 LLM 基于 Ragas 0.4.x `ragas.metrics.collections` 评估 **`AnswerAccuracy`**（含无答案题拒答准确率）与 **`Faithfulness`**；上下文语义层（`ContextRelevance`、`ContextPrecisionWithReference`、`ContextRecall`）作为阶段二的可选辅助诊断，按数据集标注特征按需启用。
 3. **阶段一跑通“导入 → 解析 → 分片 → 检索与上下文装配”全链路，不改动任何生产代码**：全部通过生产 HTTP 接口（`/v1/plugins/knowledge-base/api`）端到端执行，不为解析和分片环节另建独立打分体系（仅记录基础的导入失败计数）；真正做量化打分的对象是 `/retrieve` 返回的检索与上下文装配结果，覆盖 `fts` / `vector` / `hybrid` 三种检索模式与上下文展开参数。文档级 IR 指标对分片与展开参数不敏感，这类改动在阶段一通过内部证据片段诊断观测，在阶段二通过生成实验效果与可选 `ContextRelevance` 量化。
-4. **阶段一聚焦单一多文档公开数据集 MultiHop-RAG，同一数据集自然衔接两阶段实验；后续按任务特性扩展中文生成与原始 PDF/Office**：阶段一仅适配 **MultiHop-RAG**（英文多文档全库检索，ODC-BY），冒烟测试复用其固定种子小样本配置；该数据集经实证具备 100% 对齐的文档 `url` 与逐字 `fact` 证据句，同时自带跨文档推理 `answer` 与 301 道 `null_query` 无答案题，可直接贯穿阶段一（non-LLM 检索实验）与阶段二（with-LLM 生成实验）。中文数据集 **CRUD-RAG** 经实证缺少稳定的 `corpus-to-qrels` 文档映射，不作为标准 IR 基准，明确归位为后续中文生成实验（with-LLM）候选；待 PDF/Office 解析服务合入注册表后，再直接导入原始文件扩展 **FinanceBench** 与 **InduOCRBench**。
+4. **阶段一采用中英双基线（MultiHop-RAG + DuReader-retrieval），覆盖英文多文档检索与中文检索器专项，并按数据集分轨报告；后续扩展中文生成与原始 PDF/Office**：
+   - **英文多文档主基线（MultiHop-RAG，ODC-BY）**：609 篇新闻 / 2,556 题，经实证 `url` 与逐字 `fact` 100% 对齐，同时自带跨文档推理 `answer` 与 301 道 `null_query` 无答案题，自然贯通阶段一（non-LLM 检索实验）与阶段二（with-LLM 生成实验）。
+   - **中文检索基线（DuReader-retrieval / MTEB `DuRetrieval`）**：提供标准中文 `corpus` / `queries` / `relevance` 表，用于阶段一专项检验 jieba 中文分词、中文全文检索、`BAAI/bge-small-zh-v1.5` 向量召回与 RRF 混合排序；由于全量语料达 100,001 条短段落，阶段一默认采用固定种子抽样与锁定背景负样本池规模（不参与阶段二生成实验），且两个数据集按各自任务与语言分别报告，**严禁合并总分**。
+   - **后续扩展**：中文数据集 **CRUD-RAG** 经实证缺少稳定的 `corpus-to-qrels` 文档映射，不作为标准 IR 基准，明确归位为后续中文生成实验（with-LLM）候选；待 PDF/Office 解析服务合入注册表后，再直接导入原始文件扩展 **FinanceBench** 与 **InduOCRBench**。
 
 # Motivation
 
@@ -51,7 +54,7 @@ RAG 评测的方法论与工具链在社区已经相当成熟，但检索实验�
 **目标**：
 
 - 通过知识库真实 HTTP API 驱动“建库 → 配置 → 上传导入 → 检索与装配”，不修改任何生产代码。
-- **阶段一（non-LLM 检索实验）**：基于 `ir-measures` 与内部证据句诊断，在 **MultiHop-RAG** 上建立可离线重算、可复现的零 LLM 检索质量基线，覆盖 `fts` / `vector` / `hybrid` 三模式对比。
+- **阶段一（non-LLM 检索实验）**：基于 `ir-measures` 与内部证据句诊断，在 **MultiHop-RAG**（英文多文档）与 **DuReader-retrieval**（中文检索，固定种子抽样 + 锁定背景池）上建立可离线重算、可复现的零 LLM 检索质量基线，覆盖 `fts` / `vector` / `hybrid` 三模式对比并按数据集独立报告。
 - 先并行建好并跑稳新套件，随后在阶段一收尾 PR 中完成旧 `evaluation/knowledge_base/` 退场与解析回归迁移，结束阶段一时仅维护一套评测套件。
 - **阶段二（with-LLM 生成实验）**：在同一批 `retrieval_trace.jsonl` 上接入固定外部生成 LLM 与 Ragas 裁判，完成端到端回答准确率（含 `null_query` 拒答）与忠实度评估，并为可选上下文语义诊断、中文生成扩展（CRUD-RAG）与原始 PDF/Office 评测预留清晰边界。
 
@@ -59,7 +62,7 @@ RAG 评测的方法论与工具链在社区已经相当成熟，但检索实验�
 
 - 不为评测便利修改 `plugins/knowledge-base/` 的生产逻辑或开放测试专用后门接口。
 - 阶段一不引入任何 LLM（生成或裁判）、模型凭证或 Ragas 依赖；所有 with-LLM 实验统一归属阶段二。
-- 阶段一不引入第二个数据集；中文生成语料（CRUD-RAG）与 PDF/Office 数据集作为后续扩展。
+- 阶段一不将不同语言与粒度的数据集分数合并为单一总分，也不直接用全量 10 万条 DuReader-retrieval 语料硬灌日常回归；中文生成语料（CRUD-RAG）与 PDF/Office 数据集作为后续扩展。
 - 不自建私有指标实现，也不把多个指标强行合成为单一总分；对外横评的主口径只使用公认第三方标准库产出的指标。
 - 不使用 LLM 生成的合成数据或人工自建标注集作为主评测基准。
 - 不将跨会话记忆或纯长上下文评测（如 `LoCoMo`、`LongMemEval`、`AA-LCR`、`LongBench v2`）混入文档知识库评测（记忆评测继续归属 `evaluation/memory/`）。
@@ -74,12 +77,12 @@ RAG 评测的方法论与工具链在社区已经相当成熟，但检索实验�
 
 ```mermaid
 flowchart LR
-  D["公开数据集<br/>MultiHop-RAG"] --> P["prepare<br/>下载校验并转为兼容语料"]
+  D["公开数据集<br/>MultiHop-RAG（英）<br/>DuReader-retrieval（中）"] --> P["prepare<br/>下载校验并转为兼容语料"]
   P --> R["run<br/>生产 HTTP 导入与 /retrieve"]
   R --> T["retrieval_trace.jsonl<br/>原始命中块、交付上下文与运行清单"]
-  T --> S1["阶段一：non-LLM 检索评测<br/>ir-measures 标准 IR + 证据句诊断"]
-  T --> G2["阶段二：with-LLM 生成评测<br/>固定外部 LLM 生成回答 + Ragas 裁判<br/>（AnswerAccuracy / 拒答 / Faithfulness + 可选语义诊断）"]
-  S1 --> O["report.json + report.md<br/>分模式对比、诊断与明细"]
+  T --> S1["阶段一：non-LLM 检索评测<br/>ir-measures 标准 IR + 证据句诊断（按标注）"]
+  T --> G2["阶段二：with-LLM 生成评测<br/>固定外部 LLM 生成回答 + Ragas 裁判<br/>（MultiHop-RAG：AnswerAccuracy / 拒答 / Faithfulness）"]
+  S1 --> O["report.json + report.md<br/>按数据集分轨对比、诊断与明细"]
   G2 --> O
 ```
 
@@ -143,7 +146,7 @@ uv run --project evaluation kb-rag-eval score \
   --work-dir .artifacts/kb-eval/multihop_rag
 ```
 
-快速冒烟测试无需独立数据集，直接运行同一数据集的小样本配置（`configs/multihop_rag_smoke.yaml`）即可。
+快速冒烟测试无需独立数据集，直接运行阶段一数据集的固定种子小样本配置（`configs/multihop_rag_smoke.yaml`、`configs/dureader_retrieval_smoke.yaml`）即可。
 
 ## 数据集选型与分期
 
@@ -156,13 +159,14 @@ uv run --project evaluation kb-rag-eval score \
 5. **与阶段解析能力匹配**：阶段一兼容当前已注册解析器，阶段二 PDF/Office 直接使用原始文件。
 6. **许可清晰且具备行业采用度**。
 
-### 阶段一数据集（仅 MultiHop-RAG，同时衔接阶段二生成实验）
+### 阶段一数据集（中英双基线：MultiHop-RAG + DuReader-retrieval）
 
 | 角色 | 数据集 | 语言与规模 | 标注特点与实证特征 | 许可 | 评测定位 |
 | --- | --- | --- | --- | --- | --- |
-| **唯一基线** | [MultiHop-RAG](https://github.com/yixuantt/MultiHop-RAG)（COLM 2024） | 英文；609 篇新闻（`corpus.json`）/ 2,556 题（`MultiHopRAG.json`，含 2,255 道可答题与 301 道 `null_query`） | 原生面向**全库跨 2–4 篇文档检索**，问题语义自包含；实证核验 `corpus.json` 609 条 `url` 100% 唯一、6,084 条 `evidence_list[].url` 100% 匹配语料、`evidence_list[].fact` 100% 为对应正文 `body` 的精确逐字子串（长度中位数 161 字符、P90 257 字符、最长 538 字符）；`answer` 高度精简（可答题中 59.6% 为 `Yes`/`No`、79.6% 为单词、99.5% ≤ 3 词），`null_query` 固定为 `"Insufficient information."` | ODC-BY | 阶段一（non-LLM 检索实验）唯一基线，固定种子小样本配置兼作冒烟；同时天然衔接阶段二（with-LLM 生成实验），覆盖跨文档问答准确率、`null_query` 拒答与忠实度评估 |
+| **英文多文档主基线** | [MultiHop-RAG](https://github.com/yixuantt/MultiHop-RAG)（COLM 2024） | 英文；609 篇新闻（`corpus.json`）/ 2,556 题（`MultiHopRAG.json`，含 2,255 道可答题与 301 道 `null_query`） | 原生面向**全库跨 2–4 篇文档检索**，问题语义自包含；实证核验 `corpus.json` 609 条 `url` 100% 唯一、6,084 条 `evidence_list[].url` 100% 匹配语料、`evidence_list[].fact` 100% 为对应正文 `body` 的精确逐字子串（长度中位数 161 字符、P90 257 字符、最长 538 字符）；`answer` 高度精简（可答题中 59.6% 为 `Yes`/`No`、79.6% 为单词、99.5% ≤ 3 词），`null_query` 固定为 `"Insufficient information."` | ODC-BY | 阶段一（non-LLM 检索实验）英文主基线，固定种子小样本配置兼作冒烟；同时天然衔接阶段二（with-LLM 生成实验），覆盖跨文档问答准确率、`null_query` 拒答与忠实度评估 |
+| **中文检索基线** | [DuReader-retrieval](https://aclanthology.org/2022.emnlp-main.357/)（[MTEB `DuRetrieval`](https://huggingface.co/datasets/mteb/DuRetrieval)，revision `8d9b3d6a6a62b7fd2d4df0821d612366dc52d14e`） | 中文；`dev` split 含 100,001 条段落（`corpus`）/ 2,000 题（`queries`）/ 9,839 条相关性标注（`default`） | 提供标准 `(_id, text, title)` 与 `(query-id, corpus-id, score)` 相关性表，可直接构造标准 IR `qrels`；实证语料为 150–400 字搜索引擎短段落（`title` 多为空），**不含参考答案与证据句标注** | 数据卡未显式声明开源许可（原 DuReader 多限学术/非商业研究）；对外发布前须核查，默认限内部评测 | 阶段一（non-LLM 检索实验）中文基线：专项检验 jieba 分词、中文 FTS、`BAAI/bge-small-zh-v1.5` 向量召回与 RRF 排序；因全量 10 万条经 HTTP 逐篇导入与单锁 CPU Embedding 耗时过高，默认采用**固定种子 query 抽样 + 锁定背景负样本池规模**；不参与证据句诊断与阶段二生成实验 |
 
-阶段一仅维护一个适配器（`multihop_rag`）。中文生成语料（CRUD-RAG）与 PDF/Office 数据集作为阶段二及后续扩展候选，见下表。
+阶段一维护两个独立适配器（`multihop_rag`、`dureader_retrieval`），按数据集分轨报告，**不合并中英文总分**。中文生成语料（CRUD-RAG）与 PDF/Office 数据集作为阶段二及后续扩展候选，见下表。
 
 ### 阶段二与后续扩展数据集
 
@@ -198,9 +202,9 @@ uv run --project evaluation kb-rag-eval score \
 | **生成问答主层** | 评测侧固定外部生成 LLM + `ragas.metrics.collections` 裁判 | **`AnswerAccuracy`**（含 `null_query` 拒答准确率）、**`Faithfulness`**；可选 `AnswerRelevancy`（需 Embedding）；`NoiseSensitivity` 仅适用于带完整长参考答案的数据集 | **阶段二主口径**：无需等待知识库内置 QA 接口，直接读取 `retrieval_trace.jsonl` 中交付上下文生成“简要依据 + 最终结论”的完整回答并评分（详见 5.3） |
 | **可选上下文语义诊断** | `ragas.metrics.collections` 裁判 | `ContextRelevance`（无需参考答案，推荐用于 `expand_*` 信噪比消融）；`ContextPrecisionWithReference`、`ContextRecall`（按数据集标注特征启用，见 5.4） | **阶段二可选补充**：无需生成回答即可单独观察装配信噪比与语义覆盖 |
 
-阶段一报告按 `mode × top_k` 表格展示 IR 指标，**不合并为单一总分**，解读规则如下：
+阶段一报告按数据集分轨呈现 `mode × top_k` IR 指标表格（MultiHop-RAG 与 DuReader-retrieval 独立列示），**不跨数据集或跨指标合并为单一总分**，解读规则如下：
 
-- **IR 层是阶段一唯一的门禁与横评口径**：`Recall@K` / `MRR@K` 不允许明显退化；高频迭代与回归只跑这一层（零成本、确定性、可进常规 CI）。
+- **IR 层是阶段一唯一的门禁与横评口径**：`Recall@K` / `MRR@K` 不允许明显退化；高频迭代与回归只跑这一层（零成本、确定性、可进常规 CI）。在 DuReader-retrieval 上跨版本对比时，必须保证抽样种子与背景负样本池规模完全一致（池子规模变化会直接移动绝对分数）。
 - **IR 层对装配改动不敏感**：只调整分片、`expand_section`、`expand_document` 或 `context_max_chars` 时，文档 ID 命中集合往往完全不变，IR 分数会“纹丝不动”。这类改动在阶段一只能通过内部证据片段诊断观测（证据句是否仍出现在交付上下文里），其对问答质量与信噪比的净影响在阶段二由生成指标与可选 `ContextRelevance` 量化；在此之前不要用“IR 分数没变”断言装配改动没有收益。
 - **两阶段指标并列、不互相替代**：阶段二接入后，检索层与生成/语义层协同归因（检索低 + 生成低 → 检索引擎问题；检索高 + 证据缺失或生成低 → 解析 / 分片 / 装配或跨文档推理问题；检索高 + 回答正确但 `ContextRelevance` 低 → 装配噪音过大；检索高 + `Faithfulness` 低 → 模型幻觉或干扰上下文误导）。
 - **与 MultiHop-RAG 论文口径的关系**：官方检索评测按“证据句是否整句出现在单个召回 chunk 文本中”判定相关性，并按 chunk 排名计算 `MRR@10` / `MAP@10` / `Hits@4` / `Hits@10`；我们按金标文档判定并按文档首次命中排名计分，因此两层数值不可直接对比。报告可额外输出严格按官方规则计算的“论文协议”对照列（见 5.2），仅用于与论文表格对照。
@@ -221,7 +225,7 @@ uv run --project evaluation kb-rag-eval score \
 ### Phase 1A：新套件落地与基线稳定
 
 - 现有 `evaluation/knowledge_base/` 全部文件、6 个单测文件的导入路径及 `.github/workflows/master.yml` 中的 `knowledge-base-evaluation` 任务**暂不做改动**。
-- 在 `evaluation/knowledge_base_rag/` 落地完整的新套件（阶段一仅标准 IR 层与内部证据片段诊断，不含 Ragas；只适配 MultiHop-RAG），跑通离线单测以及 MultiHop-RAG 的真实本地服务基线，并在 `.github/ci-paths.toml` 与 `.github/CODEOWNERS` 中补充 `evaluation/knowledge_base_rag/**`。
+- 在 `evaluation/knowledge_base_rag/` 落地完整的新套件（阶段一仅标准 IR 层与按标注启用的内部证据片段诊断，不含 Ragas；适配 MultiHop-RAG 与 DuReader-retrieval 两个基线适配器），跑通离线单测以及真实本地服务基线，并在 `.github/ci-paths.toml` 与 `.github/CODEOWNERS` 中补充 `evaluation/knowledge_base_rag/**`。
 
 ### Phase 1B：阶段一最终清理 PR（旧脚本退场）
 
@@ -245,7 +249,9 @@ evaluation/knowledge_base_rag/
 ├── README.md
 ├── configs/
 │   ├── multihop_rag.yaml
-│   └── multihop_rag_smoke.yaml
+│   ├── multihop_rag_smoke.yaml
+│   ├── dureader_retrieval.yaml
+│   └── dureader_retrieval_smoke.yaml
 ├── src/powercontext_eval_knowledge_base_rag/
 │   ├── __init__.py
 │   ├── cli.py                # kb-rag-eval: prepare / run / score
@@ -253,7 +259,8 @@ evaluation/knowledge_base_rag/
 │   ├── models.py             # CorpusDocument / EvalQuestion / RetrievalTrace / RunManifest
 │   ├── adapters/
 │   │   ├── base.py           # DatasetAdapter 协议与确定性抽样工具
-│   │   └── multihop_rag.py   # 阶段一唯一适配器（后续扩展再新增 crud_rag.py 等）
+│   │   ├── multihop_rag.py   # 阶段一英文多文档适配器（同时衔接阶段二生成实验）
+│   │   └── dureader_retrieval.py  # 阶段一中文检索适配器（固定种子抽样 + 锁定背景池）
 │   ├── client.py             # 生产 Knowledge Base HTTP 客户端
 │   ├── pipeline.py           # prepare / ingest / retrieve 编排
 │   ├── ir_eval.py            # qrels / run 构造与 ir-measures 指标计算（含空命中与导入失败口径）
@@ -273,7 +280,7 @@ evaluation/knowledge_base_rag/
 
 | 配置分组 | 必填字段 | 可选字段与内置默认值 |
 | --- | --- | --- |
-| `dataset` | `adapter`（阶段一仅 `multihop_rag`） | `split`（适配器默认）、`sample_docs`（默认全量或配置指定）、`seed`（`42`）、`cache_dir` |
+| `dataset` | `adapter`（阶段一为 `multihop_rag` / `dureader_retrieval`） | `split`（适配器默认）、`sample_docs` / `sample_queries`、`background_pool_size`（DuReader-retrieval 必填或默认锁定）、`seed`（`42`）、`cache_dir` |
 | `server` | `base_url` | `api_prefix`（`/v1/plugins/knowledge-base/api`）、`api_key_env`（可选，默认无鉴权头）、`timeout_seconds`（`120`） |
 | `knowledge_base` | 无 | `chunking`（默认沿用服务端默认设置；显式指定时调用 `PATCH /settings`） |
 | `retrieval` | 无 | `modes`（`[fts, vector, hybrid]`）、`top_k`（`[3, 5, 10]`）、`expand_document`（`true`）、`expand_section`（`false`）、`expand_links`（`0`）、`context_max_chars`（`null`，不截断） |
@@ -335,13 +342,16 @@ class EvalQuestion(BaseModel):
 
 | 数据集 | 原始格式与标注字段 | 入库文件格式 | 适配与保真说明 |
 | --- | --- | --- | --- |
-| **MultiHop-RAG**（阶段一唯一基线，衔接阶段二） | `corpus.json`（`title`、`body`、`url`、`source`、`published_at`）+ `MultiHopRAG.json`（`query`、`answer`、`question_type`、`evidence_list[].url` & `fact`） | `.md` | 91.2%（2,331/2,556）的 query 明确提及 `source`、18.0%（459/2,556）提及日期，而 `title + body` 中仅 44.5% 含 `source`、0% 含 ISO 日期（官方 `simple_retrieval.py` 也将三者写入元数据）；因此 `.md` 将 `title` 渲染为一级标题并在其下保留 `Source` 与 `Published` 元数据行，**原样保留 `body` 正文不做段落改写**。实证 `url`（609/609 唯一）与 `evidence_list[].url`（6,084/6,084）100% 匹配，直接映射为 `doc_id`；`evidence_list[].fact`（6,084/6,084）100% 为正文逐字子串，直接复用为 `reference_contexts`；适配器启动时仍执行一致性断言 |
+| **MultiHop-RAG**（阶段一英文基线，衔接阶段二） | `corpus.json`（`title`、`body`、`url`、`source`、`published_at`）+ `MultiHopRAG.json`（`query`、`answer`、`question_type`、`evidence_list[].url` & `fact`） | `.md` | 91.2%（2,331/2,556）的 query 明确提及 `source`、18.0%（459/2,556）提及日期，而 `title + body` 中仅 44.5% 含 `source`、0% 含 ISO 日期（官方 `simple_retrieval.py` 也将三者写入元数据）；因此 `.md` 将 `title` 渲染为一级标题并在其下保留 `Source` 与 `Published` 元数据行，**原样保留 `body` 正文不做段落改写**。实证 `url`（609/609 唯一）与 `evidence_list[].url`（6,084/6,084）100% 匹配，直接映射为 `doc_id`；`evidence_list[].fact`（6,084/6,084）100% 为正文逐字子串，直接复用为 `reference_contexts`；适配器启动时仍执行一致性断言 |
+| **DuReader-retrieval**（阶段一中文检索基线） | MTEB `DuRetrieval` `dev` split：`corpus`（`_id`、`text`、`title`，100,001 条）+ `queries`（`_id`、`text`，2,000 条）+ `default`（`query-id`、`corpus-id`、`score`，9,839 条） | `.md`（待 `TXT_ADAPTER` 注册后可选切回 `.txt`） | 保持段落 `text` 逐字不变（仅当 `title` 非空时作为标题，空 `title` 不插合成标题）；`_id` 直接映射为 `doc_id`，相关性表直接构造标准 IR `qrels`（适配器校验 `query-id` / `corpus-id` 唯一命中及 `score` 等级规则）。无 `reference_contexts` 与 `reference_answer`，仅运行阶段一标准 IR 层 |
 | **CRUD-RAG**（后续中文生成实验候选） | `80000_docs` 纯文本 `.txt` 中文新闻 + QA 标注集（`1doc`/`2docs`/`3docs_QA.json`） | `.md`（待 `TXT_ADAPTER` 注册后切回 `.txt`） | 保持正文逐字不变，不插入合成标题。实证 `news1`–`news3` 与 `80000_docs` 几乎不精确匹配、2doc/3doc 缺 URL 且存在少量构建错误，因此**不强行伪造 `reference_doc_ids` 或文档级 qrels**，明确归位为阶段二及后续中文生成实验（with-LLM 端到端回答与上下文语义评测），接入前需固定任务子集、语料构建方式与异常样本排除清单 |
 | **FinanceBench / InduOCRBench / Office**（阶段二及后续） | 原始 `.pdf` / `.docx` / `.xlsx` / `.pptx` | **保持原始文件格式** | 依赖对应解析器合入并注册到 `PARSERS`，不做外部格式预转换 |
 
 ### 确定性抽样与无答案题处理
 
-- **按文档分组抽样**：冒烟与基线配置允许设置 `sample_docs` 与固定 `seed`（MultiHop-RAG 全量 609 篇，冒烟取固定种子小样本）。抽样时必须保证选中题目的**全部 `reference_doc_ids`** 连同固定比例的背景干扰文档一并入库，杜绝“题目在评测集、部分金标文档缺失”的构造失真。
+- **确定性抽样与锁定背景负样本池**：
+  - **MultiHop-RAG**：全量 609 篇可直接完整入库；冒烟配置按文档分组设置 `sample_docs` 与固定 `seed`，保证选中题目的**全部 `reference_doc_ids`** 连同固定比例背景文档一并入库，杜绝金标缺失。
+  - **DuReader-retrieval**：全量 `corpus` 达 100,001 条，经当前生产 HTTP `POST /uploads` 逐篇上传、单锁 2 线程 CPU ONNX 嵌入（`batch_size=1`）及 SQLite 全表余弦扫描耗时过长（小时级），不适合作为日常基线全量灌入。阶段一默认采用**固定种子 query 抽样 + 锁定规模的随机背景负样本池**（将选中 query 的全部相关正样本 passage 与固定数量的随机背景负样本一并入库），并在 `manifest` 中记录 `sample_queries`、`background_pool_size` 与 `seed`；跨版本对比必须在相同池子规模下进行，避免因池子大小变化导致绝对 IR 分数漂移。
 - **无答案题隔离**：当 `has_answer == False`（如 MultiHop-RAG 的 `null_query`）时，其 `reference_doc_ids` 与 `reference_contexts` 为空。构造打分输入前即将其物理剥离至独立切片 `unanswerable_slice`，**不进入任何正向指标聚合**；否则标准 IR 库会因缺少 qrels 将其判为未标注查询，而阶段二的 Ragas LLM 指标也会与可答题混算。无答案切片在阶段一单独统计命中数与最高分分布，在阶段二单独统计**拒答准确率**；这与 MultiHop-RAG 官方检索评测跳过 `null_query` 的做法一致。注意与空命中区分：`has_answer == True` 但检索返回空的题目**不剥离**，按 0 分计入主指标分母（见 5.1）。
 
 ## 4. 生产 HTTP 执行契约与上下文装配映射
@@ -455,20 +465,20 @@ result = ir_measures.calc_aggregate(MEASURES, qrels, run)
 
 - **系统信息**：仓库 git commit、目标数据库后端（SQLite / SeekDB / OceanBase）、知识库插件版本、嵌入模型名称与 revision（当前固定为 `BAAI/bge-small-zh-v1.5` / `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59`）。
 - **实验参数**：实际生效的 `chunking` 配置、`retrieval` 参数矩阵（`modes`、`top_k`、`expand_*`、`context_max_chars`）、`published_revision` 列表。
-- **数据集与评测框架**：数据集名称、上游版本/commit、下载文件 SHA-256 校验和、许可证标识、抽样种子与样本数、`ir-measures` 版本与 provider 后端标识、指标定义列表（`R@K` / `P@K` / `RR@K` / `AP@K` / `Success@K` / 可选 `nDCG@K`）、证据诊断的匹配算法、阈值、空白归一化方式与三类计数口径；若启用论文协议对照列，额外记录其规则来源（官方 `retrieval_evaluate.py` 的 commit）。阶段二额外记录 Ragas 版本、固定外部生成模型（Provider / 模型 / 温度 / prompt 版本）与裁判模型（Provider / 模型 / 温度），严禁记录密钥值。
+- **数据集与评测框架**：数据集名称、上游版本/commit（含 MTEB revision）、下载文件 SHA-256 校验和、许可证标识、抽样种子与样本数（DuReader-retrieval 额外记录 `sample_queries` 与 `background_pool_size`）、`ir-measures` 版本与 provider 后端标识、指标定义列表（`R@K` / `P@K` / `RR@K` / `AP@K` / `Success@K` / 可选 `nDCG@K`）、证据诊断的匹配算法、阈值、空白归一化方式与三类计数口径；若启用论文协议对照列，额外记录其规则来源（官方 `retrieval_evaluate.py` 的 commit）。阶段二额外记录 Ragas 版本、固定外部生成模型（Provider / 模型 / 温度 / prompt 版本）与裁判模型（Provider / 模型 / 温度），严禁记录密钥值。
 
 **许可合规约束**：
 
-- `ODC-BY`（MultiHop-RAG，阶段一唯一数据集）可用于内部评测与附带署名的公开报告；后续扩展的 `Apache-2.0`（CRUD-RAG）同样可用于内部评测与署名发布。
-- 含非商业或禁止演绎条款的数据集（如阶段二的 FinanceBench 论文条款、InduOCRBench）仅限内部评测，任何对外发布前必须单独复核原始许可条款。
+- `ODC-BY`（MultiHop-RAG，阶段一英文基线）可用于内部评测与附带署名的公开报告；后续扩展的 `Apache-2.0`（CRUD-RAG）同样可用于内部评测与署名发布。
+- **DuReader-retrieval**（阶段一中文检索基线，MTEB `DuRetrieval` 数据卡未显式声明开源许可，原 DuReader 系列多限学术与非商业研究）以及含非商业或禁止演绎条款的阶段二数据集（FinanceBench 论文条款、InduOCRBench）默认**仅限内部评测**，任何对外发布前必须单独复核原始许可条款。
 
 **验证计划与 CI 边界（明确区分夹具/Mock 与真实服务运行）**：
 
 | 验证层次 | 运行方式与外部依赖 | 验证目标 | 是否纳入常规 PR CI |
 | --- | --- | --- | --- |
-| **离线单测与本地夹具** | `uv run --directory evaluation pytest -m "not live"`；使用静态微缩数据集夹具与本地 Mock HTTP Server | 验证数据集适配器转换、按文档抽样确定性、最小 YAML 默认值解析、HTTP 请求/重试/错误处理、`retrieval_trace.jsonl` 到 IR `run`/`qrels` 的映射、可答题空命中与导入失败记 0 的口径、证据句诊断的三类计数、指标激活降级与报告渲染 | 是（不依赖外网、真实模型或付费 API） |
-| **真实本地服务冒烟** | 启动真实 PowerContext Server + Knowledge Base 插件（SQLite/SeekDB/OceanBase）运行主数据集固定种子小样本配置（`multihop_rag_smoke.yaml`） | 验证真实 `/uploads`、异步导入轮询、`/retrieve` 响应字段映射与端到端 IR 打分打通 | 否（`@pytest.mark.live` / 手动或定时验收） |
-| **公开数据集基线运行** | 真实 PowerContext Server + MultiHop-RAG 完整或固定种子基线配置 | 产出可复现的检索基线报告并指导知识库检索优化 | 否（手动触发或独立基线任务，避免外网抖动与算力阻塞 PR） |
+| **离线单测与本地夹具** | `uv run --directory evaluation pytest -m "not live"`；使用静态微缩数据集夹具与本地 Mock HTTP Server | 验证数据集适配器转换（MultiHop-RAG / DuReader-retrieval）、确定性抽样与背景池构造、最小 YAML 默认值解析、HTTP 请求/重试/错误处理、`retrieval_trace.jsonl` 到 IR `run`/`qrels` 的映射、可答题空命中与导入失败记 0 的口径、证据句诊断的三类计数、指标激活降级与报告渲染 | 是（不依赖外网、真实模型或付费 API） |
+| **真实本地服务冒烟** | 启动真实 PowerContext Server + Knowledge Base 插件（SQLite/SeekDB/OceanBase）运行固定种子小样本配置（`multihop_rag_smoke.yaml`、`dureader_retrieval_smoke.yaml`） | 验证真实 `/uploads`、异步导入轮询、`/retrieve` 响应字段映射与中英文端到端 IR 打分打通 | 否（`@pytest.mark.live` / 手动或定时验收） |
+| **公开数据集基线运行** | 真实 PowerContext Server + MultiHop-RAG（全量）与 DuReader-retrieval（固定种子抽样 + 锁定背景池） | 产出可复现的中英文检索基线报告并指导知识库检索优化 | 否（手动触发或独立基线任务，避免外网抖动与算力阻塞 PR） |
 
 # Drawbacks
 
@@ -477,9 +487,9 @@ result = ir_measures.calc_aggregate(MEASURES, qrels, run)
 3. **阶段一无法量化上下文装配收益**：文档级 IR 指标只看命中的文档 ID 集合与排序，分片参数、`expand_section` / `expand_document`、`context_max_chars` 的改动往往完全不改变 IR 分数。阶段一只能依靠内部证据片段诊断提供部分可观测性，对最终问答效果与信噪比的正式量化留待阶段二完成；在此之前不要用“IR 分数不变”断言装配改动没有收益。
 4. **证据片段诊断对分片边界与文本封装敏感**：内部诊断项基于局部字符串匹配，当一条长证据被切分到两个相邻 chunk，或文本封装导致空白微调时，可能出现偏低打分。它只作为内部研发观测项，不用于对外比较；需结合文档级标准 IR 指标与阶段二端到端生成表现综合解读。
 5. **阶段一暂不覆盖 PDF / OCR 与生成式回答质量**：受限于当前插件解析注册表与零 LLM 边界，阶段一结果不能反映扫描件 PDF、复杂表格或回答幻觉率，这些能力在阶段二通过固定外部生成模型 + 裁判以及原始 PDF/Office 语料补齐。
-6. **单嵌入模型对英文数据集分数的制约**：知识库插件当前锁定中文优先模型 `BAAI/bge-small-zh-v1.5`，而阶段一唯一数据集 MultiHop-RAG 是英文，向量召回表现会受该模型跨语言能力限制。这属于客观暴露出的产品约束（也是混合检索中 FTS 价值的观察点），解读分数时必须显式说明，不能误归因为评测工具缺陷。
+6. **单嵌入模型对中英文基线的非对称影响**：知识库插件当前锁定中文优先模型 `BAAI/bge-small-zh-v1.5`，在英文 MultiHop-RAG 上向量召回会受跨语言能力限制，而在中文 DuReader-retrieval（C-MTEB 同生态语料）上向量模型具备较强的域内拟合优势。这两项都属于客观暴露出的产品特性（也凸显对比 `fts`/`vector`/`hybrid` 的价值），解读中英文分数时必须分轨说明。
 7. **阶段二 with-LLM 实验带来成本、波动与短答案约束**：生成模型与 Ragas 裁判存在 token 费用与输出波动，因此整体放在阶段二并显式开启；同时 MultiHop-RAG 极短的金标 `answer`（59.6% `Yes`/`No`）不适合直接喂给 `ContextRecall` 或 `NoiseSensitivity`，须按 5.3 / 5.4 的适配边界使用。
-8. **阶段一暂不覆盖中文检索基线**：中文分词（jieba）、中文全文检索与中文向量召回的表现不在阶段一基线内；CRUD-RAG 经实证缺少稳定文档映射，归位为后续中文生成实验候选。
+8. **DuReader-retrieval 的短段落粒度、抽样敏感性与许可限制**：DuReader-retrieval 源自搜索引擎短段落（约 150–400 字，多无标题），几乎不触发长文档分片或 `expand_section`/`expand_document` 展开，主要反映分词、FTS、向量模型与 RRF 排序，不代表长文档解析能力；受限于 10 万条全量通过生产 HTTP 逐篇导入的耗时，阶段一采用固定种子抽样与锁定背景负样本池（分数随池子大小变化，不可跨池子规模直比）；此外，其对外发布需先核实原始许可条款。
 9. **证据句级诊断与论文口径不可直接对比**：官方按“证据句整句出现在单个 chunk 内”判定并按 chunk 排名计分，我们按金标文档判定并按文档首次命中排名计分，两层数值不可互相印证；需要对比时只能启用可选的“论文协议”对照列（见 5.2）。
 
 # Rationale and alternatives
@@ -493,7 +503,7 @@ result = ir_measures.calc_aggregate(MEASURES, qrels, run)
 | **阶段二评测框架（Ragas 0.4.x）** | Ragas 0.4.x `ragas.metrics.collections`：生成主层 `AnswerAccuracy` + `Faithfulness`，可选语义诊断 `ContextRelevance`（及按数据特征启用的 `ContextPrecisionWithReference` / `ContextRecall`） | （1）旧版 `LLMContextPrecisionWithReference` / `LLMContextRecall` / `ResponseRelevancy` + `evaluate()`；（2）不区分数据特征直接把 MultiHop-RAG 短 `answer` 喂给 `ContextRecall` | 方案（1）的旧类均已弃用、与 `collections` 不兼容；方案（2）在 59.6% `Yes`/`No` 短答案上无法拆出多跳子陈述，导致 `ContextRecall` 失真。`collections` 是 Ragas 官方主线，按指标与数据集特征匹配才能避免失真 |
 | **评测框架** | 阶段一单层标准 IR 库（`ir-measures`）+ 内部诊断，阶段二在同一批轨迹上叠加固定外部生成与 Ragas `collections`，全程不合并总分 | 自行实现 L1–L4 全链路打分引擎、自定义证据对齐规则与私有模型客户端 | 评测领域已有成熟开源框架，自研完整打分体系工程投入高、维护成本大；标准库组合已覆盖检索定位（阶段一）与生成/语义评估（阶段二），缺失的细粒度诊断再按需补充 |
 | **旧 `evaluation/knowledge_base/` 处置** | 阶段一拆为两步：Phase 1A 并行新建跑稳，Phase 1B 作为阶段一最后一步通过独立 PR 迁出解析夹具并下线旧脚本 | （1）首 PR 同步删除旧脚本并改写 6 个单测与 CI；（2）把旧脚本无限期拖到阶段一之外 | 方案（1）将新套件搭建与历史测试迁移耦合，放大变更风险；方案（2）导致长期双轨维护。两步都在阶段一收口兼顾了低风险与单一维护面 |
-| **阶段一数据集** | 只用 **MultiHop-RAG**（英文多文档全库检索，ODC-BY），冒烟复用固定种子子集；入库保留 `source` 与 `published_at` 元数据行 | （1）阶段一同时把 **CRUD-RAG** 当中文标准 IR 主测；（2）将 **Qasper** 直接用作全库检索主集；（3）额外维护 **watsonxDocsQA** 冒烟适配器 | 方案（1）经实证不成立：CRUD-RAG 的 QA 参考新闻与 `80000_docs` 几乎不精确匹配、缺 URL 且含少量构建错误，缺少稳定 `corpus-to-qrels` 映射，应归位后续中文生成实验（with-LLM）；MultiHop-RAG 经实证 `url`/`fact` 100% 精确对齐且同时支持两阶段实验。Qasper 原生是单篇论文问答，含大量依赖特定论文的歧义问题；`watsonxDocsQA` 测试集仅 30 题且 2/3 为合成题，用主数据集的小样本做冒烟即可避免多维护一套适配器 |
+| **阶段一数据集** | **中英双基线**：英文 **MultiHop-RAG**（609 篇多文档全库检索，ODC-BY，入库保留 `Source`/`Published` 元数据，贯通两阶段）+ 中文 **DuReader-retrieval**（MTEB `DuRetrieval`，固定种子抽样 + 锁定背景负样本池，专测中文分词/FTS/向量/RRF），两套结果分轨报告 | （1）阶段一把 **CRUD-RAG** 当中文标准 IR 主测；（2）阶段一仅测英文 MultiHop-RAG 不含中文检索；（3）将 **Qasper** 直接用作全库检索主集；（4）额外维护 **watsonxDocsQA** 冒烟适配器 | 方案（1）经实证不成立：CRUD-RAG 的 QA 参考新闻与 `80000_docs` 几乎不精确匹配、缺 URL 且含少量构建错误，缺少稳定 `corpus-to-qrels` 映射，应归位后续中文生成实验（with-LLM）。方案（2）无法在阶段一观测 jieba 分词、中文 FTS 与中文向量召回，而 DuReader-retrieval 提供标准 `corpus`/`queries`/`relevance` 表，配合固定种子抽样即可低成本补齐中文 non-LLM 检索轨道。Qasper 原生是单篇论文问答，含大量依赖特定论文的歧义问题；`watsonxDocsQA` 测试集仅 30 题且 2/3 为合成题，用阶段一基线的小样本做冒烟即可避免多维护额外适配器 |
 | **阶段二 PDF / Office 语料形态** | 直接上传原始 `.pdf` / `.docx` / `.xlsx` / `.pptx` 文件 | 在评测适配器内预先将 PDF 转为 Markdown 再上传 | 预转换会绕过知识库自身的解析与 OCR 链路，无法测出真实导入质量 |
 | **阶段一评测范围** | 全链路走生产 HTTP 接口，在 `/retrieve` 出口用标准 IR 层评估召回与排序，装配改动仅作内部诊断观测，生成实验归属阶段二 | 阶段一直接端到端接入生成 LLM 与 LLM 裁判，或仅做离线余弦打分 | 阶段一保持零 LLM 成本与确定性以便高频回归与进 CI，而离线余弦无法覆盖上传、分片、jieba/FTS、RRF 融合与 `expand_*` 上下文展开 |
 
@@ -505,17 +515,19 @@ result = ir_measures.calc_aggregate(MEASURES, qrels, run)
 - **PowerContext 现有体系**：[RFC 2570](2570-knowledge-base.md) 定义了知识库插件的数据模型与 API；`evaluation/memory/longmemeval_v2/`、`evaluation/coding/swebench_pro/` 与 `evaluation/artifact_evolution/` 提供了 `powercontext-eval` 套件组织、环境变量凭证管理、可选依赖隔离与可离线重算证据的既有模式。
 - **[Ragas](https://docs.ragas.io/)**（[arXiv:2309.15217](https://arxiv.org/abs/2309.15217)，阶段二使用）：成熟的 RAG 评测框架；0.4.x 主线在 `ragas.metrics.collections` 提供 `AnswerAccuracy`、`Faithfulness`、`AnswerRelevancy`、`NoiseSensitivity`、`ContextRelevance`、`ContextPrecisionWithReference`、`ContextRecall` 等 LLM 判定指标（异步 `ascore` 接口）与 `llm_factory` 模型接入方式。原 `IDBasedContextPrecision` / `IDBasedContextRecall`、`NonLLMContextPrecisionWithReference` / `NonLLMContextRecall` 已在 `ragas.metrics` 中标记弃用并在 v1.0 移除，且 `collections` 中无直接等价物。
 - **[ir-measures](https://github.com/terrierteam/ir_measures)**（阶段一使用）：面向 TREC / BEIR 生态的标准信息检索评测库，提供 `R@K`、`P@K`、`RR@K`、`AP@K`、`Success@K`、`nDCG@K` 等公认定义的指标计算（需搭配 `pytrec_eval-terrier` 等 provider 后端），指标定义与 MultiHop-RAG 等数据集的 IR 评测口径对应。
-- **[MultiHop-RAG](https://arxiv.org/abs/2401.15391)**（[官方检索评测脚本](https://github.com/yixuantt/MultiHop-RAG/blob/main/retrieval_evaluate.py) / [官方 QA 评测脚本](https://github.com/yixuantt/MultiHop-RAG/blob/main/qa_evaluate.py)）：阶段一与阶段二共享的基线数据集；检索脚本按“证据句整句出现在单个召回 chunk 文本中”判定相关性并计算 `MRR@10` / `MAP@10` / `Hits@10` / `Hits@4`，与本文档级主口径不同，因此仅作对照参考（见 5.2 的论文协议对照列）；官方 QA 脚本基于空格分词交集判对，在短实体名与拒答场景下存在较高误判风险，因此阶段二改用 Ragas LLM 裁判。
+- **[MultiHop-RAG](https://arxiv.org/abs/2401.15391)**（[官方检索评测脚本](https://github.com/yixuantt/MultiHop-RAG/blob/main/retrieval_evaluate.py) / [官方 QA 评测脚本](https://github.com/yixuantt/MultiHop-RAG/blob/main/qa_evaluate.py)）：阶段一与阶段二共享的英文基线数据集；检索脚本按“证据句整句出现在单个召回 chunk 文本中”判定相关性并计算 `MRR@10` / `MAP@10` / `Hits@10` / `Hits@4`，与本文档级主口径不同，因此仅作对照参考（见 5.2 的论文协议对照列）；官方 QA 脚本基于空格分词交集判对，在短实体名与拒答场景下存在较高误判风险，因此阶段二改用 Ragas LLM 裁判。
+- **[DuReader-retrieval](https://aclanthology.org/2022.emnlp-main.357/)**（[MTEB `DuRetrieval`](https://huggingface.co/datasets/mteb/DuRetrieval)）：面向中文网页段落检索的大规模标准 IR 基准，提供规范的 `corpus` / `queries` / `relevance` 表，用于阶段一专项检验中文分词、全文检索、中文向量召回与混合排序。
 - **[OpenViking `benchmark/RAG`](https://github.com/volcengine/OpenViking/tree/main/benchmark/RAG)**：提供了轻量级数据集适配器接口、YAML 驱动配置与按文档抽样的工程参考。
 - **[KnowEval](https://github.com/knowflow-ai/KnowEval)**、[ALCE](https://arxiv.org/abs/2305.14627) 与 **[InduOCRBench](https://arxiv.org/abs/2605.00911)**：分别在企业级端到端评测（含拒答三档、置信区间与重复运行噪声底线）、句子级引用核验，以及 OCR 保真度与 RAG 召回损失关联分析上提供了方法论先例，可作为阶段二扩展参考。
 
 # Unresolved questions
 
-在启动实现前，以下三项细节需在评审或 [Issue #3423](https://github.com/oceanbase/powercontext/issues/3423) 的任务拆解中确认：
+在启动实现前，以下四项细节需在评审或 [Issue #3423](https://github.com/oceanbase/powercontext/issues/3423) 的任务拆解中确认：
 
-1. **MultiHop-RAG 的阶段一抽样规模与切片口径**：确认阶段一默认跑全量 609 篇语料还是固定种子子集（冒烟建议 20–30 篇文档 + 对应题目，基线建议全量），以及 `null_query` 切片与 `unanswerable_slice` 的统计字段是否需要补充。阶段一指标集已固定为标准 IR 层加内部证据片段诊断，无需再确认是否引入 LLM 裁判。
-2. **阶段一是否默认附带装配消融扫描**：文档级 IR 指标对 `expand_*` 与 `context_max_chars` 不敏感，因此阶段一默认只跑单组装配配置，装配改动通过内部证据片段诊断观测；需确认是否在基线配置中额外附带 `expand_document=false` vs `true` 的对照（仅用于内部诊断），还是完全留给进阶 YAML 按需开启。
+1. **阶段一抽样规模与 DuReader-retrieval 背景池口径**：确认 MultiHop-RAG 基线默认跑全量 609 篇（冒烟 20–30 篇）以及 `unanswerable_slice` 的统计字段；同时确认 DuReader-retrieval 基线的 `sample_queries`、锁定背景负样本池规模（例如 5,000 或 10,000 条段落）、`score` 相关性等级/二值化规则，以及对外引用前的原始许可条款核查。
+2. **阶段一是否默认附带装配消融扫描**：文档级 IR 指标对 `expand_*` 与 `context_max_chars` 不敏感，因此阶段一默认只跑单组装配配置，装配改动通过内部证据片段诊断观测；需确认是否在 MultiHop-RAG 基线配置中额外附带 `expand_document=false` vs `true` 的对照（仅用于内部诊断），还是完全留给进阶 YAML 按需开启。
 3. **旧解析器哈希基线的去留**：在 Phase 1B 清理旧 `evaluation/knowledge_base/` 时，确认 `legacy.py` 与 `legacy-baseline.json` 是否仍有回归价值需要迁入 `tests/knowledge_base/`，还是可以随旧 CLI 一并移除。
+4. **CRUD-RAG 阶段二接入前的固定语料契约**：在启动中文生成实验扩展前，确认 CRUD-RAG 的目标任务子集、固定语料构建方式与异常样本排除清单。
 
 **刻意排除在阶段一范围之外的后续工作**：
 
@@ -528,7 +540,7 @@ result = ir_measures.calc_aggregate(MEASURES, qrels, run)
 # Future possibilities
 
 - **阶段二：with-LLM 生成实验与可选上下文语义诊断**：在阶段一稳定基线之上，对同一批 `retrieval_trace.jsonl` 接入固定外部生成 LLM 与 Ragas 裁判，启用 `AnswerAccuracy`（含 `null_query` 拒答准确率）与 `Faithfulness` 量化端到端问答质量，并按需启用 `ContextRelevance` 等可选语义诊断评估上下文装配信噪比；未来知识库内置生成接口就位后可无缝切换回答来源。
-- **中文生成实验扩展（CRUD-RAG）**：在阶段一单数据集基线与阶段二生成链路稳定后，接入 **CRUD-RAG**（明确任务子集、固定语料与异常样本规则），依托其完整中文长参考答案评估中文场景下的端到端回答质量、忠实度与上下文语义召回。
+- **中文生成实验扩展（CRUD-RAG）**：在阶段一中英检索基线与阶段二生成链路稳定后，接入 **CRUD-RAG**（明确任务子集、固定语料与异常样本规则），依托其完整中文长参考答案评估中文场景下的端到端回答质量、忠实度与上下文语义召回，与阶段一的 DuReader-retrieval 形成中文“纯检索 + 端到端生成”双轨互补。
 - **阶段二原始 PDF / Office 与 OCR 评测**：待 PDF 与办公文档解析服务合入注册表后，直接上传原始文件接入 **FinanceBench**（企业年报 PDF 与表格）和 **InduOCRBench**（11 类工业 OCR 挑战场景），量化从解析/OCR 失真到最终检索召回与回答准确率的衰减链路，并按需补充 **LegalBench-RAG** 与 **DuReader-vis**。
 - **单文档内长文切块检索专项**：若需专门评估长文档内部切块与段落召回，可在遵循原始任务假设的前提下引入 **Qasper**，严格按 `path_prefix` 隔离至单篇论文范围内检索，不与全库检索混算。
 - **多嵌入模型与重排能力对比**：待知识库解除 `BAAI/bge-small-zh-v1.5` 单模型限制或引入 reranker 后，复用同一套固定语料与查询集，量化多语言嵌入模型、查询改写与重排对中英文召回的真实收益。
