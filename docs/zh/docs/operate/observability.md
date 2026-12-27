@@ -183,6 +183,7 @@ powercontext_server_dependency_state{dependency="artifact_processing_supervisor"
 - **运行中 Leader 停滞判断**：需同时满足采集新鲜、存在 pending 证据（`observed_pending_scopes>0`、`used_workers>0` 或新鲜快照下 `unacknowledged_requests>0`），且在启动宽限期后持续窗口内 `last_acknowledgement_timestamp_seconds` 与 `completed_total` 无增长。确认为 `0` 时用宽限期与持续窗口判断，勿用当前时间减零。
 - **避免误报空闲实例**：禁用自动处理、Standby 角色与纯 API 无 Supervisor 均属正常状态。
 - **保持目标与部署边界**：分别抓取 API 与后台目标，切勿将同部署的 API/后台积压快照或 Leader/Standby 计数相加。同时监控 `pending_observation_failures_total`、`telemetry_collection_failures_total` 与 `telemetry_log_records_dropped_total`；Trace 交付排查请查看 Collector/backend 自身指标。
+- **多进程处理**：`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` 或 `redis` 时 Standby 进程同样运行 Worker。`used_workers`、`available_workers`、`completed_total`、`failed_total`、`timeouts_total`、attempt 耗时直方图和 `last_acknowledgement_timestamp_seconds` 描述的是被抓取的那个进程：数量需要把同一部署的所有后台目标相加，确认时间取其中最新的，确认进展要在所有后台目标上判断，不能只看 Leader。`ready`、`retry_wait`、`blocked`、`blocked_wait`、`unacknowledged_requests` 和发现耗时仍然只由 Leader 产生，从报告 `leader` 的目标读取。
 
 端点配置见[配置选项](configuration.md)，故障恢复见[诊断与恢复](troubleshoot.md)。
 

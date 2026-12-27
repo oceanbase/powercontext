@@ -119,6 +119,22 @@ def test_hermes_native_url_precedes_common_url(tmp_path, monkeypatch):
     assert _resolve("hermes") == ("http://memory.example", True)
 
 
+def test_hermes_url_aliases_precede_native_url_without_its_consent(tmp_path, monkeypatch):
+    _write(
+        tmp_path / "HERMES_HOME/powercontext/config.json",
+        {"base_url": "http://memory.example", "allow_insecure_http": True},
+    )
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://common.example")
+    monkeypatch.setenv("POWERCONTEXT_HERMES_ENDPOINT", "http://endpoint.example")
+    assert _resolve("hermes") == ("http://endpoint.example", False)
+    monkeypatch.setenv("POWERCONTEXT_HERMES_SERVER_URL", "http://server.example")
+    assert _resolve("hermes") == ("http://server.example", False)
+    monkeypatch.setenv("POWERCONTEXT_HERMES_BASE_URL", "http://base.example")
+    assert _resolve("hermes") == ("http://base.example", False)
+    monkeypatch.setenv("POWERCONTEXT_HERMES_BASE_URL", "http://memory.example/mcp")
+    assert _resolve("hermes") == ("http://memory.example", True)
+
+
 def test_openclaw_config_path_and_common_url_precedence(tmp_path, monkeypatch):
     custom = _write(
         tmp_path / "custom-openclaw.json",

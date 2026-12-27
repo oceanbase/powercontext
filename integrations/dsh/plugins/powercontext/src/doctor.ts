@@ -16,7 +16,7 @@
 
 import type { ClientSuccess } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
-import { MEMORY_PROTOCOL_RECOVERY, memoryProtocolCheck } from './memory-compatibility.ts'
+import { memoryProtocolCheck, memoryProtocolRecovery } from './memory-compatibility.ts'
 import { publicErrorCode } from './diagnostics.ts'
 import { authenticationRejection, bodyFailureDetails, type BodyFailureDetails, InvalidResponseError,
   RESPONSE_ISSUES, ResponseReadError, ServerResponseError, TransportError } from './errors.ts'
@@ -134,7 +134,7 @@ export function operationFailure(operation: string, error: unknown): DoctorCheck
     else if (error.statusCode === 403) result = check(operation, 'authorization_failed', 'The authenticated principal is not allowed to perform this operation.',
       'Check the principal permissions for this operation and selected Scope on the running Server.')
     else if (error.statusCode === 422 && code === 'legacy_memory_operation_unsupported') result = check(operation, code,
-      'The request uses the unsupported legacy Memory collection protocol.', MEMORY_PROTOCOL_RECOVERY)
+      'The request uses the unsupported legacy Memory collection protocol.', memoryProtocolRecovery('dsh'))
     else if (error.statusCode === 404 && error.code === undefined) result = check(operation, 'required_route_missing', 'The required operation returned HTTP 404 without a domain error code.',
       'Check this operation in the Server API and proxy route table, the plugin base-path setting, and the installed Server/plugin refs. A 404 alone cannot identify which configuration is wrong.')
     else if (error.statusCode === 404 && code === 'scope_not_found') result = check(operation, code, 'The Server could not find the requested Scope.',
@@ -246,7 +246,7 @@ function routes(response: ClientSuccess, flush: boolean): DoctorCheck {
   const body = response.value
   if (response.status !== 200 || !record(body) || typeof body.openapi !== 'string' || !body.openapi.startsWith('3.')
     || !record(body.paths)) invalid(operation, response, 'openapi')
-  const memory = memoryProtocolCheck(body['x-powercontext-feature-contracts'], 'openapi')
+  const memory = memoryProtocolCheck(body['x-powercontext-feature-contracts'], 'openapi', 'dsh')
   if (!memory.ok) return { ...check(operation, memory.code, memory.message, memory.recovery),
     http_status: response.status, ...requestId(response.requestId) }
   const required = [...CORE_OPERATIONS, ...flush ? ['flush_memory' as const] : []]
@@ -291,7 +291,7 @@ function nativeMcpCatalog(catalog: unknown, scope?: unknown): DoctorCheck {
   const powerContextTools = mcpTools.filter(name => name.startsWith('mcp__powercontext__'))
   if (powerContextTools.some(name => ['mcp__powercontext__revise_memory_entry', 'mcp__powercontext__retire_memory_entry'].includes(name))) {
     return check(operation, 'legacy_memory_operation_unsupported',
-      'The running tool catalog still exposes legacy Memory collection mutations.', MEMORY_PROTOCOL_RECOVERY)
+      'The running tool catalog still exposes legacy Memory collection mutations.', memoryProtocolRecovery('dsh'))
   }
   if (powerContextTools.length) {
     return { ...check(operation, 'native_mcp_tools_visible',
