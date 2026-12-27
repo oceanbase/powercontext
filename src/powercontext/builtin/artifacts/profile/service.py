@@ -44,7 +44,7 @@ from powercontext.builtin.artifacts.profile.models import (
     SourceWindow,
     normalize_profile_markdown,
 )
-from powercontext.builtin.inference.recovery import processing_calls
+from powercontext.builtin.inference.recovery import fitting_window, processing_calls
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -107,7 +107,7 @@ async def _generate_within_budget(
     timeout = getattr(generator, "timeout_seconds", None)
     deadline = asyncio.timeout(timeout)
     try:
-        async with deadline:
+        async with deadline, fitting_window("profile.generate"):
             return await _generate_profile_prefix(generator, window, previous_content)
     except TimeoutError as error:
         if not deadline.expired():

@@ -26,9 +26,11 @@ import pytest
 from pydantic import AnyHttpUrl, SecretStr
 from sqlalchemy import event, select, update
 
+from powercontext.builtin.inference import AdmissionDecision, InferenceBudgetExceededError
 from powercontext.builtin.inference.recovery import (
     DependencyInterrupted,
     classify,
+    fitting_window,
     model_call,
     preflight,
     processing_calls,
@@ -175,6 +177,109 @@ def test_idle_synchronous_caller_waits_for_regular_refresh_and_one_trial(tmp_pat
                     )
                     await control.refresh()
                     assert not statements
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("operation", ["experience.incubate", "profile.generate"])
+def test_recovery_trial_reaches_the_model_after_a_window_shrinks(tmp_path, monkeypatch, operation):
+    pytest.importorskip("pydantic_ai")
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.runtime import CaptureSource, composition, open_builtin_runtime
+    from powercontext.builtin.runtime.config import GenerationOperationBudgetConfig
+    from powercontext.builtin.scope import ScopeDraft
+
+    sent = 0
+
+    async def respond(messages, info):
+        nonlocal sent
+        sent += 1
+        return ModelResponse(parts=[TextPart("{}")])
+
+    async def open_model(*args, **kwargs):
+        model = FunctionModel(respond)
+        return model, model
+
+    monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
+
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'prefix.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_headers={"authorization": SecretStr("credential-for-fixture")},
+                generation_operation_budgets={operation: GenerationOperationBudgetConfig(input_tokens_limit=9_000)},
+            ),
+        )
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+            assert runtime.scopes is not None and runtime.profiles is not None
+            scope = (
+                await runtime.scopes.create(ScopeDraft(title="Trial", summary="Trial", idempotency_key="trial"))
+            ).scope_id
+            for i in range(4):
+                await runtime.sources.for_scope(scope).capture(
+                    CaptureSource(source_id=f"task-{i}", content="x" * 20_000, metadata={"kind": "task-outcome"})
+                )
+            db = runtime.primary_database
+            control = db.processing_recovery
+            assert control is not None
+            key = control.targets["generation"].key
+            assert key is not None
+            async with db.transaction() as conn:
+                await report(conn, key, identity="absent", result="shared")
+            await _expire(db, key)
+            await control.prime()
+            await control.refresh()
+
+            # Four Sources and then two exceed the input budget before any send.
+            # The first fitting prefix must be able to prove recovery on its own.
+            if operation == "experience.incubate":
+                result = await runtime.experience.for_scope(scope).incubate()
+            else:
+                await runtime.profiles.put_policy(scope, generation_enabled=True, expected_version=0)
+                result = await runtime.profiles.flush(scope)
+            assert (result.previous_cursor, result.current_cursor, result.high_watermark) == (0, 1, 4)
+            assert sent == 1
+            async with db.transaction() as conn:
+                rows, _ = await read_states(conn, (key,))
+                assert rows[key].state.phase == "healthy"
+
+    asyncio.run(scenario())
+
+
+def test_smaller_prefix_obeys_a_local_cooldown_started_by_another_task(tmp_path):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+    rejection = AdmissionDecision(
+        allowed=False,
+        operation="experience.incubate",
+        dimension="input_tokens",
+        estimated_value=2,
+        limit_value=1,
+        estimator_id="fixture",
+        estimator_version="1",
+    )
+
+    async def trip_cooldown():
+        for _ in range(3):
+            with pytest.raises(DependencyInterrupted) as failure:
+                async with model_call("generation", operation="profile.generate"):
+                    raise exc.ModelHTTPError(503, "fixture")
+            assert failure.value.reason == "5xx"
+
+    async def scenario():
+        async with _database(tmp_path) as db:
+            db.processing_recovery = _controller(db)
+            async with processing_calls(db), fitting_window(rejection.operation):
+                with pytest.raises(InferenceBudgetExceededError):
+                    async with model_call("generation", operation=rejection.operation):
+                        raise InferenceBudgetExceededError(rejection)
+                await asyncio.create_task(trip_cooldown())
+                with pytest.raises(DependencyInterrupted) as blocked:
+                    async with model_call("generation", operation=rejection.operation):
+                        pytest.fail("the smaller prefix must not bypass the new cooldown")
+                assert blocked.value.reason == "paused"
 
     asyncio.run(scenario())
 

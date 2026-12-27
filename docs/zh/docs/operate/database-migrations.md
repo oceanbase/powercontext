@@ -116,7 +116,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
-| `000` | 未发布 | — | `000` | 在调度租约表中增加可空的依赖恢复状态 |
+| `000` | 未发布 | — | `000` | 增加 Dream 历史索引和调度租约表中的可空依赖恢复状态列 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 
@@ -134,7 +134,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 flowchart LR
   V13["1.3.0: v1_3_0_000"] --> M1["v1_4_1_001 -> v1_4_1_006"]
   V14["1.4.0: v1_4_0_000"] --> M1
-  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> DRAFT["000"]
+  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> D000["000"]
 ```
 
 `status` 与 `plan` 在机器字段前输出 `source_migration`、`target_migration` 与 `pending_migrations`；`apply` 与 `verify` 输出 `migration`。
@@ -188,6 +188,8 @@ make release-check
 > [!NOTE]
 > 历史版本对照：1.5.2 的数据库 head 为 `v1_5_0_005`，Source 采集迁移 `v1_5_0_006` 接在其后。使用原 PR 编号标识的 Source 采集开发库和恢复计划须重建，运行时不提供别名。1.6.0 至 1.6.2 共用 `v1_6_0`，1.6.3 的数据库 head 为 `v1_6_3`，1.6.4 为 `v1_6_4`。
 
+共享未发布修订 `000` 接在 `v1_6_4` 之后，增加 Dream 历史索引 `ix_pc_dream_operation_list` `(scope_id, operation, accepted_at, run_id)`，保留已有运行载荷，为按操作过滤的历史读取提供索引支持；已有托管数据库需要显式迁移。
+
 ## 初始化与维护职责
 
 含有 `pc_schema_revision` 的数据库均视为受管库（包括未知 revision）。Profile 准入先验证整库结构与领域状态，局部领域检查通过无法跳过整库检查。
@@ -231,7 +233,7 @@ powercontext server db-migrate verify --bundle processing --env-file .env \
 
 - **前置与锁协调**：执行前须自行停止全部写入者并暂停自动重启；操作复用结构迁移的目标锁、备份策略与维护连接。OceanBase 须指定固定维护主机、`--evidence-dir` 与 `--lock-coordination single-host`，上次运行未结束时需传入准确确认 token。
 - **单事务与幂等恢复**：所有权声明与租约撤销在同一事务中提交，提交前失败整体回滚。中断后保留原配置、迁移 ID、备份策略与证据目录继续；配置已匹配时只读返回，成功后重试不再撤销租约。
-- **前置证据与向量校验**：接受操作前校验原迁移证据、revision 校验和以及数据库保存的 embedding profile；即使命令行遗漏 embedding 配置，也会在生成计划前拒绝向量存储。
+- **前置证据与向量校验**：接受操作前校验原迁移证据、revision 校验和以及数据库保存的 embedding profile。Atomic Memory 投影维护即使命令行遗漏 embedding 配置，也会在生成计划前拒绝向量存储；Processing 配置维护只接受创建这些向量的 Embedding 设置，profile 缺失或与库中不一致时，在写入任何内容前以 `embedding_profile_mismatch` 停止。
 
 ## Atomic Memory 投影维护
 

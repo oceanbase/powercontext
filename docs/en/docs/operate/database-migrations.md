@@ -183,7 +183,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
-| `000` | Unreleased | — | `000` | Nullable dependency recovery state in processing leases |
+| `000` | Unreleased | — | `000` | Dream history index and nullable dependency recovery state in processing leases |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -333,6 +333,8 @@ head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development 
 plans using the former PR-based Source collection identity must be rebuilt. There is no runtime alias.
 Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3` and 1.6.4 to `v1_6_4`.
 
+The shared unpublished revision `000` follows `v1_6_4` and adds the Dream history index `ix_pc_dream_operation_list` on `(scope_id, operation, accepted_at, run_id)`. It preserves retained Run payloads and supports bounded operation-filtered history reads; existing managed databases require explicit migration.
+
 ## Initialization and maintenance ownership
 
 The following inventory identifies the owners of schema changes and projection repair. "Managed" means that the
@@ -398,12 +400,11 @@ invalidation together. Reopen the plan after an interruption and resume with the
 backup policy, and evidence directory; the original maintenance window and recovery point are retained.
 Successful retry does not invalidate leases again. Full Server validators run before and after the change.
 An already matching configuration is a read-only no-op. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration.
+validate the original migration evidence and recorded revision checksums before accepting work. Atomic Memory
+projection maintenance inspects the stored embedding profile and rejects vector storage before creating a plan, backup
+or maintenance journal, even when embedding settings are omitted from the command configuration. Processing
+configuration maintenance accepts vector storage only with the Embedding settings that created the vectors; a missing
+or different profile stops it with `embedding_profile_mismatch` before anything is written.
 
 ## Atomic Memory projection maintenance
 

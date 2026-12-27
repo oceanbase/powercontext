@@ -31,7 +31,7 @@ from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
-from powercontext.builtin.inference.errors import InferenceUnavailableError
+from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceUnavailableError
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -341,21 +341,41 @@ async def topic_stage(stage: str, *, capability: str = "generation", batches: in
             await permit.finish("unused")
 
 
+@dataclass(slots=True)
+class _PrefixWindow:
+    operation: str
+    unsent: Permit | None = None
+
+
+_prefix: ContextVar[_PrefixWindow | None] = ContextVar("processing_prefix", default=None)
+
+
 @asynccontextmanager
-async def model_call(capability: str, *, batches: int = 1, operation: str = "") -> AsyncIterator[None]:
-    """Count the final result once, outside SDK retries, corrections and vector batches."""
-    if _active.get() is None or operation in {"memory.rerank", "memory.write-gate", "prompt_demonstrations"}:
+async def fitting_window(operation: str) -> AsyncIterator[None]:
+    """Keep a trial scoped to one Source window while the caller shrinks an unsent request."""
+    window = _PrefixWindow(operation)
+    token = _prefix.set(window)
+    try:
         yield
-        return
+    finally:
+        _prefix.reset(token)
+        if window.unsent is not None:
+            await window.unsent.finish("unused")
+
+
+async def _admit_call(capability: str, batches: int, window: _PrefixWindow | None) -> Permit:
     permit = _stage.get()
-    if permit is None or permit.capability != capability or permit.used:
+    if window is not None and window.unsent is not None:
+        permit, window.unsent = window.unsent, None
+    elif permit is None or permit.capability != capability or permit.used:
         permit = await _prepare(capability, None, batches)
     if not permit.data or permit.control is None:
-        yield
-        return
+        return permit
+    reused = permit.used
     permit.used = True
     try:
-        if permit.stage or "key" in permit.data or time.monotonic() >= permit.data["until"]:
+        # Another call can close the local gate while the caller shrinks the prefix.
+        if reused or permit.stage or "key" in permit.data or time.monotonic() >= permit.data["until"]:
             reply = await permit.control.request(
                 "verify", token=permit.data["token"], trial=permit.trial, batches=batches
             )
@@ -363,10 +383,32 @@ async def model_call(capability: str, *, batches: int = 1, operation: str = "") 
     except BaseException:
         await permit.finish("unused")
         raise
+    return permit
+
+
+@asynccontextmanager
+async def model_call(capability: str, *, batches: int = 1, operation: str = "") -> AsyncIterator[None]:
+    """Count the final result once, outside SDK retries, corrections and vector batches."""
+    if _active.get() is None or operation in {"memory.rerank", "memory.write-gate", "prompt_demonstrations"}:
+        yield
+        return
+    window = _prefix.get() if capability == "generation" and _stage.get() is None else None
+    if window is not None and window.operation != operation:
+        window = None
+    permit = await _admit_call(capability, batches, window)
+    if not permit.data or permit.control is None:
+        yield
+        return
     try:
         yield
     except asyncio.CancelledError:
         await permit.finish("unknown")
+        raise
+    except InferenceBudgetExceededError as error:
+        if window is not None and not error.requests_sent and error.decision.phase in {"selection", "initial_dispatch"}:
+            window.unsent = permit
+        else:
+            await permit.finish("other")
         raise
     except Exception as error:
         result, delay = classify(error)

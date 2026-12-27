@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add nullable lease recovery state through the registered MySQL DDL executor."""
+"""Index Dream history and add nullable recovery state to processing leases."""
 
 from alembic import context
 

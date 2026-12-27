@@ -38,6 +38,7 @@ from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryCont
 from powercontext.builtin.artifacts.atomic_memory.service import AtomicMemoryService
 from powercontext.builtin.artifacts.experience import (
     EXPERIENCE_INCUBATION_CURSOR_NAME,
+    MAX_EXPERIENCE_INCUBATION_SOURCES,
     Experience,
     ExperienceCandidateInput,
     ExperienceCandidatePipeline,
@@ -117,11 +118,12 @@ from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorize
 from powercontext.builtin.evidence.resolver import AuthorizationContext, EvidenceAuthorizer, EvidenceResolver
 from powercontext.builtin.inference import (
     EmbeddingModel,
+    InferenceBudgetExceededError,
     InferenceUsage,
     InvalidInferenceOutputError,
     TokenEstimator,
 )
-from powercontext.builtin.inference.recovery import processing_calls
+from powercontext.builtin.inference.recovery import fitting_window, processing_calls
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTargetRepository
 from powercontext.builtin.persistence.artifact_governance import (
     ArtifactGovernance,
@@ -2024,7 +2026,10 @@ class _RelationalExperienceIncubator:
                     self._services.scope_id,
                 )
                 transition = self._trigger.activate(
-                    SourceHighWatermark(sequence=high_watermark, limit=limit),
+                    SourceHighWatermark(
+                        sequence=high_watermark,
+                        limit=min(limit, MAX_EXPERIENCE_INCUBATION_SOURCES),
+                    ),
                     state,
                 )
                 rows = () if not transition.actions else await self._sources(connection, transition.actions[0])
@@ -2064,10 +2069,14 @@ class _RelationalExperienceIncubator:
                     source_count=0,
                     candidate_count=0,
                 )
-            plans = await pipeline.incubate(tuple(row.value for row in eligible_rows))
+            async with fitting_window("experience.incubate"):
+                incubated_rows, plans = await _incubate_prefix(pipeline, eligible_rows)
+            through = action.through
+            if len(incubated_rows) < len(eligible_rows):
+                through = eligible_rows[len(incubated_rows)].journal_position - 1
             selection = current_prompt("experience.incubate")
             prompt_refs = () if selection is None or selection.artifact is None else (selection.artifact,)
-            _validate_experience_plans(plans, eligible_rows)
+            _validate_experience_plans(plans, incubated_rows)
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:
@@ -2077,7 +2086,7 @@ class _RelationalExperienceIncubator:
                 for candidate in await review.propose_experience_batch(plans, artifacts=prompt_refs):
                     candidate_ids.append(candidate.candidate_id)
                     candidates.append(candidate)
-                for proposal in await self._services.recurrence_ledger().record_window(connection, eligible_rows):
+                for proposal in await self._services.recurrence_ledger().record_window(connection, incubated_rows):
                     target_content = await self._services.repositories.artifacts.get(
                         connection,
                         self._services.scope_id,
@@ -2096,7 +2105,7 @@ class _RelationalExperienceIncubator:
                     connection,
                     self._services.scope_id,
                     EXPERIENCE_INCUBATION_CURSOR_NAME,
-                    transition.state,
+                    SourceCursor(sequence=through),
                     expected_generation=None if state_row is None else state_row.generation,
                 )
                 if on_commit is not None:
@@ -2105,12 +2114,12 @@ class _RelationalExperienceIncubator:
                     for candidate in candidates:
                         await self._services.approve_generated(connection, candidate)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=action.through < high_watermark)
+                    await processing.complete(connection, remaining_work=through < high_watermark)
             return ExperienceIncubationResult(
                 previous_cursor=action.after,
                 high_watermark=high_watermark,
-                current_cursor=action.through,
-                source_count=len(eligible_rows),
+                current_cursor=through,
+                source_count=len(incubated_rows),
                 candidate_count=len(candidate_ids),
                 candidate_ids=tuple(candidate_ids),
             )
@@ -2126,6 +2135,31 @@ class _RelationalExperienceIncubator:
             after=action.after,
             through=action.through,
         )
+
+
+async def _incubate_prefix(
+    pipeline: ExperienceCandidatePipeline,
+    rows: tuple[StoredSource, ...],
+) -> tuple[tuple[StoredSource, ...], tuple[ExperienceCandidateInput, ...]]:
+    """Incubate the window, or as much of its beginning as one request can hold.
+
+    A window that is rejected before anything was sent is halved and tried again. The
+    rest stays behind the cursor for the next window. A single Task Outcome that does
+    not fit on its own is still rejected instead of being silently skipped.
+    """
+
+    while True:
+        try:
+            return rows, await pipeline.incubate(tuple(row.value for row in rows))
+        except InferenceBudgetExceededError as error:
+            if (
+                len(rows) == 1
+                or error.requests_sent
+                or error.decision.phase not in {"selection", "initial_dispatch"}
+                or error.decision.dimension not in {"input_tokens", "context_tokens", "input_bytes"}
+            ):
+                raise
+            rows = rows[: len(rows) // 2]
 
 
 def _validate_experience_plans(
