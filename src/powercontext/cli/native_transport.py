@@ -177,7 +177,7 @@ def _selected_url(host: str, prefix: str, native_url: str | None) -> str:
     if host == "claude-code":
         return _environment_url(prefix + "_SERVER_URL") or native_url or common_url or fallback
     if host == "hermes":
-        return _environment_url(prefix + "_BASE_URL") or native_url or common_url or fallback
+        return environment_url or native_url or common_url or fallback
     if host == "workbuddy":
         return _environment_url(prefix + "_SERVER_URL") or common_url or fallback
     if host in {"zcode", "kimi-code"}:

@@ -118,6 +118,11 @@ TYPESCRIPT_COPIES = {
         f"{_OPENCODE}/src/recall-query.ts",
         f"{_PI}/src/recall-query.ts",
     ),
+    "request-construction.ts": (
+        f"{_DSH}/src/request-construction.ts",
+        f"{_OPENCODE}/src/request-construction.ts",
+        f"{_PI}/src/request-construction.ts",
+    ),
     "transport.ts": (
         f"{_DSH}/src/transport.ts",
         f"{_OPENCLAW}/src/transport.ts",
