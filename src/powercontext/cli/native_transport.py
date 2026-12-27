@@ -182,6 +182,14 @@ def _selected_url(host: str, prefix: str, native_url: str | None) -> str:
         return _environment_url(prefix + "_SERVER_URL") or common_url or fallback
     if host in {"zcode", "kimi-code"}:
         return native_url or _environment_url(prefix + "_SERVER_URL") or _DEFAULT_URL
+    if host == "antigravity":
+        from powercontext.cli.antigravity import antigravity_plugin_dir, saved_server_comes_first
+
+        hook_url = _environment_url(prefix + "_SERVER_URL")
+        configured_url = native_url or saved_url or _antigravity_mcp_url()
+        if saved_server_comes_first(antigravity_plugin_dir()):
+            return hook_url or configured_url or common_url or _DEFAULT_URL
+        return hook_url or common_url or configured_url or _DEFAULT_URL
     return environment_url or common_url or native_url or fallback
 
 
