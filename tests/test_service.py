@@ -59,7 +59,6 @@ from powercontext.service.model import (
     RegistrationState,
     ServiceDefinition,
     ServiceError,
-    ServiceStatus,
     SupportState,
 )
 from powercontext.service.probe import probe_server
@@ -371,18 +370,6 @@ def test_direct_python_executable_definition_remains_current(tmp_path: Path) -> 
     )
 
 
-def test_service_controller_installs_and_starts_one_native_registration(tmp_path: Path) -> None:
-    adapter = FakeAdapter(tmp_path)
-    controller = ServiceController(adapter, probe=_manager_probe(adapter), sleep=lambda _: None)
-
-    status = controller.install()
-
-    assert status.ok
-    assert adapter.definition is not None
-    assert adapter.definition.endpoint == "http://127.0.0.1:8000"
-    assert adapter.events == ["write", "reload", "enable", "start:True"]
-
-
 def test_service_controller_allows_slow_native_startup(tmp_path: Path) -> None:
     adapter = FakeAdapter(tmp_path)
     clock = 0.0
@@ -478,19 +465,6 @@ def test_service_controller_gives_up_after_the_grace_budget(tmp_path: Path) -> N
 
     # A running job earns a bounded extension, never an unbounded wait.
     assert 180.0 <= clock < 182.0
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="login auto-start opt-out is Windows-specific")
-def test_service_controller_can_install_without_login_autostart(tmp_path: Path) -> None:
-    adapter = FakeAdapter(tmp_path)
-    controller = ServiceController(adapter, probe=_manager_probe(adapter), sleep=lambda _: None)
-
-    status = controller.install(start_on_login=False)
-
-    assert status.ok
-    assert adapter.definition is not None and not adapter.definition.start_on_login
-    assert adapter.manager is ManagerState.ACTIVE
-    assert adapter.events == ["write", "reload", "enable", "start:True"]
 
 
 def test_service_install_is_idempotent_when_definition_is_current(tmp_path: Path) -> None:
@@ -760,26 +734,6 @@ def test_service_install_requires_persistent_config_for_shell_server_settings(
     assert "secret-test-token" not in message
     assert "powercontext service install --env-file" in message
     assert adapter.events == []
-
-
-def test_service_install_accepts_a_private_environment_file(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    environment = tmp_path / "powercontext.env"
-    environment.write_text("POWERCONTEXT_SERVER_HTTP_PORT=8123\n", encoding="utf-8")
-    environment.chmod(0o600)
-    _secure_windows_file(environment)
-    adapter = FakeAdapter(tmp_path)
-    controller = ServiceController(adapter, probe=_manager_probe(adapter), sleep=lambda _: None)
-
-    status = controller.install(env_file=environment)
-
-    assert status.ok
-    assert adapter.definition is not None
-    assert adapter.definition.endpoint == "http://127.0.0.1:8123"
-    assert adapter.definition.env_file is not None
-    assert adapter.definition.env_file.path == str(environment)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="UDS listeners are supported on Unix platforms")
@@ -1447,6 +1401,17 @@ def test_launchd_start_kickstarts_a_newly_bootstrapped_job(
     ]
 
 
+def _systemd_registration(adapter: SystemdUserAdapter, definition: ServiceDefinition) -> str:
+    arguments = definition.launcher_arguments()
+    return (
+        "LoadState=loaded\n"
+        f"FragmentPath={adapter.artifact_path}\n"
+        f"ExecStart={{ path={arguments[0]} ; argv[]={' '.join(arguments)} ; ignore_errors=no ; }}\n"
+        "Environment=POWERCONTEXT_SERVICE_OWNED=true "
+        f"POWERCONTEXT_SERVICE_METADATA={encode_metadata(definition)}\n"
+    )
+
+
 @pytest.mark.parametrize("corruption", ["fragment", "path", "arguments", "marker", "metadata"])
 def test_systemd_loaded_registration_requires_matching_fragment_command_and_metadata(
     tmp_path: Path,
@@ -1456,25 +1421,11 @@ def test_systemd_loaded_registration_requires_matching_fragment_command_and_meta
     adapter = SystemdUserAdapter(config_home=tmp_path)
     definition = _definition(tmp_path)
 
-    def output(endpoint: str) -> str:
-        arguments = definition.launcher_arguments()
-        arguments[arguments.index("--endpoint") + 1] = endpoint
-        return (
-            "LoadState=loaded\n"
-            f"FragmentPath={adapter.artifact_path}\n"
-            f"ExecStart={{ path={arguments[0]} ; argv[]={' '.join(arguments)} ; ignore_errors=no ; }}\n"
-            "Environment=POWERCONTEXT_SERVICE_OWNED=true "
-            f"POWERCONTEXT_SERVICE_METADATA={encode_metadata(definition)}\n"
-        )
-
-    monkeypatch.setattr(
-        adapter,
-        "_run",
-        Mock(return_value=subprocess.CompletedProcess(["systemctl"], 0, output(definition.endpoint), "")),
-    )
+    registration = _systemd_registration(adapter, definition)
+    result = subprocess.CompletedProcess(["systemctl"], 0, registration, "")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: result)
     assert adapter.loaded_registration().state is ManagerOwnershipState.OWNED
 
-    foreign = output(definition.endpoint)
     replacements = {
         "fragment": (str(adapter.artifact_path), str(tmp_path / "foreign.service")),
         "path": (f"path={definition.python_executable}", f"path={definition.python_executable}.foreign"),
@@ -1483,12 +1434,7 @@ def test_systemd_loaded_registration_requires_matching_fragment_command_and_meta
         "metadata": (encode_metadata(definition), "invalid-metadata"),
     }
     old, new = replacements[corruption]
-    foreign = foreign.replace(old, new, 1)
-    monkeypatch.setattr(
-        adapter,
-        "_run",
-        Mock(return_value=subprocess.CompletedProcess(["systemctl"], 0, foreign, "")),
-    )
+    result.stdout = registration.replace(old, new, 1)
     assert adapter.loaded_registration().state is ManagerOwnershipState.FOREIGN
 
 
@@ -1551,55 +1497,31 @@ def test_manager_query_failure_reports_unknown_ownership(
 
 
 @pytest.mark.parametrize("state", ["activating", "deactivating"])
-def test_systemd_transitional_manager_state_remains_unknown(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    state: str,
+@pytest.mark.parametrize("command", ["stop", "restart"])
+def test_systemd_transitional_unit_still_receives_the_requested_action(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, command: str
 ) -> None:
     adapter = SystemdUserAdapter(config_home=tmp_path)
-    result = subprocess.CompletedProcess(["systemctl"], 0, stdout=state, stderr="")
-    monkeypatch.setattr(adapter, "_run", Mock(return_value=result))
+    registration = _systemd_registration(adapter, _definition(tmp_path))
+    actions: list[list[str]] = []
 
+    def systemctl(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[2] == "show":
+            output = state if "--property=ActiveState" in argv else registration
+        else:
+            actions.append(argv)
+            output = ""
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    monkeypatch.setattr("powercontext.service.adapters.systemd.run_native_command", systemctl)
     assert adapter.manager_state() is ManagerState.UNKNOWN
+    if command == "stop":
+        adapter.stop()
+    else:
+        adapter.start(reload_definition=True)
 
-
-def test_systemd_stop_does_not_skip_a_transitional_loaded_unit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    adapter = SystemdUserAdapter(config_home=tmp_path)
-    definition = _definition(tmp_path)
-    monkeypatch.setattr(
-        adapter,
-        "loaded_registration",
-        lambda: ManagerRegistration(ManagerOwnershipState.OWNED, definition=definition),
-    )
-    monkeypatch.setattr(adapter, "manager_state", lambda: ManagerState.UNKNOWN)
-    run = Mock()
-    monkeypatch.setattr(adapter, "_run", run)
-
-    adapter.stop()
-
-    run.assert_called_once_with("stop", "powercontext.service")
-
-
-def test_systemd_definition_reload_restarts_a_transitional_loaded_unit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    adapter = SystemdUserAdapter(config_home=tmp_path)
-    definition = _definition(tmp_path)
-    monkeypatch.setattr(
-        adapter,
-        "loaded_registration",
-        lambda: ManagerRegistration(ManagerOwnershipState.OWNED, definition=definition),
-    )
-    run = Mock()
-    monkeypatch.setattr(adapter, "_run", run)
-
-    adapter.start(reload_definition=True)
-
-    run.assert_called_once_with("restart", "powercontext.service")
+    assert actions == [["systemctl", "--user", command, "powercontext.service"]]
 
 
 class _LivenessHandler(BaseHTTPRequestHandler):
@@ -1625,16 +1547,6 @@ def _serve(handler: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServer, 
     return server, thread, f"http://{host}:{port}"
 
 
-def test_service_probe_recognizes_the_powercontext_liveness_contract() -> None:
-    server, thread, endpoint = _serve(_LivenessHandler)
-    try:
-        assert probe_server(endpoint).state is ProbeState.LIVE
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
 def test_service_probe_bypasses_process_http_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.setenv(name, "http://127.0.0.1:9")
@@ -1649,13 +1561,28 @@ def test_service_probe_bypasses_process_http_proxy_settings(monkeypatch: pytest.
         thread.join(timeout=5)
 
 
-def test_service_probe_treats_an_invalid_listener_as_a_conflict() -> None:
-    class InvalidHandler(_LivenessHandler):
-        include_request_id = False
+@pytest.mark.parametrize(
+    ("request_id", "expected_state", "exit_code"),
+    [(True, ProbeState.LIVE, 0), (False, ProbeState.CONFLICT, 1)],
+)
+def test_service_launcher_never_starts_over_an_existing_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request_id: bool, expected_state: ProbeState, exit_code: int
+) -> None:
+    class Listener(_LivenessHandler):
+        include_request_id = request_id
 
-    server, thread, endpoint = _serve(InvalidHandler)
+    server, thread, endpoint = _serve(Listener)
     try:
-        assert probe_server(endpoint).state is ProbeState.CONFLICT
+        environment = tmp_path / "powercontext.env"
+        environment.write_text(f"POWERCONTEXT_SERVER_HTTP_PORT={server.server_port}\n", encoding="utf-8")
+        environment.chmod(0o600)
+        _secure_windows_file(environment)
+        definition = _definition(
+            tmp_path, endpoint=endpoint, env_file=load_protected_environment_file(environment).identity
+        )
+        monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: pytest.fail("listener already occupied"))
+        assert probe_server(endpoint).state is expected_state
+        assert service_launcher.main(definition.launcher_arguments()[3:]) == exit_code
     finally:
         server.shutdown()
         server.server_close()
@@ -1671,76 +1598,65 @@ def test_service_probe_reports_an_absent_listener_as_unreachable() -> None:
     assert probe_server(f"http://127.0.0.1:{port}").state is ProbeState.UNREACHABLE
 
 
-def test_service_status_json_preserves_the_stable_state_contract(monkeypatch: pytest.MonkeyPatch) -> None:
-    status = ServiceStatus(
-        support=SupportState.SUPPORTED,
-        registration=RegistrationState.INSTALLED,
-        definition=DefinitionState.CURRENT,
-        manager=ManagerState.ACTIVE,
-        server_liveness=LivenessState.LIVE,
-        endpoint="http://127.0.0.1:8000",
-        log_location="fake logs",
-        manager_ownership=ManagerOwnershipState.OWNED,
-    )
-    controller = Mock()
-    controller.status.return_value = status
-    monkeypatch.setattr("powercontext.service.cli._controller", lambda: controller)
-
-    result = CliRunner().invoke(service_app, ["status", "--json"])
-
-    assert result.exit_code == 0
-    assert json.loads(result.output) == status.as_json()
+@pytest.fixture
+def service_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeAdapter:
+    adapter = FakeAdapter(tmp_path)
+    probe = _manager_probe(adapter)
+    controller = ServiceController(adapter, probe=probe, readiness_probe=probe)
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
+    return adapter
 
 
-def test_service_install_cli_renders_post_commit_failure_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    status = ServiceStatus(
-        support=SupportState.SUPPORTED,
-        registration=RegistrationState.INSTALLED,
-        definition=DefinitionState.CURRENT,
-        manager=ManagerState.FAILED,
-        server_liveness=LivenessState.UNREACHABLE,
-        endpoint="http://127.0.0.1:8000",
-        log_location="fake logs",
-        recovery_action="inspect logs",
-        detail="cannot reach endpoint",
-    )
-    controller = Mock()
-    controller.install.side_effect = ServiceError("start failed", status=status)
-    monkeypatch.setattr("powercontext.service.cli._controller", lambda: controller)
+def test_service_install_and_status_report_the_registered_endpoint(service_manager: FakeAdapter) -> None:
+    runner = CliRunner()
+    installed = runner.invoke(service_app, ["install", "--start-on-login"])
+    assert installed.exit_code == 0, installed.output
+    assert service_manager.definition is not None
+    assert service_manager.definition.endpoint == "http://127.0.0.1:8000"
+    assert service_manager.definition.start_on_login
 
+    result = runner.invoke(service_app, ["status", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "support": "supported",
+        "registration": "installed",
+        "definition": "current",
+        "manager": "active",
+        "server_liveness": "live",
+        "endpoint": "http://127.0.0.1:8000",
+        "log_location": "fake logs",
+        "manager_ownership": "owned",
+        "recovery_action": None,
+        "detail": "http://127.0.0.1:8000 status=ok",
+    }
+
+
+def test_service_install_cli_renders_post_commit_failure_status(service_manager: FakeAdapter) -> None:
+    service_manager.fail_start = True
     result = CliRunner().invoke(service_app, ["install", "--start-on-login"])
 
     assert result.exit_code == 1
-    assert "installation failed: start failed" in result.output
-    assert "registration: installed" in result.output
-    assert "manager: failed" in result.output
-    assert "server liveness: unreachable (http://127.0.0.1:8000)" in result.output
-    assert "logs: fake logs" in result.output
+    assert "installation failed:" in result.stderr
+    assert "start failed" in result.stderr
+    assert "registration: installed" in result.stdout
+    assert "manager: inactive" in result.stdout
+    assert "server liveness: unreachable (http://127.0.0.1:8000)" in result.stdout
+    assert "logs: fake logs" in result.stdout
 
 
-def test_service_install_cli_prompts_for_login_autostart(monkeypatch: pytest.MonkeyPatch) -> None:
-    status = ServiceStatus(
-        support=SupportState.SUPPORTED,
-        registration=RegistrationState.INSTALLED,
-        definition=DefinitionState.CURRENT,
-        manager=ManagerState.INACTIVE,
-        server_liveness=LivenessState.UNREACHABLE,
-        endpoint="http://127.0.0.1:8000",
-        log_location="fake logs",
-        manager_ownership=ManagerOwnershipState.OWNED,
-    )
-    controller = Mock()
-    controller.install.return_value = status
-    confirm = Mock(return_value=False)
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
-    monkeypatch.setattr(service_cli.sys, "platform", "win32")
-    monkeypatch.setattr(service_cli.typer, "confirm", confirm)
+def test_service_install_cli_defaults_to_no_login_autostart_on_windows(
+    service_manager: FakeAdapter, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "pythonw.exe").touch()
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python.exe"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    result = CliRunner().invoke(service_app, ["install"], input="\n")
 
-    result = CliRunner().invoke(service_app, ["install"])
-
-    assert result.exit_code == 0
-    confirm.assert_called_once_with("Enable automatic Server startup when you log in?", default=False)
-    controller.install.assert_called_once_with(env_file=None, start_on_login=False)
+    assert result.exit_code == 0, result.output
+    assert "Enable automatic Server startup when you log in?" in result.output
+    assert service_manager.definition is not None
+    assert not service_manager.definition.start_on_login
+    assert service_manager.manager is ManagerState.ACTIVE
     assert "without login auto-start" in result.output
     assert "environment file: not configured" in result.output
     assert "POWERCONTEXT_SERVER_AUTH_TOKEN" in result.output
@@ -1750,112 +1666,41 @@ def test_service_install_cli_prompts_for_login_autostart(monkeypatch: pytest.Mon
     assert "https://powercontext.oceanbase.io/en/docs/reference/configuration/" in result.output
 
 
-def test_service_install_cli_reports_the_environment_file_without_credentials(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+@pytest.mark.parametrize("use_home", [False, True])
+def test_service_install_registers_the_private_environment_without_printing_credentials(
+    service_manager: FakeAdapter, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, use_home: bool
 ) -> None:
-    status = ServiceStatus(
-        support=SupportState.SUPPORTED,
-        registration=RegistrationState.INSTALLED,
-        definition=DefinitionState.CURRENT,
-        manager=ManagerState.ACTIVE,
-        server_liveness=LivenessState.LIVE,
-        endpoint="http://127.0.0.1:8000",
-        log_location="fake logs",
-        manager_ownership=ManagerOwnershipState.OWNED,
-    )
-    controller = Mock()
-    controller.install.return_value = status
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("POWERCONTEXT_SERVER_HTTP_HOST", "0.0.0.0")  # noqa: S104
     environment = tmp_path / "powercontext.env"
-    environment.write_text("POWERCONTEXT_SERVER_ACCESS_MODE=disabled\n", encoding="utf-8")
+    environment.write_text(
+        "POWERCONTEXT_SERVER_HTTP_HOST=127.0.0.1\n"
+        "POWERCONTEXT_SERVER_HTTP_PORT=8123\n"
+        "POWERCONTEXT_SERVER_ACCESS_MODE=enforced\n"
+        "POWERCONTEXT_SERVER_AUTH_TOKEN=private-test-token\n",
+        encoding="utf-8",
+    )
+    environment.chmod(0o600)
+    _secure_windows_file(environment)
+    path = "~/powercontext.env" if use_home else str(environment)
+    result = CliRunner().invoke(service_app, ["install", "--env-file", path, "--start-on-login"])
 
-    result = CliRunner().invoke(service_app, ["install", "--env-file", str(environment), "--start-on-login"])
-
-    assert result.exit_code == 0
+    assert result.exit_code == 0, result.output
+    definition = service_manager.definition
+    assert definition is not None and definition.start_on_login
+    assert definition.endpoint == "http://127.0.0.1:8123"
+    assert definition.env_file is not None and definition.env_file.path == str(environment)
     assert f"environment file: {environment.resolve()} (mode 0600)" in result.output
     assert "token location: POWERCONTEXT_SERVER_AUTH_TOKEN" in result.output
     assert "the value is never printed" in result.output
+    assert "private-test-token" not in result.output
     assert "Inference capability notice" in result.output
 
 
-def test_service_install_preflight_keeps_the_environment_file_authoritative(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    status = ServiceStatus(
-        support=SupportState.SUPPORTED,
-        registration=RegistrationState.INSTALLED,
-        definition=DefinitionState.CURRENT,
-        manager=ManagerState.ACTIVE,
-        server_liveness=LivenessState.LIVE,
-        endpoint="http://127.0.0.1:8000",
-        log_location="fake logs",
-        manager_ownership=ManagerOwnershipState.OWNED,
-    )
-    controller = Mock()
-    controller.install.return_value = status
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
-    environment = tmp_path / "powercontext.env"
-    environment.write_text("POWERCONTEXT_SERVER_HTTP_HOST=127.0.0.1\n", encoding="utf-8")
-    monkeypatch.setenv("POWERCONTEXT_SERVER_HTTP_HOST", "0.0.0.0")  # noqa: S104 - exercise the rejected non-loopback shell value.
-
-    result = CliRunner().invoke(service_app, ["install", "--env-file", str(environment), "--start-on-login"])
-
-    assert result.exit_code == 0
-    controller.install.assert_called_once_with(env_file=environment, start_on_login=True)
-
-
-def test_service_install_cli_expands_the_environment_file_home_directory(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    status = ServiceStatus(
-        support=SupportState.SUPPORTED,
-        registration=RegistrationState.INSTALLED,
-        definition=DefinitionState.CURRENT,
-        manager=ManagerState.ACTIVE,
-        server_liveness=LivenessState.LIVE,
-        endpoint="http://127.0.0.1:8000",
-        log_location="fake logs",
-        manager_ownership=ManagerOwnershipState.OWNED,
-    )
-    controller = Mock()
-    controller.install.return_value = status
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    # Windows expanduser reads USERPROFILE rather than HOME.
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    environment = tmp_path / "powercontext.env"
-    environment.write_text("POWERCONTEXT_SERVER_ACCESS_MODE=disabled\n", encoding="utf-8")
-
-    result = CliRunner().invoke(
-        service_app,
-        ["install", "--env-file", "~/powercontext.env", "--start-on-login"],
-    )
-
-    assert result.exit_code == 0
-    controller.install.assert_called_once_with(env_file=environment, start_on_login=True)
-    assert f"environment file: {environment.resolve()} (mode 0600)" in result.output
-
-
 def test_service_install_cli_omits_inference_notice_when_models_are_configured(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    service_manager: FakeAdapter, tmp_path: Path
 ) -> None:
-    status = ServiceStatus(
-        support=SupportState.SUPPORTED,
-        registration=RegistrationState.INSTALLED,
-        definition=DefinitionState.CURRENT,
-        manager=ManagerState.ACTIVE,
-        server_liveness=LivenessState.LIVE,
-        endpoint="http://127.0.0.1:8000",
-        log_location="fake logs",
-        manager_ownership=ManagerOwnershipState.OWNED,
-    )
-    controller = Mock()
-    controller.install.return_value = status
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
     environment = tmp_path / "powercontext.env"
     environment.write_text(
         "\n".join((
@@ -1868,35 +1713,27 @@ def test_service_install_cli_omits_inference_notice_when_models_are_configured(
         encoding="utf-8",
     )
 
+    environment.chmod(0o600)
+    _secure_windows_file(environment)
     result = CliRunner().invoke(service_app, ["install", "--env-file", str(environment), "--start-on-login"])
 
     assert result.exit_code == 0
     assert "Inference capability notice" not in result.output
 
 
-def test_service_uninstall_cli_renders_partial_failure_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    status = ServiceStatus(
-        support=SupportState.SUPPORTED,
-        registration=RegistrationState.INSTALLED,
-        definition=DefinitionState.CURRENT,
-        manager=ManagerState.INACTIVE,
-        server_liveness=LivenessState.UNREACHABLE,
-        endpoint="http://127.0.0.1:8000",
-        log_location="fake logs",
-        recovery_action="remaining artifact: /tmp/powercontext.service; run `fake recovery`",
-        manager_ownership=ManagerOwnershipState.OWNED,
-    )
-    controller = Mock()
-    controller.uninstall.side_effect = ServiceError("disable failed", status=status)
-    monkeypatch.setattr("powercontext.service.cli._controller", lambda: controller)
-
-    result = CliRunner().invoke(service_app, ["uninstall"])
+def test_service_uninstall_cli_renders_partial_failure_status(service_manager: FakeAdapter) -> None:
+    runner = CliRunner()
+    assert runner.invoke(service_app, ["install", "--start-on-login"]).exit_code == 0
+    service_manager.fail_disable = True
+    result = runner.invoke(service_app, ["uninstall"])
 
     assert result.exit_code == 1
-    assert "uninstall failed: disable failed" in result.output
-    assert "registration: installed" in result.output
-    assert "remaining artifact" in result.output
-    assert "fake recovery" in result.output
+    assert "uninstall failed:" in result.stderr
+    assert "disable failed" in result.stderr
+    assert "registration: installed" in result.stdout
+    assert "remaining artifact" in result.stdout
+    assert service_manager.uninstall_recovery("disable") in result.stdout
+    assert service_manager.definition is not None
 
 
 def test_service_launcher_hands_control_to_the_foreground_server_runner(
@@ -1972,24 +1809,6 @@ def test_service_launcher_pins_the_recorded_data_directory(
 
     assert exit_code == 0
     assert observed_data == [recorded_data]
-
-
-def test_service_launcher_does_not_start_over_an_existing_powercontext_server(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    run_server = Mock()
-    monkeypatch.setattr(
-        service_probe,
-        "probe_server",
-        lambda endpoint: ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok"),
-    )
-    monkeypatch.setattr("powercontext.server.cli._run_configured_server", run_server)
-
-    exit_code = service_launcher.main(["--endpoint", "http://127.0.0.1:8000", "--data-dir", str(tmp_path / "data")])
-
-    assert exit_code == 0
-    run_server.assert_not_called()
 
 
 def test_service_launcher_can_redirect_server_output_to_owned_log_files(

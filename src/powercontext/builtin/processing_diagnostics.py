@@ -340,6 +340,13 @@ def safe_classify_processing_error(error: BaseException) -> ProcessingDiagnostic
         return None
 
 
+def is_context_overflow(error: BaseException) -> bool:
+    """Whether the provider or a configured token limit rejected the input for its length."""
+
+    diagnostics = safe_classify_processing_error(error)
+    return diagnostics is not None and diagnostics.reason is ProcessingFailureReason.CONTEXT_OVERFLOW
+
+
 def classify_block_code(stage: str | None, code: str | None) -> ProcessingDiagnostics | None:
     """Classify a durable block that was observed without a Worker failure."""
 
@@ -748,6 +755,7 @@ __all__ = [
     "classify_processing_error",
     "classify_processing_storage_failure",
     "diagnostics_of",
+    "is_context_overflow",
     "observe_processing_failure",
     "processing_error_code",
     "safe_classify_processing_error",

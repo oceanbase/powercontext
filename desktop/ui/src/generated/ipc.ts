@@ -165,6 +165,7 @@ restored_from_revision?: number | null,
  * Reason recorded for a rollback.
  */
 reason?: string | null, };
+export type AtomicMemoryChannelScores = { text?: AtomicMemoryTextScore, vector?: AtomicMemoryVectorScore, };
 export type AtomicMemoryContentSchema = "powercontext.atomic-memory.v1";
 export type AtomicMemoryInput = { artifact: ArtifactReference, state_version: number, };
 export type AtomicMemoryLifecycleRequest = { scope_id: string, target: AtomicMemoryInput, state: AtomicMemoryLifecycleState, };
@@ -173,12 +174,34 @@ export type AtomicMemoryMutationResponse = { changed: boolean, records: Array<At
 export type AtomicMemoryRecord = { artifact: ArtifactReference, kind: string, text: string, state: AtomicMemoryState, state_version: number, merged_into_id: string | null, };
 export type AtomicMemorySearchHit = { memory: AtomicMemoryRecord,
 /**
- * Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights.
+ * Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits.
  */
-score: number, matched_by: Array<MatchedBy>, };
+score: number, matched_by: Array<MatchedBy>, scores?: AtomicMemoryChannelScores, };
 export type AtomicMemorySearchMode = "text" | "vector" | "hybrid";
 export type AtomicMemoryState = "active" | "forgotten" | "merged" | "retired";
 export type AtomicMemoryStateResponse = { artifact: ArtifactReference, state: AtomicMemoryState, state_version: number, merged_into_id: string | null, };
+export type AtomicMemoryTextScore = {
+/**
+ * The lexical score normalized to 0 to 1, where higher is a stronger match.
+ */
+relevance: number,
+/**
+ * The score as the lexical backend reported it. Its range depends on the backend.
+ */
+raw: number,
+/**
+ * The lexical backend that produced raw.
+ */
+metric: string, };
+export type AtomicMemoryVectorScore = {
+/**
+ * Cosine similarity between the query and the memory vectors. Higher is a stronger match.
+ */
+similarity: number,
+/**
+ * The Euclidean distance between the unit vectors, as the index reported it.
+ */
+distance: number, };
 export type AtomicMemoryWriteContent = { schema?: AtomicMemoryContentSchema, kind: string,
 /**
  * Memory text is NFC-normalized and trimmed before enforcing an 8192 UTF-8 byte limit.

@@ -63,8 +63,20 @@ def test_missing_configuration_cannot_admit_partial_vector_maintenance(tmp_path,
     ):
         with pytest.raises(MigrationError) as error:
             operation()
-        assert error.value.code == "unsupported_upgrade_configuration"
+        # The atomic-projection bundle has no vector path; the Processing switch serves only the stored profile.
+        assert error.value.code == (
+            "unsupported_upgrade_configuration" if bundle == "atomic-projection" else "embedding_profile_mismatch"
+        )
         assert (full.database.read_bytes(), _evidence(full)) == before
+
+    # The stored profile declared exactly admits the Processing switch, and no other partial bundle.
+    if bundle == "processing":
+        assert deployment_runner(settings, embedding_profile=profile, bundle=bundle).plan().state == "ready"
+    else:
+        with pytest.raises(MigrationError) as error:
+            deployment_runner(settings, embedding_profile=profile, bundle=bundle)
+        assert error.value.code == "unsupported_upgrade_configuration"
+    assert (full.database.read_bytes(), _evidence(full)) == before
 
     # A rejected command must not leave an active operation that prevents the
     # next supported full maintenance command from reading the original state.
