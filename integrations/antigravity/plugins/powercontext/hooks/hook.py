@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -34,6 +35,7 @@ if str(_PLUGIN_ROOT) not in sys.path:
 
 from antigravity_host import ANTIGRAVITY, debug_log, resolve_cwd, resolve_session_id  # noqa: E402
 from antigravity_settings import AntigravityPluginSettings, host_bounded_http_budget  # noqa: E402
+from powercontext_lifecycle.prompt_privacy import scrub_secrets  # noqa: E402
 from powercontext_lifecycle.scope_binding import read_error_code, resolve_scope_id  # noqa: E402
 from powercontext_lifecycle.session_start import (  # noqa: E402
     BootstrapConnection,
@@ -49,6 +51,26 @@ _INJECTED_RE = re.compile(
     r'^(?:\s*<powercontext-context source="(?:session-start|pre-invocation)">[\s\S]*?</powercontext-context>)+'
     r"(?:\r?\n)*"
 )
+_QUOTE_PLACEHOLDER = "@[Quote]"
+_QUOTE_HEADER = "@[Quote] is a [Text Block]:"
+_MENTION_INTRO = (
+    "The user has mentioned some items in the form @[ITEM]. Here is extra information about the items "
+    "that were mentioned by the user, in the order that they appear:"
+)
+_QUOTE_MAX_BYTES = 2048
+_QUOTES_TOTAL_MAX_BYTES = 4096
+_QUOTE_PREFIX = "> "
+_QUOTE_ELLIPSIS = "\u2026"
+_QUOTE_MIN_RENDERED_BYTES = len(f"{_QUOTE_PREFIX}{_QUOTE_ELLIPSIS}".encode())
+_SETTINGS_ONLY_TAIL_RE = re.compile(r"^(?:(?:\r?\n)*<USER_SETTINGS_CHANGE>[\s\S]*?</USER_SETTINGS_CHANGE>)*(?:\r?\n)*$")
+_TRAILING_METADATA_RE = re.compile(
+    r"^(?:\r?\n)*<ADDITIONAL_METADATA>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?</ADDITIONAL_METADATA>"
+    r"(?:(?:\r?\n)*<USER_SETTINGS_CHANGE>[\s\S]*?</USER_SETTINGS_CHANGE>)*(?:\r?\n)*$"
+)
+_NESTED_METADATA_LINE_RE = re.compile(r"^[ \t]*<ADDITIONAL_METADATA>[ \t]*$", re.MULTILINE)
+_ITEM_HEADER_RE = re.compile(r"^(@\[[^\n]*\]|/[A-Za-z0-9_.:-]+) is a \[([^\n\]]+)\]:$")
+_MALFORMED_ITEM_HEADER_RE = re.compile(r"^(@\[[^\n]*\]|/[A-Za-z0-9_.:-]+) is a \[([^\n\]]+)\]:[ \t]+$")
+_HOST_FOOTER_RE = re.compile(r"^(?:The user has uploaded \d+ image\(s\):|The user's current state is as follows:)$")
 
 
 def _state_dir() -> Path:
@@ -124,35 +146,254 @@ def _iter_transcript_steps(jsonl: str, *, limit: int | None = None) -> list[dict
     return steps
 
 
-def _resolve_turn_step(jsonl: str, initial_num_steps: int | None, last_user_input: str) -> int | None:
-    """Return step_index + 1 for an unanswered USER_INPUT step, None if model already ran, or -1 if unseen."""
+def _inspect_transcript(
+    jsonl: str, initial_num_steps: int | None, last_user_input: str
+) -> tuple[int | None, str | None]:
+    """Return (turn_step, matched_raw_content) without changing turn-matching semantics."""
 
     limit = initial_num_steps if isinstance(initial_num_steps, int) and initial_num_steps > 0 else None
     steps = _iter_transcript_steps(jsonl, limit=limit)
     if not steps:
-        return -1
+        return -1, None
 
     last_user_step = -1
     last_user_text: str | None = ""
+    last_user_raw: str | None = None
+    max_step_index = -1
     model_ran = False
     for step in steps:
+        index = step["step_index"]
+        max_step_index = max(max_step_index, index)
         if step.get("type") == "USER_INPUT" and step.get("source") == "USER_EXPLICIT":
-            last_user_step = step["step_index"]
+            last_user_step = index
             truncated = step.get("truncated_fields")
-            last_user_text = (
-                None
-                if isinstance(truncated, list) and "content" in truncated
-                else _unwrap_user_request(step.get("content"))
-            )
+            raw_content = step.get("content")
+            if isinstance(truncated, list) and "content" in truncated:
+                last_user_text = None
+                last_user_raw = None
+            else:
+                last_user_text = _unwrap_user_request(raw_content)
+                last_user_raw = raw_content if isinstance(raw_content, str) else None
             model_ran = False
         elif last_user_step >= 0 and step.get("source") == "MODEL":
             model_ran = True
 
     if last_user_step < 0 or model_ran:
-        return (
+        step_result = (
             -1 if last_user_input.strip() and last_user_text is not None and last_user_input != last_user_text else None
         )
-    return last_user_step + 1
+        return step_result, None
+
+    snapshot_complete = limit is None or max_step_index >= limit - 1
+    eligible_raw = (
+        last_user_raw if snapshot_complete and last_user_raw is not None and last_user_text == last_user_input else None
+    )
+    return last_user_step + 1, eligible_raw
+
+
+def _resolve_turn_step(jsonl: str, initial_num_steps: int | None, last_user_input: str) -> int | None:
+    """Return step_index + 1 for an unanswered USER_INPUT step, None if model already ran, or -1 if unseen."""
+
+    return _inspect_transcript(jsonl, initial_num_steps, last_user_input)[0]
+
+
+def _slice_mention_lines(meta_body: str) -> tuple[bool, list[str] | None]:
+    # Split on explicit LF rather than str.splitlines() so U+2028/U+2029 cannot forge header lines.
+    lines = meta_body.replace("\r\n", "\n").split("\n")
+    intro_indices = [idx for idx, line in enumerate(lines) if line == _MENTION_INTRO]
+    if not intro_indices:
+        return True, []
+    if len(intro_indices) > 1:
+        return False, None
+    section = lines[intro_indices[0] + 1 :]
+    start = next((idx for idx, line in enumerate(section) if line != ""), len(section))
+    if start >= len(section):
+        return False, None
+    end = len(section)
+    for idx in range(start, len(section) - 1):
+        if section[idx] == "" and _HOST_FOOTER_RE.match(section[idx + 1]):
+            end = idx
+            break
+    return True, section[start:end]
+
+
+def _parse_quote_items(meta_body: str) -> tuple[bool, list[str] | None]:
+    ok, section = _slice_mention_lines(meta_body)
+    if not ok or not section:
+        return ok, section
+    if not _ITEM_HEADER_RE.match(section[0]):
+        return False, None
+
+    quotes: list[str] = []
+    current_is_quote = False
+    current_lines: list[str] = []
+    for line in section:
+        if _MALFORMED_ITEM_HEADER_RE.match(line):
+            return False, None
+        if _ITEM_HEADER_RE.match(line):
+            if current_is_quote:
+                quotes.append("\n".join(current_lines))
+            current_is_quote = line == _QUOTE_HEADER
+            current_lines = []
+        elif current_is_quote:
+            current_lines.append(line)
+
+    if current_is_quote:
+        quotes.append("\n".join(current_lines))
+    if any(not quote.strip() for quote in quotes):
+        return False, None
+    return True, quotes
+
+
+def _extract_quote_blocks(raw_text: object) -> tuple[bool, list[str] | None]:
+    if not isinstance(raw_text, str):
+        return True, None
+    cleaned = _INJECTED_RE.sub("", raw_text)
+    matched = _USER_REQUEST_RE.match(cleaned)
+    if matched is None:
+        return True, None
+    tail = cleaned[matched.end() :]
+    if not tail.strip() or _SETTINGS_ONLY_TAIL_RE.match(tail):
+        return True, None
+    meta_match = _TRAILING_METADATA_RE.match(tail)
+    if meta_match is None or _NESTED_METADATA_LINE_RE.search(meta_match.group(1)):
+        return False, None
+    return _parse_quote_items(meta_match.group(1))
+
+
+def _render_quote_block(text: str, max_bytes: int) -> str:
+    lines = text.split("\n")
+    full = "\n".join(f"{_QUOTE_PREFIX}{line}" for line in lines)
+    if len(full.encode("utf-8")) <= max_bytes:
+        return full
+    ellipsis_bytes = len(_QUOTE_ELLIPSIS.encode("utf-8"))
+    budget = max_bytes - ellipsis_bytes
+    prefix_bytes = len(_QUOTE_PREFIX.encode("utf-8"))
+    out: list[str] = []
+    used = 0
+    for idx, line in enumerate(lines):
+        head = _QUOTE_PREFIX if idx == 0 else f"\n{_QUOTE_PREFIX}"
+        head_bytes = prefix_bytes if idx == 0 else prefix_bytes + 1
+        if used + head_bytes > budget:
+            break
+        out.append(head)
+        used += head_bytes
+        line_bytes = len(line.encode("utf-8"))
+        if used + line_bytes <= budget:
+            out.append(line)
+            used += line_bytes
+            continue
+        rem = budget - used
+        if rem > 0:
+            clipped = line.encode("utf-8")[:rem].decode("utf-8", errors="ignore")
+            out.append(clipped)
+            used += len(clipped.encode("utf-8"))
+        break
+    return "".join(out) + _QUOTE_ELLIPSIS
+
+
+def _build_quote_separators(parts: list[str]) -> tuple[list[str], list[str], int]:
+    before: list[str] = []
+    after: list[str] = []
+    tail = parts[0]
+    inserted_bytes = 0
+    for idx in range(len(parts) - 1):
+        if not tail or tail.endswith(("\n\n", "\r\n\r\n")):
+            b_sep = ""
+        elif tail.endswith("\n"):
+            b_sep = "\n"
+        else:
+            b_sep = "\n\n"
+        before.append(b_sep)
+        inserted_bytes += len(b_sep)
+        nxt = parts[idx + 1]
+        if not nxt:
+            a_sep = ""
+            tail = "Q"
+        elif nxt.startswith(("\n\n", "\r\n\r\n")):
+            a_sep = ""
+            tail = nxt
+        elif nxt.startswith(("\n", "\r\n")):
+            a_sep = "\n"
+            tail = a_sep + nxt
+        else:
+            a_sep = "\n\n"
+            tail = a_sep + nxt
+        after.append(a_sep)
+        inserted_bytes += len(a_sep)
+    return before, after, inserted_bytes
+
+
+def _select_quote_blocks(
+    raw_payload_input: object, raw_transcript_content: str | None, expected_count: int
+) -> list[str] | None:
+    payload_ok, payload_quotes = _extract_quote_blocks(raw_payload_input)
+    if not payload_ok:
+        return None
+    transcript_ok, transcript_quotes = (
+        _extract_quote_blocks(raw_transcript_content) if raw_transcript_content is not None else (True, None)
+    )
+    if payload_quotes is not None:
+        if transcript_ok and transcript_quotes is not None and transcript_quotes != payload_quotes:
+            return None
+        quotes = payload_quotes
+    elif transcript_ok and transcript_quotes is not None:
+        quotes = transcript_quotes
+    else:
+        return None
+    return quotes if len(quotes) == expected_count else None
+
+
+def _resolve_prompt_quotes(
+    last_user_input: str,
+    raw_payload_input: object,
+    raw_transcript_content: str | None,
+    *,
+    authorization: str | None,
+) -> tuple[str, bool]:
+    expected_count = last_user_input.count(_QUOTE_PLACEHOLDER)
+    if expected_count == 0:
+        return last_user_input, False
+    quotes = _select_quote_blocks(raw_payload_input, raw_transcript_content, expected_count)
+    if quotes is None:
+        return last_user_input, False
+
+    # Prefixing '> ' breaks multiline YAML/header indentation matching and clipping can split a known token,
+    # so run the shared scrubber on each intact quote body before formatting or bounding.
+    scrubbed_quotes: list[str] = []
+    quote_redacted = False
+    for quote in quotes:
+        scrubbed = scrub_secrets(quote, authorization)
+        if scrubbed != quote:
+            quote_redacted = True
+        scrubbed_quotes.append(scrubbed)
+
+    parts = last_user_input.split(_QUOTE_PLACEHOLDER)
+    before_seps, after_seps, inserted_bytes = _build_quote_separators(parts)
+    remaining = _QUOTES_TOTAL_MAX_BYTES - inserted_bytes
+    full_sizes = [
+        len("\n".join(f"{_QUOTE_PREFIX}{line}" for line in quote.split("\n")).encode("utf-8"))
+        for quote in scrubbed_quotes
+    ]
+    if remaining < sum(min(size, _QUOTE_MIN_RENDERED_BYTES) for size in full_sizes):
+        return last_user_input, False
+
+    rendered = [""] * expected_count
+    order = sorted(range(expected_count), key=lambda idx: full_sizes[idx])
+    for offset, idx in enumerate(order):
+        pending = expected_count - offset
+        cap = min(_QUOTE_MAX_BYTES, remaining // pending)
+        block = _render_quote_block(scrubbed_quotes[idx], cap)
+        rendered[idx] = block
+        remaining -= len(block.encode("utf-8"))
+
+    out = [parts[0]]
+    for idx, block in enumerate(rendered):
+        out.append(before_seps[idx])
+        out.append(block)
+        out.append(after_seps[idx])
+        out.append(parts[idx + 1])
+    return "".join(out), quote_redacted
 
 
 def _read_stdin_utf8() -> str:
@@ -281,15 +522,17 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
         _emit_empty()
         return
 
-    last_user_input = _unwrap_user_request(payload.get("lastUserInput"))
+    raw_user_input = payload.get("lastUserInput")
+    last_user_input = _unwrap_user_request(raw_user_input)
     if not last_user_input.strip():
         _emit_empty()
         return
 
     tpath = _transcript_path(payload.get("transcriptPath"))
     turn_step: int | None = -1
+    matched_transcript_raw: str | None = None
     if tpath is not None:
-        turn_step = _resolve_turn_step(
+        turn_step, matched_transcript_raw = _inspect_transcript(
             tpath.read_text(encoding="utf-8", errors="replace"),
             payload.get("initialNumSteps"),
             last_user_input,
@@ -307,8 +550,18 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
         return
     prompt_id = f"{session_id}:{turn_step}" if turn_step > 0 else f"{session_id}:unindexed:{boundary}:{prompt_hash}"
 
+    prompt_settings = settings.prompt_settings()
+    event_prompt, quote_redacted = _resolve_prompt_quotes(
+        last_user_input,
+        raw_user_input,
+        matched_transcript_raw,
+        authorization=prompt_settings.scope_binding.authorization,
+    )
+    if quote_redacted:
+        prompt_settings = replace(prompt_settings, capture_prompts=False)
+
     event = UserPromptEvent(
-        prompt=last_user_input,
+        prompt=event_prompt,
         cwd=cwd,
         session_id=session_id,
         prompt_id=prompt_id,
@@ -317,9 +570,28 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
     submitted = run_user_prompt_submit(
         ANTIGRAVITY,
         event,
-        settings.prompt_settings(),
+        prompt_settings,
         deadline=monotonic() + budget,
     )
+    if (
+        quote_redacted
+        and submitted is not None
+        and submitted.scope_id is not None
+        and getattr(submitted, "scrubbed_prompt", None) == event_prompt
+    ):
+        with contextlib.suppress(Exception):
+            sys.stderr.write(
+                json.dumps(
+                    {
+                        "component": f"{ANTIGRAVITY.component}.recall",
+                        "event": "capture_source",
+                        "outcome": "skipped",
+                        "reason": "sensitive_content",
+                    },
+                    separators=(",", ":"),
+                )
+                + "\n"
+            )
     if turn_step > 0:
         state["last_recalled_step"] = turn_step
         state["last_recalled_hash"] = prompt_hash
