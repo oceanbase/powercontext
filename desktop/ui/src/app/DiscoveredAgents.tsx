@@ -162,10 +162,14 @@ export function DiscoveredAgents(props: Props) {
             ?.endpoint
         }
         cards={cards}
-        renderCardAction={(id) => {
+        renderCardAction={(id, { disabled }) => {
           const host = reply?.hosts.find((h) => h.hostId === id);
           return host ? (
-            <AgentHealthDialog language={language} host={host} />
+            <AgentHealthDialog
+              language={language}
+              host={host}
+              disabled={disabled}
+            />
           ) : null;
         }}
         status={

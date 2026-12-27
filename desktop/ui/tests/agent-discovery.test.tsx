@@ -30,6 +30,7 @@ import { useAgentDiscovery } from "../src/app/useAgentDiscovery";
 import type {
   AgentDiscoveryReply,
   AgentHostStatus,
+  OpsInspectionReply,
 } from "../src/generated/ipc";
 import { opsApi } from "../src/shared/ops";
 import { desktopApi } from "../src/shared/ipc";
@@ -100,6 +101,98 @@ test("Home and Services & Agents keep the same local results when Server state a
     discover.mock.calls.map(([input]) => input.refreshHostVersions),
   ).toEqual([false, false, true]);
 });
+
+test("Home rechecks local service status after an external restart without revisiting Services", async () => {
+  localStorage.setItem("desktop-language", "en");
+  vi.spyOn(desktopApi, "state").mockRejectedValue({ code: "storage" });
+  vi.spyOn(opsApi, "agentDiscover").mockResolvedValue(reply);
+  const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      manager: "inactive",
+      liveness: "unreachable",
+      endpoint: host.configuredEndpoint!,
+    },
+  });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "Services & Agents" }));
+  expect(await screen.findByText(/Local service stopped/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  expect(await screen.findByText(/Local service stopped/)).toBeTruthy();
+  inspect.mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      manager: "active",
+      liveness: "live",
+      endpoint: host.configuredEndpoint!,
+    },
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  });
+  expect(screen.queryByText(/Local service stopped/)).toBeNull();
+  expect(screen.getByText(/Enabled · Usage unconfirmed/)).toBeTruthy();
+});
+
+test("a late Home inspection cannot overwrite a newer service observation", async () => {
+  let resolve!: (report: OpsInspectionReply) => void;
+  const initial = new Promise<OpsInspectionReply>((done) => (resolve = done));
+  vi.spyOn(opsApi, "inspect")
+    .mockReturnValueOnce(initial)
+    .mockResolvedValue({
+      outcome: "succeeded",
+      components: { liveness: "live" },
+    });
+  vi.spyOn(opsApi, "agentDiscover").mockResolvedValue(reply);
+  const { result } = renderHook(() => useAgentDiscovery("home", false));
+  await act(async () => result.current.refresh());
+  await act(async () =>
+    resolve({
+      outcome: "succeeded",
+      components: { manager: "inactive", endpoint: host.configuredEndpoint! },
+    }),
+  );
+  expect(result.current.reply).toEqual(reply);
+  expect(result.current.homeStoppedEndpoint).toBeUndefined();
+});
+
+test.each(["home", "connections"])(
+  "polls %s, defers early focus and stops after navigation",
+  async (page) => {
+    vi.useFakeTimers();
+    const discover = vi.spyOn(opsApi, "agentDiscover").mockResolvedValue(reply);
+    const { result, rerender, unmount } = renderHook(
+      (page: string) => useAgentDiscovery(page, false),
+      { initialProps: page },
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => vi.advanceTimersByTimeAsync(8_999));
+    expect(discover).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(discover).toHaveBeenCalledTimes(2);
+    discover.mockRejectedValueOnce("timeout");
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(result.current.status).toBe("failed");
+    expect(result.current.reply).toEqual(reply);
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(result.current.status).toBe("ready");
+    expect(discover).toHaveBeenCalledTimes(4);
+    expect(
+      discover.mock.calls.every(([input]) => !input.refreshHostVersions),
+    ).toBe(true);
+    window.dispatchEvent(new Event("focus"));
+    rerender("settings");
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(discover).toHaveBeenCalledTimes(4);
+    rerender(page);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    unmount();
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(discover).toHaveBeenCalledTimes(5);
+  },
+);
 
 test("focus respects ten seconds, manual refresh wins over a late routine reply, preview never discovers", async () => {
   vi.useFakeTimers();
@@ -203,4 +296,61 @@ test("configuration, plugin enablement and a stopped service are independent", (
     }),
   );
   expect(screen.getByText(/Automatic management unavailable/)).toBeTruthy();
+});
+
+test("refreshing the same Agent preserves the pending health check and its result", async () => {
+  const card: AgentHostStatus = {
+    ...host,
+    instanceRef: "a".repeat(64),
+    supportedActions: ["verify"],
+  };
+  function view(status: "checking" | "ready") {
+    return (
+      <DiscoveredAgents
+        language="en"
+        state={null}
+        discovery={{
+          status,
+          refresh: vi.fn(),
+          reply: { hosts: [{ ...card }], otherConfigurations: [] },
+        }}
+      />
+    );
+  }
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  vi.spyOn(opsApi, "agentVerify").mockImplementation(async (input) => {
+    await pending;
+    return {
+      hostId: input.hostId,
+      instanceRef: input.instanceRef,
+      hostVersion: null,
+      pluginVersion: null,
+      checks: [{ code: "tools_discovered", ok: true, count: 4 }],
+      diagnosticCode: null,
+    };
+  });
+  const cancel = vi
+    .spyOn(opsApi, "cancelAgentVerify")
+    .mockResolvedValue(undefined);
+  const { rerender } = render(view("ready"));
+  fireEvent.click(screen.getByRole("button", { name: /Codex · Health check/ }));
+  expect(
+    await screen.findByText(/Checking the default configuration/),
+  ).toBeTruthy();
+  rerender(view("checking"));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  rerender(view("ready"));
+  await act(async () => finish());
+  expect(await screen.findByText(/MCP tools discovered \(4\)/)).toBeTruthy();
+  rerender(view("checking"));
+  const retry = () =>
+    screen.getByRole<HTMLButtonElement>("button", { name: "Check again" });
+  expect(retry().disabled).toBe(true);
+  rerender(view("ready"));
+  expect(retry().disabled).toBe(false);
+  expect(screen.getByText(/MCP tools discovered \(4\)/)).toBeTruthy();
+  expect(cancel).not.toHaveBeenCalled();
 });

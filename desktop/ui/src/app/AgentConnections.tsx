@@ -54,7 +54,11 @@ export interface AgentConnectionsProps {
   cards?: Partial<Record<string, AgentCardState>>;
   status?: "unavailable" | "checking" | "failed" | "unsupported" | "ready";
   onRefresh?: () => void;
-  renderCardAction?: (hostId: string) => ReactNode;
+  // Keep an active dialog mounted. Disable new checks and retries on stale evidence.
+  renderCardAction?: (
+    hostId: string,
+    state: { disabled: boolean },
+  ) => ReactNode;
   hosts?: readonly CardHost[];
 }
 
@@ -216,7 +220,6 @@ export function AgentConnections({
                 ? Clock
                 : Info;
           const action =
-            status === "ready" &&
             card &&
             (id === "codex" || id === "minimax") &&
             ![
@@ -261,7 +264,8 @@ export function AgentConnections({
                 {card?.detail}
               </div>
               <footer className="flex flex-wrap items-center gap-4">
-                {action && renderCardAction?.(id)}
+                {action &&
+                  renderCardAction?.(id, { disabled: status !== "ready" })}
                 <Button
                   variant="outline"
                   aria-label={

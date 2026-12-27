@@ -69,13 +69,14 @@ const labels: Record<AgentCheckCode, [string, string]> = {
 
 type Props = {
   language: "zh" | "en";
+  disabled?: boolean;
   host: Pick<
     AgentHostStatus,
     "hostId" | "instanceRef" | "supportedActions" | "endpointDigest"
   >;
 };
 
-export function AgentHealthDialog({ language, host }: Props) {
+export function AgentHealthDialog({ language, host, disabled = false }: Props) {
   if (
     !host.instanceRef ||
     !host.endpointDigest ||
@@ -94,14 +95,17 @@ export function AgentHealthDialog({ language, host }: Props) {
       key={JSON.stringify([host.hostId, host.instanceRef, host.endpointDigest])}
       language={language}
       input={input}
+      disabled={disabled}
     />
   );
 }
 
 function HealthCheck({
+  disabled,
   language,
   input,
 }: {
+  disabled: boolean;
   language: Props["language"];
   input: AgentVerifyInput;
 }) {
@@ -207,6 +211,7 @@ function HealthCheck({
           type="button"
           variant="outline"
           size="sm"
+          disabled={disabled}
           aria-label={name + " · " + title}
         >
           <Stethoscope aria-hidden="true" />
@@ -267,7 +272,11 @@ function HealthCheck({
             </Button>
           </DialogClose>
           {result !== null && result !== "stale" && (
-            <Button type="button" onClick={() => void run()}>
+            <Button
+              type="button"
+              disabled={disabled}
+              onClick={() => void run()}
+            >
               {zh ? "重新检查" : "Check again"}
             </Button>
           )}

@@ -154,7 +154,9 @@ test("only explicit missing defaults get official links and direct host prompts"
 test("configuration, MCP, enablement, downtime and stale evidence stay distinct", async () => {
   const user = userEvent.setup();
   const onRefresh = vi.fn();
-  const action = (id: string) => <button>Verify {id}</button>;
+  const action = (id: string, { disabled }: { disabled: boolean }) => (
+    <button disabled={disabled}>Verify {id}</button>
+  );
   const props = {
     language: "en" as const,
     status: "ready" as const,
@@ -193,20 +195,33 @@ test("configuration, MCP, enablement, downtime and stale evidence stay distinct"
     codex: { ...configured, pluginEnabled: true, serviceName: "Team" },
   };
   rerender(<AgentConnections {...props} cards={cards} />);
-  expect(
-    card("Codex").getByRole("button", { name: "Verify codex" }),
-  ).toBeTruthy();
   expect(card("Codex").getByText(/Team/)).toBeTruthy();
-  rerender(<AgentConnections {...props} cards={cards} status="failed" />);
+  const verify = card("Codex").getByRole("button", {
+    name: "Verify codex",
+  }) as HTMLButtonElement;
+  expect(verify.disabled).toBe(false);
+  for (const status of ["checking", "unavailable", "failed"] as const) {
+    rerender(<AgentConnections {...props} cards={cards} status={status} />);
+    expect(card("Codex").getByRole("button", { name: "Verify codex" })).toBe(
+      verify,
+    );
+    expect(verify.disabled).toBe(true);
+  }
   expect(card("Codex").getByRole("status").textContent).toContain(
     "Enabled · Usage unconfirmed",
   );
   expect(screen.getByText(/Showing previous results/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /Verify/ })).toBeNull();
   await user.click(
     screen.getByRole("button", { name: "Retry Agent detection" }),
   );
   expect(onRefresh).toHaveBeenCalledOnce();
+  rerender(<AgentConnections {...props} cards={cards} />);
+  expect(card("Codex").getByRole("button", { name: "Verify codex" })).toBe(
+    verify,
+  );
+  expect(verify.disabled).toBe(false);
+  rerender(<AgentConnections {...props} cards={{}} />);
+  expect(screen.queryByRole("button", { name: /Verify/ })).toBeNull();
 });
 
 test("promoting a third card removes its picker duplicate without granting actions", async () => {
