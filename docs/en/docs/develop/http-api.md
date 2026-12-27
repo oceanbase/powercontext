@@ -110,6 +110,10 @@ The HTTP body limit (`POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES`) applies 
 Oversized bodies return HTTP `413`. The embedding model’s input token limit, host prompt limits, stored Memory text limits,
 and the `max_bytes` response budget remain independent.
 
+Raising the limit lets you submit more text without changing how text search ranks matches. A question at the end of
+a long log can get lost among unrelated terms. A short query with the relevant error message and a focused question
+usually retrieves better results.
+
 ## Scope-owned operational Prompts
 
 Operational Prompts use `family=prompt` and the same Scope access boundary as other Artifacts. Under enforced Access,

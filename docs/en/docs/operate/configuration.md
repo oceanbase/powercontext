@@ -148,7 +148,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES` | `33554432` | Request and response body limit of plugin routes (`/v1/plugins/{name}/api/...` and their Dashboard page forwarding), in place of the previous setting; a plugin route may declare a lower limit, never a higher one |
 | `POWERCONTEXT_SERVER_PLUGIN_HOST_PROCESSES` | `{}` | JSON object overriding plugins' declared `host_processes` by plugin name, such as `{"knowledge-base": 4}`; each value is the most host processes of that plugin in each Server process |
 | `POWERCONTEXT_SERVER_PLUGIN_TOTAL_HOST_PROCESSES` | unset | The most host processes of all plugins in each Server process; at the limit, no process is added for load and requests queue on existing ones. Each plugin's first, always-running process is exempt |
-| `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS` | `8192` | Maximum Unicode code points in `query` for `POST /v1/memory/search` and `POST /v1/context/prepare`. Set a positive integer (for example, `200000`) and restart the Server. The MCP `search_memory` tool schema reports the effective limit. |
+| `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS` | `8192` | Maximum Unicode code points in `query` for `POST /v1/memory/search` and `POST /v1/context/prepare`. Set a positive integer (for example, `200000`) and restart the Server. The MCP `search_memory` tool schema reports the effective limit. Built-in plugins such as Claude Code and Kimi Code keep the tail of each automatic recall query within both 8192 characters and 8192 UTF-8 bytes. Raising the Server limit leaves these caps unchanged. If the trimmed query still exceeds a lower Server limit, the request returns HTTP `422` and the turn may receive no recalled context. |
 | `POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS` | `200000` | Effective maximum characters accepted in one Content Source write, including capture, batch, Working Note and content Source creation; `1` to `1000000`. Lowering it keeps existing Sources readable and only rejects new captures over the new limit. Built-in integrations and the Gateway still size captures for 200,000 characters and do not read this endpoint yet, so lowering the limit can reject their writes between the new value and 200,000. `GET /v1/source-limits` reports the effective value as `source_content_max_chars` |
 | `POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS` | `64` | Per-process external HTTP requests in flight, including full streaming responses |
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server startup directory | Resolution root for local project Agent Skill folders |
@@ -297,6 +297,10 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_DECISION_MAX_REQUESTS` | generation request limit | Maximum model requests for one decision operation, including model-output validation retries; excludes provider SDK HTTP retries |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_SCHEDULE_SECONDS` | unset | Experience automatic admission interval; unset preserves accepted work and stops new automatic admission |
 | `POWERCONTEXT_SERVER_EXTERNAL_SKILLS` | automatic local project targets | JSON override containing the host identity and explicit Agent Skill targets |
+
+Before raising `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS`, test representative queries on your database backend.
+Queries with many distinct terms can slow text search. Check the input token limits and costs of any embedding and
+reranking models you use.
 
 The recall channel weights are a ratio and apply to Atomic Memory and Topic Memory only after hybrid candidates pass
 their channel admission floors. Single-channel searches remain unweighted; `auto` applies the weights only when it

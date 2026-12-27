@@ -95,6 +95,9 @@ OpenAPI 和生成的 SDK 对这两个接口的查询均不设固定的 `maxLengt
 Server 在解析前按字节检查整个 HTTP 请求体（`POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES`），超限返回 HTTP `413`。
 Embedding 模型的输入 Token 上限、宿主的提示词长度限制、Memory 正文写入上限和响应预算 `max_bytes` 均独立生效。
 
+调高上限可以提交更多文本，文本检索的排序规则保持不变。长日志里的无关词项可能淹没末尾的问题。
+把查询精简为相关报错和一个具体问题，通常更容易找到相关结果。
+
 ## Scope 内的操作提示词
 
 操作提示词使用 `family=prompt`，遵循 Artifact 的 Scope 权限边界。
