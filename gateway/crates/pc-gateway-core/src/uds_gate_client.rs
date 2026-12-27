@@ -27,6 +27,7 @@ use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
 };
+use std::io::IoSlice;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -175,17 +176,18 @@ impl UdsGateClient {
 
         // Track successful writes, not response arrival or error text. A partial header
         // is already handoff; an EOF afterwards says nothing about Core execution.
-        let mut request = head.into_bytes();
-        request.extend_from_slice(body);
-        let mut written = 0;
-        while written < request.len() {
-            let result = wr.write(&request[written..]).await;
-            match result {
-                Ok(n) if n > 0 => written += n,
+        let mut pending = &mut [IoSlice::new(head.as_bytes()), IoSlice::new(body)][..];
+        let mut handed_off = false;
+        while !pending.is_empty() {
+            match wr.write_vectored(pending).await {
+                Ok(n) if n > 0 => {
+                    handed_off = true;
+                    IoSlice::advance_slices(&mut pending, n);
+                }
                 _ => {
                     return Err(RpcFailure {
                         error: GateError::GateUnavailable("uds write failed".into()),
-                        handed_off: written != 0,
+                        handed_off,
                     })
                 }
             }
