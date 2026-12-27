@@ -346,6 +346,70 @@ def test_worker_preflight_rejects_only_invalid_revisions(tmp_path):
     asyncio.run(scenario())
 
 
+def test_parse_cache_hit_preserves_preflight_counts_for_new_request(tmp_path):
+    original = PARSERS[".md"]
+    counted = []
+    parsed = []
+
+    def count(data, limits):
+        counted.append(data)
+        return PreflightCounts(pages=1000)
+
+    def parse(data, limits):
+        parsed.append(data)
+        return original.parse(data, limits)
+
+    adapter = replace(
+        original,
+        capability=original.capability.model_copy(
+            update={"limits": original.capability.limits.model_copy(update={"pages": 1000})}
+        ),
+        count=count,
+        parse=parse,
+    )
+
+    async def scenario():
+        writer = Writer()
+        data = b"abcd"
+        async with library(tmp_path, writer, parsers={".md": adapter}) as kb:
+            first = await upload(kb, "first", data, "first.md")
+            await process(kb, writer)
+            first_report = await status(kb, first)
+            assert first_report["preflight"] == {"status": "passed", "input_bytes": 4, "pages": 1000}
+            assert len(counted) == 1 and len(parsed) == 1
+
+            # A distinct request under a different path reuses ParseCache and preserves source page counts.
+            second = await upload(kb, "second", data, "second.md")
+            await process(kb, writer)
+            second_report = await status(kb, second)
+            assert second_report["preflight"] == {"status": "passed", "input_bytes": 4, "pages": 1000}
+            assert len(counted) == 1 and len(parsed) == 1
+
+            # A legacy cache entry without persisted preflight reruns preflight without re-parsing.
+            (cache,) = (tmp_path / "parse-cache/v1").glob("*/*.json.gz")
+            envelope = json.loads(gzip.decompress(cache.read_bytes()))
+            envelope.pop("preflight")
+            envelope.pop("preflight_sha256")
+            cache.write_bytes(gzip.compress(json.dumps(envelope).encode()))
+            third = await upload(kb, "third", data, "third.md")
+            await process(kb, writer)
+            third_report = await status(kb, third)
+            assert third_report["preflight"] == {"status": "passed", "input_bytes": 4, "pages": 1000}
+            assert len(counted) == 2 and len(parsed) == 1
+
+            # Tampered preflight counts fail integrity validation and trigger repair via re-parse.
+            envelope = json.loads(gzip.decompress(cache.read_bytes()))
+            envelope["preflight"]["pages"] = 999
+            cache.write_bytes(gzip.compress(json.dumps(envelope).encode()))
+            fourth = await upload(kb, "fourth", data, "fourth.md")
+            await process(kb, writer)
+            fourth_report = await status(kb, fourth)
+            assert fourth_report["preflight"] == {"status": "passed", "input_bytes": 4, "pages": 1000}
+            assert len(counted) == 3 and len(parsed) == 2
+
+    asyncio.run(scenario())
+
+
 def test_truncated_image_is_not_a_pixel_limit_failure(tmp_path):
     pytest.importorskip("rapidocr")
 

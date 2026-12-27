@@ -704,27 +704,65 @@ class KnowledgeBase:
             "requests": [await self.request_status(request.scope_id, row) for row in requests],
         }
 
-    async def _parse(self, scope, key, state, adapter, profile):
-        pinned = state["pinned"]
-        digest = pinned["content_digest"]
-        source_format = adapter.capability.format
-        if self.parse_cache is not None:
-            cached = await asyncio.to_thread(
-                self.parse_cache.get,
-                parsed_result_id(digest, source_format, profile),
+    async def _load_cached_parse(self, digest, source_format, profile):
+        if self.parse_cache is None:
+            return None, None
+        result_id = parsed_result_id(digest, source_format, profile)
+        get_entry = getattr(self.parse_cache, "get_entry", None)
+        if get_entry is not None:
+            entry = await asyncio.to_thread(
+                get_entry,
+                result_id,
                 expected_source_digest=digest,
                 expected_format=source_format,
                 expected_profile=profile,
             )
-            if cached is not None:
-                # Resuming the same request must retain source counts independent of parse coverage.
-                if state.get("preflight", {}).get("status") == "passed":
-                    return cached
-                report = {"status": "passed", "input_bytes": pinned.get("content_bytes")}
-                if cached.coverage.unit in {"page", "slide"}:
-                    report[cached.coverage.unit + "s"] = cached.coverage.total
-                await self.store.observation(scope, key, stage="preflighted", preflight=report)
-                return cached
+            return (None, None) if entry is None else (entry.document, entry.preflight)
+        cached = await asyncio.to_thread(
+            self.parse_cache.get,
+            result_id,
+            expected_source_digest=digest,
+            expected_format=source_format,
+            expected_profile=profile,
+        )
+        return cached, None
+
+    async def _preflight_cached(self, scope, key, pinned, adapter, cached, counts):
+        if counts is None and adapter.count is not None:
+            data = await asyncio.to_thread(self.snapshots.read, pinned["snapshot"], pinned["content_digest"])
+            try:
+                counts = await asyncio.to_thread(adapter.preflight, data)
+            except ContentError:
+                await self.store.observation(scope, key, preflight={"status": "failed", "input_bytes": len(data)})
+                raise
+            if hasattr(self.parse_cache, "get_entry"):
+                await asyncio.to_thread(self.parse_cache.put, cached, preflight=counts)
+        elif counts is not None:
+            try:
+                counts.check(adapter.capability)
+            except ContentError:
+                await self.store.observation(
+                    scope, key, preflight={"status": "failed", "input_bytes": pinned.get("content_bytes")}
+                )
+                raise
+        report = {
+            "status": "passed",
+            "input_bytes": pinned.get("content_bytes"),
+            **({} if counts is None else counts.model_dump(exclude_none=True)),
+        }
+        if counts is None and cached.coverage.unit in {"page", "slide"}:
+            report[cached.coverage.unit + "s"] = cached.coverage.total
+        await self.store.observation(scope, key, stage="preflighted", preflight=report)
+
+    async def _parse(self, scope, key, state, adapter, profile):
+        pinned = state["pinned"]
+        digest = pinned["content_digest"]
+        cached, cached_counts = await self._load_cached_parse(digest, adapter.capability.format, profile)
+        if cached is not None:
+            # Resuming the same request must retain source counts independent of parse coverage.
+            if state.get("preflight", {}).get("status") != "passed":
+                await self._preflight_cached(scope, key, pinned, adapter, cached, cached_counts)
+            return cached
         data = await asyncio.to_thread(self.snapshots.read, pinned["snapshot"], digest)
         try:
             counts = await asyncio.to_thread(adapter.preflight, data)
@@ -738,7 +776,8 @@ class KnowledgeBase:
             adapter = replace(adapter, count=lambda _data, _limits: counts)
         parsed = await asyncio.to_thread(adapter.parse_document, data, profile=profile)
         if self.parse_cache is not None:
-            await asyncio.to_thread(self.parse_cache.put, parsed)
+            put_kwargs = {"preflight": counts} if hasattr(self.parse_cache, "get_entry") else {}
+            await asyncio.to_thread(self.parse_cache.put, parsed, **put_kwargs)
         return parsed
 
     def _validate_request(self, pinned, current):
