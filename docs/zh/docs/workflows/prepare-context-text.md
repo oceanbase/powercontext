@@ -52,7 +52,7 @@ mv "$tmp_context" context.md
 需要排查召回与降级细节时，在请求中设置 `"include_receipt": true`：
 
 - **包含内容**：成功生成的 `receipt` 与原四字段并列，按注入顺序列出 Artifact 精确版本与代码行范围，汇总实际检索模式、重排配置、遗漏原因、阶段耗时，以及规范化查询与最终 UTF-8 内容的摘要（空结果时 `content_digest` 为 `null`）。
-- **常见诊断字段**：`receipt.retrieval.searches` 区分正常 `fts` 与 `inference_timeout` / `inference_unavailable` 触发的降级 `fts`；`receipt.omitted` 区分零命中与预算排除。
+- **常见诊断字段**：`receipt.retrieval.searches` 区分正常 `fts` 与 `inference_timeout` / `inference_unavailable` 触发的降级 `fts`，查询超过 Embedding 模型的长度上限也记为 `inference_unavailable`；`receipt.omitted` 区分零命中与预算排除。
 - **隐私与大小保护**：Receipt 仅记录元数据，不含查询或证据正文，也不作持久读取键（查看原文请调精确读取接口）。若证据不完整或序列化超过 8192 字节，服务端仍返回原内容并省略 `receipt`，同时记录不含内容的诊断日志。省略 `include_receipt` 或传 `false` / `null` 时保持四字段响应；自动召回默认不请求 Receipt。
 
 ### 如何解读并发写入期间的引用
