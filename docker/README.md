@@ -156,6 +156,11 @@ alongside the version build argument. If you omit the revision argument, the lab
 After loading or retagging the image, read these values with
 `docker image inspect --format '{{json .Config.Labels}}' <image>`.
 
+## Processing in several containers
+
+The image includes the client of the Redis processing queue. To let several containers share background processing,
+see [Processing in several processes](../docs/en/docs/operate/configuration.md#processing-in-several-processes).
+
 ## Optional observability
 
 The image includes the optional OTLP/HTTP exporter. Tracing remains disabled unless configured. Use the installed

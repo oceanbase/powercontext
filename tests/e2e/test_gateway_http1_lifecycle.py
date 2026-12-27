@@ -153,7 +153,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def _gateway(binary, directory, uds, upstream, scope, *, disambiguation=False):
+def _gateway(binary, directory, uds, upstream, scope, *, disambiguation=False, extra_env=None):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         address = reserved.getsockname()
@@ -172,6 +172,8 @@ def _gateway(binary, directory, uds, upstream, scope, *, disambiguation=False):
     })
     if disambiguation:
         environment.update(PC_GATEWAY_INJECTION="on", PC_GATEWAY_CONTEXT_DISAMBIGUATION="on", PC_GATEWAY_STEERING="off")
+    if extra_env:
+        environment.update(extra_env)
     log = directory / "gateway.log"
     with log.open("w", encoding="utf-8") as output:
         process = subprocess.Popen(
@@ -432,12 +434,12 @@ def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tm
         assert not thread.is_alive()
 
 
-def _pending_shutdown_request(address, mode, process, provider, body, path):
+def _pending_shutdown_request(address, mode, process, provider, body, path, *, earlier_intake_seconds=2.5):
     if mode == "fallback":
         # Actual Core is stateless MCP: GET SSE is intentionally 405. Hold a
         # supported authenticated POST in body intake instead. A separate Rust
         # process test uses the controlled UDS receiver's indefinitely open SSE.
-        connection = socket.create_connection(address, timeout=32)
+        connection = socket.create_connection(address, timeout=10)
         connection.sendall(
             f"POST /mcp/ HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer {_TOKEN}\r\n"
             "Accept: application/json, text/event-stream\r\nContent-Type: application/json\r\n"
@@ -446,14 +448,14 @@ def _pending_shutdown_request(address, mode, process, provider, body, path):
         connection.settimeout(0.1)
         with pytest.raises(TimeoutError):
             connection.recv(1)
-        connection.settimeout(32)
+        connection.settimeout(10)
     else:
         connection = _raw_request(address, path, body, incomplete=mode in {"unsent", "earlier_request"})
-        connection.settimeout(32)
+        connection.settimeout(10)
         if mode == "earlier_request":
-            # Real 180s ingress budget: consume 170s before the first
-            # provider attempt, leaving less than the 25s drain window.
-            intake = time.monotonic() + 170
+            # Consume part of the configured request budget before the first
+            # provider attempt, leaving less than the configured drain window.
+            intake = time.monotonic() + earlier_intake_seconds
             while time.monotonic() < intake:
                 assert process.poll() is None and provider.sends == 0
                 time.sleep(0.05)
@@ -504,9 +506,15 @@ def _signal_and_verify_closed_admission(process, address, bypass, body, path):
 
 @pytest.mark.parametrize("mode", ["normal", "unsent", "expiry", "fallback", "earlier_request"])
 def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary, mode):
+    drain_budget_s = 4
+    exit_budget_s = 6
+    # Only earlier_request exercises request-deadline expiry before drain; keep
+    # other modes' request budget comfortably beyond drain_budget_s + tolerance
+    # so expiry cannot pass by hitting the request deadline.
+    request_budget_s = 5 if mode == "earlier_request" else 30
     provider = _Provider("openai-chat")
     provider.hold = True
-    provider.hold_timeout = 40
+    provider.hold_timeout = 15
     thread = Thread(target=provider.serve_forever)
     thread.start()
     endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
@@ -553,7 +561,18 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
                 },
             )
             assert granted.status_code == 201, granted.text
-            with _gateway(gateway_binary, tmp_path, short_tmp_path / "core.sock", endpoint, scope) as (
+            with _gateway(
+                gateway_binary,
+                tmp_path,
+                short_tmp_path / "core.sock",
+                endpoint,
+                scope,
+                extra_env={
+                    "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS": str(request_budget_s),
+                    "PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS": str(drain_budget_s),
+                    "PC_GATEWAY_SHUTDOWN_EXIT_SECONDS": str(exit_budget_s),
+                },
+            ) as (
                 address,
                 client,
                 process,
@@ -562,7 +581,9 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
                 assert client.get("/v1/capabilities").status_code == 401
                 assert client.get("/v1/capabilities", headers=_HEADERS).status_code == 200
                 request_started = time.monotonic()
-                connection = _pending_shutdown_request(address, mode, process, provider, body, path)
+                connection = _pending_shutdown_request(
+                    address, mode, process, provider, body, path, earlier_intake_seconds=2.5
+                )
                 bypass = socket.create_connection(address, timeout=2)
                 sends_before_shutdown = provider.sends
                 started = _signal_and_verify_closed_admission(process, address, bypass, body, path)
@@ -577,25 +598,28 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
                     assert "已检查" in response.read().decode()
                 # Actual process exit is the evidence; _gateway's final kill is
                 # solely cleanup if an assertion or this bounded wait fails.
-                assert process.wait(timeout=max(0.1, 32 - (time.monotonic() - started))) == 0
+                assert process.wait(timeout=max(0.1, (exit_budget_s + 2) - (time.monotonic() - started))) == 0
                 finished = time.monotonic()
                 elapsed = finished - started
-                assert elapsed < 32, "30s total budget plus 2s scheduler/measurement tolerance"
+                assert elapsed < exit_budget_s + 2, "configured exit budget plus 2s scheduler/measurement tolerance"
                 if mode in {"expiry", "fallback"}:
-                    assert 24.9 <= elapsed <= 27, elapsed
+                    assert (drain_budget_s - 0.1) <= elapsed <= (drain_budget_s + 2.0), elapsed
                 elif mode == "earlier_request":
                     # Body completion, Core admission and scheduling before the
-                    # signal also consume the original 180s request budget.
+                    # signal also consume the original request budget.
                     # Allow 0.1s measurement and 3s scheduling tolerance.
                     request_elapsed = finished - request_started
-                    assert 179.9 <= request_elapsed <= 183, request_elapsed
-                    assert elapsed < 25, "original request deadline must win over drain"
+                    assert (request_budget_s - 0.1) <= request_elapsed <= (request_budget_s + 3.0), request_elapsed
+                    assert elapsed < drain_budget_s, "original request deadline must win over drain"
                 else:
                     assert elapsed < 3, elapsed
                 assert provider.sends == int(mode in {"normal", "expiry", "earlier_request"})
                 # Rust shutdown does not own the Python Core/database lifecycle.
                 assert core.get("/health/ready").status_code == 200
-                print(f"linux HTTP/1 Core-UDS mode={mode} budget=25/30s exit=0 elapsed={elapsed:.3f}s")
+                print(
+                    f"linux HTTP/1 Core-UDS mode={mode} budget={drain_budget_s}/{exit_budget_s}s "
+                    f"exit=0 elapsed={elapsed:.3f}s"
+                )
     finally:
         if connection is not None:
             connection.close()

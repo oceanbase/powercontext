@@ -58,7 +58,7 @@ def test_release_names_preserve_source_upgrade_plan_and_evidence(tmp_path, monke
     assert plan["plan_id"] == reviewed.plan_id
     assert runner.database.read_bytes() == original
     # Keep one independent record of the shared upgrade path and its public names.
-    target = {"revision": "000", "name": "000", "software_version": None, "sequence": None}
+    target = {"revision": "v1_6_4", "name": "v1_6_4", "software_version": "1.6.4", "sequence": None}
     expected_revisions = [
         "s1400",
         "s1401",
