@@ -63,11 +63,8 @@ def _request(size: int = 1024) -> bytes:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("target_binding_required", [False, True], ids=["compatible", "core-bound"])
 @pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason=SKIP_GATEWAY_REASON)
-async def test_fixture_uses_real_listeners_and_checks_configured_upstream(
-    tmp_path: Path, target_binding_required: bool
-) -> None:
+async def test_fixture_uses_real_listeners_and_checks_gateway_configured_upstream(tmp_path: Path) -> None:
     request = _request()
     response = (
         b'{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"model":"bench-model"}'
@@ -79,8 +76,6 @@ async def test_fixture_uses_real_listeners_and_checks_configured_upstream(
         output_dir=tmp_path,
         response_bytes=1024,
         provider_delay_ms=0,
-        target_binding_required=target_binding_required,
-        upstream_chat_override=("http://127.0.0.1:1/v1/chat/completions" if target_binding_required else None),
     ) as fixture:
         assert fixture.core_process is not None
         assert fixture.gateway_process is not None

@@ -16,17 +16,17 @@ For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select
 | `gemini` | Read-only Gemini CLI `oauth_creds.json`; the CLI owns renewal and onboarding. | Chat ingress converted to non-streaming Code Assist. Context injection is disabled; images and signed thought continuations are unsupported. |
 | `claude` | An installed Claude Code CLI signed in to `claude.ai`; the CLI owns renewal. | Fresh text-only Chat turns. Tools, MCP, streaming and persistent sessions are disabled. Requires a confirmed non-enforcing Core deployment. |
 
-With `stream: true` on an [independent route](#configure-core-protection), the Gateway delivers server-sent events (SSE) as they arrive. Kimi, Copilot and Grok can stream both Chat Completions and Responses. Qwen can stream only Chat Completions, and Codex only Responses. The selected model must support the requested API and streaming. Managed subscription routes wait for Core to check the complete reply. Non-streaming clients receive JSON.
+With `stream: true` on an [independent route](#configure-core-protection), the Gateway delivers server-sent events (SSE) as they arrive. Kimi, Copilot and Grok can stream both Chat Completions and Responses. Qwen can stream only Chat Completions, and Codex only Responses. The selected model must support the requested API and streaming. Other subscription routes buffer the reply. Only enforcing mode requires an output scan. Non-streaming clients receive JSON.
 
 ## Multiple channels
 
-`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model aliases and output-token ceilings:
+`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Gateway profile and optional model aliases and output-token ceilings:
 
 ```json
 [
   {
     "id": "openai",
-    "profile": "approved-openai",
+    "profile": "openai",
     "upstream_url_chat": "https://api.example/v1/chat/completions",
     "upstream_url_responses": "https://api.example/v1/responses",
     "upstream_api_key": "provider-secret",
@@ -35,7 +35,7 @@ With `stream: true` on an [independent route](#configure-core-protection), the G
   },
   {
     "id": "codex",
-    "profile": "approved-codex",
+    "profile": "codex",
     "adapter": "codex",
     "subscription_credentials": "/private/codex/auth.json",
     "upstream_url_responses": "https://chatgpt.com/backend-api/codex/responses",
@@ -59,9 +59,9 @@ A bare model mapped by two channels is rejected as `ambiguous_model` even when a
 
 `PC_GATEWAY_DEFAULT_CHANNEL` is optional when exactly one channel is configured. Channel IDs are unique, nonempty, at most 64 characters, and contain only ASCII letters, digits, `.`, `_` or `-`. Duplicate IDs and malformed configuration refuse startup.
 
-The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Core `target_profile`. Named channels namespace Gateway-generated conversation identities for Core capture, and each channel owns its prepared-context replay, prefix retention and renewal state, so one expired login does not prevent another channel from serving requests. The gateway still sends every resolved request through the same Core admission and release checks.
+The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Gateway profile. Named channels namespace Gateway-generated conversation identities for Core capture, and each channel owns its prepared-context replay, prefix retention and renewal state, so one expired login does not prevent another channel from serving requests. Each channel follows the same deployment privacy mode.
 
-For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed, Core-released response registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
+For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed response delivered by the Gateway registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
 
 ## Model discovery
 
@@ -87,7 +87,7 @@ Build and run commands from `gateway/`. For an existing Codex login:
 ```bash
 PC_GATEWAY_SUBSCRIPTION=codex \
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/private/codex/auth.json \
-PC_GATEWAY_UPSTREAM_PROFILE=approved-codex \
+PC_GATEWAY_UPSTREAM_PROFILE=codex \
 ./target/release/pc-gateway
 ```
 
@@ -101,7 +101,7 @@ install -d -m 700 /private/powercontext/oauth
 
 PC_GATEWAY_SUBSCRIPTION=qwen \
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/private/powercontext/oauth/qwen.json \
-PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
+PC_GATEWAY_UPSTREAM_PROFILE=qwen \
 ./target/release/pc-gateway
 ```
 
@@ -152,20 +152,13 @@ The single subscription has ID `default`. With `PC_GATEWAY_CHANNELS` or `PC_GATE
 
 ## Configure Core protection
 
-The Gateway reads Core capabilities at startup. When Core advertises `powercontext.gateway-independent.v1` with access control and inference protection disabled, a locally configured subscription can use the [independent route](README.md). The Gateway contacts Core for optional recall and capture without per-request checks. The subscription's endpoint, credential and protocol requirements still apply.
+Startup discovery selects [independent execution](README.md) when privacy is disabled. Core still authorizes recall. In `shadow` and `advisory`, Core observes the rendered input and the new recall block without blocking. In `enforcing`, the rendered input must pass before recall, Core scans the final recall block before returning it, and the complete output must pass before delivery. See [context protection](../docs/en/docs/operate/context-protection.md).
 
-On managed routes, Core checks the final target, model and protocol against `PC_GATEWAY_UPSTREAM_PROFILE`. Required target binding always uses the managed route. See [inference protection](../docs/en/docs/operate/inference-protection.md) for profile configuration.
+Gemini uses the converted Code Assist input and Chat output for its configured scans. Claude CLI requires a confirmed non-enforcing deployment. Its input scan covers the rendered stdin prompt.
 
-| Channel | Profile requirement |
-| --- | --- |
-| Chat Completions channels | Use `openai-chat` with the approved model and exact endpoint. |
-| Responses channels | Use `openai-responses`. Codex and Kimi require streaming requests; complete SSE results are converted to JSON before release checking. |
-| Gemini | Use `google-codeassist-chat` with the actual Code Assist endpoint and model. Core checks the final Code Assist input and converted Chat output. |
-| Claude | Use `claude-cli-prompt` with `endpoint: "claude-cli://execute"`. Checks cover the stdin prompt and normalized result. Enforcing or unknown Core protection rejects execution. |
+Codex's endpoint rejects `max_output_tokens`. The Gateway omits this field for Codex. A client-supplied cap cannot be enforced by this upstream.
 
-Codex's endpoint rejects `max_output_tokens`. The Codex CLI sends none, but other agents (OpenCode, Pi, DeepSeek Harness) set one on every request, so the Gateway leaves the field out of a request to this endpoint and the reply has no output limit. A Core policy requiring that explicit output cap withholds the request with `output_limit_required`; a configured profile limit cannot make the upstream enforce an unsupported parameter.
-
-The Codex subscription adapter also omits `temperature`, `top_p`, and `prompt_cache_options` before Core checks the final request. The endpoint uses its own sampling and cache defaults. For multi-turn sessions, use `store: false` and send the conversation history, including tool calls and their results, in `input`. The endpoint rejects `previous_response_id`, which refers to stored response state.
+The Codex subscription adapter also omits `temperature`, `top_p`, and `prompt_cache_options` before any input scan. The endpoint uses its own sampling and cache defaults. For multi-turn sessions, use `store: false` and send the conversation history, including tool calls and their results, in `input`. The endpoint rejects `previous_response_id`, which refers to stored response state.
 
 The Codex subscription receives `session-id` from the client header or, when absent, the request's
 `prompt_cache_key`. Prefix extraction sends the same session value. This helps the provider route related
@@ -223,7 +216,7 @@ DeepSeek Harness loads `$DSH_HOME/.credentials.yaml` during startup. The `0.1.0-
 
 ### Controlled protocol coverage
 
-For Grok Responses, the Gateway flattens namespaced functions for the upstream and restores their names and namespaces before delivering JSON or SSE to the client. Codex, Copilot, Grok and Code Assist reject duplicate JSON keys before response rewriting. On managed routes, Core checks both the original and restored responses before release when tool identities change. `allowed_tools` restricts the forwarded declarations while preserving `auto` or `required`. Ambiguous flattened names, names longer than 64 bytes, unsupported explicit tool choices and top-level union tool schemas are rejected before sending. A required choice with no supported tools is rejected. Claude CLI supports single-turn text execution rather than Magpie's persistent session and tool bridge; token-limit stops are reported as truncated responses.
+For Grok Responses, the Gateway flattens namespaced functions for the upstream and restores their names and namespaces before delivering JSON or SSE to the client. Codex, Copilot, Grok and Code Assist reject duplicate JSON keys before response rewriting. In enforcing mode, Core checks both the original and restored responses before release when tool identities change. `allowed_tools` restricts the forwarded declarations while preserving `auto` or `required`. Ambiguous flattened names, names longer than 64 bytes, unsupported explicit tool choices and top-level union tool schemas are rejected before sending. A required choice with no supported tools is rejected. Claude CLI supports single-turn text execution rather than Magpie's persistent session and tool bridge; token-limit stops are reported as truncated responses.
 
 Run the controlled workspace tests from `gateway/`:
 
@@ -232,7 +225,3 @@ cargo test --locked --workspace -- --skip live_
 ```
 
 The [shared OAuth fixtures](../tests/fixtures/oauth/README.md) and [upstream vector notes](../tests/fixtures/oauth/upstream/README.md) describe credential, protocol and process coverage. Tests use synthetic credentials and local peers; live entitlement, quota and installed CLI compatibility require separate verification. Copyright and license terms are in [LICENSES/oauth.md](../LICENSES/oauth.md).
-
-## Target binding mode
-
-Existing subscriptions keep their configured destinations in the default compatible mode. With `PC_GATEWAY_TARGET_BINDING=required`, each Core-approved endpoint must match the subscription's credential destination and protocol; a mismatch sends nothing. Claude CLI cannot satisfy this mode and is rejected before listening. It remains supported in compatible mode only when Core is confirmed non-enforcing. Environment proxy behavior and its trust limits are described in [Gateway installation](../docs/en/docs/operate/install-gateway.md#optional-core-target-binding).

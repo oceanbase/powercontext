@@ -2100,7 +2100,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json terminal=\"evidence.terminal\", attempts=\"evidence.attempts\" | terminal=~\"blocked|withheld|admission_expired\" | attempts=\"0\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json terminal=\"evidence.terminal\", attempts=\"evidence.attempts\" | terminal=~\"blocked|withheld|gate_rejected\" | attempts=\"0\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
           "legendFormat": "Pre-send blocks",
           "editorMode": "code",
           "queryType": "instant"
@@ -4008,7 +4008,7 @@
       "id": 107,
       "title": "Release and local delivery · Session",
       "type": "stat",
-      "description": "Counts of observed Loki records for Core authorization and local body delivery boundaries. Body completion measures local consumption.",
+      "description": "Counts of observed Loki records for response release and local body delivery. Body completion measures local consumption.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -4056,7 +4056,7 @@
             "properties": [
               {
                 "id": "displayName",
-                "value": "Release authorized"
+                "value": "Released"
               }
             ]
           },
@@ -4147,8 +4147,8 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json terminal=\"evidence.terminal\" | terminal=\"release_authorized\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
-          "legendFormat": "Release authorized",
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json terminal=\"evidence.terminal\" | terminal=\"released\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Released",
           "editorMode": "code",
           "queryType": "instant"
         },
@@ -4532,15 +4532,6 @@
           "legendFormat": "Withheld · retryable={{retryable}}"
         },
         {
-          "refId": "C",
-          "datasource": {
-            "uid": "prometheus",
-            "type": "prometheus"
-          },
-          "expr": "sum (rate(powercontext_gateway_degraded_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
-          "legendFormat": "Degraded"
-        },
-        {
           "refId": "D",
           "datasource": {
             "uid": "prometheus",
@@ -4607,7 +4598,7 @@
     },
     {
       "id": 10,
-      "title": "Context refresh and injection · Gateway lifecycle",
+      "title": "Context injection · Gateway lifecycle",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -4621,15 +4612,6 @@
         "overrides": []
       },
       "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(powercontext_gateway_context_refresh_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
-          "legendFormat": "Refreshes"
-        },
         {
           "refId": "B",
           "datasource": {
@@ -4759,7 +4741,7 @@
       "id": 19,
       "title": "Before-release check P95 · Gateway lifecycle",
       "type": "timeseries",
-      "description": "Elapsed time inside the before-release Core check.",
+      "description": "Elapsed time inside the enforcing output content check.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -4831,7 +4813,7 @@
       "id": 27,
       "title": "Release milestones P95 · Gateway lifecycle",
       "type": "timeseries",
-      "description": "Elapsed from Gateway call start to each observed release milestone.",
+      "description": "Elapsed from Gateway call start to the output scan decision when enforcing, and to response readiness for delivery.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -4907,7 +4889,7 @@
             "uid": "prometheus"
           },
           "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_release_decision_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
-          "legendFormat": "Release decision",
+          "legendFormat": "Output scan decision",
           "editorMode": "code",
           "instant": false,
           "range": true
@@ -4918,8 +4900,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_release_authorized_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
-          "legendFormat": "Release authorized",
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_response_ready_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "Response ready",
           "editorMode": "code",
           "instant": false,
           "range": true

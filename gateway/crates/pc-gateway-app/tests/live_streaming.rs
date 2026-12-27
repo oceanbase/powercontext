@@ -52,10 +52,8 @@ enum Step {
 const RECALL_QUERY: &str = "what the earlier turn settled";
 
 struct Core {
-    early_release: bool,
+    mode: &'static str,
     capture_delay: Duration,
-    /// The provider endpoint this Core approves, when it is the one that names the destination.
-    target: Option<String>,
     checks: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
     captures: Mutex<Vec<Value>>,
@@ -64,21 +62,11 @@ struct Core {
 async fn check(State(core): State<Arc<Core>>, Json(request): Json<Value>) -> Json<Value> {
     let phase = request["phase"].as_str().unwrap().to_owned();
     core.checks.lock().unwrap().push(request);
-    let mut verdict = json!({
-        "schema": "powercontext.context-check.v1", "phase": phase, "decision": "allow",
+    let verdict = json!({
+        "schema": "powercontext.context-check.v2", "phase": phase, "decision": "allow",
         "reason_codes": [], "coverage": {"profile": "text-and-tools.v1", "complete": true},
-        "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z",
-        "binding": format!("test-{phase}")
+        "policy_version": "test", "mode": core.mode
     });
-    if phase == "before_send" {
-        if core.early_release {
-            verdict["early_release"] = json!(true);
-        }
-        if let Some(target) = &core.target {
-            verdict["target_endpoint"] = json!(target);
-            verdict["target_protocol"] = json!("openai-chat");
-        }
-    }
     Json(verdict)
 }
 
@@ -86,11 +74,8 @@ async fn prepare(State(core): State<Arc<Core>>, Json(request): Json<Value>) -> J
     core.prepares.lock().unwrap().push(request);
     let content = "Recalled for the follow-up";
     Json(json!({
-        "schema": "powercontext.prepared-context-with-reuse.v1",
-        "context": {"schema": "powercontext.prepared-context.v1", "status": "ready",
-            "content": content, "content_bytes": content.len()},
-        "reuse": {"schema": "powercontext.context-reuse.v1",
-            "expires_at": "2999-01-01T00:00:00Z", "binding": "test-reuse"}
+        "schema": "powercontext.prepared-context.v1", "status": "ready",
+        "content": content, "content_bytes": content.len()
     }))
 }
 
@@ -131,7 +116,7 @@ async fn capture(State(core): State<Arc<Core>>, Json(request): Json<Value>) -> J
 enum Route {
     Legacy,
     Named,
-    CoreBound,
+    FollowUp,
 }
 
 struct Gateway {
@@ -141,8 +126,8 @@ struct Gateway {
     provider: mpsc::UnboundedSender<Step>,
     /// The model requests the provider received, in order.
     sent: Arc<Mutex<Vec<Value>>>,
-    /// Connections made to the upstream URL in the gateway's own configuration when Core names the target.
-    unapproved: Arc<AtomicUsize>,
+    /// Connections to the unselected default channel.
+    unselected: Arc<AtomicUsize>,
     client: reqwest::Client,
     base: String,
     files: GatewayFiles,
@@ -160,29 +145,22 @@ impl Drop for Gateway {
 }
 
 impl Gateway {
-    async fn start(early_release: bool, enforcing: bool, capture_delay: Duration) -> Self {
-        Self::start_as(early_release, enforcing, capture_delay, Route::Legacy).await
+    async fn start(capture_delay: Duration) -> Self {
+        Self::start_as("disabled", capture_delay, Route::Legacy).await
     }
 
-    /// The named route selects a non-default channel. With a Core-bound route, Core names the
-    /// provider endpoint for every send and the gateway asks the model a recall question before
-    /// the turn; the locally configured URL leads elsewhere.
-    async fn start_as(
-        early_release: bool,
-        enforcing: bool,
-        capture_delay: Duration,
-        route: Route,
-    ) -> Self {
-        let follow_up_on_bound_target = route == Route::CoreBound;
+    /// The named route selects a non-default channel. Follow-up turns use an
+    /// auxiliary request on the configured upstream before preparing context.
+    async fn start_as(mode: &'static str, capture_delay: Duration, route: Route) -> Self {
+        let follow_up = route == Route::FollowUp;
         let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let provider_url = format!(
             "http://{}/v1/chat/completions",
             provider_listener.local_addr().unwrap()
         );
         let core = Arc::new(Core {
-            early_release,
+            mode,
             capture_delay,
-            target: follow_up_on_bound_target.then(|| provider_url.clone()),
             checks: Mutex::default(),
             prepares: Mutex::default(),
             captures: Mutex::default(),
@@ -190,14 +168,6 @@ impl Gateway {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let core_base = format!("http://{}", listener.local_addr().unwrap());
         let router = Router::new()
-            .route(
-                "/v1/access/me",
-                axum::routing::get(|| async {
-                    Json(json!({"principal": {"type": "service", "id": "live-streaming-test"},
-                        "mode": "enforced",
-                        "resource_kinds": [], "provider_capabilities": [], "artifact_families": []}))
-                }),
-            )
             .route("/v1/context/check", post(check))
             .route("/v1/context/prepare", post(prepare))
             .route("/v1/sources/content/batch", post(capture))
@@ -205,16 +175,10 @@ impl Gateway {
                 "/v1/capabilities",
                 axum::routing::get(move || async move {
                     Json(json!({"context_protection": {
-                        "check_versions": if follow_up_on_bound_target {
-                            vec!["powercontext.context-check.v1", "powercontext.context-target.v1"]
-                        } else {
-                            vec!["powercontext.context-check.v1"]
-                        },
+                        "check_versions": ["powercontext.context-check.v2"],
                         "payload_versions": ["powercontext.model-json-payload.v1"],
-                        "reuse_versions": [], "reuse_families": [], "enforcing": enforcing,
-                        "limits": {"payload_bytes": 1_048_576, "binding_bytes": 8192,
-                            "prepared_contexts": 16, "dependencies": 256,
-                            "send_seconds": 60, "correlate_seconds": 300, "capture_batch_sources": 128}
+                        "mode": mode, "enforcing": mode == "enforcing",
+                        "limits": {"payload_bytes": 1_048_576, "capture_batch_sources": 128}
                     }}))
                 }),
             )
@@ -227,7 +191,7 @@ impl Gateway {
         let received = sent.clone();
         let (provider, mut steps) = mpsc::unbounded_channel();
         let provider_server = tokio::spawn(async move {
-            if follow_up_on_bound_target {
+            if follow_up {
                 let (mut socket, _) = provider_listener.accept().await.unwrap();
                 let request = model_request(&mut socket).await;
                 received.lock().unwrap().push(request);
@@ -280,9 +244,9 @@ impl Gateway {
             "http://{}/v1/chat/completions",
             listener.local_addr().unwrap()
         );
-        let unapproved = Arc::new(AtomicUsize::new(0));
-        let connections = unapproved.clone();
-        let unapproved_server = tokio::spawn(async move {
+        let unselected = Arc::new(AtomicUsize::new(0));
+        let connections = unselected.clone();
+        let unselected_server = tokio::spawn(async move {
             while listener.accept().await.is_ok() {
                 connections.fetch_add(1, Ordering::SeqCst);
             }
@@ -300,7 +264,7 @@ impl Gateway {
             .env("PC_GATEWAY_CORE_BASE", &core_base)
             .env(
                 "PC_GATEWAY_UPSTREAM_URL_CHAT",
-                if route == Route::Legacy {
+                if route != Route::Named {
                     &provider_url
                 } else {
                     &unused_url
@@ -308,19 +272,11 @@ impl Gateway {
             )
             .env("PC_GATEWAY_UPSTREAM_API_KEY", "provider-test-key")
             .env("PC_GATEWAY_API_KEY", "gateway-test-key")
-            .env(
-                "PC_GATEWAY_INJECTION",
-                if follow_up_on_bound_target {
-                    "on"
-                } else {
-                    "off"
-                },
-            )
+            .env("PC_GATEWAY_INJECTION", if follow_up { "on" } else { "off" })
             .envs(
-                follow_up_on_bound_target
+                follow_up
                     .then_some([
                         ("PC_GATEWAY_CORE_TOKEN", "core-test-key"),
-                        ("PC_GATEWAY_TARGET_BINDING", "required"),
                         ("PC_GATEWAY_CONTEXT_DISAMBIGUATION", "on"),
                     ])
                     .into_iter()
@@ -358,11 +314,11 @@ impl Gateway {
         ));
         let mut gateway = Self {
             child: command.spawn().unwrap(),
-            servers: vec![core_server, provider_server, unapproved_server],
+            servers: vec![core_server, provider_server, unselected_server],
             core,
             provider,
             sent,
-            unapproved,
+            unselected,
             client,
             base: String::new(),
             files,
@@ -473,7 +429,7 @@ async fn read_through(response: &mut reqwest::Response, received: &mut String, e
 
 #[tokio::test]
 async fn the_selected_channel_reaches_the_client_before_the_provider_finishes() {
-    let gateway = Gateway::start_as(true, false, Duration::ZERO, Route::Named).await;
+    let gateway = Gateway::start_as("disabled", Duration::ZERO, Route::Named).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(200, "text/event-stream; charset=utf-8"),
@@ -501,63 +457,56 @@ async fn the_selected_channel_reaches_the_client_before_the_provider_finishes() 
         (gateway.captures() == 1).then_some(())
     })
     .await;
-    assert_eq!(gateway.unapproved.load(Ordering::SeqCst), 0);
+    assert_eq!(gateway.unselected.load(Ordering::SeqCst), 0);
     let sent = gateway.sent.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["model"], "selected-model");
-    {
-        let checks = gateway.core.checks.lock().unwrap();
-        assert_eq!(checks.len(), 2);
-        assert_eq!(checks[0]["phase"], "before_send");
-        assert_eq!(checks[1]["phase"], "before_release");
-        assert_eq!(checks[1]["request_binding"], "test-before_send");
-        for check in checks.iter() {
-            assert_eq!(check["target_profile"], "selected-profile");
-        }
-    }
+    assert!(gateway.core.checks.lock().unwrap().is_empty());
     let captured = gateway.core.captures.lock().unwrap()[0]["sources"][0].clone();
     assert_eq!(captured["metadata"]["target_profile"], "selected-profile");
     let content = captured["content"].as_str().unwrap();
     assert!(content.contains("say something") && content.contains("forwarded"));
     let call = gateway.call().await;
     assert_eq!(call["early_release"], true);
-    assert_eq!(call["terminal"], "release_authorized");
+    assert_eq!(call["terminal"], "released");
 }
 
 #[tokio::test]
-async fn nothing_is_released_early_without_the_permission_or_when_the_gateway_enforces_checks() {
-    for (early_release, enforcing) in [(false, false), (true, true)] {
-        let gateway =
-            Gateway::start_as(early_release, enforcing, Duration::ZERO, Route::Named).await;
-        let mut turn = gateway.turn();
-        gateway.provide([
-            Step::Head(200, "text/event-stream"),
-            Step::Chunk(ROLE),
-            Step::Chunk(TEXT),
-        ]);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(400), &mut turn)
-                .await
-                .is_err(),
-            "response started before the reply was complete ({early_release}, {enforcing})"
-        );
-        gateway.provide([Step::Chunk(STOP), Step::Chunk(DONE), Step::End]);
-        let response = turn.await.unwrap();
-        assert_eq!(response.status(), 200);
-        assert_eq!(
-            response.text().await.unwrap(),
-            [ROLE, TEXT, STOP, DONE].concat()
-        );
-        assert_eq!(gateway.release_checks(), 1);
-        assert_eq!(gateway.captures(), 1);
-        assert_eq!(gateway.call().await["early_release"], false);
-    }
+async fn enforcing_routes_scan_the_completed_reply_before_delivery() {
+    let gateway = Gateway::start_as("enforcing", Duration::ZERO, Route::Named).await;
+    let mut turn = gateway.turn();
+    gateway.provide([
+        Step::Head(200, "text/event-stream"),
+        Step::Chunk(ROLE),
+        Step::Chunk(TEXT),
+    ]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), &mut turn)
+            .await
+            .is_err(),
+        "response started before the reply was complete"
+    );
+    gateway.provide([Step::Chunk(STOP), Step::Chunk(DONE), Step::End]);
+    let response = turn.await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.text().await.unwrap(),
+        [ROLE, TEXT, STOP, DONE].concat()
+    );
+    assert_eq!(gateway.release_checks(), 1);
+    assert_eq!(gateway.captures(), 1);
+    assert_eq!(gateway.call().await["early_release"], false);
+    let checks = gateway.core.checks.lock().unwrap();
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0]["phase"], "before_send");
+    assert_eq!(checks[1]["phase"], "before_release");
+    assert!(checks[1].get("request_binding").is_none());
 }
 
 #[tokio::test]
 async fn a_client_that_closes_at_the_end_of_the_reply_still_has_its_turn_captured() {
     // Capture is slow enough that the client is certainly gone while it runs.
-    let gateway = Gateway::start(true, false, Duration::from_millis(300)).await;
+    let gateway = Gateway::start(Duration::from_millis(300)).await;
     let turn = gateway.turn();
     // The provider keeps its response open after the protocol end, as providers do for a moment.
     gateway.provide([
@@ -582,14 +531,13 @@ async fn a_client_that_closes_at_the_end_of_the_reply_still_has_its_turn_capture
     })
     .await;
     let call = gateway.call().await;
-    assert_eq!(call["terminal"], "release_authorized");
+    assert_eq!(call["terminal"], "released");
     assert!(call["interruption"].is_null());
 }
 
 #[tokio::test]
-async fn a_follow_up_turn_on_a_core_bound_target_is_forwarded_live_and_captured() {
-    let gateway =
-        Gateway::start_as(true, false, Duration::from_millis(300), Route::CoreBound).await;
+async fn a_follow_up_turn_is_forwarded_live_and_captured() {
+    let gateway = Gateway::start_as("disabled", Duration::from_millis(300), Route::FollowUp).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(200, "text/event-stream"),
@@ -614,7 +562,7 @@ async fn a_follow_up_turn_on_a_core_bound_target_is_forwarded_live_and_captured(
     })
     .await;
 
-    // Both model requests went to the endpoint Core approved; the configured upstream URL was never used.
+    // Both the recall query and the turn go to the configured endpoint.
     let sent = gateway.sent.lock().unwrap().clone();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0]["stream"], false);
@@ -625,7 +573,7 @@ async fn a_follow_up_turn_on_a_core_bound_target_is_forwarded_live_and_captured(
     assert!(sent[1]["messages"]
         .to_string()
         .contains("Recalled for the follow-up"));
-    assert_eq!(gateway.unapproved.load(Ordering::SeqCst), 0);
+    assert_eq!(gateway.unselected.load(Ordering::SeqCst), 0);
     let prepares = gateway.core.prepares.lock().unwrap().clone();
     assert_eq!(prepares.len(), 1);
     assert_eq!(prepares[0]["query"], RECALL_QUERY);
@@ -646,16 +594,16 @@ async fn a_follow_up_turn_on_a_core_bound_target_is_forwarded_live_and_captured(
     assert_eq!((question.len(), turn.len()), (1, 1));
     assert_eq!(question[0]["early_release"], false);
     assert_eq!(turn[0]["early_release"], true);
-    assert_eq!(turn[0]["terminal"], "release_authorized");
+    assert_eq!(turn[0]["terminal"], "released");
     assert!(turn[0]["interruption"].is_null());
-    // The answer to the recall question was checked for release like any model reply, and never captured.
-    assert_eq!(gateway.release_checks(), 2);
+    // Neither request needs a content check. Only the user turn is captured.
+    assert!(gateway.core.checks.lock().unwrap().is_empty());
     assert_eq!(gateway.captures(), 1);
 }
 
 #[tokio::test]
 async fn a_reply_too_large_to_capture_still_ends_at_its_protocol_end() {
-    let gateway = Gateway::start(true, false, Duration::ZERO).await;
+    let gateway = Gateway::start_as("shadow", Duration::ZERO, Route::Legacy).await;
     let turn = gateway.turn();
     // One event larger than the gateway's response buffer.
     let large: &'static str = Box::leak(
@@ -685,12 +633,15 @@ async fn a_reply_too_large_to_capture_still_ends_at_its_protocol_end() {
     assert_eq!(call["terminal"], "withheld");
     assert!(call["interruption"].is_null());
     assert_eq!(gateway.captures(), 0);
+    let checks = gateway.core.checks.lock().unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["phase"], "before_send");
 }
 
 #[tokio::test]
 async fn a_capture_that_hangs_delays_neither_the_reply_nor_the_end_of_the_call() {
     // Core never finishes storing the turn.
-    let gateway = Gateway::start(true, false, Duration::from_secs(120)).await;
+    let gateway = Gateway::start(Duration::from_secs(120)).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(200, "text/event-stream"),
@@ -716,7 +667,7 @@ async fn a_capture_that_hangs_delays_neither_the_reply_nor_the_end_of_the_call()
 
 #[tokio::test]
 async fn a_client_that_leaves_during_the_reply_cancels_the_call() {
-    let gateway = Gateway::start_as(true, false, Duration::ZERO, Route::Named).await;
+    let gateway = Gateway::start_as("disabled", Duration::ZERO, Route::Named).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(200, "text/event-stream"),
@@ -739,7 +690,7 @@ async fn a_client_that_leaves_during_the_reply_cancels_the_call() {
 
 #[tokio::test]
 async fn a_provider_that_stops_during_the_reply_fails_the_client_stream() {
-    let gateway = Gateway::start(true, false, Duration::ZERO).await;
+    let gateway = Gateway::start(Duration::ZERO).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(200, "text/event-stream"),
@@ -764,13 +715,13 @@ async fn a_provider_that_stops_during_the_reply_fails_the_client_stream() {
     .unwrap();
     assert!(rest.is_err(), "partial reply ended as a complete body");
     let call = gateway.call().await;
-    assert_ne!(call["terminal"], "release_authorized");
+    assert_ne!(call["terminal"], "released");
     assert_eq!(gateway.captures(), 0);
 }
 
 #[tokio::test]
 async fn a_provider_error_is_returned_whole_even_when_early_release_is_permitted() {
-    let gateway = Gateway::start(true, false, Duration::ZERO).await;
+    let gateway = Gateway::start(Duration::ZERO).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(429, "application/json"),
@@ -783,7 +734,7 @@ async fn a_provider_error_is_returned_whole_even_when_early_release_is_permitted
         response.text().await.unwrap(),
         "{\"error\":{\"message\":\"slow down\"}}"
     );
-    assert_eq!(gateway.release_checks(), 1);
+    assert_eq!(gateway.release_checks(), 0);
     assert_eq!(gateway.captures(), 0);
     assert_eq!(gateway.call().await["early_release"], false);
 }

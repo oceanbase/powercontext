@@ -23,7 +23,7 @@ from pathlib import Path
 
 
 def main() -> None:
-    source, workspace, port, target = sys.argv[1:]
+    source, workspace, port = sys.argv[1:]
     source_path = Path(source).resolve()
     if not (source_path / "src/powercontext").is_dir():
         raise SystemExit(f"Core source tree is missing src/powercontext: {source_path}")  # noqa: TRY003
@@ -32,7 +32,7 @@ def main() -> None:
     import uvicorn
     from pydantic import SecretStr
 
-    from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
+    from powercontext.builtin.inference.privacy import InferenceProtectionConfig
     from powercontext.builtin.persistence.sqlite import SQLiteConfig
     from powercontext.builtin.runtime.config import InferenceConfig
     from powercontext.server.factory import create_server_app
@@ -55,16 +55,6 @@ def main() -> None:
             protection=InferenceProtectionConfig(
                 mode="enforcing",
                 forbidden_values=(SecretStr("synthetic-forbidden-value"),),
-                targets={
-                    "bench": UpstreamProfile(
-                        endpoint=target,
-                        model="bench-model",
-                        protocol="openai-chat",
-                        context_window_tokens=1_048_576,
-                        max_output_tokens=65_536,
-                        validated_utf8_token_bound=True,
-                    )
-                },
             )
         ),
     )

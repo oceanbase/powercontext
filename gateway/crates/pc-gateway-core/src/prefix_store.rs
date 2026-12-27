@@ -41,8 +41,6 @@ pub struct PrefixEntry {
     pub request_body: bytes::Bytes,
     /// 终止响应中可以重放的内容。
     pub response_output: PrefixOutput,
-    /// 原请求里注入块的绑定与位置。抽取请求原样沿用，前缀里的注入块才能凭原绑定通过检查。
-    pub prepared_contexts: Vec<pc_gateway_types::PreparedContextLocation>,
     /// 原请求带给上游的会话标识（[`UPSTREAM_SESSION_HEADER`]）。上游按它路由提示缓存，抽取请求带同一个值
     /// 才能命中这段前缀的缓存。
     pub session_id: Option<String>,
@@ -230,7 +228,7 @@ mod tests {
             conversation_id: "codex-thread:a".into(),
             request_body: bytes::Bytes::from_static(b"{}"),
             response_output: PrefixOutput::Responses(Vec::new()),
-            prepared_contexts: Vec::new(),
+
             session_id: None,
         }
     }

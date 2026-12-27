@@ -47,12 +47,12 @@ icon: dify
 
 ## 把提示词时上下文交给 gateway
 
-当 Dify 的模型请求经过 PowerContext gateway 时，由 gateway 负责每轮模型调用的上下文准备与注入。
+网关为每个用户回合准备一次上下文，后续工具调用沿用相同内容。
 
-Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。插件只提供工具，没有需要关闭的提示词召回，但处于 `ready` 状态的 `pc_prepare_context` 结果会在 `result.content` 与工具文本输出中携带该块。
+Dify 插件只提供工具，无需关闭提示词召回。处于 `ready` 状态的 `pc_prepare_context` 结果在 `result.content` 和工具文本中都包含准备好的上下文。
 
-> [!WARNING]
-> 经过 gateway 时，不要将 `result.content` 连入 LLM 节点输入，也不要向 Agent 提供 `pc_prepare_context`：工具结果会留在 Agent 的消息中，Core 会拒绝把它带回模型的请求以及之后仍携带它的每个请求。gateway 自身的准备步骤取代上文的 `pc_prepare_context` 步骤；其余工具不返回 prepared-context 块，不受影响。
+> [!NOTE]
+> 由网关执行上下文准备步骤后，为避免重复注入，请勿将 `result.content` 连入 LLM 节点输入，也不要向 Agent 提供 `pc_prepare_context`。其余工具不受影响。
 
 ### Gateway 注入与权限配置
 

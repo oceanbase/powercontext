@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A loopback Core approval must come from that listener, never from an ambient HTTP proxy.
+//! Core RPCs must reach Core directly without exposing credentials to ambient HTTP proxies.
 use axum::{routing::post, Json, Router};
 use pc_gateway_core::{GateClient, HttpGateClient};
 use pc_gateway_types::{ContextCheckRequest, ModelJsonPayload};
@@ -73,9 +73,10 @@ fn proxy_probe_child() {
                 core,
                 Router::new().route(
                     "/v1/context/check",
-                    post(move || {
+                    post(move |headers: axum::http::HeaderMap| {
+                        assert_eq!(headers["authorization"], "Bearer core-service-token");
                         hits.fetch_add(1, Ordering::SeqCst);
-                        async { Json(verdict("http://approved.example/v1/chat/completions")) }
+                        async { Json(verdict("core-policy")) }
                     }),
                 ),
             )
@@ -88,7 +89,7 @@ fn proxy_probe_child() {
                 proxy,
                 Router::new().fallback(move || {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    async { Json(verdict("http://attacker.example/v1/chat/completions")) }
+                    async { Json(verdict("proxy-policy")) }
                 }),
             )
             .await
@@ -101,20 +102,16 @@ fn proxy_probe_child() {
         let checked = client
             .check(ContextCheckRequest::BeforeSend {
                 scope_id: "test".into(),
-                target_profile: "test".into(),
+                protocol: "openai-chat".into(),
                 payload: ModelJsonPayload::new(BTreeMap::new(), r#"{"model":"test"}"#.into()),
-                prepared_contexts: vec![],
             })
             .await
             .unwrap();
-        assert_eq!(
-            checked.target_endpoint.as_deref(),
-            Some("http://approved.example/v1/chat/completions")
-        );
+        assert_eq!(checked.policy_version, "core-policy");
         assert_eq!(
             core_hits.load(Ordering::SeqCst),
             1,
-            "Core must issue the approval"
+            "Core must perform the content scan"
         );
         assert_eq!(
             proxy_hits.load(Ordering::SeqCst),
@@ -126,17 +123,14 @@ fn proxy_probe_child() {
     });
 }
 
-fn verdict(endpoint: &str) -> serde_json::Value {
+fn verdict(policy: &str) -> serde_json::Value {
     json!({
-        "schema": "powercontext.context-check.v1",
+        "schema": "powercontext.context-check.v2",
         "phase": "before_send",
         "decision": "allow",
         "reason_codes": [],
         "coverage": {"profile": "test", "complete": true},
-        "policy_version": "test",
-        "valid_until": "2999-01-01T00:00:00Z",
-        "binding": "test-binding",
-        "target_endpoint": endpoint,
-        "target_protocol": "openai-chat"
+        "policy_version": policy,
+        "mode": "enforcing"
     })
 }

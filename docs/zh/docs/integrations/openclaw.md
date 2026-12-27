@@ -147,9 +147,9 @@ openclaw gateway restart
 
 这里的 PowerContext gateway（`pc-gateway`）部署在 OpenClaw 与上游模型之间（注意与 OpenClaw 自身的 Gateway 服务区分）。
 
-当模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
+网关为每个用户回合准备一次上下文，后续工具调用沿用相同内容。设置 `PC_GATEWAY_SEDIMENT=on` 后，网关也会采集已完成的回合。
 
-Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。插件的召回在返回内容时会向该次提示词添加这样的块，因此 Scope 中尚无相关记忆时请求可以通过，召回命中后则会被拒绝。经过 gateway 时需关闭插件自身的 `autoRecall` 和 `autoCapture`，并重启 OpenClaw Gateway：
+为避免重复召回和采集，请关闭插件自身的 `autoRecall` 和 `autoCapture`，并重启 OpenClaw Gateway。
 
 ```bash
 openclaw config set plugins.entries.memory-powercontext.config.autoRecall false --strict-json
@@ -180,9 +180,9 @@ openclaw gateway restart
 
 ### 路由、容量与环境配置
 
-- **使用 Responses 路由**：在 `openai-responses` 路由上，gateway 以非流式调用上游模型，完成检查与采集后重放流式事件；若使用 `api: "openai-completions"`（Chat Completions 路由），gateway 在非 enforcing 模式下原样放行流式响应并在 `PC_GATEWAY_SEDIMENT=on` 时拼接采集完成回合，enforcing 模式下则会拦截流式响应并返回 HTTP 400。
-- **控制 `contextWindow` 触发提前压缩**：PowerContext gateway 的单请求大小上限为 1 MiB（包含注入上下文与成本指引，无法通过配置调大；到达即超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`），见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。由于 OpenClaw 每次发送完整会话历史，建议将 `contextWindow` 设得足够低（OpenClaw 在每轮结束后、下一轮前于上下文超过 `contextWindow` 减去至少 20000 token 预留时触发压缩；示例中的 `128000` 会在约 108,000 token / 约 432 KB 时触发压缩，为注入上下文、工具结果和 JSON 开销留出充足余量）。
-- **Core 模式与目标**：由于 OpenClaw 不向自定义 provider 发送 `store` 字段，请让 Core 运行在非 enforcing 模式（`disabled`、`shadow` 或 `advisory`），变更模式后须重启 gateway。无论何种模式，Core 均须为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置受支持目标（否则以 `target_unsupported` 返回 HTTP 400），见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
+- **使用 Responses 路由**。使用 `openai-responses`。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
+- **控制 `contextWindow` 触发提前压缩**。在 `disabled` 模式下，输入上限取决于可用内存或 `PC_GATEWAY_MAX_BODY_BYTES`。开启隐私检查后，包含注入上下文与指引的完整请求受 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量) 限制，最多 1 MiB。到达时超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`。由于 OpenClaw 每次发送完整会话历史，建议将 `contextWindow` 设得足够低。OpenClaw 在每轮结束后、下一轮前于上下文超过 `contextWindow` 减去至少 20000 token 预留时触发压缩。示例中的 `128000` 会在约 108,000 token（约 432 KB）时触发压缩。
+- **隐私模式**。OpenClaw 向自定义 provider 发送请求时不提供 `store` 字段，无法满足 `enforcing` 对 Responses 的 `store: false` 要求。请选择 `disabled`、`shadow` 或 `advisory`，修改模式后重启网关。
 - **环境变量与鉴权**：设置 `PC_GATEWAY_UPSTREAM_URL_RESPONSES`、`PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 和 `PC_GATEWAY_SEDIMENT=on`。Core 启用鉴权时，将 `PC_GATEWAY_CORE_TOKEN` 设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在目标 Scope 上授予 `scope.contributor`（包含 `scope.read`；仅 `scope.viewer` 无法写入采集内容）。
 - **Scope 与会话推导**：由于 provider 的静态 `headers` 对所有会话相同，可将插件 `scopeId` 设为目标 Scope，并在 `powercontext-gateway` provider 中加入 `headers: { "X-PowerContext-Scope-ID": "<scope-id>" }` 或直接设置 `PC_GATEWAY_DEFAULT_SCOPE`（切勿在静态 `headers` 中写入固定 `X-PowerContext-Conversation-ID`，否则所有会话会被合并为同一会话）。OpenClaw 2026.8.1 不会向自定义端点发送会话头，在组合部署（`PC_GATEWAY_CORE_UDS`）下 gateway 会从完整历史前缀推导会话用于当前进程内重放（系统提示词与首条消息相同的会话会共享推导 ID，且无会话头时不支持重启后会话延续与前缀提取）；独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）须设置 `PC_GATEWAY_INJECTION=on` 才会注入。详见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)、[网关认证边界](../operate/deploy-server.md#网关认证边界)和[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 

@@ -80,40 +80,19 @@ pi
 
 ## 把提示词时上下文交给 gateway
 
-当 Pi 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
+网关为每个用户回合准备一次上下文，后续工具调用沿用相同内容。设置 `PC_GATEWAY_SEDIMENT=on` 后，网关也会采集已完成的回合。
 
-Core 在所有隐私模式下（含非 enforcing 模式）都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块：若开启扩展召回，system prompt 中的该块会导致 Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`（`reason_codes` 为 `["context-binding-required"]`），该轮在请求发往模型前即失败。
+为避免重复注入和采集，请关闭扩展的提示词召回和采集。
 
 经过 gateway 时请关闭扩展自身的提示词召回并配置 gateway 路由；直连模型时保持默认设置。
 
-### 1. 选择 Core 目标
+### 1. 选择隐私模式
 
-Core 需要为 `PC_GATEWAY_UPSTREAM_PROFILE`（未设置时为 `default`）配置受支持目标。Pi 请求会携带 `max_output_tokens`（来自模型 `maxTokens`）、`store: false`，以及默认（除非 `PI_CACHE_RETENTION=none`）的 `prompt_cache_key`。要通过 `enforcing` 模式 Core 的校验，目标需满足：
-
-- 声明 `context_window_tokens`、不小于 Pi 模型 `maxTokens` 的 `max_output_tokens`，以及 `validated_utf8_token_bound`。
-- 在 `allowed_cache_retention` 中包含 `provider-default`（若 Pi 使用 `PI_CACHE_RETENTION=long`，还需包含 `24h`），否则 Core 以 `cache_retention_unapproved` 拦截请求。
-- 若上游返回的模型名与配置 `model` 不一致，需在 `response_models` 中列出，否则以 `response_model_mismatch` 拦截。
-
-窗口检查按每 UTF-8 字节记作 1 个 token 计算；Pi 首轮请求（含工具定义与 system prompt）通常即超过 60 KB，因此需预留充足的 `context_window_tokens` 避免触发 `context_window_exceeded`：
+在网关设置上游地址与凭据。Core 在召回时检查 Scope 权限，按[隐私模式](../operate/context-protection.md)检查内容。修改模式后请重启网关。Responses 请求在 `enforcing` 模式下需要 `store: false`。
 
 ```bash
-export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
-  "mode": "enforcing",
-  "targets": {
-    "default": {
-      "endpoint": "https://models.example/v1/responses",
-      "model": "approved-model",
-      "protocol": "openai-responses",
-      "context_window_tokens": 400000,
-      "max_output_tokens": 32000,
-      "validated_utf8_token_bound": true,
-      "allowed_cache_retention": ["provider-default"]
-    }
-  }
-}'
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 ```
-
-请先为所用模型核实上下文上界后再启用 `validated_utf8_token_bound`；gateway 在启动时读取 Core 模式，变更模式后需重启 gateway。详见[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
 
 ### 2. 让 Pi 指向 gateway
 
@@ -134,8 +113,8 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 
 使用 `/model` 或 `pi --provider powercontext-gateway --model approved-model` 选中该模型。
 
-- **容量与压缩阈值**：gateway 单请求上限为 1 MiB（包含注入上下文与成本指引，无法通过配置调高；到达即超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`），见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。enforcing 模式下 Core 的示例目标会在超过约 368,000 字节（`400000 - 32000`）时触发 `context_window_exceeded`。由于 Pi 每次发送完整会话历史，请合理设置 `contextWindow` 让 Pi 提前触发压缩：Pi 会在每轮结束后检测上下文是否超过 `contextWindow - compaction.reserveTokens`（默认 16384），示例中的 `80000` 会在约 63,616 token（约 254 KB）时触发压缩，非 enforcing 模式下设为 `128000` 会在约 111,616 token（约 446 KB）时触发，为注入块与工具结果留出充足余量（设置过小会导致频繁压缩）。
-- **使用 Responses API**：Pi 始终发起流式请求。在 Responses 路由上，gateway 以非流式调用上游模型后再重放流式结果，可正常完成检查与采集；若使用 `openai-completions`，enforcing 模式的 Core 会拦截流式响应并返回 HTTP 400（非 enforcing 模式原样放行并在 `PC_GATEWAY_SEDIMENT=on` 时采集完成回合）。
+- **容量与压缩阈值**。在 `disabled` 模式下，输入上限取决于可用内存或 `PC_GATEWAY_MAX_BODY_BYTES`。开启隐私检查后，包含注入上下文与指引的完整请求受 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量) 限制，最多 1 MiB。到达时超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`。Pi 每次发送完整历史。Pi 在每轮结束后检查上下文是否超过 `contextWindow - compaction.reserveTokens`（默认预留 16384）。示例中的 `80000` 会在约 63,616 token（约 254 KB）时触发压缩。`128000` 则约为 111,616 token（约 446 KB）。这些为推算值，设置过小会导致频繁压缩。
+- **使用 Responses API**。Pi 始终发起流式请求。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
 - **组合部署转发**：在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 会携带客户端自身凭据转发 Core API 请求，因此 `POWERCONTEXT_PI_BASE_URL` 可直接指向 gateway 地址。
 
 ### 3. 关闭 package 的提示词召回和采集
@@ -151,17 +130,17 @@ pi
 
 关闭召回后，扩展不再发起 `prepare` 请求、不向 system prompt 追加上下文，也不提供 `pc_prepare_context` 工具；其余 `pc_*` 工具、`/pc` 命令与边界 flush 正常可用（若保留 `POWERCONTEXT_PI_CAPTURE_PROMPTS=true` 仍会采集提示词）。
 
-- **自动附带会话与内部轮次头**：扩展会在每个模型请求中附带 `X-PowerContext-Conversation-ID`（Pi 会话 ID），并为压缩及分支摘要请求添加 `X-PowerContext-Turn: internal`（使 gateway 跳过准备、注入与采集，仅过 Core 检查）。即使未附带会话头，组合部署也可从完整历史前缀推导会话；显式会话头可区分同前缀会话并在重启后保持连续。Pi 会将这些头发送给所选的任意 provider，见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
-- **旧会话迁移**：修改配置后请重启 Pi。只要旧会话尚未把历史 `pc_prepare_context` 工具结果复制进压缩或分支摘要，gateway 都会自动将其替换为占位文本；若已进入摘要文本导致 Core 拒绝，请开启新会话。
+- **自动附带会话与内部轮次头**：扩展会在每个模型请求中附带 `X-PowerContext-Conversation-ID`（Pi 会话 ID），并为压缩及分支摘要请求添加 `X-PowerContext-Turn: internal`（使 gateway 跳过准备、注入与采集，仍按配置的隐私模式处理）。即使未附带会话头，组合部署也可从完整历史前缀推导会话；显式会话头可区分同前缀会话并在重启后保持连续。Pi 会将这些头发送给所选的任意 provider，见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+- **旧会话迁移**。修改配置后请重启 Pi。Pi 每轮重建系统提示词，已有会话可以继续。网关会将可识别的 `pc_prepare_context` 工具结果替换为占位文本，已经复制进压缩或分支摘要的结果会保留为普通文本。可新建会话避免重复上下文。
 
 - **Gateway Provider Scope 透传**：`POWERCONTEXT_PI_GATEWAY_PROVIDER` 指定 `models.json` 中指向 gateway 的 provider。关闭召回后，扩展会为该 provider 的每个请求（含摘要请求）自动附带工作区 Scope 请求头 `X-PowerContext-Scope-ID`（即 `/pc` 打印的 Scope，按每条提示词重新解析并沿用于整轮工具循环及排队的 steer/follow-up 消息，binding 变更自下一条提示词生效），其他 provider 不带该头。扩展通过内部请求头识别对应 provider 并在发出前移除，因此运行中切换模型时 Scope 随之跟随；注意后注册同一 provider 请求头的扩展会覆盖先注册者。未设置该变量，或扩展因该 provider 的请求头被后注册的扩展覆盖而无法识别其请求时，这些请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
-- **Scope 不可用时标记为内部轮次**：扩展无法解析工作区 Scope，或解析出的 Scope ID 不符合[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)中的请求头语法时，这条提示词发往该 provider 的请求改带 `X-PowerContext-Turn: internal`，不带 Scope 请求头和会话请求头；下一条提示词会重新解析 Scope。gateway 不为 internal 请求准备或注入上下文，也不采集它，因此这一轮既没有召回，也不会被采集，而不是改在 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集。gateway 发送请求之前和放行响应之前，Core 仍会在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查该请求。解析失败报告为诊断 `gateway_scope`；不支持的 ID 报告为诊断 `gateway_scope`，原因为 `scope_id_unsupported`，且不回显 ID。
+- **Scope 不可用时标记为内部轮次**：扩展无法解析工作区 Scope，或解析出的 Scope ID 不符合[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)中的请求头语法时，这条提示词发往该 provider 的请求改带 `X-PowerContext-Turn: internal`，不带 Scope 请求头和会话请求头；下一条提示词会重新解析 Scope。gateway 不为 internal 请求准备或注入上下文，也不采集它，因此这一轮既没有召回，也不会被采集，而不是改在 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集。已配置的隐私检查使用 `PC_GATEWAY_DEFAULT_SCOPE`。解析失败报告为诊断 `gateway_scope`；不支持的 ID 报告为诊断 `gateway_scope`，原因为 `scope_id_unsupported`，且不回显 ID。
 
 ### 4. 配置 gateway
 
 在组合部署（`PC_GATEWAY_CORE_UDS`）下启动 gateway，并配置以下变量：
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：分别设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：分别设为供应商的 Responses 端点 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
 - `PC_GATEWAY_API_KEY`：设为 Pi 发送的 `apiKey`（监听非环回地址时必填）。
 - `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时配置对应服务身份。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 将完成的轮次采集为 Source。

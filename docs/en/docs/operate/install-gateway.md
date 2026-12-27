@@ -88,16 +88,15 @@ Add `$HOME/.local/bin` to your shell's PATH if it is not already present.
 
 ## Connect to Core
 
-Core HTTP RPCs connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and their lowercase variants, so Core credentials and verdicts do not pass through an ambient proxy. Model HTTP requests still use environment proxy settings.
+Core HTTP RPCs connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and their lowercase variants, so Core credentials and check results do not pass through an ambient proxy. Model HTTP requests still use environment proxy settings.
 
 Start Core first using [Server deployment](deploy-server.md). For a standalone Gateway connected to Core over HTTP,
-configure an accessible Scope and a matching approved upstream profile, then run:
+configure an accessible Scope and an upstream on the Gateway, then run
 
 ```bash
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:8000 \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
-PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
 PC_GATEWAY_UPSTREAM_URL_CHAT=https://provider.example/v1/chat/completions \
 PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 pc-gateway
@@ -105,40 +104,34 @@ pc-gateway
 
 The default Gateway listener is loopback. For a combined deployment, replace `PC_GATEWAY_CORE_BASE` with
 `PC_GATEWAY_CORE_UDS=/path/to/core.sock`; Core must already be listening on that private socket.
-`PC_GATEWAY_API_KEY` protects model routes and is required for a non-loopback listener. It does not replace Core's
+`PC_GATEWAY_API_KEY` protects model requests and discovery and is required for a non-loopback listener. It does not replace Core's
 credentials for forwarded API, MCP or Dashboard routes. See [authentication boundaries](deploy-server.md#gateway-authentication-boundaries).
 
-`curl --fail http://127.0.0.1:8787/healthz` checks the Gateway listener only. In a combined UDS deployment, an authenticated
+`curl --fail http://127.0.0.1:8787/healthz` checks the Gateway listener. Inspect `model_ready` in the response for model route readiness. In a combined UDS deployment, an authenticated
 request to `/v1/server-info` through the Gateway should return the same Server identity as Core. Standalone HTTP mode
 does not forward Core routes. Provider/model acceptance remains separate from startup and connection checks.
 
 For an upgrade, stop the Gateway, download and verify the matching release, replace the executable, then restart with
-the existing configuration. Follow the Server's database maintenance requirements separately. Keep the previous binary
+the [matching Server and SDK configuration](context-protection.md#upgrade-requirements). Follow the Server's database maintenance requirements separately. Keep the previous binary
 for operational rollback; replacing a Gateway binary does not roll back Core's database.
 
+## Gateway routing and Core access
 
-## Optional Core target binding
+Configure provider destinations and credentials on the Gateway. Core uses its inference profiles for its own calls. The Gateway never takes its destination from a content check, a request header or an upstream redirect. Without a subscription, a named channel or either Chat URL setting, Chat defaults to `http://127.0.0.1:9000/v1/chat/completions`. An explicitly empty Chat URL disables the route. Subscription adapters retain their fixed endpoint restrictions. Claude CLI requires a confirmed non-enforcing Core.
 
-The default `PC_GATEWAY_TARGET_BINDING=compatible` preserves configured upstream URLs and the existing two-phase checks. Without a subscription or either Chat URL setting, Chat retains its default `http://127.0.0.1:9000/v1/chat/completions`; an explicitly empty Chat URL disables that route. Omitting the setting has the same behavior. Upgrading Core alone does not change destinations or require a new service role. The startup warning states that actual sends are not bound to Core's configured target. This warning is an operational log, not a per-call evidence marker.
+With enforced Core access control, grant the identity behind `PC_GATEWAY_CORE_TOKEN` the following permissions.
 
-The selected mode determines the deployment's destination source:
-
-| Mode | Destination source | Core unavailable after startup |
+| Operation | Required access | Example role |
 | --- | --- | --- |
-| Unset or `compatible` | Configured Gateway URL; Core checks do not establish that it matches the Core profile | Pause by default; marked memory-free fallback only with explicit `passthrough` and a startup-confirmed non-enforcing Core |
-| `required` | Endpoint and matching protocol from each Core send admission, including every retry; no Gateway URL fallback | Pause; no degraded send |
+| Discover `/v1/capabilities` | `server.observe` on the deployment | `server.observer` |
+| Prepare context or scan content | `scope.read` on the requested Scope, and on referenced Scopes used for recall | `scope.viewer` |
+| Capture completed turns | `scope.contribute` on the destination Scope | `scope.contributor` |
 
-Compatibility warnings do not establish destination equality. Required mode binds each admitted send to its Core-resolved endpoint; this does not prove exclusive delivery through proxies or provider account/region identity. See [the target-binding requirements](https://github.com/oceanbase/powercontext/issues/2460) for the broader contract.
+For deployments using `PC_GATEWAY_TARGET_BINDING=required`, review the change in destination authority before upgrading. Gateway refuses to start with that setting. Configure the approved local routes before removing it. Unset and `compatible` both use Gateway configuration. Remove `PC_GATEWAY_DEGRADE`. With successful startup discovery, `disabled` runs without content checks, observation does not block delivery, and an unavailable required scan stops the affected action. See [startup discovery and independent model traffic](deploy-server.md#startup-discovery-and-independent-model-traffic).
 
-Set `PC_GATEWAY_TARGET_BINDING=required` to use Core as the destination source. Core must advertise `powercontext.context-target.v1`, have target profiles in its inference protection configuration, and run enforced access control. `PC_GATEWAY_CORE_TOKEN` must authenticate an enforced service principal with `server.observe` (`server.observer`) on the Server and `gateway.invoke` (`gateway.user`) on every requested Scope. Checks also require `scope.read`, for example through `scope.viewer`, on each requested Scope. Capture additionally needs `scope.contribute`, for example through `scope.contributor`. Configure matching endpoint, model and protocol values in each Core profile. Chat uses `PC_GATEWAY_UPSTREAM_PROFILE` (default `default`); Responses uses `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` and otherwise the Chat profile name. Use separate profiles when serving different protocols.
+Model HTTP requests inherit environment proxies and bypass rules. Use `PC_GATEWAY_UPSTREAM_PROXY=direct` to disable inheritance or provide a trusted HTTP/HTTPS proxy URL. Other explicit schemes, including SOCKS, fail before listening. A proxy configuration triggers a startup warning without its value. It does not prove a request used the proxy. HTTP proxies can see model bodies and credentials, HTTPS CONNECT proxies normally see destination metadata, and intercepting proxies may see decrypted traffic. Core HTTP RPCs stay direct.
 
-Required mode validates the effective Core transport before discovery: use a private UDS, HTTPS, or HTTP with a literal loopback IP address such as `127.0.0.1` or `[::1]`. Plain HTTP hostnames, including `localhost`, are rejected before listening. This restriction does not apply to compatible mode. Required mode rejects startup if capability or identity cannot be confirmed, including timeouts, rejected probes and malformed replies. Each initial and retry admission must return a valid endpoint and matching renderer protocol; missing target information never falls back to a Gateway URL. Ordinary `PC_GATEWAY_UPSTREAM_URL*` settings are ignored in this mode. Subscription credentials retain their fixed destination constraints. Claude CLI remains available only in compatible mode with a confirmed non-enforcing Core; its unobservable internal sends cannot satisfy required binding.
-
-`PC_GATEWAY_DEGRADE=passthrough` keeps its existing memory-free fallback only in compatible mode when startup discovery confirms a non-enforcing Core. It does not bypass explicit Core denials or malformed verdicts. A startup warning states whether this fallback is permitted or inactive based on the discovered Core protection state. Required mode treats it as pause and logs a warning. Unknown or empty target-binding settings are configuration errors.
-
-Model HTTP requests continue to inherit environment proxies, including bypass rules. `PC_GATEWAY_UPSTREAM_PROXY=direct` disables inheritance; an explicit HTTP/HTTPS proxy URL selects a trusted proxy instead. Other explicit proxy schemes, including SOCKS (not enabled in this build), are rejected before listening. Startup warns when proxy configuration is present without logging its value; configuration presence does not prove that a request used a proxy. Target binding does not authorize a proxy or prove exclusive delivery to the endpoint. An HTTP proxy can receive model bodies and provider credentials; an HTTPS CONNECT proxy normally observes destination metadata, and an intercepting proxy can observe decrypted traffic. Core HTTP RPCs remain direct.
-
-A loopback listener without `PC_GATEWAY_API_KEY` retains its existing behavior and warns that local processes may invoke model routes. An explicitly empty or invalid key is rejected before listening. Non-loopback listeners still require a valid key. Core tokens retain header-safe formats, including colons; they do not use the Gateway key character restrictions. Required mode requires separate Core and Gateway credentials; compatible mode retains shared credentials with a startup warning. Health checks establish listener availability, not model readiness or target binding.
+A loopback listener without `PC_GATEWAY_API_KEY` warns that local processes can invoke the model routes. Explicitly empty or invalid keys fail before listening. Core tokens can contain header-safe characters such as colons. Use separate Gateway and Core credentials. Shared credentials trigger a startup warning.
 
 ## Build from source
 

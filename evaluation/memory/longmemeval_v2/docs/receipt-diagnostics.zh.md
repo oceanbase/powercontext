@@ -64,7 +64,7 @@ HTTP 请求。直接使用 harness 时，在 `memory_params` 设置 `query_strat
 | 默认关闭 | 原有字段，无 `include_receipt` | `powercontext.longmemeval-v2-memory-audit.v1` | 原有文本项 |
 | 显式启用 | 同一次调用增加 `include_receipt: true` | `powercontext.longmemeval-v2-memory-audit.v2` | 原有文本项 |
 
-不自动启用 `include_reuse`。每个 query 仍然只有一次 prepare；不会额外 search/get
+每个 query 只调用一次 prepare，不会额外 search/get
 或再次 prepare 来重建选择证据。旧 Server 返回 422、网络错误和 prepare 失败保留原有
 失败路径，不去掉标记自动重试，不伪装成空 context、零命中或 Receipt 缺失。
 

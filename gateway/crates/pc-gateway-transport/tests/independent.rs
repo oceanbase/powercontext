@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use pc_gateway_transport::{
-    AdmittedSend, LiveOutput, ReqwestTransport, SendIndeterminateReason, SendOutcome, Transport,
+    LiveOutput, ModelSend, ReqwestTransport, SendIndeterminateReason, SendOutcome, Transport,
     TransportObservation,
 };
 use serde_json::{json, Value};
@@ -61,8 +61,7 @@ async fn codex_delivers_content_before_terminal_and_retains_replayable_output_on
             .with_proxy(None)
             .with_subscription_responses_sse(true)
             .send_observed(
-                AdmittedSend {
-                    binding: String::new(),
+                ModelSend {
                     payload: "{}".into(),
                     target_url: format!("http://{addr}/v1/responses"),
                     headers: vec![],
@@ -162,8 +161,7 @@ async fn independent_stream(
     let mut observation = TransportObservation::default();
     let transport = transport.with_proxy(None).with_independent(true);
     let send = transport.send_observed(
-        AdmittedSend {
-            binding: String::new(),
+        ModelSend {
             payload: "{}".into(),
             target_url: format!("http://{addr}/v1/{path}"),
             headers: vec![],
@@ -379,8 +377,7 @@ async fn buffered_chat_keeps_reported_usage_on_cancellation_and_budget_exhaustio
             .with_response_budget(budget.clone());
         let mut observation = TransportObservation::default();
         let send = transport.send_observed(
-            AdmittedSend {
-                binding: String::new(),
+            ModelSend {
                 payload: "{}".into(),
                 target_url: format!("http://{addr}/v1/chat/completions"),
                 headers: vec![],

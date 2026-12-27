@@ -22,11 +22,7 @@
 //! 环境变量：PC_GATEWAY_LISTEN、PC_GATEWAY_CORE_UDS、PC_GATEWAY_CORE_BASE、
 //! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_CORE_TOKEN、
 //! PC_GATEWAY_UPSTREAM_API_KEY、PC_GATEWAY_UPSTREAM_PROFILE、
-//! PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_TARGET_BINDING（=required 时非 bound
-//! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）。
-//!
-//! 默认 compatible 保留现有配置。只有显式设置 TARGET_BINDING=required 才请求
-//! Core 解析目标并验证 enforced service 身份；任何探测失败都会拒绝启动。
+//! PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）。
 
 mod authentication;
 mod capacity;
@@ -55,6 +51,7 @@ use axum::Router;
 use pc_gateway_core::Executor;
 use pc_gateway_evidence::{EvidenceSink, JsonEvidenceSink, NoopEvidenceSink};
 use pc_gateway_transport::{GatewayTransport, ReqwestTransport};
+use pc_gateway_types::ProtectionMode;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
@@ -67,7 +64,6 @@ struct ModelRoutes {
     independent: bool,
     max_body_bytes: usize,
     budget: Option<capacity::MemoryBudget>,
-    degradation_allowed: bool,
 }
 
 #[cfg(test)]
@@ -78,7 +74,6 @@ impl ModelRoutes {
             independent: false,
             max_body_bytes: 1024 * 1024,
             budget: None,
-            degradation_allowed: false,
         }
     }
 }
@@ -103,9 +98,6 @@ pub struct AppState {
     pub steering: Option<String>,
     /// 默认 Scope（启动时读一次，避免热路径读环境变量）。
     pub default_scope: String,
-    /// 部署选择的目标绑定模式；`bound` 时 Core 是唯一目标来源。
-    pub target_posture: TargetPosture,
-    pub degrade: pc_gateway_core::DegradePolicy,
 }
 
 #[tokio::main]
@@ -181,26 +173,18 @@ async fn main() {
         eprintln!("{reason}");
         std::process::exit(2);
     });
-    let binding_setting = std::env::var("PC_GATEWAY_TARGET_BINDING");
-    let target_binding_required = match binding_setting.as_deref() {
-        Ok("required") => true,
-        Ok("compatible") | Err(std::env::VarError::NotPresent) => false,
+    match std::env::var("PC_GATEWAY_TARGET_BINDING").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("compatible") => {}
         _ => {
-            eprintln!("PC_GATEWAY_TARGET_BINDING must be compatible or required");
+            eprintln!("PC_GATEWAY_TARGET_BINDING no longer supports Core target resolution. Configure Gateway upstream URLs and remove the setting.");
             std::process::exit(2);
         }
-    };
+    }
     if api_key
         .as_deref()
         .is_some_and(|key| std::env::var("PC_GATEWAY_CORE_TOKEN").ok().as_deref() == Some(key))
     {
-        if target_binding_required {
-            eprintln!("PC_GATEWAY_API_KEY must differ from PC_GATEWAY_CORE_TOKEN in required mode");
-            std::process::exit(2);
-        }
-        tracing::warn!(
-            "compatible mode shares Gateway and Core credentials; configure separate credentials before enabling required target binding"
-        );
+        tracing::warn!("Gateway and Core share credentials. Configure separate credentials for these services.");
     }
     let upstream_proxy = match std::env::var("PC_GATEWAY_UPSTREAM_PROXY") {
         Ok(value) if value.trim().eq_ignore_ascii_case("direct") => Some(None),
@@ -227,9 +211,7 @@ async fn main() {
         );
     }
     if matches!(upstream_proxy, Some(Some(_))) {
-        tracing::warn!(
-            "model HTTP requests use an explicitly configured trusted proxy; proxy traffic is outside the Core target binding"
-        );
+        tracing::warn!("model HTTP requests use an explicitly configured trusted proxy");
     } else if upstream_proxy.is_none()
         && [
             "HTTP_PROXY",
@@ -247,12 +229,6 @@ async fn main() {
         );
     }
     let core_link = CoreLink::from_env();
-    if target_binding_required {
-        core_link.validate_target_resolution_transport().unwrap_or_else(|_| {
-            eprintln!("PC_GATEWAY_TARGET_BINDING=required requires Core over UDS, HTTPS or literal loopback HTTP");
-            std::process::exit(2);
-        });
-    }
     let proxy_state = proxy::ProxyState::from_env();
     let configured_channels = channels::configs_from_env().unwrap_or_else(|reason| {
         eprintln!("{reason}");
@@ -276,21 +252,6 @@ async fn main() {
     } else {
         None
     };
-    // Claude cannot satisfy required binding regardless of Core discovery.
-    if target_binding_required
-        && (legacy_subscription_kind == Some(pc_gateway_auth::Subscription::Claude)
-            || configured_channels.as_ref().is_some_and(|configs| {
-                configs.iter().any(|config| {
-                    matches!(
-                        config.subscription(),
-                        Ok(Some(pc_gateway_auth::Subscription::Claude))
-                    )
-                })
-            }))
-    {
-        eprintln!("Claude CLI has unobservable internal sends and cannot use PC_GATEWAY_TARGET_BINDING=required");
-        std::process::exit(2);
-    }
     let (legacy_default_chat, legacy_default_responses) = legacy_subscription_kind
         .map(pc_gateway_auth::Subscription::default_targets)
         .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
@@ -329,22 +290,6 @@ async fn main() {
         .and_then(|v| v.parse().ok())
         .filter(|v| *v > 0)
         .unwrap_or(64);
-    let degrade = if matches!(
-        std::env::var("PC_GATEWAY_DEGRADE").as_deref(),
-        Ok("passthrough")
-    ) {
-        if target_binding_required {
-            tracing::warn!(
-                "PC_GATEWAY_DEGRADE=passthrough is inactive in required target binding mode; sends pause if Core is unavailable"
-            );
-            pc_gateway_core::DegradePolicy::Pause
-        } else {
-            pc_gateway_core::DegradePolicy::PassthroughWithoutMemory
-        }
-    } else {
-        pc_gateway_core::DegradePolicy::Pause
-    };
-
     let steering_enabled = default_on("PC_GATEWAY_STEERING").unwrap_or_else(|reason| {
         eprintln!("{reason}");
         std::process::exit(2);
@@ -407,7 +352,7 @@ async fn main() {
     // Give a healthy Core a chance to publish the complete model contract
     // before listening. A slow probe continues in the background so that
     // liveness, metrics and the UDS proxy do not inherit the network timeout.
-    // Required target resolution and Claude retain their startup checks.
+    // Claude CLI needs a confirmed non-enforcing deployment at startup.
     let has_claude = legacy_subscription_kind == Some(pc_gateway_auth::Subscription::Claude)
         || configured_channels.as_ref().is_some_and(|configs| {
             configs.iter().any(|config| {
@@ -418,7 +363,7 @@ async fn main() {
             })
         });
     let mut discovery = Box::pin(resolve_core_capabilities(core_link.clone()));
-    let initial = if target_binding_required || has_claude {
+    let initial = if has_claude {
         Some(discovery.as_mut().await)
     } else {
         tokio::time::timeout(Duration::from_secs(1), discovery.as_mut())
@@ -434,35 +379,17 @@ async fn main() {
         }
         None => None,
     };
-    // Upgrading Core alone must not migrate existing model routes. Required mode
-    // confirms capability and identity and stays required for every admission.
-    let target_posture = if target_binding_required {
-        if resolve_target_binding(core_link.clone(), capabilities.as_ref()).await
-            != TargetBinding::Confirmed
-        {
-            eprintln!(
-                "PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted"
-            );
-            std::process::exit(2);
-        }
-        tracing::info!(
-            "Core-bound model sends required; ordinary PC_GATEWAY_UPSTREAM_URL* settings are ignored"
-        );
-        TargetPosture::Bound
-    } else {
-        tracing::warn!(
-            "compatible model routes use configured upstream URLs without Core target binding; configure Core and set PC_GATEWAY_TARGET_BINDING=required to enable binding"
-        );
-        TargetPosture::Compatible
-    };
     let sediment = matches!(std::env::var("PC_GATEWAY_SEDIMENT").as_deref(), Ok("on"));
-    if has_claude && capabilities.as_ref().is_none_or(|caps| caps.enforcing) {
+    if has_claude
+        && capabilities
+            .as_ref()
+            .is_none_or(|caps| caps.mode == ProtectionMode::Enforcing)
+    {
         eprintln!(
             "Claude CLI requires confirmed non-enforcing Core; internal sends cannot be observed"
         );
         std::process::exit(2);
     }
-    let core_link = core_link.with_target_resolution(target_posture == TargetPosture::Bound);
     let custom_channels = configured_channels.is_some();
     let upstream_chat_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
         .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
@@ -487,18 +414,17 @@ async fn main() {
             .build()
             .expect("models HTTP client build")
     };
-    let models_upstream =
-        (!custom_channels && !target_binding_required && legacy_subscription_kind.is_none())
-            .then(|| {
-                models::ModelsUpstream::new(
-                    legacy_explicit_chat.as_deref(),
-                    legacy_explicit_responses.as_deref(),
-                    upstream_chat_api_key.as_deref().unwrap_or_default(),
-                    upstream_responses_api_key.as_deref().unwrap_or_default(),
-                    models_client,
-                )
-            })
-            .flatten();
+    let models_upstream = (!custom_channels && legacy_subscription_kind.is_none())
+        .then(|| {
+            models::ModelsUpstream::new(
+                legacy_explicit_chat.as_deref(),
+                legacy_explicit_responses.as_deref(),
+                upstream_chat_api_key.as_deref().unwrap_or_default(),
+                upstream_responses_api_key.as_deref().unwrap_or_default(),
+                models_client,
+            )
+        })
+        .flatten();
     let mut channel_configs: Vec<(ChannelConfig, Option<pc_gateway_auth::SubscriptionAuth>)> =
         Vec::new();
     match configured_channels {
@@ -624,13 +550,11 @@ async fn main() {
         steering,
         default_scope: std::env::var("PC_GATEWAY_DEFAULT_SCOPE")
             .unwrap_or_else(|_| "gateway:default".into()),
-        target_posture,
-        degrade,
     });
 
     let discovery_link = core_link.clone();
     let configure = move |caps: pc_gateway_types::ContextProtectionCapabilities| {
-        let independent = !target_binding_required && caps.supports_independent();
+        let independent = caps.mode == ProtectionMode::Disabled;
         let budget = independent.then(capacity::MemoryBudget::detect);
         let model_body_bytes = match &budget {
             Some(budget) => configured_limit.unwrap_or_else(|| budget.max_input_bytes()),
@@ -643,22 +567,12 @@ async fn main() {
         if sediment && capture_batch.is_none() {
             tracing::error!("Core does not offer batch Source capture; sedimentation unavailable");
         }
-        let degradation_allowed = !caps.enforcing;
-        if !independent && degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory {
-            if caps.enforcing {
-                tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is not in effect: Core protection is enforcing; model requests still require Core approval");
-            } else {
-                tracing::warn!("PC_GATEWAY_DEGRADE=passthrough permits memory-free fallback only when Core is unavailable; explicit Core denials remain blocked");
-            }
-        }
-
+        let non_enforcing = caps.mode != ProtectionMode::Enforcing;
         let managed_prefixes = pc_gateway_core::PrefixBudget::default();
         let mut channels = Vec::new();
         for (config, subscription) in channel_configs {
             let kind = subscription.as_ref().map(|auth| auth.kind());
-            if kind == Some(pc_gateway_auth::Subscription::Claude)
-                && (target_binding_required || !degradation_allowed)
-            {
+            if kind == Some(pc_gateway_auth::Subscription::Claude) && !non_enforcing {
                 eprintln!(
                 "Claude CLI requires confirmed non-enforcing Core; its internal HTTP sends are not observable"
             );
@@ -691,7 +605,7 @@ async fn main() {
             let prefix_extraction = prefix_extraction_requested
                 && match kind {
                     None => true,
-                    Some(pc_gateway_auth::Subscription::Codex) => degradation_allowed,
+                    Some(pc_gateway_auth::Subscription::Codex) => non_enforcing,
                     Some(_) => false,
                 };
             let mut transport = channel_transport(kind, upstream_proxy.clone(), codex_websocket)
@@ -705,9 +619,7 @@ async fn main() {
                 NonZeroU32::new(max_attempts).unwrap_or(NonZeroU32::MIN),
             )
             .with_model_admission(admission.clone())
-            .with_target_binding(target_binding_required)
-            .with_core_enforcement(caps.enforcing)
-            .with_independent(independent)
+            .with_protection_mode(caps.mode)
             .with_input_limit(model_body_bytes)
             .with_source_token_limit(pc_gateway_core::source_token_limit(
                 caps.limits.atomic_memory_input_tokens,
@@ -775,7 +687,6 @@ async fn main() {
             independent,
             max_body_bytes: model_body_bytes,
             budget,
-            degradation_allowed,
         }
     };
     // The worker exists only while the process has never confirmed Core.
@@ -936,98 +847,6 @@ fn gateway_credentials(
     }
 }
 
-/// Deployment-selected mode, fixed for the lifetime of the process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TargetPosture {
-    /// Core 解析批准目标，每次发送都以 Core 批准端点为准。
-    Bound,
-    /// Existing URL/profile configuration and permitted degradation remain in effect.
-    Compatible,
-}
-
-/// 启动期确认 Core 能否解析批准目标：
-/// 1. capabilities 广告 `powercontext.context-target.v1`；
-/// 2. 网关身份是 enforced 模式下的 service principal。
-///
-/// Required mode accepts only Confirmed. Unsupported capability, unauthorized
-/// identity and uncertain discovery all reject startup without legacy fallback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TargetBinding {
-    Confirmed,
-    Unavailable,
-    Unverified,
-}
-
-async fn resolve_target_binding(
-    link: link::CoreLink,
-    caps: Option<&pc_gateway_types::ContextProtectionCapabilities>,
-) -> TargetBinding {
-    use pc_gateway_core::GateClient;
-    let advertised = caps.is_some_and(|caps| {
-        caps.check_versions
-            .iter()
-            .any(|version| version == "powercontext.context-target.v1")
-    });
-    if !advertised {
-        return TargetBinding::Unavailable;
-    }
-    match tokio::time::timeout(Duration::from_secs(10), link.access_principal()).await {
-        Ok(result) => classify_access_probe(result),
-        Err(_) => {
-            tracing::warn!("Core access principal probe timed out");
-            TargetBinding::Unverified
-        }
-    }
-}
-
-/// 把一次 `/v1/access/me` 探测结果映射成绑定三态。
-///
-/// Core 广告了能力之后，只有「探测成功且确认是 enforced 模式下的 service 身份」才能
-/// 进 bound；404 表示端点不存在（旧 Core），属于确认不支持；其余失败（超时、5xx、
-/// 401/403、解码错误）都只是未确认，不能当作不支持。
-fn classify_access_probe(
-    result: Result<serde_json::Value, pc_gateway_core::GateError>,
-) -> TargetBinding {
-    use pc_gateway_core::GateError;
-    let value = match result {
-        Ok(value) => value,
-        Err(GateError::GateRejected(rejection)) if rejection.status == 404 => {
-            tracing::warn!("Core access principal endpoint is not available (HTTP 404)");
-            return TargetBinding::Unavailable;
-        }
-        Err(GateError::GateUnavailable(_)) => {
-            tracing::warn!("Core access principal probe unavailable");
-            return TargetBinding::Unverified;
-        }
-        Err(GateError::GateRejected(rejection)) => {
-            tracing::warn!(
-                "Core access principal probe rejected (HTTP {})",
-                rejection.status
-            );
-            return TargetBinding::Unverified;
-        }
-        Err(GateError::Malformed(_)) => {
-            tracing::warn!("Core access principal probe malformed");
-            return TargetBinding::Unverified;
-        }
-    };
-    let service = value
-        .get("principal")
-        .and_then(|principal| principal.get("type"))
-        .and_then(|kind| kind.as_str())
-        == Some("service");
-    let enforced = value.get("mode").and_then(|mode| mode.as_str()) == Some("enforced");
-    if !service || !enforced {
-        tracing::warn!(
-            service = service,
-            enforced = enforced,
-            "Core resolves approved targets, but this gateway identity cannot use them"
-        );
-        return TargetBinding::Unavailable;
-    }
-    TargetBinding::Confirmed
-}
-
 /// Default-on feature switches reject misspellings instead of silently enabling a feature.
 fn default_on(name: &str) -> Result<bool, String> {
     feature_switch(name, true)
@@ -1170,12 +989,7 @@ async fn resolve_core_capabilities(
             .clone(),
     )
     .map_err(|_| "Core context_protection DTO incomplete or invalid")?;
-    if caps.enforcing
-        && caps
-            .check_versions
-            .iter()
-            .any(|v| v == "powercontext.gateway-independent.v1")
-    {
+    if caps.enforcing != (caps.mode == ProtectionMode::Enforcing) {
         return Err("Core advertised contradictory model capabilities");
     }
     if caps.limits.payload_bytes == 0 {
@@ -1369,64 +1183,6 @@ mod injection_default_tests {
                     "{value:?} combined={combined}"
                 );
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod target_binding_tests {
-    use super::{classify_access_probe, TargetBinding};
-    use pc_gateway_core::GateError;
-    use serde_json::json;
-
-    fn principal(kind: &str, mode: &str) -> serde_json::Value {
-        json!({
-            "principal": {"type": kind, "id": "svc"},
-            "mode": mode,
-            "resource_kinds": [],
-            "provider_capabilities": [],
-            "artifact_families": [],
-        })
-    }
-
-    #[test]
-    fn confirmed_service_identity_enables_binding() {
-        assert_eq!(
-            classify_access_probe(Ok(principal("service", "enforced"))),
-            TargetBinding::Confirmed
-        );
-    }
-
-    #[test]
-    fn non_service_or_disabled_identity_is_a_confirmed_absence() {
-        assert_eq!(
-            classify_access_probe(Ok(principal("user", "enforced"))),
-            TargetBinding::Unavailable
-        );
-        assert_eq!(
-            classify_access_probe(Ok(principal("service", "disabled"))),
-            TargetBinding::Unavailable
-        );
-    }
-
-    #[test]
-    fn missing_access_endpoint_is_a_confirmed_absence() {
-        assert_eq!(
-            classify_access_probe(Err(GateError::GateRejected(404.into()))),
-            TargetBinding::Unavailable
-        );
-    }
-
-    #[test]
-    fn failed_discovery_of_an_advertised_capability_is_unverified() {
-        for error in [
-            GateError::GateRejected(401.into()),
-            GateError::GateRejected(403.into()),
-            GateError::GateRejected(503.into()),
-            GateError::GateUnavailable("Core RPC transport failed".into()),
-            GateError::Malformed("decode access principal".into()),
-        ] {
-            assert_eq!(classify_access_probe(Err(error)), TargetBinding::Unverified);
         }
     }
 }

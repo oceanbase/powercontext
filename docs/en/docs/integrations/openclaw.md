@@ -78,7 +78,7 @@ Server; enabled Server embedding/reranking/generation may send queries, candidat
 inference backend; returned historical context enters the model selected by OpenClaw when injected. A loopback
 Server only describes the first connection, not the absence of later network calls. Third-party plugin code does
 not by itself mean a third-party network service receives the data. See [configuration](../operate/configuration.md),
-[inference protection](../operate/inference-protection.md) and [context admission](../operate/context-protection.md).
+[inference protection](../operate/inference-protection.md) and [Gateway privacy checks](../operate/context-protection.md).
 Protection defaults to disabled; shadow/advisory do not prevent disclosure. Enforcing protection requires supported
 targets and checked payloads and must not be assumed for every OpenClaw model request.
 
@@ -211,12 +211,9 @@ trust that CA.
 This section is about the PowerContext gateway (`pc-gateway`), which sits between OpenClaw and its model provider. It is
 not OpenClaw's own Gateway, the service that runs OpenClaw's agents and restarts with `openclaw gateway restart`.
 
-When OpenClaw sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
-and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The plugin's recall adds such a block to a prompt whenever
-recall returns content, so a request can pass while the Scope holds nothing relevant and fail once recall finds a match.
-Turn recall off, and turn capture off because the gateway captures the turns instead. Then restart OpenClaw's Gateway:
+The Gateway prepares context once per user turn and reuses it for tool continuations. With `PC_GATEWAY_SEDIMENT=on`
+it also captures completed turns. To avoid duplicate recall and capture, turn both off in the plugin and restart
+OpenClaw's Gateway.
 
 ```bash
 openclaw config set plugins.entries.memory-powercontext.config.autoRecall false --strict-json
@@ -251,18 +248,19 @@ gateway's `PC_GATEWAY_API_KEY` value as its `apiKey`, and select its model, for 
 }
 ```
 
-`PC_GATEWAY_KEY` must reach OpenClaw's Gateway service, for example through `~/.openclaw/.env`. On the Responses route
-the gateway calls the model without streaming and replays the checked response as a stream, so a streamed turn completes
-and is captured. With `api: "openai-completions"`, the gateway forwards a streamed request on the Chat Completions route
-and releases the stream unchanged; with `PC_GATEWAY_SEDIMENT=on`, it captures the completed turn from it.
+`PC_GATEWAY_KEY` must reach OpenClaw's Gateway service, for example through `~/.openclaw/.env`. In `disabled` mode
+the Gateway forwards supported streams as they arrive. In `shadow` and `advisory` modes it can forward native Chat
+Completions streams live and buffers Responses for replay.
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model
+(HTTP 400 `streaming_unsupported`). For streaming Responses, the Gateway buffers the full reply and replays it
+only after the output check passes.
 
-The PowerContext gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost
-guidance, and configuration cannot raise this ceiling; see
-[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails with
-HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
-`request_payload_too_large`, before the model is called. OpenClaw sends the session's full history on every request, so
-a long session reaches the ceiling unless OpenClaw compacts it first. Set `contextWindow` low enough that OpenClaw
-compacts well before a request reaches 1 MiB.
+In `disabled` mode the input limit depends on available memory or `PC_GATEWAY_MAX_BODY_BYTES`. With privacy checks
+the complete request, including injected context and guidance, must fit the [Gateway byte
+limit](../operate/deploy-server.md#gateway-byte-capacity) of at most 1 MiB. Oversize input returns HTTP 413. A
+request that exceeds the limit after injection returns HTTP 403 `request_payload_too_large` before any model call.
+OpenClaw sends the whole history on every request. Set `contextWindow` low enough for OpenClaw to compact well before
+a long session reaches that limit.
 
 According to the source of OpenClaw 2026.8.1-beta.2, its embedded agent compacts when the context that the model last
 reported, which includes the tool definitions and system prompt, exceeds `contextWindow` minus a reserve of at least
@@ -276,9 +274,6 @@ Configure Core and the gateway as well:
 - Run Core in a non-enforcing privacy mode (`disabled`, `shadow`, or `advisory`). OpenClaw sends no `store` field to a
   custom provider, so an enforcing Core withholds each of its Responses requests and the gateway returns HTTP 400.
   Restart the gateway after changing the mode, because it discovers the mode at startup.
-- Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-  mode. Without one, Core withholds each request with `target_unsupported` and the gateway returns HTTP 400. See
-  [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
 - Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
   endpoint and key, and set `PC_GATEWAY_SEDIMENT=on`.
 - When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it

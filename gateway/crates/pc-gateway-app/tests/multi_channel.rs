@@ -123,14 +123,13 @@ async fn check(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) -> J
     let phase = request["phase"].as_str().unwrap().to_owned();
     peers.checks.lock().unwrap().push(request);
     Json(json!({
-        "schema": "powercontext.context-check.v1",
+        "schema": "powercontext.context-check.v2",
         "phase": phase,
         "decision": "allow",
         "reason_codes": [],
         "coverage": {"profile": "text-and-tools.v1", "complete": true},
         "policy_version": "test",
-        "valid_until": "2999-01-01T00:00:00Z",
-        "binding": format!("test-{phase}")
+        "mode": "enforcing"
     }))
 }
 
@@ -140,11 +139,8 @@ async fn prepare(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) ->
     let index = prepares.len();
     let content = format!("Fixture memory {index}");
     Json(json!({
-        "schema": "powercontext.prepared-context-with-reuse.v1",
-        "context": {"schema": "powercontext.prepared-context.v1", "status": "ready",
-            "content": content, "content_bytes": content.len()},
-        "reuse": {"schema": "powercontext.context-reuse.v1",
-            "expires_at": "2999-01-01T00:00:00Z", "binding": format!("fixture-reuse-{index}")}
+        "schema": "powercontext.prepared-context.v1", "status": "ready",
+        "content": content, "content_bytes": content.len()
     }))
 }
 
@@ -210,19 +206,14 @@ impl Gateway {
                     if !peers.discovery_ready.load(Ordering::Acquire) {
                         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
-                    let versions = if recovering_independent {
-                        json!(["powercontext.context-check.v1", "powercontext.gateway-independent.v1"])
-                    } else {
-                        json!(["powercontext.context-check.v1"])
-                    };
                     Json(json!({"context_protection": {
-                        "check_versions": versions,
+                        "check_versions": ["powercontext.context-check.v2"],
                         "payload_versions": ["powercontext.model-json-payload.v1"],
-                        "reuse_versions": [], "reuse_families": [], "enforcing": !recovering_independent,
-                        "limits": {"payload_bytes": 1_048_576, "binding_bytes": 8192,
-                            "prepared_contexts": 16, "dependencies": 256,
-                            "send_seconds": 60, "correlate_seconds": 300, "capture_batch_sources": 128}
-                    }})).into_response()
+                        "mode": if recovering_independent { "disabled" } else { "enforcing" },
+                        "enforcing": !recovering_independent,
+                        "limits": {"payload_bytes": 1_048_576, "capture_batch_sources": 128}
+                    }}))
+                    .into_response()
                 }),
             )
             .route("/alpha/v1/chat/completions", post(upstream))
@@ -549,7 +540,7 @@ async fn explicit_selection_and_model_routing_stay_on_the_chosen_channel() {
     assert_eq!(path, "/beta/v1/chat/completions");
     assert_eq!(headers["authorization"], "Bearer beta-key");
     assert_eq!(body["model"], "beta-upstream");
-    assert_eq!(gateway.last_check()["target_profile"], "beta-profile");
+    assert!(gateway.last_check().get("target_profile").is_none());
 
     gateway.clear();
     let response = gateway.chat(&[], "alpha/shared").await;
@@ -558,7 +549,7 @@ async fn explicit_selection_and_model_routing_stay_on_the_chosen_channel() {
     assert_eq!(path, "/alpha/v1/chat/completions");
     assert_eq!(headers["authorization"], "Bearer alpha-key");
     assert_eq!(body["model"], "alpha-upstream");
-    assert_eq!(gateway.last_check()["target_profile"], "alpha-profile");
+    assert!(gateway.last_check().get("target_profile").is_none());
 
     gateway.clear();
     let response = gateway.chat(&[], "org/model").await;
@@ -790,7 +781,7 @@ async fn provider_managed_continuation_uses_the_original_scope_and_channel() {
         let (path, _, body) = gateway.last_send();
         assert_eq!(path, "/alpha/v1/responses");
         assert_eq!(body[field], id);
-        assert_eq!(gateway.last_check()["target_profile"], "alpha-profile");
+        assert!(gateway.last_check().get("target_profile").is_none());
     }
 }
 
@@ -831,9 +822,9 @@ async fn named_channels_keep_recall_capture_and_delayed_prefix_on_the_original_c
     assert_ne!(alpha_source_id, beta_source_id);
     assert_eq!(gateway.peers.prepares.lock().unwrap().len(), 2);
 
-    for (channel, handle, binding) in [
-        ("beta", beta_handle, "fixture-reuse-2"),
-        ("alpha", alpha_handle, "fixture-reuse-1"),
+    for (channel, handle, memory) in [
+        ("beta", beta_handle, "Fixture memory 2"),
+        ("alpha", alpha_handle, "Fixture memory 1"),
     ] {
         gateway.clear();
         let response = gateway.extract(&handle).await;
@@ -844,8 +835,11 @@ async fn named_channels_keep_recall_capture_and_delayed_prefix_on_the_original_c
             format!("/{channel}/v1/chat/completions")
         );
         let checks = gateway.peers.checks.lock().unwrap();
-        assert_eq!(checks[0]["target_profile"], format!("{channel}-profile"));
-        assert_eq!(checks[0]["prepared_contexts"][0]["binding"], binding);
+        assert!(checks[0].get("prepared_contexts").is_none());
+        assert!(checks[0]["payload"]["body"]
+            .as_str()
+            .unwrap()
+            .contains(memory));
     }
     assert_eq!(gateway.peers.prepares.lock().unwrap().len(), 2);
     assert_eq!(gateway.peers.captures.lock().unwrap().len(), 2);
@@ -950,9 +944,14 @@ async fn retained_prefix_extraction_enforces_the_original_channel_and_model_ceil
                 let checks = gateway.peers.checks.lock().unwrap();
                 assert_eq!(checks.len(), 2, "{case}");
                 assert_eq!(checks[0]["phase"], "before_send", "{case}");
+                assert!(checks
+                    .iter()
+                    .all(|check| check.get("target_profile").is_none()));
+                let sends = gateway.peers.sends.lock().unwrap();
+                assert_eq!(sends.len(), 1, "{case}");
                 assert_eq!(
-                    checks[0]["target_profile"],
-                    format!("{channel}-profile"),
+                    checks[0]["payload"]["body"].as_str().unwrap().as_bytes(),
+                    sends[0].2.as_ref(),
                     "{case}"
                 );
                 assert_eq!(checks[1]["phase"], "before_release", "{case}");
@@ -1011,7 +1010,7 @@ async fn named_channels_share_the_retained_prefix_budget() {
 }
 
 #[tokio::test]
-async fn stateless_tool_turns_reuse_their_own_channel_binding() {
+async fn stateless_tool_turns_reuse_their_own_channel_context() {
     let gateway = Gateway::start_with_memory(true).await;
     let mut turns = Vec::new();
     for channel in ["alpha", "beta"] {
@@ -1056,15 +1055,17 @@ async fn stateless_tool_turns_reuse_their_own_channel_binding() {
         let last = body["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(last["tool_call_id"], id);
         let checks = gateway.peers.checks.lock().unwrap();
-        assert_eq!(checks[0]["target_profile"], format!("{channel}-profile"));
-        assert_eq!(
-            checks[0]["prepared_contexts"][0]["binding"],
-            if channel == "alpha" {
-                "fixture-reuse-1"
-            } else {
-                "fixture-reuse-2"
-            }
-        );
+        assert!(checks[0].get("prepared_contexts").is_none());
+        let memory = if channel == "alpha" {
+            "Fixture memory 1"
+        } else {
+            "Fixture memory 2"
+        };
+        assert!(body["messages"].to_string().contains(memory));
+        assert!(!checks[0]["payload"]["body"]
+            .as_str()
+            .unwrap()
+            .contains(memory));
     }
     assert_eq!(gateway.peers.captures.lock().unwrap().len(), 2);
     assert_eq!(gateway.peers.prepares.lock().unwrap().len(), 2);

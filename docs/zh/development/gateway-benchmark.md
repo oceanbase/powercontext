@@ -20,7 +20,11 @@ description: "在真实 Core、Gateway 和本地受控 provider 上重复执行�
 | 实测基线 | 小样本明确为未评估 | 四个并发组分别完成 ≥200 预热、≥2,000 完成样本、交错 3 轮；归档原始样本与复现命令 |
 | 后续费用、准确重放、容量回收 | 一律为未执行或未知 | 属于 G8-B，不能用模拟数值补足 |
 
-烟测标记 `g8a_acceptance=pending`；完整合格的测量若未达到预登记预算，则报告 `g8a_acceptance=failed` 和 `basic_budget_pass=false`，而非待测。正式验收需要四组负载全部达标、干净钉住的源码、release 二进制及通过的预算判定。本地烟测以合成服务凭据启动强制 Access 的 Core，给运行器授予与 Gateway 同一 Scope 的必要权限；直连在发送前必须核对 Core 批准的 endpoint/协议与本地 provider 一致。Gateway 客户端使用另一合成密钥；两个 arm 都向 provider 发送凭据，但凭据不进入 Core 的内容检查。共享 fixture 通过受控测试环境提供本地 provider 目标；评估器仍要求直连 arm 在发送前核对 Core 批准的 endpoint 和协议与该 provider 一致，并通过生产 listener 执行 Gateway arm。评估器只负责 workload、计时、资源采样和报告；#2466 负责启动、就绪、授权、诊断日志和回收。
+烟测标记 `g8a_acceptance=pending`。完整合格的测量若未达到预登记预算，则报告 `g8a_acceptance=failed` 和 `basic_budget_pass=false`。正式验收需要四组负载全部达标、干净钉住的源码、release 二进制及通过的预算判定。
+
+按 [RFC #3392](../rfcs/3392-gateway-turn-context-lifecycle.md) 的约定，模型路由只在 Gateway 配置。共享 fixture 将 Gateway 的上游设为受控的本地 provider，并让直连客户端访问同一个端点。Gateway 组经过生产环境使用的监听入口。Core 对两组都执行 Scope 访问控制和内容扫描，不选择或批准 provider。
+
+两组使用相同的合成服务凭据，在测试 Scope 中拥有 `scope.viewer` 角色。Gateway 客户端使用单独的合成密钥。两组都只将 provider 凭据发给 provider，Core 的扫描内容不含这些凭据。评估器负责负载、计时、资源采样和报告。#2466 的共享 fixture 负责启动、就绪、授权、诊断日志和回收。
 
 ## 运行前登记
 
@@ -28,7 +32,11 @@ description: "在真实 Core、Gateway 和本地受控 provider 上重复执行�
 
 小样本烟测覆盖四组负载和两项严格拒绝门禁，但不构成性能结果、前后对照或 G8-A 验收；必须在干净的钉住提交上运行并归档完整注册负载，才能发布实测基线。
 
-预登记的首个兼容基线的 Gateway/Core 源码提交为上游 master `928b6986e9b02f379c14ae716888547855b3120b`（2026-12-06、benchmark 合入前固定）。这只是待测提交，**不是**已完成的性能测量，也不宣称后续改动已有收益。旧历史锚点 `69b2d7e2ac1aacc05f386d04d4616aa9254b3f5d` 早于 Core 授权目标解析，不符合本运行器的强制检查契约；不能通过削弱检查强行做前后对照。今后要宣称某项改动带来收益，须明确改动，在安全语义兼容的前后钉住提交上运行；不兼容则标不可比。测试脚本使用**本 benchmark 检出目录**的版本；从干净的被测检出目录运行，设置 `RUNNER` 为实际绝对路径：
+在原有的 Core 目标审批契约下，2026-12-06 预登记的首个 Gateway/Core 待测基线为上游 master `928b6986e9b02f379c14ae716888547855b3120b`。这次登记没有给出性能结果或收益。更早的历史锚点 `69b2d7e2ac1aacc05f386d04d4616aa9254b3f5d` 早于目标审批机制，已与该契约不兼容。复现原实验或比较其报告时，请使用 [#3062](https://github.com/oceanbase/powercontext/pull/3062) 中的运行器和比较器。
+
+按 RFC #3392 运行时需要另行预登记新基线。当前比较器要求两份报告的 `environment` 都包含 `context_check_schema=powercontext.context-check.v2` 和 `protection=enforcing`，拒绝旧契约的报告。若要说明某项改动带来的性能收益，须指明改动，并在相同契约下测量前后两个钉住的提交。契约不兼容时应标记为不可比，保留完整检查。
+
+将 `RUNNER` 设为**本 benchmark 检出目录**中脚本的绝对路径。在干净的**被测检出目录**根目录执行以下命令。
 
 ```bash
 cargo build --release --locked --manifest-path gateway/Cargo.toml -p pc-gateway-app --bin pc-gateway
@@ -59,7 +67,11 @@ uv run python /absolute/path/to/benchmark-checkout/tests/evaluation/gateway/comp
 
 ## 方法与结果
 
-每组在相同 Core、相同固定响应 provider 上交错运行直连、Gateway（3 轮，轮次顺序 AB/BA/AB）。S 的输入/输出各 8 KiB、并发 1/8；L 各 256 KiB、并发 1/4。每个 arm/轮先预热 ≥200 次，再以 ≥2,000 个**完成样本**为目标，最多尝试目标数的两倍；达到上限仍不足则标覆盖不完整。`--timeout` 为两组一致的单样本端到端时限，覆盖 Core admission、provider 请求/响应和 Core release。失败、拒绝和超时留在原始样本和计时窗口中，不计入成功分位值，也使预算判定失败。正式预算判定还要求被测检出目录干净、Gateway 使用 release 二进制。更短的 `--samples`、`--warmup` 或 `--rounds` 只能用于烟测，报告明确标为未评估。manifest 记录基准事件循环模式，并查询运行中的 Core 进程以获取其实际 asyncio debug 模式；两者不一致时拒绝运行，比较时也拒绝模式不同的结果。直连组对同一 JSON 负载逐次向真实 Core 执行目标解析形式的 `before_send`，发往相同 provider，缓冲完整响应并执行 `before_release`。Gateway 组启用强制 Core 目标绑定，因此测量期间的 admission 也会解析并授权同一个目标。预检时 provider 将两个 arm 实际接收的字节数和 JSON 语义内容分别与注册负载核对，允许 JSON 键顺序不同；预热和计时时按各自经过验证的预检摘要及字节数校验，不对每条计时请求解析 JSON。fixture 还要求两组对合成禁止输入零发送、对合成禁止输出零客户端内容释放；Gateway 组必须返回不含内容的拒绝 envelope。不复写隐私规则，不使用裸连当“纯 Gateway 开销”。
+每个并发组都在同一个 Core 和本地固定响应 provider 上交错运行直连与 Gateway 两条路径（3 轮，轮次顺序 AB/BA/AB）。S 的输入/输出各 8 KiB、并发 1/8。L 的输入/输出各 256 KiB、并发 1/4。每条路径每轮先预热 ≥200 次，再以 ≥2,000 个**完成样本**为目标，最多尝试目标数的两倍。`--timeout` 为两组一致的单样本端到端时限，覆盖 Core 输入扫描、provider 请求/响应和 Core 输出扫描。达到尝试上限仍不足则标记该轮覆盖不完整。失败、拒绝和超时留在原始样本和计时窗口中，不计入成功延迟分位值，也使预算判定失败。正式预算判定还要求被测检出目录干净、Gateway 使用 release 二进制。更短的 `--samples`、`--warmup` 或 `--rounds` 只能用于烟测，报告明确标为**未评估**。manifest 记录基准事件循环模式，并查询运行中的 Core 进程以获取其实际 asyncio debug 模式。两者不一致时拒绝运行，比较时也拒绝模式不同的结果。
+
+两组都先请同一个真实 Core 扫描渲染后的 JSON 输入（`before_send`），通过后再发送给 provider。两组都缓冲完整响应，交给 Core 扫描输出（`before_release`），通过后才向客户端交付内容。每次扫描都要求 Core 返回与请求阶段匹配、覆盖完整的 enforcing 模式 v2 放行结果。
+
+预检时 provider 将两组实际接收的字节数和 JSON 语义内容分别与登记的负载核对，允许 JSON 键顺序不同。预热和计时时则按各自经过验证的预检摘要及字节数校验，不对每条计时请求解析 JSON。fixture 要求两组遇到合成禁止输入时都不向上游发送请求，遇到禁止输出时都不向客户端交付任何模型内容。Gateway 组必须返回不含模型内容的拒绝响应。fixture 不重新实现隐私规则，也不使用裸连来衡量“纯 Gateway 开销”。
 
 `ΔP99 = P99(Gateway 首次内容释放) − P99(同等检查直连首次内容释放)`；完成吞吐比为两个 arm **完成数/各自测量时长**之比。这里是非流式 Chat，首个客户端响应正文、strict 释放与完整客户端响应分开记录；本地 provider 不存在真实模型 TTFT。资源采样覆盖 Core 和 Gateway 两个进程，报告是采样峰值 RSS 和 CPU 时间，不是持有字节预算，也不代表每个阶段的精确成本。采样可能漏掉更短的瞬态峰值。路径中的样本是合成内容，但日志仍应作为本地实验文件处理。
 

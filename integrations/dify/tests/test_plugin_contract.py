@@ -251,7 +251,6 @@ def test_sdk_registers_exact_catalog_and_json_text_inputs(registry):
         ("pc_prepare_context", {"query": "scope"}, "scope_id", "scope-B"),
         ("pc_prepare_context", {"query": "scope"}, "max_bytes", 1),
         ("pc_prepare_context", {"query": "scope"}, "include_code", True),
-        ("pc_prepare_context", {"query": "scope"}, "include_reuse", True),
         ("pc_prepare_context", {"query": "scope"}, "assembly", {}),
         ("pc_prepare_context", {"query": "scope"}, "bootstrap_receipt_id", "receipt-1"),
         ("pc_search", {"query": "scope"}, "tag_filter", {"tags": ["private"]}),

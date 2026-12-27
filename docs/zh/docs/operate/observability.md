@@ -92,6 +92,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 
 | 事件名 | 级别 / 单位 | 关键字段与含义 |
 | --- | --- | --- |
+| `context.privacy.observed` | `INFO` / `stage` | Core 在 `shadow` 和 `advisory` 模式下记录规则命中和未完成的扫描。`mode` 标识观察模式，`stage` 为 `input` 或 `prepared_context`，`reason` 只包含以逗号分隔的诊断码，例如 `forbidden_content`。事件不含扫描原文，也不阻断交付。 |
 | `atomic_memory.evidence.neutral` | `WARNING` / `INFO` / `DEBUG` | 保留证据无法佐证并解析为 `untrusted`/`unknown`。`unit` 为 `source`/`declaration`/`manifest`/`revision`，`outcome=neutral`，`reason` 取 `schema_mismatch`、`digest_mismatch`、`no_manifest`、`decode_failed`、`legacy_unverifiable`、`invalid_declaration`、`manifest_conflict`、`definition_missing`、`evidence_mismatch` |
 | `inference.generation.usage_missing` | `WARNING` / `inference` | 开启 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAMING=auto` 时，流式生成成功但 Provider 未返回 usage |
 | `inference.generation.streaming_not_applied` | `WARNING` / `inference` | 开启 `auto` 但模型前缀不属于 `anthropic`/`openai`/`openai-chat`/`openai-responses`，改走非流式 |
@@ -217,13 +218,13 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 
 以下网关指标名称以 `powercontext_gateway_` 开头。`route` 标签取值为 `chat_completions` 或 `responses`。
 
-- `calls_total` 按路由、回合类型、执行终态和发送结果统计受管理的模型调用。回合类型包括
+- `calls_total` 按路由、回合类型、执行终态和发送结果统计模型调用。回合类型包括
   `user_turn`、`tool_continuation`、`assistant_only` 和 `empty`。`outcome` 标签包括 `no_send`（未尝试发送）、
   `definitely_not_sent`（确认未发送）、`possibly_sent`（可能已发送但未收到完整响应）、
   `upstream_error`（收到 HTTP 状态码为 400 或更高的响应）和 `response_received`（收到其他完整上游响应）。
   入口校验未通过的请求及抽取请求不计入该指标。`attempts_total` 按路由和尝试结果统计执行器向传输层交接的次数。
-- `in_flight` 涵盖模型入口至可观测的框架响应体处理。`admitted_in_flight` 仅统计通过 Core 发送准入的
-  调用。进程级仪表值无法证明客户端已收到响应。
+- `in_flight` 涵盖模型入口至可观测的框架响应体处理。`admitted_in_flight` 从调用首次交给传输层时开始统计，
+  也包含未注入召回内容的调用。这两项指标都无法证明客户端已收到响应。
 - `tokens_total` 在调用完成时按完整性汇总已知及经对账的用量。此时 `tokens_missing_total` 统计缺失的用量。
   查看上游活动时，使用
   `attempt_tokens_total{direction}` 查看 Token 总量，使用
@@ -233,14 +234,16 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   （`known`，含明确报告的零）和其他完整响应（`missing`）。OpenAI 协议报告的输入数量包含缓存读取，
   缓存写入数量可能未知。
 - `call_duration_ms`、`attempt_duration_ms`、`response_first_byte_ms`、`release_decision_ms`、
-  `release_authorized_ms`、`prepare_duration_ms` 和两项 `check_before_*_duration_ms` 均为以毫秒为
+  `response_ready_ms`、`prepare_duration_ms` 和两项 `check_before_*_duration_ms` 均为以毫秒为
   单位的直方图。最大有限桶为 180,000 毫秒。响应首字节从传输开始计时，到首个非空 HTTP 正文分块或转换后的
-  WebSocket 事件为止，两者都可能承载协议元数据。放行时间从请求控制对象创建时开始计算。
+  WebSocket 事件为止，两者都可能承载协议元数据。两项交付前耗时均从请求控制对象创建时开始计算。
+  `release_decision_ms` 记录强制隐私模式下输出检查作出决定的时间，`response_ready_ms` 记录响应可交付的时间。
+  执行终态 `released` 也表示响应已可交付。
 - `request_body_bytes` 直方图记录每次尝试交给传输层的最终 HTTP 正文或序列化后的 WebSocket 模型消息字节数，
   不含分帧和请求头。[尝试记录](gateway-evidence.md)区分全量与增量消息，也区分本地写入与实际收到模型事件。
   `response_complete_ms` 直方图记录从 HTTP 发送至正文 EOF 的毫秒数。两者均无标签。
 - `upstream_events_total` 统计编号为 2 或以上的尝试（`retry`）、收到的 HTTP 响应头（`http_response`），以及
-  零次尝试即被拦截、暂缓、准入过期或被 Core 拒绝的调用（`pre_send_block`）。
+  零次尝试即被拦截、暂缓或被 Core 拒绝的调用（`pre_send_block`）。
   `upstream_http_responses_total{route,status_class}` 在观测尝试时统计已收到 HTTP 响应头的尝试。
   状态类别为 `1xx`、`2xx`、`3xx`、`4xx`、`5xx` 和 `other`。
   `upstream_http_rate_limited_total{route}` 统计 HTTP 429，属于 `4xx` 的子集。响应体未读完时，
@@ -268,7 +271,7 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 - `context_disambiguation_enabled` 报告进程生效的配置（1 为开启，0 为关闭）。
   `main_call_duration_ms{route}` 以毫秒记录已完成的主调用流程，包含工具续轮。
   `recall_queries_total{route,path}` 对符合条件的用户回合按首次路径计一次。
-  `rewritten_prepare_total{route,result}` 统计改写查询已记录的准备结果，包含刷新。
+  `rewritten_prepare_total{route,result}` 统计改写查询已记录的准备结果。
   `recall_rewrite_total{route,result}` 统计辅助回忆的决策。
   `recall_aux_calls_total{route,terminal}`、`recall_aux_attempts_total{route,status}`、
   `recall_aux_cache_tokens_total{route,direction}` 和 `recall_aux_cache_responses_total{route,usage}`
@@ -277,14 +280,12 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   `rewritten_context_bytes{route}` 以 UTF-8 字节记录改写查询取得的可复用上下文大小。
   已采样 trace 的 `recall_path`、`recall_rewrite`、`prepare_prepared`、`prepare_empty` 和 `prepare_failed`
   支持按路径、决策和结果搜索。 `before_send_result`、`context_handoff` 和 `model_send_outcome`
-  记录检查和传输观测。阶段缓冲区已满时，trace 带有 `phases_truncated` 标记。
+  记录内容检查和传输交接情况。阶段缓冲区已满时，trace 带有 `phases_truncated` 标记。
 - `prepare_total` 按 `hit_replay`、`prepared`、`skipped`、`failed` 或 `empty` 统计准备决定。
-  `injected_bytes_total` 和 `injected_contexts_total` 统计发送准入时的 UTF-8 字节与声明的上下文块。
-  `context_refresh_total` 统计准备上下文的绑定失效后触发的恢复。
+  `injected_bytes_total` 和 `injected_contexts_total` 统计注入模型请求的召回内容的 UTF-8 字节数与块数。
 - `blocked_total` 按 `local`、`core_send` 或 `core_release` 统计阻止和 Core 的请求级拒绝。`withheld_total` 按是否
-  可重试统计暂扣。`degraded_total`、`send_indeterminate_total`、`evidence_dropped_total` 和
-  `evidence_write_failed_total` 分别统计降级调用、可能已发送但未得到完整响应的调用、stdout 证据队列丢弃
-  和 stdout 证据写入失败。
+  可重试统计暂扣的结果。`send_indeterminate_total` 统计可能已发送但未得到完整响应的调用。
+  `evidence_dropped_total` 和 `evidence_write_failed_total` 分别统计 stdout 证据队列丢弃和写入失败。
 - `otlp_enabled{signal}` 在对应的导出器启用时为 `1`，否则为 `0`。
   `otlp_queued_events{signal}` 表示等待导出的事件数。`otlp_queue_dropped_total{signal}` 统计被队列拒收的
   事件数。`otlp_exported_events_total{signal,result}` 按批次结果 `success` 或 `failed` 统计批次中的

@@ -450,12 +450,9 @@ or explicit MCP tools.
 
 ## Leave prompt-time context to the gateway
 
-When ZCode sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
-turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards and rejects
-a prepared-context block that the gateway did not inject, in every mode. The plugin's prompt Hook adds such a block
-before the prompt, so Core rejects the request with HTTP 422, the gateway returns a non-retryable HTTP 400
-`gate_rejected` with `reason_codes: ["context-binding-required"]`, and the turn fails before the model receives it.
-Keep the plugin defaults where ZCode calls its model directly.
+The Gateway prepares context once per user turn and reuses it for tool continuations. With `PC_GATEWAY_SEDIMENT=on`
+it also captures completed turns. Turn off the plugin’s prompt recall and capture to avoid duplicate context and
+turns. Keep the plugin defaults where ZCode calls its model directly.
 
 In a long tool loop, ZCode adds its own reminders as user messages after the tool results, for example when the model
 repeats the same call three times or has gone ten assistant messages without TodoWrite. The gateway skips these
@@ -470,28 +467,14 @@ fixture model.
 ZCode does not send `store: false` on the Responses route, and its provider configuration cannot add it. An enforcing
 Core requires `store: false` on a Responses request, so it withholds each ZCode request with
 `provider_state_unsupported`, the gateway returns HTTP 400, and the turn fails before the model receives it. Run Core
-with inference protection in `disabled`, `shadow`, or `advisory` mode. In every privacy mode, Core needs a target for
-the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set). Without one, Core withholds each request
-with `target_unsupported` and the gateway returns HTTP 400. See
-[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target). For example:
+with inference protection in `disabled`, `shadow`, or `advisory` mode.
 
 ```bash
-export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
-  "mode": "advisory",
-  "targets": {
-    "default": {
-      "endpoint": "https://models.example/v1/responses",
-      "model": "approved-model",
-      "protocol": "openai-responses"
-    }
-  }
-}'
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 ```
 
-None of these modes stops delivery for a privacy rule. Core reports incomplete privacy coverage, which the gateway
-accepts only when it discovered a non-enforcing Core at startup, so restart the gateway after changing the mode. See
-[Context reuse and final admission](../operate/context-protection.md) and
-[Inference privacy protection](../operate/inference-protection.md) before choosing a mode.
+Restart the Gateway after changing the [privacy mode](../operate/context-protection.md). These three modes do not
+block delivery based on content.
 
 ### Point ZCode at the gateway
 
@@ -542,15 +525,17 @@ static header, together with a model rule, and select the model:
 ```
 
 Keep other rules already in the file. ZCode stores the API key in this file, so keep it private. Use the Responses
-API. ZCode always streams. On the Responses route, the gateway calls the model without streaming and replays the
-checked response to ZCode as a stream, so the turn completes and is captured.
+API. ZCode always streams. In `disabled` mode the Gateway forwards supported streams as they arrive. In `shadow` and
+`advisory` modes it can forward native Chat Completions streams live and buffers Responses for replay.
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model
+(HTTP 400 `streaming_unsupported`). For streaming Responses, the Gateway buffers the full reply and replays it
+only after the output check passes.
 
-The gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost guidance,
-and configuration cannot raise this ceiling; see
-[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails
-with HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
-`request_payload_too_large`, before the model is called. How ZCode reacts to either was not observed. ZCode sends the
-whole history on every request, so a long session reaches the ceiling unless ZCode compacts it first.
+In `disabled` mode the input limit depends on available memory or `PC_GATEWAY_MAX_BODY_BYTES`. With privacy checks
+the complete request, including injected context and guidance, must fit the [Gateway byte
+limit](../operate/deploy-server.md#gateway-byte-capacity) of at most 1 MiB. Oversize input returns HTTP 413. A
+request that exceeds the limit after injection returns HTTP 403 `request_payload_too_large` before any model call.
+ZCode sends the whole history on every request. Start compaction before a long session reaches this limit.
 ZCode 0.16.9 compacts when a session's tokens reach `contextWindow` minus 34000 (an output reserve of 21000 and a
 buffer of 13000), counted from the model's reported input tokens plus an estimate for newer messages. With the
 example's `128000`, ZCode compacts at about 94000 tokens, which stays well below 1 MiB at about four UTF-8 bytes per
@@ -603,7 +588,7 @@ context again with later turns, so a resumed session carries no block that the g
 
 ### Configure the gateway
 
-- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the target's `endpoint` and
+- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses endpoint and
   the provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`.
 - Set `PC_GATEWAY_API_KEY` to the key in ZCode's provider. A non-loopback listener requires it.
 - Set `PC_GATEWAY_SEDIMENT=on`.

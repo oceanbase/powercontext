@@ -37,10 +37,10 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 
 | 证据事实 | 顶层运维 `outcome` |
 | --- | --- |
-| 调用 `release_authorized` 或 `degraded`，已观察上游状态码 < 400 | `success` |
+| 调用 `released`，已观察上游状态码 < 400 | `success` |
 | 同上，已观察上游状态码 >= 400 | `failure` |
 | 同上，上游状态码缺失 | null |
-| 调用 `blocked`、`withheld`、`admission_expired`、`gate_rejected` | `blocked` |
+| 调用 `blocked`、`withheld`、`gate_rejected` | `blocked` |
 | 调用 `send_indeterminate`、`not_sent`、`gate_paused` 或已确认原因的 `stopped` | `failure` |
 | 调用 `abandoned`，不论销毁时的取消意图/期限事实 | null |
 | 尝试 `delivered` | `success` |
@@ -49,7 +49,7 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 | 任何 delivery 观测 | null |
 
 - `null` 表示分类不可得，不是 `success` 或 `noop`。销毁时已有取消意图，仍不能据此确认取消原因，因此不记为 `cancelled`。请结合嵌套的 `terminal`、`sending`、`interruption` 与尝试 `outcome` 判断；顶层 `outcome` 不能替代这些事实。
-- 这里的 `success` 只对应上表中的上游状态码或释放结果。降级输出是否获得 strict 释放批准、客户端是否收到、任务是否被采用或已经成功，要另看嵌套字段。
+- 这里的 `success` 只对应上表中的上游状态码或交付结果。客户端是否收到、任务是否被采用或已经成功，需要单独确认。
 - 顶层 `duration_ms` 复制 `call` / `attempt` 耗时。`delivery` 为 `null`，因为其 `elapsed_ms` 起点不同。
 
 设置 `PC_GATEWAY_OTLP_LOGS=on` 后，Gateway 同时通过 OTLP/HTTP JSON 发送证据：
@@ -67,7 +67,7 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 ## 关联与覆盖范围
 
 - **关联字段**：`call_id` 在请求控制创建时生成一次，串联同一次调用的 `call`、编号 `attempt` 与 `delivery`；`request_id_fingerprint` 为绑定的请求 ID 在进程内生成的带密钥指纹（无宿主关联时为 `null`）；`target_fingerprint` 为实际传输 URL 的指纹（非客户端自报模型名，重定向默认禁用）。指纹密钥随进程启动随机生成，仅用于单次进程内关联，日志中绝不输出原始 URL、请求 ID、缓存键、会话 ID、Scope、provider 异常、模型名、凭据、prompt 或响应正文。
-- **覆盖起点**：统计自 `Executor::run` 开始轮询起生效，认证失败、非法请求体与中间件前置拒绝不进入该证据流。`attempts` 仅统计实际交接给 transport 的次数（含降级发送；准入过期未发时记 `0`），重试沿用同一 `call_id`（不确定尝试禁止重发）。`record_not_sent(0, ...)` 等内部演示诊断不会作为真实发送事实导出。
+- **覆盖起点**：统计自 `Executor::run` 开始轮询起生效，认证失败、非法请求体与中间件前置拒绝不进入该证据流。`attempts` 仅统计实际交接给 transport 的次数（输入被拦截时记 `0`），重试沿用同一 `call_id`（不确定尝试禁止重发）。`record_not_sent(0, ...)` 等内部演示诊断不会作为真实发送事实导出。
 
 ## 回合类型
 
@@ -92,15 +92,14 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 
 - **`internal`**：为 true 时，表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用。两类调用都经过模型检查，并跳过准备、注入、重放与回合捕获。消歧调用有独立的 `call_id`；父请求有请求 ID 时共享同一请求指纹，其 `turn_kind` 为 `null`。
 - **Core 拒绝字段**：`core_status`、`core_error_code`、`core_reason` 始终存在。只有 Core 以 HTTP 400 或 422 拒绝上下文检查，或以 HTTP 401/403 回应检查且带有 Core 错误信封时，才填入 HTTP 状态、Core 错误码和有界原因码，不含请求内容；其余情况为 `null`。401/403 仍是可重试的 `gate_paused` 终态，但其 `core_*` 字段和一条网关日志会指明凭据或访问失败。
-- **`terminal` 取值**：`release_authorized`、`blocked`、`withheld`、`send_indeterminate`、`not_sent`、`gate_paused`、`gate_rejected`、`degraded`、`admission_expired`、`abandoned`，以及 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`、`{"stopped":"request_cancelled"}`。`gate_rejected` 是 Core 带请求级原因码的不可重试 400/422 拒绝，归入 `blocked`；只有 access 层错误码的 400/422 仍为 `gate_paused`。生命周期快照与证据共享 `pc-gateway-types` 中的 `ExecutionTerminal`、`ModelSendState`。`ManagedOutcome` 只保留一处终态映射；core 与 evidence 现有 Rust 导入名称继续通过重导出提供。
-- **`sending`**：独立记录 `no_send`、`definitely_not_sent`、`possibly_sent` 或 `response_received`。取得响应后再发生释放拒绝或期限过期，仍保留 `response_received` 与已上报的 usage。
+- **`terminal` 取值**：`released`、`blocked`、`withheld`、`send_indeterminate`、`not_sent`、`gate_paused`、`gate_rejected`、`abandoned`，以及 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`、`{"stopped":"request_cancelled"}`。`gate_rejected` 是 Core 带请求级原因码的不可重试 400/422 拒绝，归入 `blocked`；只有 access 层错误码的 400/422 仍为 `gate_paused`。生命周期快照与证据共享 `pc-gateway-types` 中的 `ExecutionTerminal`、`ModelSendState`。`ManagedOutcome` 只保留一处终态映射；core 与 evidence 现有 Rust 导入名称继续通过重导出提供。
+- **`sending`**：独立记录 `no_send`、`definitely_not_sent`、`possibly_sent` 或 `response_received`。取得响应后再发生释放拒绝或请求超时，仍保留 `response_received` 与已上报的 usage。
 - **销毁观测**：执行所有者记录已确认的期限、停机或取消。pending future 被销毁时，证据保留所有者已确认的终态和发送事实；没有已知停止原因的销毁记为 `abandoned`。此时 `interruption` 只描述销毁瞬间看到的信号：共享取消信号已设置时为 `cancellation_requested`，否则宿主期限已过时为 `deadline_elapsed`，其余为 `future_dropped`。已确认的停止原因看共享执行终态。证据层不新增取消权或定时器。传输途中取消时，发送状态保持 `possibly_sent`。如果客户端在网关收到完整的用量事件后取消请求，调用记录和尝试记录都会保留已上报的计数。缺失的计数保持未知。
 - **`early_release`**　网关在接收回复的同时开始转发时，记录 `early_release=true`，见[流式回复](deploy-server.md#流式回复)。完整缓冲后再交付时记录 `false`。可通过 `delivery` 记录查看 HTTP 响应的交付进度。
-  - 在受管路由上，Core 可以允许提前转发。网关开始转发后，才执行 `before_release` 检查和可选的沉淀。若终态为 `release_authorized` 以外的值，表示沉淀未完成，客户端可能已经收到输出。
-  - 在独立路由上，网关跳过每次请求的 `before_release` 检查。实时转发时可同时记录 `early_release=true` 和 `terminal=release_authorized`，此时 `release_decision_ms` 与 `release_authorized_ms` 均为 `null`。这个终态记录执行结果。交付仍可能中断，后台沉淀也可以独立完成。
+  - 独立路由实时转发时跳过 `before_release`，所以 `release_decision_ms` 为空。`released` 和 `response_ready_ms` 只描述本地执行状态。交付仍可能中断，后台沉淀也可以稍后完成。强制模式缓冲完整响应，在向客户端交付之前检查输出。
 - **`attempt` 结果**：每个 `attempt` 记录 `attempt`、`outcome`、`started_ms`、`duration_ms`、`upstream_status`、归一化 `usage`、`response_first_byte_ms` 与 `response_complete_ms`。`outcome` 取值为 `possibly_sent`（pending 发送被中断）、`delivered`、`upstream_error`（完整 HTTP 响应且状态码 >= 400）、`connect_refused`、`connect_failed`、`tls_untrusted`、`tls_expired`、`tls_hostname`、`tls_handshake`、`proxy_failed`、`rejected_locally`、`lost_after_handoff`、`timeout_awaiting_response`、`buffer_limit_exceeded`。建连失败时，只有确认 TCP 连接被拒绝（`connect_refused`）才允许自动重试。其他未归入更具体类别的建连失败（如 DNS 解析失败、建连超时）记为 `connect_failed`。
 - **超时与部分响应**　响应中断时保留已观察到的状态码、首字节时间和从完整事件中读到的用量。例如，最后一个完整用量事件上报输入 17 个、输出 5 个、缓存读取 0 个 token，即使流在最终答案到达前中断，调用与尝试记录仍分别保留 `17`、`5` 和 `0`。显式上报的零是已知计数，未上报的计数保持未知。传输未到达末尾时，完成时间不可得。`timeout_awaiting_response` 覆盖写入、等待首个事件、等待响应头和读取超时。`lost_after_handoff` 表示交接后的其他传输失败。两者均不自动重试。解码或放行失败仍保留已知用量。
-- **响应缓冲区超限**　记录一次 `buffer_limit_exceeded` 尝试，保留已观察到的状态码、首字节时间和已从完整事件中取得的用量。缓冲交付会扣留回复，不自动重试，降级直通时也如此。启用 `early_release` 时，即使网关无法保留回复用于沉淀和放行记录，转发仍可完成。仅凭容量失败无法判断上游是否已计费。
+- **响应缓冲区超限**　记录一次 `buffer_limit_exceeded` 尝试，保留已观察到的状态码、首字节时间和已从完整事件中取得的用量。缓冲交付会扣留回复，不自动重试。启用 `early_release` 时，即使网关无法保留回复用于沉淀和放行记录，转发仍可完成。仅凭容量失败无法判断上游是否已计费。
 
 可选字段 `request_body_bytes` 记录渲染后交给传输层的 HTTP 正文或序列化后的 WebSocket 模型消息字节数，不含请求头、分帧、升级请求和控制帧。写入失败前就可以知道该值，无法据此推断上游实际收到多少字节。CLI 尝试和交接前失败的请求省略该字段。发送前拦截没有尝试记录。
 
@@ -156,14 +155,14 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 | `response_first_byte_ms` | 从传输开始至首个非空 HTTP 正文块或转换后的首个 WebSocket 事件 |
 | `response_complete_ms` | 从传输开始至 HTTP 正文 EOF 或转换后的 WebSocket 事件流结束。CLI 尝试可记录执行时长。 |
 | `upstream_ttft_ms` | 始终为 `null`（HTTP JSON/SSE 字节到达时间与上游模型首 token 生成时间语义不同） |
-| `release_decision_ms` | 创建请求控制至 `before_release` 检查返回（含错误与拒绝）。独立路由记为 `null`。 |
-| `release_authorized_ms` | 创建请求控制至通过校验且未过期的释放批准（位于可选沉淀之后）。独立路由记为 `null`。 |
+| `release_decision_ms` | 创建请求控制至 `before_release` 检查返回（含错误与拒绝）。仅强制模式记录检查决定。 |
+| `response_ready_ms` | 从请求控制创建到本地响应就绪的时间，包含必需的输出检查和同步沉淀。 |
 | 交付 `elapsed_ms` | 创建请求控制至所标记的 HTTP 框架观测节点 |
 
 > [!NOTE]
 > 执行器交接与 transport 实际发送起点间存在未记录的微小偏移，因此 `started_ms + response_first_byte_ms` 与相对调用起点的绝对偏移存在微小差异。
 
-`delivery` 记录 HTTP 响应体交付生命周期。在受管路由上，严格模式下的释放批准先于框架交接、首个数据帧与首内容观测。提前转发时，放行检查随后执行。独立路由与降级直通均没有释放批准时间戳。
+`delivery` 记录 HTTP 响应体交付生命周期。强制模式在框架交接前完成输出检查。独立路由可以在执行结束前开始交付流式回复。
 
 | 边界名称 | 含义 |
 | --- | --- |

@@ -136,7 +136,7 @@ and Hermes may include returned historical context in requests to its own model.
 only the first connection, not an absence of subsequent network transmission. Third-party plugin code does not
 by itself imply a third-party network recipient. See [Server configuration](../operate/configuration.md),
 [inference privacy protection](../operate/inference-protection.md) and
-[context reuse and final admission](../operate/context-protection.md) for deployment and supported-payload boundaries.
+[Gateway context and privacy checks](../operate/context-protection.md) for deployment and supported-payload boundaries.
 Inference protection defaults to `disabled`; `shadow` and `advisory` observe requests without blocking delivery or
 inspecting responses. Installing this provider does not establish enforcing protection for all Hermes model traffic.
 
@@ -145,13 +145,9 @@ Disabling generation does not disable Source capture; accepting a Source does no
 
 ## Leave prompt-time context to the gateway
 
-When Hermes sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
-and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The provider's recall appends such a block to a prompt
-whenever recall returns content, so a request can pass while the Scope holds nothing relevant and fail once recall finds
-a match. Turn recall off. Turn off turn capture as well, because the gateway captures the turns instead. Keep the
-defaults where Hermes calls its model directly, because the gateway does not carry that traffic.
+The Gateway prepares context once per user turn and reuses it for tool continuations. With `PC_GATEWAY_SEDIMENT=on`
+it also captures completed turns. Disable provider recall and capture to avoid duplication. Keep the defaults where
+Hermes calls its model directly.
 
 ### Turn the provider's prompt recall and turn capture off
 
@@ -165,16 +161,14 @@ hermes
 ```
 
 With recall off, the provider sends no preparation request and injects no context into the prompt. It also does not
-offer `powercontext_prepare_context`, because the tool's result stays in the conversation and Core would reject every
-later request of that conversation. The other `powercontext_*` tools, `/pc` commands and the session-end flush keep
+offer `powercontext_prepare_context`. The other `powercontext_*` tools, `/pc` commands and the session-end flush keep
 working. With turn capture off, the provider no longer stores completed turns, but the session-end flush still requests
 processing of the Scope's pending Sources, which include the turns the gateway captured in that Scope. Leave
 `capture_pre_compress` off (the default): it would store the new user and assistant messages before each compression,
 which the gateway has already captured as turns.
 
-Start a new Hermes session (`/new`) after the change. Hermes stores the context that recall appended to each earlier
-user message and resends it with the conversation history, and it keeps `powercontext_prepare_context` results. The
-gateway does not remove either from a request, so Core rejects every later request of a session that has them.
+Hermes resends earlier context and `powercontext_prepare_context` results with the conversation history. Start a new
+session (`/new`) to avoid duplicating that context.
 
 ### Point Hermes at the gateway
 
@@ -195,35 +189,17 @@ model:
 ```
 
 Put the gateway's `PC_GATEWAY_API_KEY` value in `~/.hermes/.env` as `PC_GATEWAY_KEY`; Hermes sends it as the bearer
-token. On the Responses route the gateway calls the model without streaming and replays the checked response as a
-stream, so a streamed turn completes and is captured. Keep the Responses transport. With
-`transport: chat_completions`, the gateway forwards a streamed request on the Chat Completions route. An enforcing Core
-withholds streamed Chat Completions responses, and the gateway returns HTTP 400. With a non-enforcing Core, including
-the default `disabled` mode, the gateway releases the stream unchanged. With `PC_GATEWAY_SEDIMENT=on`, it also
-assembles the assistant's text from a terminal stream and captures the completed turn.
+token. In `disabled` mode the Gateway forwards supported streams as they arrive. In `shadow` and `advisory` modes it
+can forward native Chat Completions streams live and buffers Responses for replay.
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model
+(HTTP 400 `streaming_unsupported`). For streaming Responses, the Gateway buffers the full reply and replays it
+only after the output check passes.
 
-### Choose the Core target
+### Choose a privacy mode
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-mode, including `disabled`. Without one, Core withholds each request with `target_unsupported`, and the gateway returns
-HTTP 400 for every turn. See
-[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
-
-Hermes 0.20.4 sends `store: false` and `prompt_cache_key` on every Responses request to a custom endpoint, and
-`max_output_tokens` only when `model.max_tokens` is set. An enforcing Core admits its requests when:
-
-- `model.max_tokens` is set, and the target declares `context_window_tokens`, `max_output_tokens` at least
-  `model.max_tokens`, and `validated_utf8_token_bound`. Without an output limit, Core withholds each request with
-  `output_limit_required`;
-- the target lists `provider-default` in `allowed_cache_retention`. Otherwise Core withholds each request with
-  `cache_retention_unapproved`;
-- the target lists in `response_models` the model names the provider returns when they differ from `model`.
-  Otherwise Core withholds each response with `response_model_mismatch`.
-
-The window check counts each UTF-8 byte of the request as a token, so leave room in `context_window_tokens` for
-Hermes' tool definitions, system prompt and conversation. Restart the gateway after changing Core's mode, because it
-discovers the mode at startup. See [Context reuse and final admission](../operate/context-protection.md) and
-[Inference privacy protection](../operate/inference-protection.md) before choosing a mode.
+Set the upstream URL and credentials on the Gateway. Core checks Scope access during recall. Its [privacy
+mode](../operate/context-protection.md) controls content scans. Restart the Gateway after changing the mode. For
+Responses, `enforcing` requires `store: false`.
 
 ### Configure the gateway
 
@@ -275,7 +251,7 @@ discovers the mode at startup. See [Context reuse and final admission](../operat
   and compression requests, as the next step shows. Older Hermes sends them unmarked.
 - With Hermes 0.22.7 or newer, mark the title and compression requests with `X-PowerContext-Turn: internal`. The
   gateway then does not count them as turns: it does not prepare or inject context for them, add its cost guidance, or
-  capture them. Core still checks them. Add a second entry for the gateway that carries the marker, and route the two
+  capture them. The configured privacy mode still applies. Add a second entry for the gateway that carries the marker, and route the two
   auxiliary tasks through it:
 
   ```yaml

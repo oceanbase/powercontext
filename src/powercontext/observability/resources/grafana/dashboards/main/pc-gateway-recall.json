@@ -275,7 +275,7 @@
       "id": 10,
       "type": "table",
       "title": "Prepare after a changed query",
-      "description": "Share of recorded prepare results after a changed query. Refresh can add results to the same request. Empty includes missing reuse binding.",
+      "description": "Share of recorded prepare results after a changed query. Empty means Core returned no context.",
       "gridPos": {
         "x": 12,
         "y": 4,
@@ -888,7 +888,7 @@
         {
           "id": 6,
           "title": "Prepare after a changed query",
-          "description": "Core prepare outcomes per second. A refresh may prepare again. In-memory replay performs no additional prepare.",
+          "description": "Core prepare outcomes per second. In-memory replay performs no additional prepare.",
           "type": "timeseries",
           "datasource": {
             "type": "prometheus",
