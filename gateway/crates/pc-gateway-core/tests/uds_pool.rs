@@ -216,7 +216,7 @@ async fn epoch_cleanup_skips_conflicts_and_drains_on_last_guard_drop() {
             ),
         ] {
             let (mut conn, _) = listener.accept().await.unwrap();
-            let headers = read_request_headers(&mut conn).await;
+            let (headers, _) = read_http_request(&mut conn).await;
             let request = headers.lines().next().unwrap();
             assert!(request.contains(path), "expected {path}, got {request}");
             conn.write_all(
@@ -230,7 +230,8 @@ async fn epoch_cleanup_skips_conflicts_and_drains_on_last_guard_drop() {
             .unwrap();
         }
         let (mut conn, _) = listener.accept().await.unwrap();
-        assert!(read_request_headers(&mut conn).await.contains("/advance"));
+        let (headers, _) = read_http_request(&mut conn).await;
+        assert!(headers.contains("/advance"));
         conn.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
             .await
             .unwrap();
