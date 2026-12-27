@@ -43,7 +43,7 @@ from typing_extensions import override
 
 from powercontext.cli.dsh_runtime import DshProfile, resolve_dsh_target
 from powercontext.cli.hosts import stdin_is_tty
-from powercontext.cli.installation import SetupError, setup
+from powercontext.cli.installation import SetupError, codex_cache, setup
 from powercontext.cli.transport import is_remote_http
 from powercontext.client.settings import normalize_server_url
 from powercontext.client.transport_policy import resolve_client_transport
@@ -449,9 +449,9 @@ def doctor(
 def _codex_plugin_root(marketplace: str, plugin_version: str) -> Path:
     """Return the directory where Codex installed this plugin version."""
 
-    if any(part in {"", ".", ".."} or "/" in part or "\\" in part for part in (marketplace, plugin_version)):
+    if plugin_version in {"", ".", ".."} or "/" in plugin_version or "\\" in plugin_version:
         raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
-    return _codex_home() / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version
+    return _codex_home() / codex_cache(marketplace) / plugin_version
 
 
 def _codex_home() -> Path:
@@ -540,7 +540,7 @@ def _codex_plugin_runtime_diagnostic(plugin: dict[str, Any]) -> Diagnostic:
 def _codex_endpoint_updates(marketplace: str, plugin_version: str, server_url: str) -> dict[Path, bytes]:
     """Keep the installed native MCP and Hook endpoint and saved credential source identical."""
 
-    from powercontext.cli.authorization import credential_path
+    from powercontext.cli.authorization import codex_headers_helper, credential_path
 
     path = _codex_plugin_root(marketplace, plugin_version) / ".mcp.json"
     try:
@@ -551,18 +551,9 @@ def _codex_endpoint_updates(marketplace: str, plugin_version: str, server_url: s
         entry["url"] = server_url.rstrip("/") + "/mcp/"
         # Codex filters the helper environment, including CODEX_HOME. Pass only the
         # absolute credential path; the helper shares the Hook's URL-bound reader.
-        helper = [
-            "uv",
-            "run",
-            "--frozen",
-            "--quiet",
-            "--project",
-            str(path.parent.resolve()),
-            "python",
-            str((path.parent / "mcp_headers.py").resolve()),
-            "--credential-file",
-            str(credential_path("codex").absolute()),
-        ]
+        helper = codex_headers_helper(
+            path.parent.resolve(), (path.parent / "mcp_headers.py").resolve(), credential_path("codex").absolute()
+        )
         entry["http_headers_helper"] = (
             subprocess.list2cmdline(helper) if sys.platform == "win32" else shlex.join(helper)
         )

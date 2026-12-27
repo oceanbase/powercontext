@@ -14,62 +14,65 @@
 
 """Stable public exports for PowerContext clients."""
 
-from powercontext.artifacts import (
-    Artifact,
-    ArtifactAddress,
-    ArtifactCatalog,
-    ArtifactDraft,
-    ArtifactLineage,
-    ArtifactRef,
-    ArtifactStore,
-)
-from powercontext.context import Artifacts, PowerContext, Sources
-from powercontext.errors import (
-    ArtifactError,
-    ArtifactFamilyMismatchError,
-    ArtifactNotFoundError,
-    AtomicMemoryEvidenceError,
-    ConnectorError,
-    ConnectorSubmissionRejectedError,
-    InvalidArtifactReferenceError,
-    InvalidConnectorError,
-    InvalidConnectorRunError,
-    InvalidSourceAdapterError,
-    InvalidSourceDefinitionError,
-    InvalidSourceEntryError,
-    InvalidSourceObservationError,
-    InvalidSourceProjectionError,
-    InvalidSourceReferenceError,
-    InvalidSourceResultError,
-    PowerContextError,
-    RevisionConflictError,
-    SourceAdapterNotFoundError,
-    SourceConflictError,
-    SourceDefinitionNotFoundError,
-    SourceError,
-    SourceNotFoundError,
-    SourceProjectionNotFoundError,
-)
-from powercontext.sources import (
-    AdapterSourceDefinition,
-    MemoryEvidenceDeclaration,
-    Source,
-    SourceAdapter,
-    SourceCatalog,
-    SourceCatalogBackend,
-    SourceDefinition,
-    SourceDefinitionRegistry,
-    SourceEvidence,
-    SourceLineRangeLocator,
-    SourceLocator,
-    SourceMaterialization,
-    SourceProjection,
-    SourceProjectionKey,
-    SourceRef,
-    SourceSequenceLocator,
-    SourceStore,
-)
-from powercontext.triggers import PolicyTransition, Trigger
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from powercontext.artifacts import (
+        Artifact,
+        ArtifactAddress,
+        ArtifactCatalog,
+        ArtifactDraft,
+        ArtifactLineage,
+        ArtifactRef,
+        ArtifactStore,
+    )
+    from powercontext.context import Artifacts, PowerContext, Sources
+    from powercontext.errors import (
+        ArtifactError,
+        ArtifactFamilyMismatchError,
+        ArtifactNotFoundError,
+        AtomicMemoryEvidenceError,
+        ConnectorError,
+        ConnectorSubmissionRejectedError,
+        InvalidArtifactReferenceError,
+        InvalidConnectorError,
+        InvalidConnectorRunError,
+        InvalidSourceAdapterError,
+        InvalidSourceDefinitionError,
+        InvalidSourceEntryError,
+        InvalidSourceObservationError,
+        InvalidSourceProjectionError,
+        InvalidSourceReferenceError,
+        InvalidSourceResultError,
+        PowerContextError,
+        RevisionConflictError,
+        SourceAdapterNotFoundError,
+        SourceConflictError,
+        SourceDefinitionNotFoundError,
+        SourceError,
+        SourceNotFoundError,
+        SourceProjectionNotFoundError,
+    )
+    from powercontext.sources import (
+        AdapterSourceDefinition,
+        MemoryEvidenceDeclaration,
+        Source,
+        SourceAdapter,
+        SourceCatalog,
+        SourceCatalogBackend,
+        SourceDefinition,
+        SourceDefinitionRegistry,
+        SourceEvidence,
+        SourceLineRangeLocator,
+        SourceLocator,
+        SourceMaterialization,
+        SourceProjection,
+        SourceProjectionKey,
+        SourceRef,
+        SourceSequenceLocator,
+        SourceStore,
+    )
+    from powercontext.triggers import PolicyTransition, Trigger
 
 __all__ = [
     "AdapterSourceDefinition",
@@ -126,3 +129,22 @@ __all__ = [
     "Sources",
     "Trigger",
 ]
+
+
+def __getattr__(name: str) -> object:
+    # A short-lived Ops process should not construct the SDK model graph just to
+    # inspect local files. Keep the same exports and cache their original objects.
+    if name in __all__:
+        from powercontext import artifacts, context, errors, sources, triggers
+
+        for module in (artifacts, context, errors, sources, triggers):
+            if hasattr(module, name):
+                value = getattr(module, name)
+                globals()[name] = value
+                return value
+    message = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(message)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
