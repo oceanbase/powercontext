@@ -437,7 +437,11 @@ async def check_context(
     # Match the existing transport: observation modes do not inspect responses.
     assessed = (
         policy.inspect_json(
-            document, phase=request.phase, target_profile=request.target_profile, headers=request.payload.headers
+            # Only send checks reuse the parse. Release it before upstream inspection and binding validation.
+            document if request.phase == "before_send" else body,
+            phase=request.phase,
+            target_profile=request.target_profile,
+            headers=request.payload.headers,
         )
         if policy.enforcing or request.phase == "before_send"
         else policy.decision(request.phase, "allow")
