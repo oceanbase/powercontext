@@ -209,6 +209,32 @@ Gateway key protects only the model routes. Before changing `PC_GATEWAY_BIND` to
 in `PC_GATEWAY_CORE_TOKEN`, and terminate TLS in front of the port. See
 [Gateway authentication boundaries](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries).
 
+The Dashboard is off by default. Behind such a TLS proxy, Core still receives the Dashboard's requests as plain HTTP on
+its socket, so its same-origin check rejects the browser's HTTPS `Origin` with 403 and login cannot complete. When the
+proxy accepts only HTTPS, enable the Dashboard and declare the external scheme in `compose.override.yaml` for both
+`core` and `migrate`. Setting these keys in `.env` alone has no effect, because they are not in the forwarded
+`environment:` list:
+
+```yaml
+services:
+  core:
+    environment:
+      POWERCONTEXT_SERVER_DASHBOARD_ENABLED: "true"
+      POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME: https
+  migrate:
+    environment:
+      POWERCONTEXT_SERVER_DASHBOARD_ENABLED: "true"
+      POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME: https
+```
+
+The scheme applies to every request on the socket, so the HTTPS proxy must be the only external entry to the Gateway
+port: keep `PC_GATEWAY_BIND` on loopback with the proxy on the same host, or otherwise make the port reachable only from
+the proxy. Over plain HTTP on the published port, Dashboard sign-in and other Origin-checked actions then fail. The
+proxy must forward the browser-facing `Host` header, which the Gateway passes to Core unchanged. Leave the scheme
+unset for the default plain-HTTP access on `127.0.0.1:8787`. See
+[Listen on a Unix domain socket](../docs/en/docs/operate/deploy-server.md#listen-on-a-unix-domain-socket) and
+[Enable authentication](../docs/en/docs/operate/deploy-server.md#enable-authentication).
+
 ### Choose an image registry
 
 Both images use the `PC_IMAGE_REGISTRY` prefix, so one line in `.env` switches the source:
@@ -218,9 +244,13 @@ Both images use the `PC_IMAGE_REGISTRY` prefix, so one line in `.env` switches t
 - `quay.io/oceanbase`.
 - A GHCR pull-through mirror you trust, such as `your-ghcr-mirror.example.com/oceanbase`.
 
-Run `docker compose pull` after changing it. The Gateway image must exist under the same prefix and version; until a
-registry provides `powercontext-gateway`, build it as described in [Gateway image](#gateway-image) and tag it with the
-name Compose expects, `${PC_IMAGE_REGISTRY}/powercontext-gateway:${PC_VERSION}`.
+Both images must exist under the new prefix and version before the stack restarts:
+
+- If the registry publishes both images, run `docker compose pull`.
+- If it publishes only Core, build and load the Gateway as described in [Gateway image](#gateway-image), tagged with the
+  name Compose expects, `${PC_IMAGE_REGISTRY}/powercontext-gateway:${PC_VERSION}`. Then run `docker compose pull core`.
+  A plain `docker compose pull` fails here, because it also tries to fetch the local-only Gateway tag from the
+  registry.
 
 ### Upgrade and roll back
 
@@ -241,7 +271,10 @@ refuses to run without it:
 OLD=1.6.3
 ```
 
-1. Set the new `PC_VERSION` in `.env` and run `docker compose pull`, so the images are available before downtime.
+1. Set the new `PC_VERSION` in `.env` and make both images available before downtime. If the registry publishes both
+   images, run `docker compose pull`. If it publishes only Core, first build and load the Gateway for the new version as
+   `${PC_IMAGE_REGISTRY}/powercontext-gateway:${PC_VERSION}` (see [Gateway image](#gateway-image)), then run
+   `docker compose pull core`.
 2. Stop both services. Compose stops the Gateway before Core:
 
    ```bash
