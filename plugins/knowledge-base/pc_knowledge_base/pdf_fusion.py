@@ -103,8 +103,11 @@ def fuse_regions(native, facts, geometry, size):  # noqa: C901
                 if normalized("".join(values)) != normalized(span):
                     conflicts.append(region)
         for group in groups:
-            text = "".join(value for value, _ in group).strip()
+            aligned = "".join(value for value, _ in group)
+            text = aligned.strip()
             if text:
+                start = aligned.index(text)
+                group = group[start : start + len(text)]
                 remaining.append(replace(fact, text=text, polygon=raster_envelope(group), characters=tuple(group)))
     return remaining, conflicts
 

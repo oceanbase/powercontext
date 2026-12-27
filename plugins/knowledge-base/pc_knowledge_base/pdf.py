@@ -161,6 +161,7 @@ class TextRegion:
     spans_columns: bool = False
     glyph_centers: tuple[tuple[str, float], ...] = ()
     ink_band: tuple[float, float] | None = None  # bottom and top in unrotated page coordinates
+    text_object_id: int | None = None
 
     def fit_to_ink(self, geometry: PageGeometry) -> TextRegion:
         if self.ink_band is None:
@@ -698,7 +699,8 @@ def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None): 
                     continue
                 if partial_glyph or object_id in composited:
                     boxes_to_verify[object_id][index] = (x1, y1, x2, y2)
-            chars.append((object_id, index, TextRegion(value, (left, -top, right, -bottom), polygon, ink_band=band)))
+            region = TextRegion(value, (left, -top, right, -bottom), polygon, ink_band=band, text_object_id=object_id)
+            chars.append((index, region))
         if text_pixels is not None:
             for object_id in boxes_to_verify.keys() - unreliable:
                 if _glyph_ink_is_ambiguous(
@@ -707,8 +709,8 @@ def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None): 
                     # Keeping a partial native line could suppress complete OCR.
                     unreliable.add(object_id)
         visible = {}
-        for object_id, index, region in chars:
-            if object_id in unreliable:
+        for index, region in chars:
+            if region.text_object_id in unreliable:
                 continue
             if (
                 unicodedata.bidirectional(region.text) in {"R", "AL", "AN"}
@@ -720,42 +722,65 @@ def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None): 
         return _group_native_lines(textpage, geometry.bounds, visible)
 
 
-def _native_column_starts(lines):
-    """Find glyphs after whitespace shared across baselines, allowing for ordinary word spacing.
+def _is_step_marker(value):
+    return value.endswith((".", ")")) and value[:-1].isdecimal()
+
+
+def _column_starts(lines, *, aspect_ratio=1.0):
+    """Find narrow gutters shared across baselines, excluding word and list spacing.
 
     Gaps on one line are disjoint, so any interval overlapping more than itself has support on another line.
     """
     gaps = []
     for line in lines:
-        for previous, char in pairwise(line):
-            word_space = (char.box[3] - char.box[1]) / 3
+        run_start = 0
+        for index, (previous, region) in enumerate(pairwise(line), 1):
+            word_space = (region.box[3] - region.box[1]) / (3 * aspect_ratio)
             start = previous.box[2] + word_space
-            if start < char.box[0]:
-                gaps.append((start, char.box[0], char.box))
+            if start >= region.box[0]:
+                continue
+            if previous.text_object_id == region.text_object_id and (previous.text.isspace() or region.text.isspace()):
+                continue
+            prefix = "".join(part.text for part in line[run_start:index]).strip()
+            run_start = index
+            if _is_step_marker(prefix):
+                continue
+            gaps.append((start, region.box[0], region.box))
     starts = sorted(start for start, _, _ in gaps)
     ends = sorted(end for _, end, _ in gaps)
     return {box for start, end, box in gaps if bisect_left(starts, end) - bisect_right(ends, start) > 1}
 
 
+def _split_line(line, column_starts):
+    start = 0
+    for index, (previous, region) in enumerate(pairwise(line), 1):
+        gap = region.box[0] - previous.box[2]
+        if (
+            region.box in column_starts
+            or (previous.glyph_centers and region.glyph_centers)
+            or gap > (region.box[3] - region.box[1]) * 2
+        ):
+            yield line[start:index]
+            start = index
+    yield line[start:]
+
+
 def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
     lines = _native_lines(page, geometry, allow_unreliable=allow_unreliable, text_pixels=text_pixels)
-    column_starts = _native_column_starts(lines)
+    column_starts = _column_starts(lines)
     regions = []
     for line in lines:
-        groups = [[]]
-        for char in line:
-            group = groups[-1]
-            height = char.box[3] - char.box[1]
-            if group and (char.box in column_starts or char.box[0] - group[-1].box[2] > height * 2):
-                groups.append([])
-            groups[-1].append(char)
-        for group in groups:
+        for group in _split_line(line, column_starts):
             value = group[0].text
             for previous, char in pairwise(group):
-                if char.box[0] < previous.box[2] - (char.box[3] - char.box[1]) * 0.6:
-                    raise ValueError("Overlapping text characters")  # noqa: TRY003
+                height = char.box[3] - char.box[1]
                 gap = char.box[0] - previous.box[2]
-                value += (" " if gap > (char.box[3] - char.box[1]) * 0.5 else "") + char.text
+                if gap < -height * 0.6:
+                    raise ValueError("Overlapping text characters")  # noqa: TRY003
+                word_gap = gap > height / 2 or (gap > height / 3 and _is_step_marker(value))
+                if word_gap and not (previous.text.isspace() or char.text.isspace()):
+                    value += " "
+                value += char.text
             polygon = _polygon(group)
             points = [geometry.canonical(x, y) for x, y in polygon]
             box = (
@@ -795,7 +820,7 @@ def paragraph_blocks(regions, geometry, page):
     )
 
 
-def merge_mixed_lines(regions):
+def merge_mixed_lines(regions, *, aspect_ratio=1.0):
     lines = []
     for region in sorted(regions, key=lambda r: (r.box[1] + r.box[3], r.box[0])):
         match = next(
@@ -811,19 +836,12 @@ def merge_mixed_lines(regions):
             lines.append([region])
         else:
             match.append(region)
+    for line in lines:
+        line.sort(key=lambda region: region.box[0])
+    column_starts = _column_starts(lines, aspect_ratio=aspect_ratio)
     merged = []
     for line in lines:
-        ordered = sorted(line, key=lambda r: r.box[0])
-        groups = [[]]
-        for region in ordered:
-            group = groups[-1]
-            if group:
-                previous = group[-1]
-                gap = region.box[0] - previous.box[2]
-                if (previous.glyph_centers and region.glyph_centers) or gap > (region.box[3] - region.box[1]) * 2:
-                    groups.append([])
-            groups[-1].append(region)
-        for group in groups:
+        for group in _split_line(line, column_starts):
             merged.append(TextRegion(" ".join(r.text for r in group), _enclose(group), _polygon(group)))
     return _reading_order(merged)
 
@@ -1242,7 +1260,8 @@ class PdfSession:
         warnings = unique_warnings([*warnings, *obligations])
         if len(warnings) > 64:
             raise self.fail("pdf_output_limit", "ocr", page=index)
-        blocks = paragraph_blocks(merge_mixed_lines(regions), geometry, index)
+        ordered = merge_mixed_lines(regions, aspect_ratio=size.width / size.height)
+        blocks = paragraph_blocks(ordered, geometry, index)
         return PageParseResult(
             source_digest=self.digest,
             profile=self.profile,

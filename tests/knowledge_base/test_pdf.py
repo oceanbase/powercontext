@@ -92,6 +92,20 @@ def test_aligned_native_lines_preserve_a_narrow_column_gutter(right_x):
     assert document.coverage.covered == 1
 
 
+@pytest.mark.parametrize("body_x", [None, 46, 50])
+def test_aligned_spaces_keep_step_numbers_with_their_instructions(body_x):
+    def step(marker, instruction, baseline):
+        if body_x is not None:
+            return text(marker, 30, baseline) + text(instruction, body_x, baseline)
+        return text(f"{marker}   {instruction}", 30, baseline)
+
+    commands = step("1.", "Stop writes.", 370) + step("2.", "Take backup.", 354) + step("3.", "Run upgrade.", 338)
+    document = parse_pdf(pdf_bytes([commands]))
+
+    assert [block.text for block in document.blocks] == ["1. Stop writes.\n2. Take backup.\n3. Run upgrade."]
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+
+
 @pytest.mark.parametrize("leading", [13, 14])
 def test_readable_native_lines_can_share_font_leading(leading):
     # Helvetica metrics vary by platform. At 13 pt even the narrower font
@@ -939,6 +953,17 @@ def test_same_line_mixed_sources_preserve_scan_suffix_and_multiple_native_fragme
     document = parse_pdf(mixed_pdf(commands, scan_text="scanned suffix.", scan_xy=(310, 170)))
     assert " ".join(" ".join(b.text for b in document.blocks).split()) == "Native prefix scanned suffix."
     assert document.coverage.covered == 1 and document.pages[0].method == "mixed"
+
+
+@pytest.mark.parametrize("right_x", [265, 300])
+def test_aligned_native_and_scanned_columns_preserve_a_narrow_gutter(right_x):
+    commands = text("Left item 1", 28.8, 210) + text("Left item 2", 28.8, 184)
+    document = parse_pdf(mixed_pdf(commands, scan_text="Right first\n\nRight next", scan_xy=(right_x, 84)))
+
+    assert [block.text for block in document.blocks] == ["Left item 1\nLeft item 2", "Right first\nRight next"]
+    left, right = (page_geometry(block).canonical_polygon for block in document.blocks)
+    assert max(point[0] for point in left) < min(point[0] for point in right)
+    assert document.pages[0].method == "mixed" and document.coverage.covered == 1
 
 
 @pytest.mark.parametrize("layer", ["3 Tr", "1 1 1 rg"])
