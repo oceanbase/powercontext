@@ -20,13 +20,14 @@ import asyncio
 import hashlib
 import inspect
 import json
+import os
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Self, cast, override
 
 import httpx
 import republic
@@ -41,7 +42,11 @@ from pydantic_settings import SettingsConfigDict
 
 from powercontext.client import InvalidResponseError, PowerContextClient, ServerResponseError, TransportError
 from powercontext.client.capture import render_capture_event
-from powercontext.client.transport_policy import ClientTransportSettings
+from powercontext.client.transport_policy import (
+    ClientTransportSettings,
+    normalize_client_url,
+    parse_client_boolean,
+)
 from powercontext.http import (
     CaptureContentSourceRequest,
     FlushMemoryRequest,
@@ -112,6 +117,51 @@ class PowerContextSettings(ClientTransportSettings, Settings):
                 "install the core and adapter from the same checkout"
             )
         return value
+
+    @classmethod
+    @override
+    def model_validate(cls, obj: Any, **kwargs: Any) -> Self:
+        """Load the ``powercontext`` section of Bub's configuration file, which Bub validates through this method.
+
+        The shared transport settings treat every value they are given as a constructor argument, ahead of the
+        environment, so the file's transport values that Bub's own variables replace are left out here.
+        """
+
+        return super().model_validate(_file_transport(obj) if isinstance(obj, dict) else obj, **kwargs)
+
+
+def _file_transport(section: dict[str, Any]) -> dict[str, Any]:
+    prefix = "POWERCONTEXT_BUB_"
+    file_url = section.get("base_url")
+    host_url = os.environ.get(f"{prefix}BASE_URL") or os.environ.get(f"{prefix}SERVER_URL")
+    replaced = set()
+    if host_url:
+        replaced.add("base_url")
+    # What the file permits covers only the file's address. Its refusal of plaintext HTTP keeps applying; refusing to
+    # vouch for the transport is the default, so that value needs no such distinction.
+    other_address = not _same_address(file_url, host_url or file_url)
+    if other_address:
+        replaced.add("trust_transport_security")
+    if os.environ.get(f"{prefix}ALLOW_INSECURE_HTTP") or (
+        other_address and _is_consent(section.get("allow_insecure_http"))
+    ):
+        replaced.add("allow_insecure_http")
+    return {key: value for key, value in section.items() if key not in replaced}
+
+
+def _is_consent(value: object) -> bool:
+    try:
+        return parse_client_boolean(value)
+    except ValueError:
+        # Unset, or malformed and left for validation to report.
+        return False
+
+
+def _same_address(file_url: object, effective_url: object) -> bool:
+    try:
+        return normalize_client_url(cast(str, file_url)) == normalize_client_url(cast(str, effective_url))
+    except ValueError:
+        return False
 
 
 def open_client(

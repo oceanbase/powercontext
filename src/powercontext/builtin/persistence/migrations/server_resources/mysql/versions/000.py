@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared draft revision for the scope_descriptors data step through the MySQL DDL executor."""
+"""Install the shared Dream history index through the registered MySQL DDL executor."""
 
 from alembic import context
 

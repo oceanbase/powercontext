@@ -77,20 +77,23 @@ def _missing_scope_ids(connection: Connection) -> set[str]:
     scope_ids: set[str] = set()
     inspector = inspect(connection)
     existing_tables = set(inspector.get_table_names())
-    scope_col = column("scope_id")
+    scopes = table("pc_scopes", column("scope_id"))
     for name in AUTHORITATIVE_SCOPE_TABLES:
         if name not in existing_tables:
             continue
         columns = {c["name"] for c in inspector.get_columns(name)}
         if "scope_id" not in columns:
             continue
-        stmt = select(distinct(scope_col)).select_from(table(name)).where(scope_col.is_not(None))
+        src = table(name, column("scope_id"))
+        # Filter against pc_scopes in SQL so detection uses the same database
+        # collation as INSERT ... WHERE NOT EXISTS (e.g., seekDB/OceanBase trailing spaces).
+        stmt = select(distinct(src.c.scope_id)).where(
+            src.c.scope_id.is_not(None),
+            ~select(1).select_from(scopes).where(scopes.c.scope_id == src.c.scope_id).exists(),
+        )
         rows = connection.execute(stmt)
         scope_ids.update(str(row[0]) for row in rows if row[0])
-    if not scope_ids:
-        return set()
-    existing = {str(row[0]) for row in connection.execute(text("SELECT scope_id FROM pc_scopes"))}
-    return scope_ids - existing
+    return scope_ids
 
 
 def _is_blank(value: object) -> bool:

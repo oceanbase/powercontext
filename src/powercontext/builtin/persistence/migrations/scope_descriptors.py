@@ -93,9 +93,11 @@ class ScopeDescriptorsMigrationRunner(ManagedMaintenanceRunner):
         ).tuples()
         for row in rows:
             snapshot.update(digest(tuple(row)).encode())
+        missing_scopes = sorted(self._module["_missing_scope_ids"](connection))
         fingerprint = digest({
             "schema": sqlite_inventory(connection) if identity.product == "sqlite" else mysql_inventory(connection),
             "scopes": snapshot.hexdigest(),
+            "missing_scopes": missing_scopes,
         })
         return fingerprint, required, not required
 

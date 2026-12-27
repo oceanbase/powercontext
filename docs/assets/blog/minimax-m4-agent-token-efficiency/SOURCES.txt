@@ -1,0 +1,19 @@
+# Image sources
+
+The five `m4-figure-*.png` files are cropped excerpts of the original [MiniMax M4 technical report](https://github.com/MiniMax-AI/MiniMax-M4/blob/main/docs/MiniMax_M4_Technical_Report.pdf). Their original axes, legends, labels, and chart contents are preserved. Copyright belongs to the report's authors. Both article editions identify the excerpts and provide localized alternative text and captions.
+
+| File | Original figure | PDF page |
+| --- | --- | --- |
+| `m4-figure-02.png` | Figure 2 | 4 |
+| `m4-figure-03.png` | Figure 3 | 5 |
+| `m4-figure-11.png` | Figure 11 | 21 |
+| `m4-figure-16.png` | Figure 16 | 38 |
+| `m4-figure-28.png` | Figure 28 | 56 |
+
+`cover.png` is an original AI-generated editorial illustration created with Codex's built-in image generation tool. It is a metaphor, not an experiment or a product screenshot. Both languages share the text-free artwork; the website supplies branding.
+
+Generation prompt:
+
+> Create a refined editorial illustration for a technical blog about efficient AI agents and timely project context. Wide 16:9 composition, no text, no letters, no logo. Tactile cut-paper sculpture photographed from an elevated angle, warm ivory background, restrained ink-blue, muted coral and lavender details. A folded paper path meanders through a few small stacks of notes, beside a more direct blue paper ribbon that reaches a neatly organized workbench; a small archive drawer offers a relevant card just before the path reaches the workbench. This is an evocative still-life metaphor, not a flowchart, no arrows, no charts, no robots, no glowing brains. Precise crafted folds, soft natural shadows, generous negative space, premium literary magazine feel. Keep top 16 percent calm and empty for the website's own branding; arrange illustration comfortably below it.
+
+The five explanatory diagrams are static HTML in the posts, authored with the blog figure kit. They are not report excerpts. The process diagrams describe hypothetical mechanisms; the final usage diagram cites the public PowerContext benchmark records.

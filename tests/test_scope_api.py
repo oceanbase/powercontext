@@ -958,11 +958,179 @@ def test_scope_descriptors_allows_repairable_missing_scope_foreign_keys(tmp_path
     runner = deployment_runner(settings, bundle="scope-descriptors")
     plan = runner.plan(backup_policy="skip")
     assert plan.state != "ready"
-    result = runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True, backup_policy="skip", accept_no_backup=True)
+    result = runner.apply(
+        plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True, backup_policy="skip", accept_no_backup=True
+    )
     assert result.changed is True
 
     with sqlite3.connect(db_path) as conn:
-        row = conn.execute(
-            "SELECT title, summary FROM pc_scopes WHERE scope_id = 'scp_missing_fk'"
-        ).fetchone()
+        row = conn.execute("SELECT title, summary FROM pc_scopes WHERE scope_id = 'scp_missing_fk'").fetchone()
         assert row == ("scp_missing_fk", "scp_missing_fk")
+
+
+def test_server_bundle_upgrade_from_v1_6_4_repairs_and_backfills_scope_descriptors(tmp_path) -> None:
+    import json
+    import shutil
+
+    from powercontext.builtin.persistence.migrations.bundle import MigrationBundle
+    from powercontext.builtin.persistence.migrations.deployment import server_bundle
+    from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
+    from powercontext.builtin.runtime.config import BuiltinConfig
+    from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
+
+    current = server_bundle()
+    previous_dir = tmp_path / "v1_6_4_bundle"
+    shutil.copytree(current.directory, previous_dir, ignore=shutil.ignore_patterns("__pycache__"))
+    manifest_path = previous_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    appended = current.revisions[current.revisions.index("v1_6_4") + 1 :]
+    removed_steps = [step for step in manifest["domain_steps"] if step["revision"] in appended]
+    manifest["domain_steps"] = [step for step in manifest["domain_steps"] if step["revision"] not in appended]
+    retained_resources = set()
+    for rev in list(manifest["revision_resources"]):
+        if rev in appended:
+            manifest["revision_resources"].pop(rev)
+    for resources in manifest["revision_resources"].values():
+        retained_resources.update(resources)
+    for step in manifest["domain_steps"]:
+        retained_resources.update((step["module"], *step.get("resources", ())))
+    for rev in appended:
+        for step in removed_steps:
+            if step["revision"] == rev:
+                for rel in (step["module"], *step.get("resources", ())):
+                    if rel not in retained_resources and (previous_dir / rel).exists():
+                        (previous_dir / rel).unlink()
+        script_rel = Path(current.script.get_revision(rev).path).relative_to(current.snapshot_directory)
+        (previous_dir / script_rel).unlink()
+        (previous_dir / "mysql" / "versions" / f"{rev}.py").unlink()
+        manifest["sqlite_fingerprints"].pop(rev, None)
+        manifest["domain_readiness"].pop(rev, None)
+    manifest["mysql_state_layouts"] = [
+        name for name in manifest["mysql_state_layouts"] if name != "schemas/mysql-000.json"
+    ]
+    manifest["affected_objects"] = [
+        name for name in manifest["affected_objects"] if name != "ix_pc_dream_operation_list"
+    ]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    previous = MigrationBundle(previous_dir)
+    assert previous.head == "v1_6_4"
+
+    configuration = {"processing_manifest": canonical_processing_manifest(BuiltinConfig()), "embedding_enabled": False}
+    db_path = tmp_path / "upgrade_from_v1_6_4.db"
+    old = SQLiteMigrationRunner(db_path, previous, configuration=configuration)
+    assert old.apply(plan_id=old.plan().plan_id, accepted=True, maintenance_confirmed=True).revision == "v1_6_4"
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_valid', 'Valid Title', 'Valid Summary', 'scp_valid', 'Valid Title', 'Valid Summary', 1)"
+        )
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_blank', '', '', 'scp_blank', '', '', 1)"
+        )
+        conn.execute(
+            "INSERT INTO pc_sources (scope_id, source_type, source_id, payload, journal_position) "
+            "VALUES ('scp_missing', 'message', 'msg-1', ?, 1)",
+            (b'{"text":"legacy"}',),
+        )
+        conn.commit()
+
+    upgraded = SQLiteMigrationRunner(db_path, current, configuration=configuration)
+    plan = upgraded.plan()
+    assert plan.source_revision == "v1_6_4"
+    assert plan.target_revision == "000"
+    assert "scope_descriptors" in plan.domain_steps
+    result = upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+    assert result.revision == "000"
+    assert upgraded.verify().state == "ready"
+
+    with sqlite3.connect(db_path) as conn:
+        rows = {
+            row[0]: row[1:]
+            for row in conn.execute(
+                "SELECT scope_id, title, summary, scope_id_search, title_search, summary_search FROM pc_scopes"
+            ).fetchall()
+        }
+        assert rows["scp_valid"] == ("Valid Title", "Valid Summary", "scp_valid", "Valid Title", "Valid Summary")
+        assert rows["scp_blank"] == ("scp_blank", "scp_blank", "scp_blank", "scp_blank", "scp_blank")
+        assert rows["scp_missing"] == ("scp_missing", "scp_missing", "scp_missing", "scp_missing", "scp_missing")
+        assert [row[2] for row in conn.execute("PRAGMA index_info(ix_pc_dream_operation_list)")] == [
+            "scope_id",
+            "operation",
+            "accepted_at",
+            "run_id",
+        ]
+
+
+def test_scope_descriptors_plan_fingerprint_changes_when_missing_scope_changes(tmp_path) -> None:
+    from powercontext.builtin.persistence.migrations import MigrationError
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+
+    db_path = tmp_path / "fingerprint_drift.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_blank_fp', '', '', 'scp_blank_fp', '', '', 1)"
+        )
+        conn.commit()
+
+    runner = deployment_runner(settings, bundle="scope-descriptors")
+    plan1 = runner.plan(backup_policy="skip")
+    assert plan1.state != "ready"
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO pc_scope_bindings (integration, kind, external_id, external_id_search, scope_id) "
+            "VALUES ('codex', 'workspace', 'ws-drift', 'ws-drift', 'scp_missing_after_plan')"
+        )
+        conn.commit()
+
+    plan2 = runner.plan(backup_policy="skip")
+    assert plan2.plan_id != plan1.plan_id
+    with pytest.raises(MigrationError) as raised:
+        runner.apply(
+            plan_id=plan1.plan_id,
+            accepted=True,
+            maintenance_confirmed=True,
+            backup_policy="skip",
+            accept_no_backup=True,
+        )
+    assert raised.value.code == "plan_changed"
+
+
+def test_missing_scope_ids_uses_database_collation_not_exists(tmp_path) -> None:
+    from sqlalchemy import create_engine
+
+    from powercontext.builtin.persistence.migrations.scope_descriptors import _FROZEN_MODULE
+
+    db_path = tmp_path / "rtrim_collation.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE TABLE pc_scopes ("
+                "scope_id TEXT PRIMARY KEY COLLATE RTRIM, "
+                "title TEXT, summary TEXT, scope_id_search TEXT, title_search TEXT, summary_search TEXT, version INT)"
+            )
+            conn.exec_driver_sql("CREATE TABLE pc_scope_settings (scope_id TEXT COLLATE RTRIM)")
+            conn.exec_driver_sql(
+                "INSERT INTO pc_scopes VALUES ('scp_x', 'Title', 'Summary', 'scp_x', 'Title', 'Summary', 1)"
+            )
+            conn.exec_driver_sql("INSERT INTO pc_scope_settings VALUES ('scp_x ')")
+            assert _FROZEN_MODULE["_missing_scope_ids"](conn) == set()
+            assert _FROZEN_MODULE["count_invalid_scope_descriptors"](conn) == 0
+
+            conn.exec_driver_sql("INSERT INTO pc_scope_settings VALUES ('scp_y ')")
+            assert _FROZEN_MODULE["_missing_scope_ids"](conn) == {"scp_y "}
+            _FROZEN_MODULE["repair_scope_descriptors"](conn)
+            assert _FROZEN_MODULE["count_invalid_scope_descriptors"](conn) == 0
+    finally:
+        engine.dispose()

@@ -12,11 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared draft revision for the scope_descriptors data step (no schema DDL)."""
+"""Register the shared Dream history index."""
+
+import json
+from pathlib import Path
+
+from alembic import op
 
 revision = "000"
 down_revision = "v1_6_4"
 
 
-def upgrade() -> None:
-    pass
+def upgrade():
+    resource = Path(__file__).parents[1] / "schemas/sqlite-000.json"
+    for statement in json.loads(resource.read_text(encoding="utf-8"))["statements"]:
+        op.get_bind().exec_driver_sql(statement)
