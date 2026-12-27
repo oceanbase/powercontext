@@ -2585,7 +2585,7 @@ class ArtifactProcessingSupervisor:
                         continue
                 if completion.outcome is ArtifactProcessingWorkerOutcome.DEFERRED:
                     observed_outcome = "deferred"
-                    diagnostic_code = completion.reason
+                    diagnostic_code = _deferred_error_code(completion)
                     await self._settle_deferred(state, running, completion)
                     continue
                 if completion.outcome in {
@@ -3070,6 +3070,17 @@ def _deferred(error: BaseException) -> ArtifactProcessingWorkerCompletion | None
     return None
 
 
+def _deferred_error_code(completion: ArtifactProcessingWorkerCompletion) -> str | None:
+    """Use the same diagnostic at both ends of a deferred worker invocation."""
+    if completion.outcome is ArtifactProcessingWorkerOutcome.DEFERRED:
+        if completion.reason == "database":
+            return "storage_connection_unavailable"
+        if completion.reason in ("transport", "429", "5xx", "shared"):
+            return "model_unavailable"
+    # A closed gate alone does not establish another dependency failure.
+    return None
+
+
 def _invoke_worker(
     entrypoint: WorkerEntrypoint, assignment: ArtifactProcessingWorkAssignment, channel: socket.socket | None
 ) -> ArtifactProcessingWorkerCompletion | None:
@@ -3140,6 +3151,7 @@ def _run_spawned_worker(
                 "Artifact processing worker returned; acknowledgement is checked by the supervisor",
                 extra={
                     "event": "artifact_processing.worker.returned",
+                    "error_code": _deferred_error_code(completed),
                     "outcome": "success"
                     if completion is None
                     else (

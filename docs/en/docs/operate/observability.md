@@ -130,6 +130,9 @@ Topic block `source_after` and known `source_through` are Source journal positio
 unknown, block logs omit `source_through`; attempt/request/token counters remain available.
 Worker control results can also be `deferred`, `cursor_conflict`, `head_conflict` or `leadership_lost`.
 A `deferred` result leaves the request pending without adding a Scope failure or consuming a business attempt.
+For deferred work, `artifact_processing.worker.returned` and `artifact_processing.attempt.completed` use
+`storage_connection_unavailable` for a database interruption and `model_unavailable` for a model dependency failure.
+A request held by an existing pause has no new error code.
 An `artifact_processing.worker.returned` event describes the child's result.
 `artifact_processing.worker.acknowledged` indicates that the supervisor verified durable acknowledgement. A child
 return does not by itself prove business completion. Forced process termination can prevent a child terminal event;

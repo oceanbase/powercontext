@@ -53,6 +53,7 @@ from powercontext.builtin.inference import (
     InferenceUnavailableError,
     InvalidInferenceOutputError,
 )
+from powercontext.builtin.inference.recovery import DependencyInterrupted
 from powercontext.builtin.persistence.bootstrap import DatabaseAccessError
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
@@ -529,6 +530,8 @@ def _logging_worker(assignment: ArtifactProcessingWorkAssignment) -> ArtifactPro
             fields["selected_count"] = 1
     if assignment.scope_id in _MIGRATION_FAILURES:
         _fail_migration_probe(assignment.scope_id)
+    if assignment.scope_id in {"5xx", "paused"}:
+        raise DependencyInterrupted(assignment.scope_id, capability="generation")
     _raise_inference_failure(assignment.scope_id)
     if assignment.scope_id == "cancellation":
         raise asyncio.CancelledError(_PRIVATE)
@@ -651,11 +654,13 @@ def test_supervisor_traces_preserve_spawned_worker_failure_semantics(
         ("cancellation-subclass", "cancelled", "cancelled"),
         ("cancellation-name-collision", "internal", "failure"),
         ("diagnosed-failure", "dependency", "failure"),
-        ("connection", "unavailable", "failure"),
+        ("5xx", "dependency", "deferred"),
+        ("paused", None, "deferred"),
+        ("connection", "unavailable", "deferred"),
         ("session-limit", "unavailable", "failure"),
         ("identity", "dependency", "failure"),
         ("lock", "conflict", "failure"),
-        ("disconnect", "unavailable", "failure"),
+        ("disconnect", "unavailable", "deferred"),
         ("permission", "authorization", "failure"),
         ("database-grant", "authorization", "failure"),
         ("projection", "internal", "failure"),
@@ -665,6 +670,9 @@ def test_supervisor_traces_preserve_spawned_worker_failure_semantics(
 def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellation(
     capfd, caplog, tmp_path, monkeypatch, scope_id, category, outcome
 ) -> None:
+    deferred = outcome == "deferred"
+    terminal_event = "artifact_processing.attempt.completed" if deferred else "artifact_processing.failed"
+    child_event = "artifact_processing.worker.returned" if deferred else "artifact_processing.worker.failed"
     output = io.StringIO()
     handler = logging.StreamHandler(output)
     handler.setFormatter(JsonFormatter())
@@ -673,7 +681,7 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
     monkeypatch.setattr(parent_logger, "handlers", [handler])
     monkeypatch.setattr(parent_logger, "propagate", False)
 
-    async def run() -> None:
+    async def run() -> dict[str, Any]:
         async with SQLiteProfile.open(
             SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'supervisor-logs.db'}"), tables=SHARED_TABLES
         ) as profile:
@@ -694,37 +702,44 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
                 ) as supervisor:
                     assert current_request_id() == "unrelated-parent-request"
                     parent_logger.info("Caller observation", extra={"event": "caller.observed"})
-                    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
-                        while not any(  # noqa: ASYNC110 - bounded polling of supervisor output
-                            record.get("event") == "artifact_processing.failed"
-                            for record in _json_records(output.getvalue())
-                        ):
-                            await asyncio.sleep(0.01)
-                    if scope_id in _MIGRATION_FAILURES:
-                        assert supervisor.family_status["memory"]["last_error"] == _MIGRATION_FAILURES[scope_id]
+                    record = await _wait_for_supervisor_event(output, terminal_event)
+                    status = supervisor.family_status["memory"]
+                    if deferred:
+                        assert status["failed"] == 0 and not status["last_error"]
+                        async with profile.database.transaction() as connection:
+                            pending = await intents.schedule(connection, scope_id, binding.binding_name)
+                            assert pending is not None and pending.requested_generation > pending.handled_generation
+                            assert pending.report is None and pending.report_generation == 0
+                    elif scope_id in _MIGRATION_FAILURES:
+                        assert status["last_error"] == _MIGRATION_FAILURES[scope_id]
+                    return record
             finally:
                 reset_request_id(token)
 
     with caplog.at_level(logging.INFO, logger="powercontext"):
-        asyncio.run(run())
+        terminal = asyncio.run(run())
     records = _json_records(output.getvalue())
-    failure = next(record for record in records if record.get("event") == "artifact_processing.failed")
     child_output = capfd.readouterr()
     child_records = _json_records(child_output.out)
-    child = next(record for record in child_records if record.get("event") == "artifact_processing.worker.failed")
-    if scope_id in _MIGRATION_FAILURES:
-        assert failure["error_code"] == child["error_code"] == _MIGRATION_FAILURES[scope_id]
-    assert failure["worker_id"] == child["worker_id"]
-    assert failure["outcome"] == child["outcome"] == outcome
-    assert failure["error_category"] == child["error_category"] == category
-    assert failure["level"] == ("INFO" if outcome == "cancelled" else "ERROR")
+    child = next(record for record in child_records if record.get("event") == child_event)
+    if deferred:
+        code = _MIGRATION_FAILURES.get(scope_id, "model_unavailable" if scope_id == "5xx" else None)
+        assert terminal.get("error_code") == child.get("error_code") == code
+        assert not any(record.get("event") == "artifact_processing.failed" for record in records)
+        assert not any(record.get("event") == "artifact_processing.worker.failed" for record in child_records)
+    elif scope_id in _MIGRATION_FAILURES:
+        assert terminal["error_code"] == child["error_code"] == _MIGRATION_FAILURES[scope_id]
+    assert terminal["worker_id"] == child["worker_id"]
+    assert terminal["outcome"] == child["outcome"] == outcome
+    assert terminal.get("error_category") == child.get("error_category") == category
+    assert terminal["level"] == ("INFO" if outcome in {"cancelled", "deferred"} else "ERROR")
     if outcome == "cancelled":
-        assert failure["error_code"] == "worker_cancelled"
+        assert terminal["error_code"] == "worker_cancelled"
     if scope_id == "cancellation-subclass":
-        assert failure["exception_type"] == child["exception_type"] == "_WorkerCancelled"
-    assert "request_id" not in failure
+        assert terminal["exception_type"] == child["exception_type"] == "_WorkerCancelled"
+    assert "request_id" not in terminal and "request_id" not in child
     if scope_id == "diagnosed-failure":
-        for record in (failure, child):
+        for record in (terminal, child):
             assert record["processing_stage"] == "business_validation"
             assert record["failure_reason"] == "context_overflow"
             assert record["input_item_count"] == 3
@@ -776,6 +791,15 @@ class _BrokenLogging:
     def __call__(self) -> None:
         WorkerLogging(ServerLoggingConfig(format="json"))()
         raise ValueError(_PRIVATE)
+
+
+async def _wait_for_supervisor_event(output: io.StringIO, event_name: str) -> dict[str, Any]:
+    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
+        while True:
+            for record in _json_records(output.getvalue()):
+                if record.get("event") == event_name:
+                    return record
+            await asyncio.sleep(0.01)
 
 
 def _json_records(output: str) -> list[dict[str, Any]]:
