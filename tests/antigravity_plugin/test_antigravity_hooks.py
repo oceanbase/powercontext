@@ -282,6 +282,64 @@ def test_settings_defaults_bootstrap_false_and_native_capture_prompts(
     assert overridden.capture_prompts is True
 
 
+def test_prompt_recall_setting_prefers_the_environment_over_the_plugin_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    native_cfg = tmp_path / "powercontext.json"
+    native_cfg.write_text(json.dumps({"prompt_recall": False}), encoding="utf-8")
+    monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", native_cfg)
+    monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", raising=False)
+    assert AntigravityPluginSettings.from_environment().prompt_settings().prompt_recall is False
+
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", "true")
+    assert AntigravityPluginSettings.from_environment().prompt_settings().prompt_recall is True
+
+
+@pytest.mark.parametrize(
+    ("prompt_recall", "capture_prompts", "paths"),
+    [
+        (True, True, ["/v1/scope-bindings/resolve", "/v1/context/prepare", "/v1/sources/content"]),
+        (True, False, ["/v1/scope-bindings/resolve", "/v1/context/prepare"]),
+        (False, True, ["/v1/scope-bindings/resolve", "/v1/sources/content"]),
+        (False, False, []),
+    ],
+)
+def test_prompt_recall_and_capture_are_switched_separately(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    prompt_recall: bool,
+    capture_prompts: bool,
+    paths: list[str],
+) -> None:
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    try:
+        monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", tmp_path / "powercontext.json")
+        monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", str(prompt_recall))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", str(capture_prompts))
+        payload = {
+            "conversationId": "recall-switch",
+            "invocationNum": 0,
+            "lastUserInput": "Which service owns the retry budget?",
+            "workspacePaths": [str(tmp_path)],
+        }
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+        assert hook.main() == 0
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+    assert [path for path, _body in requests] == paths
+    output = capsys.readouterr().out
+    assert ("Retained server trust policy and historical context." in output) is prompt_recall
+    assert ("record_task_outcome" in output) is (prompt_recall or capture_prompts)
+
+
 def test_session_start_emits_inject_steps_single_line_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -873,6 +931,11 @@ def test_antigravity_cli_installer_configure_and_verify(monkeypatch: pytest.Monk
     assert checks["hooks"].status is DiagnosticStatus.OK
     assert checks["mcp_configuration"].status is DiagnosticStatus.OK
     assert "hook_diagnostics" not in checks
+
+    (dest / "powercontext.json").write_text(json.dumps({**saved_cfg, "prompt_recall": False}))
+    installer.install(PluginSource(str(repo_root)))
+    installer.configure(conn)
+    assert json.loads((dest / "powercontext.json").read_text()) == {**saved_cfg, "prompt_recall": False}
 
 
 def test_unwrap_user_request_strips_trailing_metadata_and_dedups_unindexed_prompts(

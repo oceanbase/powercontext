@@ -50,7 +50,7 @@
 **Agent 每调用一次模型，都要把累积的上下文重新发送一遍。** 所以 PowerContext 优化的是完成整项任务的往返次数和总开销：帮 Agent 找对代码、读对内容、合并独立操作、只跑相关测试，减少重复探索和无效尝试。
 
 - **同 24 题，计入记忆生成：** Token 减少 **32.57%**，估算模型成本降低 **15.42%**，两组解出相同的 16 题。只看解题，Token 减少 40.30%；单题最高减少 63.49%。
-- **往返更少：** 在同一批题号的另一轮实验（OFF 对比 MS）中，主模型请求从 708 次降到 539 次，减少 **23.87%**。这一轮的配置与上面不同，两组数字不能合并计算。
+- **往返更少：** 本轮 24 题评测（OFF/MCS）中，网关收到响应的主模型请求从 761 次降至 502 次，减少 **34.03%**。在同一批题目的另一轮实验（OFF/MS）中，主模型请求从 708 次降至 539 次，减少 **23.87%**。
 - **记忆生成也复用缓存：** 生成记忆要花 Token，上面的 32.57% 已经计入。网关模式下可以复用解题请求的上下文前缀，用 Codex 订阅时也一样；记录了缓存字段的记忆生成调用中，97% 的输入命中了缓存。
 
 本次评测采用**网关模式**，同时开启代码检索、工作指导和项目记忆：
@@ -134,12 +134,12 @@ Agent 通过 Hooks、MCP 或 SDK 接入 Server；也可以让模型请求经过�
 <details>
 <summary><b>自己动手安装</b></summary>
 
-需要 Python 3.11+、Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)；接入 Agent 时还需安装对应的 CLI。以下命令安装 **PowerContext 1.6.3**，适用于 macOS 和 Linux；Windows 为实验性支持。需要自动准备 Python 和 uv 时，可使用[安装脚本](https://powercontext.oceanbase.io/zh/docs/get-started/install-and-run/#使用推荐安装脚本)。
+需要 Python 3.11+、Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)；接入 Agent 时还需安装对应的 CLI。以下命令安装 **PowerContext 1.6.4**，适用于 macOS 和 Linux；Windows 为实验性支持。需要自动准备 Python 和 uv 时，可使用[安装脚本](https://powercontext.oceanbase.io/zh/docs/get-started/install-and-run/#使用推荐安装脚本)。
 
 首次体验可在向导中选择**基础记忆**，显式保存与召回不需要为 Server 配置模型 API；自动提取需要选择**完整记忆能力**并配置生成模型和 Embedding 凭据。存储可先选 SQLite。
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.3"
+uv tool install --force "powercontext[cli,server]==1.6.4"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language zh --output .env
 powercontext config validate --env-file .env
@@ -164,7 +164,7 @@ powercontext capabilities
 接入 Codex 时，安装对应版本的集成：
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.3
+powercontext setup codex --env-file .env --ref powercontext-v1.6.4
 powercontext doctor codex
 ```
 
@@ -210,9 +210,12 @@ powercontext doctor codex
   </tr>
   <tr>
     <td align="center" width="20%"><a href="https://github.com/oceanbase/powercontext/tree/master/integrations/workbuddy#readme"><img src="docs/assets/workbuddy.svg" height="48" alt="WorkBuddy" /><br />WorkBuddy</a></td>
+    <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/zh/docs/integrations/antigravity/"><img src="docs/assets/antigravity.png" height="48" alt="Antigravity" /><br />Antigravity</a></td>
     <td align="center" width="20%"><a href="https://github.com/oceanbase/powercontext/tree/master/integrations/bub#readme"><img src="docs/assets/bub.png" height="48" alt="Bub" /><br />Bub</a></td>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/zh/docs/integrations/pydantic-ai/"><img src="docs/assets/pydantic.png" height="48" alt="Pydantic AI" /><br />Pydantic AI</a></td>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/zh/docs/integrations/langchain/"><img src="docs/assets/langchain.png" height="48" alt="LangChain" /><br />LangChain</a></td>
+  </tr>
+  <tr>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/zh/docs/integrations/langgraph/"><img src="docs/assets/langgraph.png" height="48" alt="LangGraph" /><br />LangGraph</a></td>
   </tr>
 </table>
@@ -235,6 +238,7 @@ Codex 为官方维护；其余 Agent 和 Python 框架集成为社区维护；Bu
 
 ## 最新动态
 
+- **2026-12-23 · [v1.6.4](https://powercontext.oceanbase.io/zh/changelog/v1.6.4/)** — OceanBase 部署支持分布式后台处理。Gateway 可接入多个 API 和订阅渠道。工作区绑定 Scope 后，多个 Agent 可共享项目记忆。桌面端支持编辑或遗忘单条原子记忆。OceanBase 和 seekDB 的混合检索减少了数据库往返次数。知识库支持导入 HTML。已有受管数据库需离线迁移。
 - **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/zh/changelog/v1.6.3/)** — 相比 v1.6.2，PowerContext v1.6.3 在同等压测条件下，Memory 处理吞吐提升 **6.4 倍**，写入与召回 P95 延迟均降低 **96% 以上**。本版还支持按 Scope 定制记忆提取和画像生成的提示词，并在调用模型前检查请求预算。符合条件的 Chat Completions 请求可通过 Gateway 实时接收流式回复。
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/zh/changelog/v1.6.2/)** — 引入独立部署的维护者 Agent PC-Mate，将 GitHub 与飞书讨论衔接到仓库工作，并在显式启用后提交 PR。改进 Gateway 召回、Desktop 使用体验和记忆处理可靠性；Server Docker 镜像与 Agent 安装指引默认使用嵌入式 seekDB。
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/zh/changelog/v1.6.1/)** — 改进 Atomic Memory 处理，完善 Gateway 对话与集成可靠性，并提供更清晰的处理状态。
