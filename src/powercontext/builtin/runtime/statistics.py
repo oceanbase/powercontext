@@ -202,12 +202,7 @@ class RelationalScopedStatistics:
         if self._token_estimator != measurement.estimator:
             raise ValueError("recall measurement estimator does not match the deployment profile")  # noqa: TRY003
         async with self._database.transaction() as connection:
-            await self._repository.record_recall(
-                connection,
-                self._scope_id,
-                usage_date,
-                measurement,
-            )
+            await self._repository.record_recall(connection, [(self._scope_id, usage_date, measurement)])
 
     async def record_recall_effort(self, effort: RecallEffort, usage_date: date, /) -> None:
         """Persist the final trace once, within the normal statistics write budget.
