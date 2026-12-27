@@ -490,8 +490,9 @@ def test_notification_during_requested_scan_revisits_a_scope_behind_frontier(tmp
     asyncio.run(scenario())
 
 
-def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_schedule(tmp_path):
+def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_schedule(tmp_path, monkeypatch):
     async def scenario():
+        clock = _SchedulerClock(monkeypatch)
         async with _profile(tmp_path, "automatic") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
@@ -518,7 +519,7 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
                 await _request(profile.database, "memory-binding", "late", requested=False)
                 supervisor.wake("memory-binding")
                 gate.set()
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await clock.settle_before(1.0, lambda: supervisor.family_status["memory"]["completed"] == 5)
                 state = await _wait_scan_finished(profile.database, "memory-binding")
                 assert state is not None
                 assert not state.scan_in_progress and state.last_schedule_checkpoint_at == initial_checkpoint
@@ -845,8 +846,9 @@ def test_discovery_streak_does_not_cross_leadership_terms(tmp_path, monkeypatch,
     asyncio.run(scenario())
 
 
-def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(tmp_path):
+def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(tmp_path, monkeypatch):
     async def scenario():
+        clock = _SchedulerClock(monkeypatch)
         async with _profile(tmp_path, "scan-restart") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
@@ -878,7 +880,7 @@ def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(t
                 lease_mode="single-process",
                 discovery_page_size=2,
             ) as supervisor:
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await clock.settle_before(1.0, lambda: supervisor.family_status["memory"]["completed"] == 5)
                 after = await _wait_scan_finished(profile.database, "memory-binding")
                 assert after is not None
                 assert after.scan_generation == before.scan_generation and not after.scan_in_progress

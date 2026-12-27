@@ -512,6 +512,7 @@ class TopicMemoryProcessor:
         embedding_model: EmbeddingModel | None = None,
         usage_reporter: UsageReporter | None = None,
         generation_concurrency: int = 1,
+        search_concurrency: int | None = None,
         history_max_candidates: int = 20,
         history_rrf_threshold: int = 70,
         history_min_candidates: int = 5,
@@ -548,7 +549,11 @@ class TopicMemoryProcessor:
         self._usage_reporter = usage_reporter
         if generation_concurrency < 1:
             raise ValueError("generation_concurrency must be positive")  # noqa: TRY003
+        resolved_search_concurrency = generation_concurrency if search_concurrency is None else search_concurrency
+        if resolved_search_concurrency < 1:
+            raise ValueError("search_concurrency must be positive")  # noqa: TRY003
         self._generation_concurrency = generation_concurrency
+        self._search_concurrency_limit = resolved_search_concurrency
         self._history_max = history_max_candidates
         self._history_threshold = history_rrf_threshold
         self._history_min = history_min_candidates
@@ -558,10 +563,21 @@ class TopicMemoryProcessor:
 
     @property
     def _concurrency(self) -> int:
-        # Searches and the budget reservation before each generation use nested transactions.
+        # Budget reservations before each generation use nested transactions.
         if self._generation_concurrency > 1 and self._database is not None and self._database.owns_shared_transaction():
             return 1
         return self._generation_concurrency
+
+    @property
+    def _search_concurrency(self) -> int:
+        # Searches open read transactions and stay inline inside an active shared transaction.
+        if (
+            self._search_concurrency_limit > 1
+            and self._database is not None
+            and self._database.owns_shared_transaction()
+        ):
+            return 1
+        return self._search_concurrency_limit
 
     def _used_prompt_refs(self) -> tuple[ArtifactRef, ...]:
         """Custom Prompt revisions of the stages this run actually invoked, in a stable order."""
@@ -1036,7 +1052,7 @@ class TopicMemoryProcessor:
                 else ()
             )
 
-        for probe_index, result in enumerate(await bounded_map(self._concurrency, search, raw_queries)):
+        for probe_index, result in enumerate(await bounded_map(self._search_concurrency, search, raw_queries)):
             selected = _distinct_hits(hit for hit in result if hit.score >= self._history_threshold)
             if len(selected) < self._history_min:
                 selected = _distinct_hits(result)[: self._history_min]
@@ -1284,7 +1300,7 @@ class TopicMemoryProcessor:
                 return ()
             return await self._related_candidates(scope_id, proposal.content, signatures[index], vectors[index])
 
-        searches = await bounded_map(self._concurrency, search, range(len(proposals)))
+        searches = await bounded_map(self._search_concurrency, search, range(len(proposals)))
         for hits in searches:
             for hit in hits:
                 key = _artifact_key(hit.artifact_ref)
@@ -2278,7 +2294,8 @@ async def _topic_memory_processor(
             # The runtime-owned recorder writes this window's usage, so the
             # worker's own deadline never covers a statistics transaction.
             usage_reporter=contexts.model_usage_reporter(scope_id),
-            generation_concurrency=config.runtime.generation_concurrency,
+            generation_concurrency=config.runtime.topic_memory_generation_concurrency,
+            search_concurrency=config.runtime.generation_concurrency,
             history_max_candidates=config.runtime.topic_memory_history_max_candidates,
             history_rrf_threshold=config.runtime.topic_memory_history_rrf_threshold,
             history_min_candidates=config.runtime.topic_memory_history_min_candidates,

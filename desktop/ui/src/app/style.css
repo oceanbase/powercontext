@@ -1147,6 +1147,9 @@ main {
   gap: var(--pc-space-3);
 }
 .service-connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--pc-space-3);
   overflow: visible;
   border: 0;
   border-radius: 0;
@@ -1183,9 +1186,6 @@ main {
 .service-accordion-header {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-}
-.service-accordion-header:not(:last-child) {
-  margin-bottom: var(--pc-space-3);
 }
 .confirmation-dialog-content {
   min-height: 72px;
@@ -1271,6 +1271,8 @@ main {
 .local-model-settings {
   display: grid;
   gap: var(--pc-space-4);
+}
+.local-setting-row + .local-model-settings {
   padding-top: var(--pc-space-5);
   border-top: 1px solid var(--border);
 }

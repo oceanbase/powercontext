@@ -133,6 +133,7 @@ from powercontext.builtin.runtime.composition import (
 )
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment as ScopeAssignment
+from powercontext.builtin.runtime.processing_execution import bounded_map
 from powercontext.builtin.runtime.topic_memory_processing import (
     ArtifactProcessingWaveKind,
     PreparedTopicMemoryOperation,
@@ -3980,3 +3981,179 @@ def test_reduction_uses_its_stage_allowance_without_resetting_work_or_losing_evi
             await manager.__aexit__(None, None, None)
 
     asyncio.run(scenario())
+
+
+def test_bounded_map_cancels_and_awaits_siblings_on_failure() -> None:
+    async def scenario() -> None:
+        sibling_started = asyncio.Event()
+        sibling_cancelled = False
+        sibling_finished = False
+
+        async def work(label: str) -> str:
+            nonlocal sibling_cancelled, sibling_finished
+            if label == "wait":
+                sibling_started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    sibling_cancelled = True
+                    await asyncio.sleep(0)
+                    raise
+                finally:
+                    sibling_finished = True
+            await sibling_started.wait()
+            raise TopicMemoryGenerationError("boom")
+
+        with pytest.raises(TopicMemoryGenerationError, match="boom"):
+            await bounded_map(2, work, ("fail", "wait"))
+        assert sibling_cancelled is True
+        assert sibling_finished is True
+
+    asyncio.run(scenario())
+
+
+def _topic_worker_stub_reply(
+    payload_input: dict[str, Any],
+    overlap_barrier: threading.Barrier | None,
+) -> str:
+    if "work_id" in payload_input:
+        if overlap_barrier is not None:
+            overlap_barrier.wait()
+        else:
+            threading.Event().wait(0.05)
+        item = payload_input["evidence"][0]
+        raw_content = item["content"]
+        text = json.loads(raw_content)["content"] if raw_content.startswith("{") else raw_content
+        word = text.split()[0]
+        return json.dumps({
+            "proposal": {
+                "content": {
+                    "title": f"{word} title",
+                    "summary": f"{word} summary",
+                    "detail": item["content"],
+                },
+                "evidence_ids": [item["evidence_id"]],
+            }
+        })
+    if "component_id" in payload_input:
+        return json.dumps({
+            "proposals": [
+                {"content": proposal["content"], "evidence_ids": proposal["evidence_ids"]}
+                for proposal in payload_input["proposals"]
+            ]
+        })
+    if "probes" in payload_input and "evidence" in payload_input:
+        return json.dumps({"ambiguous": True, "proposals": []})
+    if "probes" in payload_input:
+        return json.dumps({"items": [{"probe_ids": [probe["probe_id"]]} for probe in payload_input["probes"]]})
+    return json.dumps({
+        "probes": [
+            {"query": item["content"], "evidence_ids": [item["evidence_id"]]} for item in payload_input["evidence"]
+        ]
+    })
+
+
+@pytest.mark.parametrize("concurrency", [None, 2])
+def test_topic_worker_generation_concurrency_defaults_to_serial_and_honors_opt_in(
+    tmp_path, concurrency: int | None
+) -> None:
+    lock = threading.Lock()
+    in_flight = 0
+    max_in_flight = 0
+    overlap_barrier = threading.Barrier(2, timeout=5) if concurrency == 2 else None
+
+    class ConcurrencyServer(ThreadingHTTPServer):
+        pass
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            nonlocal in_flight, max_in_flight
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            payload_input = json.loads(body["messages"][-1]["content"])
+
+            with lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                overlapped = in_flight > 1
+            try:
+                if concurrency is None and overlapped:
+                    error = json.dumps({"error": {"message": "rate limited"}}).encode()
+                    self.send_response(429)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(error)))
+                    self.end_headers()
+                    self.wfile.write(error)
+                    return
+                content_json = _topic_worker_stub_reply(payload_input, overlap_barrier)
+            finally:
+                with lock:
+                    in_flight -= 1
+
+            response = json.dumps({
+                "id": "chatcmpl-worker-concurrency",
+                "object": "chat.completion",
+                "created": 0,
+                "model": body["model"],
+                "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content_json}}
+                ],
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = ConcurrencyServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        runtime_config = (
+            RuntimeConfig() if concurrency is None else RuntimeConfig(topic_memory_generation_concurrency=concurrency)
+        )
+        assert runtime_config.generation_concurrency == 4
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'worker-concurrency-{concurrency}.db'}"),
+            runtime=runtime_config,
+            inference=InferenceConfig(
+                generation_model="openai-chat:topic-concurrency",
+                generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{server.server_address[1]}/v1"),
+            ),
+        )
+
+        async def prepare() -> ScopeAssignment:
+            async with open_builtin_contexts(config) as contexts:
+                scope = await contexts.get("scope-a")
+                await scope.sources.capture(ContentCapture(source_id="src-1", content="alpha deployment policy"))
+                await scope.sources.capture(ContentCapture(source_id="src-2", content="beta billing schedule"))
+                async with contexts.database.transaction() as connection:
+                    await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+                    await ArtifactProcessingIntentRepository().request(
+                        connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+                    )
+            return ScopeAssignment(
+                binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
+                scope_id="scope-a",
+                artifact_family="topic-memory",
+                claimed_request_generation=1,
+                worker_id="worker-a",
+            )
+
+        assignment = asyncio.run(prepare())
+        completion = run_topic_memory_worker(TopicMemoryWorkerSpec(config=config), assignment)
+        assert completion == ArtifactProcessingWorkerCompletion()
+        assert max_in_flight == (1 if concurrency is None else 2)
+
+        async def published_titles() -> set[str]:
+            async with open_builtin_contexts(config) as contexts, contexts.database.transaction() as connection:
+                page = await contexts.repositories.topic_memories.browse_current(connection, "scope-a", limit=10)
+            return {item.title for item in page}
+
+        assert asyncio.run(published_titles()) == {"alpha title", "beta title"}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
