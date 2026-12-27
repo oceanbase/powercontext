@@ -268,11 +268,15 @@ type DiagnosticsMessages = {
   opsError: string;
   opsObservedAt: string;
   notObserved: string;
-  opsActions: Record<OpsAction, string>;
+  // The label catalog covers both the current IPC contract and independently shipped Agent and Space actions.
+  opsActions: Record<OpsAction | "agent_discover" | "agent_verify", string>;
   opsPhases: Record<OpsServicePhase, string>;
   opsAttemptPhases: Record<OpsAttemptPhase, string>;
   opsOutcomes: Record<OpsOutcome, string>;
-  operations: Record<ObservedOperation, string>;
+  operations: Record<
+    ObservedOperation | "create_scope" | "update_scope",
+    string
+  >;
   previewTitle: string;
   previewHint: string;
   previewLoading: string;
@@ -454,6 +458,8 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
     opsObservedAt: "观测时间（UTC）",
     notObserved: "未观测到",
     opsActions: {
+      agent_discover: "发现 Agent",
+      agent_verify: "检查 Agent 接入",
       inspect: "检查",
       config_validate: "验证配置",
       model_status: "查看模型状态",
@@ -500,6 +506,8 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
       get_access_principal: "核对身份",
       get_connection_identity: "读取连接身份",
       list_scopes: "查找 Scope",
+      create_scope: "创建 Scope",
+      update_scope: "更新 Scope",
       get_scope: "核对并选择 Scope",
       get_default_scope: "解析默认 Scope",
       remember_memory: "保存记忆",
@@ -700,6 +708,8 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
     opsObservedAt: "Observed at (UTC)",
     notObserved: "Not observed",
     opsActions: {
+      agent_discover: "Discover Agents",
+      agent_verify: "Check Agent integration",
       inspect: "Inspect",
       config_validate: "Validate configuration",
       model_status: "View model status",
@@ -746,6 +756,8 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
       get_access_principal: "Verify identity",
       get_connection_identity: "Read connection identity",
       list_scopes: "Find Scopes",
+      create_scope: "Create Scope",
+      update_scope: "Update Scope",
       get_scope: "Verify and select Scope",
       get_default_scope: "Resolve default Scope",
       remember_memory: "Save Memory",
