@@ -101,6 +101,7 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
     from powercontext.builtin.dream.bindings import operations_for_binding
     from powercontext.builtin.runtime.composition import (
         _configured_embedding_profile,
+        _configured_inference_secret_values,
         _configured_memory_write_gate,
         _embedding_models,
         _fail_open_decision_model,
@@ -168,7 +169,12 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
                     timeout_seconds=config.inference.decision_timeout_seconds
                     or config.inference.generation_timeout_seconds,
                 )
-                memory_write_gate = _configured_memory_write_gate(None, decision_model, config.runtime)
+                memory_write_gate = _configured_memory_write_gate(
+                    None,
+                    decision_model,
+                    config.runtime,
+                    extra_secrets=_configured_inference_secret_values(config.inference),
+                )
             embedding, _ = await _embedding_models(config.inference, resources, instrumentation)
         components = {
             "memory": (

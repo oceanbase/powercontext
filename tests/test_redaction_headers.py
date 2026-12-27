@@ -74,3 +74,47 @@ def test_known_secret_values_keeps_whole_value_for_sensitive_names(monkeypatch) 
     secrets = known_secret_values()
     assert api_key in secrets
     assert redact_known_secrets(f"password={api_key}") == f"password={REDACTED}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "session_token=example-synthetic-01; theme=dark",
+        "theme=dark; session_token=example-synthetic-01",
+    ],
+)
+def test_known_secret_values_splits_cookie_strings_on_semicolon(monkeypatch, value: str) -> None:
+    # Cookie containers separate pairs with ``;``; each credential value must be
+    # registered individually regardless of position, while ordinary pairs stay out.
+    session_token = "example-synthetic-01"  # noqa: S105 - synthetic credential
+    monkeypatch.setenv("TEST_COOKIES", value)
+
+    secrets = known_secret_values()
+    assert session_token in secrets
+    assert "dark" not in secrets
+    assert redact_known_secrets(session_token) == REDACTED
+
+
+def test_known_secret_values_splits_cookie_header_value_in_json(monkeypatch) -> None:
+    # A ``Cookie`` header inside a JSON container is itself a ``;``-separated
+    # credential string; the individual cookie value must be covered too.
+    session_token = "example-synthetic-01"  # noqa: S105 - synthetic credential
+    monkeypatch.setenv(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS",
+        json.dumps({"Cookie": f"session_token={session_token}; theme=dark"}),
+    )
+
+    secrets = known_secret_values()
+    assert session_token in secrets
+    assert "dark" not in secrets
+    assert redact_known_secrets(session_token) == REDACTED
+
+
+def test_known_secret_values_keeps_otlp_header_lists_on_comma(monkeypatch) -> None:
+    # OTLP header lists are not cookie containers and keep splitting on ``,`` only.
+    otlp_token = "otlp-secret-token-1234567890"  # noqa: S105 - synthetic credential
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", f"Authorization=Bearer%20{otlp_token};X-Env=prod")
+
+    secrets = known_secret_values()
+    # Splitting on ``,`` only means the ``;``-joined value is not decomposed here.
+    assert otlp_token not in secrets
