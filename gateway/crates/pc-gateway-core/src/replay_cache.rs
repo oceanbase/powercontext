@@ -170,11 +170,10 @@ impl Drop for ReplayBranch<'_> {
             if finished {
                 self.cache.forget(scope, id, *anchor);
             } else if !turn.pending.is_empty() && (turn.forked || turn.pending.len() > 1) {
-                // Guidance-only turns have no prepared entry until the first
-                // omission. Save just the fork IDs across gaps in that case.
+                // Saving fork IDs must not turn a failed preparation into an empty result.
                 // Linear tool loops still tolerate rewritten IDs.
                 let mut entries = lock(&self.cache.entries);
-                let entry = ReplayCache::entry(&mut entries, scope, id, *anchor, None);
+                let entry = ReplayCache::entry(&mut entries, scope, id, *anchor);
                 entry.pending = std::mem::take(&mut turn.pending);
             }
             active.remove(&self.key);
@@ -195,8 +194,8 @@ struct Entry {
     scope_id: String,
     conversation_id: String,
     anchor: u64,
-    /// `None` 表示 Core 返回空上下文：同样复用，不重复检索。
-    prepared: Option<PreparedBlock>,
+    /// `None` 仅保存分支状态，`Some(None)` 表示已确定本回合不注入。
+    prepared: Option<Option<PreparedBlock>>,
     pending: HashSet<Option<u64>>,
     omitted_model: Option<u64>,
 }
@@ -262,7 +261,8 @@ impl ReplayCache {
         self.retire_delivered(&mut active, &key);
         let mut entries = lock(&self.entries);
         if exceeds {
-            let entry = Self::entry(&mut entries, scope, id, anchor, None);
+            let entry = Self::entry(&mut entries, scope, id, anchor);
+            entry.prepared.get_or_insert(None);
             entry.omitted_model = Some(model);
             self.has_omissions.store(true, Ordering::Release);
             return true;
@@ -337,14 +337,14 @@ impl ReplayCache {
             .find(|e| {
                 e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
             })
-            .map(|e| e.prepared.clone())
+            .and_then(|e| e.prepared.clone())
     }
 
     pub(crate) fn omit(&self, scope: &str, id: &str, anchor: u64) {
         if let Some(entry) = lock(&self.entries).iter_mut().find(|entry| {
             entry.scope_id == scope && entry.conversation_id == id && entry.anchor == anchor
         }) {
-            entry.prepared = None;
+            entry.prepared = Some(None);
         }
     }
 
@@ -364,15 +364,10 @@ impl ReplayCache {
         anchor: u64,
         prepared: Option<PreparedBlock>,
     ) -> Option<PreparedBlock> {
-        Self::entry(
-            &mut lock(&self.entries),
-            scope_id,
-            conversation_id,
-            anchor,
-            prepared,
-        )
-        .prepared
-        .clone()
+        Self::entry(&mut lock(&self.entries), scope_id, conversation_id, anchor)
+            .prepared
+            .get_or_insert(prepared)
+            .clone()
     }
 
     fn entry<'a>(
@@ -380,7 +375,6 @@ impl ReplayCache {
         scope_id: &str,
         conversation_id: &str,
         anchor: u64,
-        prepared: Option<PreparedBlock>,
     ) -> &'a mut Entry {
         if let Some(index) = entries.iter().position(|e| {
             e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
@@ -401,7 +395,7 @@ impl ReplayCache {
             scope_id: scope_id.into(),
             conversation_id: conversation_id.into(),
             anchor,
-            prepared,
+            prepared: None,
             pending: HashSet::new(),
             omitted_model: None,
         });

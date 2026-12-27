@@ -52,6 +52,7 @@ struct Peer {
     checks: AtomicUsize,
     input_checks: AtomicUsize,
     prepares: AtomicUsize,
+    reject_next: AtomicBool,
     empty_next: AtomicBool,
     next_tool: Mutex<Option<&'static str>>,
     chat_stream: Mutex<Option<String>>,
@@ -271,16 +272,21 @@ impl Gateway {
                 "/v1/context/prepare",
                 post(|State(s): State<Arc<Peer>>| async move {
                     let content = format!("memo-{}", s.prepares.fetch_add(1, Ordering::SeqCst) + 1);
+                    if s.reject_next.swap(false, Ordering::SeqCst) {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
                     if s.empty_next.swap(false, Ordering::SeqCst) {
                         return Json(json!({
                             "schema":"powercontext.prepared-context.v1", "status":"empty",
                             "content":null, "content_bytes":0
-                        }));
+                        }))
+                        .into_response();
                     }
                     Json(json!({
                         "schema":"powercontext.prepared-context.v1", "status":"ready",
                         "content":content, "content_bytes":content.len()
                     }))
+                    .into_response()
                 }),
             )
             .route(
@@ -611,6 +617,36 @@ async fn an_unreachable_explicit_proxy_names_the_problem_without_exposing_its_ur
 }
 
 #[tokio::test]
+async fn observed_chat_json_fallback_requires_all_choices_without_resending() {
+    for mode in ["shadow", "advisory"] {
+        let gw = Gateway::with_mode(Some(4096), "direct", "off", "off", false, mode).await;
+        let first = json!({"index":0,"message":{"role":"assistant","content":"one"},"finish_reason":"stop"});
+        let second = json!({"index":1,"message":{"role":"assistant","content":"two"},"finish_reason":"stop"});
+        let ask = |choices: Value| {
+            *gw.peer.chat_json.lock().unwrap() = Some(json!({"choices":choices}));
+            gw.request("chat/completions")
+                .json(&json!({"model":"x","stream":true,"n":2,
+                    "messages":[{"role":"user","content":"question"}]}))
+                .send()
+        };
+        let incomplete = ask(json!([first])).await.unwrap();
+        assert_eq!(incomplete.status(), 502, "{mode}");
+        assert_eq!(
+            incomplete.json::<Value>().await.unwrap()["decision"],
+            "send_indeterminate"
+        );
+        assert_eq!(gw.peer.requests.lock().unwrap().len(), 1);
+
+        let complete = ask(json!([first, second])).await.unwrap();
+        assert_eq!(complete.status(), 200);
+        assert_eq!(
+            complete.json::<Value>().await.unwrap()["choices"],
+            json!([first, second])
+        );
+    }
+}
+
+#[tokio::test]
 async fn chat_json_requires_all_requested_finishes_and_captures_index_zero() {
     let gw = Gateway::start(Some(4096)).await;
     let send = |n: u64, stream: bool, choices: Value| {
@@ -864,6 +900,41 @@ async fn two_chat_tools(gw: &Gateway) -> reqwest::Response {
     gw.send_chat(json!({"model":"x","stream":true,"n":2,
         "messages":[{"role":"user","content":"question"}]}))
         .await
+}
+
+#[tokio::test]
+async fn pending_chat_forks_keep_failed_preparation_retryable_but_replay_empty_results() {
+    for mode in ["shadow", "advisory", "disabled"] {
+        for rejected in [true, false] {
+            let gw = Gateway::with_mode(Some(4096), "direct", "off", "on", false, mode).await;
+            gw.peer.reject_next.store(rejected, Ordering::SeqCst);
+            gw.peer.empty_next.store(!rejected, Ordering::SeqCst);
+            let ask = json!({"model":"x","n":2,"messages":[{"role":"user","content":"question"}]});
+            for _ in 0..2 {
+                *gw.peer.chat_json.lock().unwrap() = Some(json!({"choices":[
+                    {"index":0,"message":chat_tool("a"),"finish_reason":"tool_calls"},
+                    {"index":1,"message":chat_tool("b"),"finish_reason":"tool_calls"}
+                ]}));
+                gw.send_chat(ask.clone()).await;
+            }
+            gw.chat_step(&[("a", 4)], None, false).await;
+            gw.chat_step(&[("b", 4)], None, false).await;
+            let requests = gw.peer.requests.lock().unwrap();
+            assert_eq!(requests[0]["messages"][0]["content"], "question");
+            let expected = if rejected {
+                "memo-2\n\nquestion"
+            } else {
+                "question"
+            };
+            for request in &requests[1..] {
+                assert_eq!(request["messages"][0]["content"], expected, "{mode}");
+            }
+            assert_eq!(
+                gw.peer.prepares.load(Ordering::SeqCst),
+                if rejected { 2 } else { 1 }
+            );
+        }
+    }
 }
 
 #[tokio::test]

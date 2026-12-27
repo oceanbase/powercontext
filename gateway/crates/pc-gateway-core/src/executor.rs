@@ -956,6 +956,17 @@ where
                         requested_choices.unwrap_or(1),
                     );
                     evidence.record_protocol_completion(state.complete);
+                    // Observation modes can receive JSON instead of the requested Chat stream.
+                    if self.protection_mode != ProtectionMode::Enforcing
+                        && list_key == "messages"
+                        && call.request.stream
+                        && !state.complete
+                        && raw.content_type.split(';').next().is_some_and(|mime| {
+                            mime.trim().eq_ignore_ascii_case("application/json")
+                        })
+                    {
+                        return ManagedOutcome::SendIndeterminate;
+                    }
                     state
                 }
             };
