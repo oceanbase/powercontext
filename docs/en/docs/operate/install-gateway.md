@@ -89,10 +89,14 @@ Add `$HOME/.local/bin` to your shell's PATH if it is not already present.
 ## Set up the Gateway key
 
 Place `gateway.env` beside the Server's `.env` as in the [Agent installation guide](../get-started/agent-install.md).
-Use the existing personal service command for both installation and upgrades.
+For both installation and upgrades, restrict access to any existing OpenCode configuration before installing the
+personal service.
 
 ```bash
 cd "$HOME/powercontext"
+if [ -f opencode-gateway.json ]; then
+  chmod 600 opencode-gateway.json
+fi
 powercontext service install --env-file .env
 ```
 
@@ -149,8 +153,9 @@ In a combined UDS deployment, Core's `/health/live` and `/health/ready` are forw
 does not forward Core routes. See [Gateway health probes](deploy-server.md#gateway-health-probes) for failure reasons
 and recovery. Provider/model acceptance remains separate from readiness.
 
-For an upgrade, replace the Gateway executable with the release matching Core and rerun `powercontext service install`
-with the same `--env-file`. Installation migrates the guide's Codex and OpenCode launchers and OpenCode configuration
+For an upgrade, replace the Gateway executable with the release matching Core and rerun
+[`powercontext service install`](#set-up-the-gateway-key) with the same `--env-file`.
+Installation migrates the guide's Codex and OpenCode launchers and OpenCode configuration
 that use the `local` placeholder. Relaunch the host to load the key. The Gateway runs as a separate service. When
 installation changes the key, it reloads only this deployment's running systemd user service or launchd job. For a
 binary-only replacement or a custom service, restart the Gateway through its service manager. Follow the Server's

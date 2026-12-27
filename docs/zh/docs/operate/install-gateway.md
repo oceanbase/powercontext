@@ -82,10 +82,13 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## 配置 Gateway 密钥
 
-按照 [Agent 安装指南](../get-started/agent-install.md)，将 `gateway.env` 与 Server 的 `.env` 放在同一目录。首次安装和升级都使用原来的个人服务命令。
+按照 [Agent 安装指南](../get-started/agent-install.md)，将 `gateway.env` 与 Server 的 `.env` 放在同一目录。首次安装和升级时，如果已有 OpenCode 配置文件，请先限制其访问权限，再安装个人服务。
 
 ```bash
 cd "$HOME/powercontext"
+if [ -f opencode-gateway.json ]; then
+  chmod 600 opencode-gateway.json
+fi
 powercontext service install --env-file .env
 ```
 
@@ -129,7 +132,7 @@ Scope；一把 Gateway key 不构成多用户隔离边界。
 
 ## 升级与回退
 
-升级时替换为与 Core 匹配的 Gateway 版本，用原 `--env-file` 再次运行 `powercontext service install`。安装程序会迁移指南中使用 `local` 占位密钥的 Codex、OpenCode 启动脚本和 OpenCode 配置。重新启动宿主以读取密钥。Gateway 由独立服务管理。安装程序更新密钥时，只重载本部署已运行的 systemd 用户服务或 launchd 任务。仅替换二进制文件或使用自定义服务时，请通过相应的服务管理器重启 Gateway。数据库维护参见[数据库迁移](database-migrations.md)。
+升级时替换为与 Core 匹配的 Gateway 版本，用原 `--env-file` 再次运行 [`powercontext service install`](#配置-gateway-密钥)。安装程序会迁移指南中使用 `local` 占位密钥的 Codex、OpenCode 启动脚本和 OpenCode 配置。重新启动宿主以读取密钥。Gateway 由独立服务管理。安装程序更新密钥时，只重载本部署已运行的 systemd 用户服务或 launchd 任务。仅替换二进制文件或使用自定义服务时，请通过相应的服务管理器重启 Gateway。数据库维护参见[数据库迁移](database-migrations.md)。
 
 ## 从源码构建
 

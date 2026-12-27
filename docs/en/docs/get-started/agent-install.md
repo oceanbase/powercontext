@@ -168,6 +168,9 @@ Restrict access to `gateway.env` before registering the personal Server service 
 
 ```bash
 chmod 600 "$HOME/powercontext/gateway.env"
+if [ -f "$HOME/powercontext/opencode-gateway.json" ]; then
+  chmod 600 "$HOME/powercontext/opencode-gateway.json"
+fi
 cd "$HOME/powercontext"
 powercontext service install --env-file .env
 export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
@@ -268,7 +271,7 @@ The launcher reads the Gateway key from `gateway.env`. The `POWERCONTEXT_CODEX_*
 
 This Codex subscription example uses `@ai-sdk/openai` and the Responses API. For Chat Completions providers, `@ai-sdk/openai-compatible` streams can also be captured with `PC_GATEWAY_SEDIMENT=on` when a non-enforcing Core allows a terminal assistant response; an enforcing Core withholds streamed Chat responses. See the [OpenCode Gateway guide](../integrations/opencode.md#leave-prompt-time-context-to-the-gateway) for the protocol requirements.
 
-Write the following to `<HOME>/powercontext/opencode-gateway.json`:
+Write the following to `<HOME>/powercontext/opencode-gateway.json`, then run `chmod 600 "$HOME/powercontext/opencode-gateway.json"`.
 
 ```json
 {
@@ -454,6 +457,9 @@ After creating or updating `gateway.env`, restrict access before starting the Se
 
 ```bash
 chmod 600 "$HOME/powercontext/gateway.env"
+if [ -f "$HOME/powercontext/opencode-gateway.json" ]; then
+  chmod 600 "$HOME/powercontext/opencode-gateway.json"
+fi
 ```
 
 ### Initialize OceanBase before starting the Server

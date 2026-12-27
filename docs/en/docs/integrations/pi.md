@@ -272,12 +272,12 @@ default. Set:
 
 - `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the target's `endpoint`, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
   provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`.
-- `PC_GATEWAY_API_KEY` to the key that Pi sends as its `apiKey`. A non-loopback listener requires it.
-- `PC_GATEWAY_CORE_TOKEN`, when Core enforces authentication, to an authenticated service identity. Grant it
-  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
-  and `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on each workspace Scope that
-  the package sends. Because this guide enables capture, use `scope.contributor` rather than `scope.viewer`. See
-  [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
+- `PC_GATEWAY_API_KEY` to the key that Pi sends as its `apiKey`. Model routes require it even on loopback.
+- `PC_GATEWAY_CORE_TOKEN` to the Gateway service identity's token in a managed deployment. Grant that identity
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`).
+  Grant `gateway.user` (`gateway.invoke`) on `PC_GATEWAY_DEFAULT_SCOPE` and every workspace Scope that Pi sends
+  in `X-PowerContext-Scope-ID`. This guide enables capture, so also grant `scope.contributor` (includes `scope.read`)
+  on each of those Scopes. See [Gateway service permissions](../operate/deploy-server.md#gateway-service-permissions).
 - `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
 - `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests that carry no Scope header. With
   `POWERCONTEXT_PI_GATEWAY_PROVIDER` unset, set it to the Scope this package resolves for the workspace, which `/pc`

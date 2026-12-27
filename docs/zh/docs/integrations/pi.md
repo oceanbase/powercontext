@@ -162,12 +162,12 @@ pi
 在组合部署（`PC_GATEWAY_CORE_UDS`）下启动 gateway，并配置以下变量：
 
 - `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：分别设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
-- `PC_GATEWAY_API_KEY`：设为 Pi 发送的 `apiKey`（监听非环回地址时必填）。
-- `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时配置对应服务身份。
+- `PC_GATEWAY_API_KEY` 设为 Pi 发送的 `apiKey`。模型路由即使监听回环地址也需要密钥。
+- 受管部署中，将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务身份的令牌。在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上为该身份授予 `server.observer`，在 `PC_GATEWAY_DEFAULT_SCOPE` 及 Pi 通过 `X-PowerContext-Scope-ID` 发送的每个工作区 Scope 上授予 `gateway.user`（`gateway.invoke`）。本指南开启了采集，因此还需在这些 Scope 上分别授予 `scope.contributor`（包含 `scope.read`）。见 [Gateway 服务权限](../operate/deploy-server.md#gateway-服务权限)。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 将完成的轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE`：设为不带 Scope 请求头的请求所用的 Scope。未设置 `POWERCONTEXT_PI_GATEWAY_PROVIDER` 时，将其设为扩展为当前工作区解析出的 Scope（可通过 `/pc` 查看）。
 
-Core 启用鉴权时，请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）上为 `PC_GATEWAY_CORE_TOKEN` 授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有工作区 Scope 上授予 `scope.contributor`（含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。注意 gateway 密钥本身不限制客户端选择 Scope，任何可访问 gateway 的客户端均可使用凭据有权访问的任意 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+任何能调用 gateway 的客户端都能选择 gateway 的 Core 凭据有权访问的任意 Scope。Core 启用鉴权时，请在 Pi 进入新工作区前先在对应 Scope 上授予上述角色。详见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
 ## 使用显式工具和命令
 

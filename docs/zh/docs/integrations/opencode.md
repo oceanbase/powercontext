@@ -112,7 +112,9 @@ opencode
 - **回退到默认 Scope**：未设置 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER`，或插件无法解析 Session 的 Scope 时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这个默认值设为插件解析的 Scope。
 - **请求头限制**：插件会自行设置这个请求头，不要再在 provider 配置中添加它。如果 Scope 的 ID 无法放入这个请求头（早期版本的 Scope 可能有这样的 ID），请求同样不带 Scope 请求头：gateway 使用默认 Scope，插件在每个 Session 中记录一次警告。规则见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
-Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`；启用采集时，还要在 `PC_GATEWAY_DEFAULT_SCOPE` 以及插件发送的每个 Session Scope 上授予 `scope.contributor`（包含 `scope.read`），否则 `scope.viewer` 足以完成 gateway 的只读调用。任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+受管部署中，将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务身份的令牌。在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上为该身份授予 `server.observer`，在 `PC_GATEWAY_DEFAULT_SCOPE` 以及插件为工作区或 Session 选择的每个 Scope 上授予 `gateway.user`（`gateway.invoke`）。在这些 Scope 上，启用采集时还需分别授予 `scope.contributor`（包含 `scope.read`），关闭采集时则授予 `scope.viewer`。见 [Gateway 服务权限](../operate/deploy-server.md#gateway-服务权限)。
+
+任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
 ### Gateway 请求头、Scope 与路由设置
 

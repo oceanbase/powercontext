@@ -168,6 +168,9 @@ PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
 
 ```bash
 chmod 600 "$HOME/powercontext/gateway.env"
+if [ -f "$HOME/powercontext/opencode-gateway.json" ]; then
+  chmod 600 "$HOME/powercontext/opencode-gateway.json"
+fi
 cd "$HOME/powercontext"
 powercontext service install --env-file .env
 export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
@@ -268,7 +271,7 @@ exec codex --profile powercontext-gateway "$@"
 
 本 Codex 订阅示例使用 `@ai-sdk/openai` 和 Responses 接口。对于 Chat Completions 服务商，使用 `@ai-sdk/openai-compatible` 时，如果非 enforcing 模式的 Core 放行了终态助手响应，设置 `PC_GATEWAY_SEDIMENT=on` 也能采集流式响应；enforcing 模式的 Core 会扣留 Chat 流式响应。协议要求见 [OpenCode 网关指南](../integrations/opencode.md#把提示词时上下文交给-gateway)。
 
-在 `<HOME>/powercontext/opencode-gateway.json` 写入以下内容：
+在 `<HOME>/powercontext/opencode-gateway.json` 写入以下内容，然后执行 `chmod 600 "$HOME/powercontext/opencode-gateway.json"`。
 
 ```json
 {
@@ -457,6 +460,9 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
 
 ```bash
 chmod 600 "$HOME/powercontext/gateway.env"
+if [ -f "$HOME/powercontext/opencode-gateway.json" ]; then
+  chmod 600 "$HOME/powercontext/opencode-gateway.json"
+fi
 ```
 
 ### 启动 Server 前初始化 OceanBase
