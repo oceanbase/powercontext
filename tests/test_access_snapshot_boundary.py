@@ -430,6 +430,28 @@ def _late_grant(binding_id: str, handoff: ResourceRef) -> AccessBinding:
     )
 
 
+def test_point_checks_track_grant_revisions_across_scopes(tmp_path) -> None:
+    """Same-shaped reads must use the policy revision for the resource being checked."""
+
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'revisions.db'}")
+        async with SQLiteProfile.open(config, tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            first = await _seed_handoff(repository)
+            second = ResourceRef.artifact("scope-b", family="handoff", artifact_id="other")
+            provider = BuiltinAuthorizationProvider(repository)
+            for key, resource in (("first", first), ("second", second)):
+                request = AccessRequest(CHARLIE, AccessAction.ARTIFACT_READ, resource, AUDIT)
+                before = await provider.check(request)
+                assert not before.allowed
+                grant = await repository.create_binding(_late_grant(key, resource))
+                after = await provider.check(request)
+                assert after.allowed
+                assert after.policy_revision == grant.policy_revision != before.policy_revision
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("provider_type", [BuiltinAuthorizationProvider, CasbinAuthorizationProvider])
 @pytest.mark.parametrize("commit_at", ["before_cursor_execute", "after_cursor_execute"])
 def test_concurrent_grant_decisions_match_their_policy_revision(tmp_path, provider_type, commit_at) -> None:
