@@ -42,10 +42,10 @@ fn check_request() -> ContextCheckRequest {
 
 /// 读一行请求头直到空行（忽略 body 细节，够用即可）。
 async fn read_request(conn: &mut UnixStream) {
-    let _ = read_request_headers(conn).await;
+    let _ = read_http_request(conn).await;
 }
 
-async fn read_request_headers(conn: &mut UnixStream) -> String {
+async fn read_http_request(conn: &mut UnixStream) -> (String, Vec<u8>) {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -57,16 +57,50 @@ async fn read_request_headers(conn: &mut UnixStream) -> String {
     }
     // 简化：Content-Length 为 0 的探测请求到此结束；带 body 的读掉
     let head = String::from_utf8_lossy(&buf).to_string();
-    if let Some(len) = head.lines().find_map(|l| {
-        l.strip_prefix("Content-Length: ")
-            .and_then(|v| v.trim().parse::<usize>().ok())
-    }) {
-        let mut body = vec![0u8; len];
-        if len > 0 {
-            conn.read_exact(&mut body).await.unwrap();
-        }
-    }
-    head
+    let len = head
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("Content-Length: ")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+        .unwrap();
+    let mut body = vec![0u8; len];
+    conn.read_exact(&mut body).await.unwrap();
+    (head, body)
+}
+
+#[tokio::test]
+async fn large_check_reaches_core_byte_for_byte() {
+    let socket = std::env::temp_dir().join(format!("pc-uds-large-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut request = check_request();
+    let ContextCheckRequest::BeforeSend { payload, .. } = &mut request else {
+        panic!("expected a send check");
+    };
+    payload.body = serde_json::json!({"input": "中文🦀".repeat(90_000)}).to_string();
+    let expected = serde_json::to_vec(&request).unwrap();
+    let server = tokio::spawn(async move {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let (_, body) = read_http_request(&mut conn).await;
+        assert!(body == expected);
+        let reply = result_json("allow");
+        conn.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    });
+    let client = UdsGateClient::with_token(&socket, None);
+    assert_eq!(
+        client.check(request).await.unwrap().decision,
+        CheckDecision::Allow
+    );
+    server.await.unwrap();
+    std::fs::remove_file(socket).unwrap();
 }
 
 #[tokio::test]
@@ -82,7 +116,7 @@ async fn resolve_target_header_only_on_before_send() {
             ("/v1/context/check", true, result_json("allow")),
         ] {
             let (mut conn, _) = listener.accept().await.unwrap();
-            let head = read_request_headers(&mut conn).await;
+            let (head, _) = read_http_request(&mut conn).await;
             assert!(head.contains(path));
             assert_eq!(
                 head.lines()
@@ -450,15 +484,29 @@ async fn prepare_recovers_after_core_closes_a_pooled_idle_connection() {
 
 #[tokio::test]
 async fn prepare_response_loss_is_not_replayed_after_handoff() {
+    check_prepare_disconnect(false).await;
+}
+
+#[tokio::test]
+async fn prepare_is_not_replayed_after_a_partial_write() {
+    check_prepare_disconnect(true).await;
+}
+
+async fn check_prepare_disconnect(partial: bool) {
     use pc_gateway_types::PrepareContextRequest;
-    let dir = std::env::temp_dir().join(format!("pc-prepare-loss-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("pc-prepare-loss-{partial}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("core.sock");
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
     let server = tokio::spawn(async move {
         let (mut connection, _) = listener.accept().await.unwrap();
-        read_request(&mut connection).await;
+        if partial {
+            connection.read_u8().await.unwrap();
+        } else {
+            read_request(&mut connection).await;
+        }
         drop(connection);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(150), listener.accept())
@@ -470,7 +518,11 @@ async fn prepare_response_loss_is_not_replayed_after_handoff() {
     let result = UdsGateClient::with_token(&socket, None)
         .prepare(PrepareContextRequest {
             scope_id: "test".into(),
-            query: "hello".into(),
+            query: if partial {
+                "x".repeat(1_000_000)
+            } else {
+                "hello".into()
+            },
             max_bytes: 1024,
             include_reuse: false,
             include_code: false,
