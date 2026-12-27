@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from importlib.util import find_spec
 from pathlib import Path
@@ -37,6 +37,7 @@ from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import ConnectionPoolEntry, StaticPool
+from typing_extensions import override
 
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.dream_schema import assert_dream_schema_ready
@@ -46,6 +47,9 @@ from powercontext.builtin.persistence.topic_memory_recovery_schema import BUDGET
 
 _WARMUP_RETRY_SECONDS = 0.05
 _WARMUP_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = WeakKeyDictionary()
+# Rows read together with the statement. Two show that a one-row result has ended. More would
+# keep additional rows in memory for streams that take one large row at a time.
+_FIRST_ROWS = 2
 
 
 class SQLiteConfig(BaseModel):
@@ -276,28 +280,99 @@ def _configure_sqlite(
                 context.is_disconnect = False
 
 
+class _StatementCursor(Cursor):
+    """Run a statement, read a short result and close the native cursor in one worker job.
+
+    aiosqlite queues a separate job for each of these steps, and each job waits for the worker
+    thread and then for the event loop. A write transaction holds SQLite's only writer lock all
+    that time.
+    """
+
+    def __init__(self, connection: Connection) -> None:
+        # Only the worker may use the native connection, so the first job opens the native cursor.
+        super().__init__(connection, cast(sqlite3.Cursor, None))
+        self._open = False
+        self._rows: list[Any] = []
+
+    @override
+    async def execute(self, sql: str, parameters: Iterable[Any] | None = None) -> Cursor:
+        return await self._start(sqlite3.Cursor.execute, sql, () if parameters is None else parameters)
+
+    @override
+    async def executemany(self, sql: str, parameters: Iterable[Iterable[Any]]) -> Cursor:
+        return await self._start(sqlite3.Cursor.executemany, sql, parameters)
+
+    @override
+    async def fetchone(self) -> Any:
+        rows = await self.fetchmany(1)
+        return rows[0] if rows else None
+
+    @override
+    async def fetchmany(self, size: int | None = None) -> list[Any]:
+        size = self.arraysize if size is None else size
+        missing = size - len(self._rows)
+        if self._open and missing > 0:
+            await self._read(lambda: self._cursor.fetchmany(missing), missing)
+        rows, self._rows = self._rows[:size], self._rows[size:]
+        return rows
+
+    @override
+    async def fetchall(self) -> list[Any]:
+        if self._open:
+            await self._read(self._cursor.fetchall)
+        rows, self._rows = self._rows, []
+        return rows
+
+    @override
+    async def close(self) -> None:
+        if self._open:
+            # This job runs after a statement whose await was cancelled, so it waits for that one too.
+            await self._read(list)
+        self._rows = []
+
+    async def _start(self, run: Callable[..., Any], sql: str, parameters: Iterable[Any]) -> Cursor:
+        # A closed driver raises here the error that SQLAlchemy recognizes as a lost connection.
+        native = self._conn._conn
+
+        def statement() -> list[Any]:
+            self._cursor = native.cursor()
+            run(self._cursor, sql, parameters)
+            return self._cursor.fetchmany(_FIRST_ROWS)
+
+        self._open, self._rows = True, []
+        await self._read(statement, _FIRST_ROWS)
+        return self
+
+    async def _read(self, fetch: Callable[[], list[Any]], size: int | None = None) -> None:
+        """Fetch rows on the worker, and close the native cursor there unless ``size`` rows came back."""
+
+        def job() -> None:
+            try:
+                rows = fetch()
+            except Exception:
+                # SQLAlchemy can retain a failed cursor in an exception cycle. Close its statement
+                # here, before GC can reset it on the event loop while this worker waits for
+                # another writer. Cancellation still uses the profile's interrupt/rollback path.
+                with suppress(Exception):
+                    self._close_native()
+                raise
+            if len(rows) != size:
+                self._close_native()
+            self._rows += rows
+
+        await self._conn._execute(job)
+
+    def _close_native(self) -> None:
+        if self._open:
+            self._open = False
+            self._cursor.close()
+
+
 def _track_sqlite_cursors(connection: Connection) -> WeakSet[Cursor]:
-    original_cursor = connection.cursor
     cursors: WeakSet[Cursor] = WeakSet()
 
     async def open_cursor() -> Cursor:
-        result = await original_cursor()
-        close_native = result._cursor.close
-
-        async def execute(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-            try:
-                return await connection._execute(fn, *args, **kwargs)
-            except Exception:
-                # SQLAlchemy can retain a failed cursor in an exception cycle.
-                # Close its statement on the owning worker before GC can reset
-                # it on the event loop while that worker waits for another writer.
-                # Cancellation still uses the profile's interrupt/rollback path.
-                if fn != close_native:
-                    with suppress(Exception):
-                        await connection._execute(close_native)
-                raise
-
-        setattr(result, "_execute", execute)  # noqa: B010 - wrap only this profile-owned cursor, not the driver class
+        result = _StatementCursor(connection)
         cursors.add(result)
         return result
 
