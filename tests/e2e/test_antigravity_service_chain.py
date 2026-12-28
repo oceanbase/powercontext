@@ -97,6 +97,8 @@ def _install_antigravity_plugin(
         "USERPROFILE": str(clean_home),
         "POWERCONTEXT_HOME": str(pc_home),
         "PLUGIN_DATA": str(plugin_data),
+        # The address from setup must win; nothing listens on this one.
+        "POWERCONTEXT_CLIENT_SERVER_URL": "http://127.0.0.1:9",
         "POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE": "true",
         "POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS": "10",
         "POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS": "6",

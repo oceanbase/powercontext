@@ -555,6 +555,7 @@ type Props = {
   onServiceOperation?: (action: LocalServiceAction) => void;
   localServiceRevision?: number;
   onCreateSpace?: (trigger: HTMLElement) => void;
+  onRenameSpace?: (trigger: HTMLElement) => void;
   model?: ServiceAgentWorkspaceModel;
   startOnLogin?: boolean;
   onStartOnLoginChange?: (enabled: boolean) => void;
@@ -567,6 +568,7 @@ type Props = {
   onLocalModelStatusChange?: (status: OpsLocalModelStatusReply) => void;
   modelConfigurationRequest?: "generation" | "embedding" | null;
   onModelConfigurationRequestHandled?: () => void;
+  onOpenDiagnostics?: () => void;
 };
 
 export function ServiceAgentWorkspace({
@@ -580,6 +582,7 @@ export function ServiceAgentWorkspace({
   onServiceOperation,
   localServiceRevision = 0,
   onCreateSpace,
+  onRenameSpace,
   model = buildServiceAgentWorkspaceModel(state),
   startOnLogin: controlledStartOnLogin,
   onStartOnLoginChange,
@@ -589,6 +592,7 @@ export function ServiceAgentWorkspace({
   onLocalModelStatusChange,
   modelConfigurationRequest = null,
   onModelConfigurationRequestHandled,
+  onOpenDiagnostics,
 }: Props) {
   const t = copy[language];
   const localService = model.simulated
@@ -602,6 +606,7 @@ export function ServiceAgentWorkspace({
   );
   const [internalLocalModelStatus, setInternalLocalModelStatus] =
     useState<OpsLocalModelStatusReply | null>(null);
+  const localActionsTrigger = useRef<HTMLButtonElement>(null);
   const [localServiceError, setLocalServiceError] = useState<string | null>(
     null,
   );
@@ -1504,6 +1509,7 @@ export function ServiceAgentWorkspace({
                               }
                             >
                               <Button
+                                ref={localActionsTrigger}
                                 size="icon-sm"
                                 variant="outline"
                                 aria-label={t.moreActions}
@@ -1513,28 +1519,23 @@ export function ServiceAgentWorkspace({
                               </Button>
                             </span>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
+                          <DropdownMenuContent
+                            align="end"
+                            onCloseAutoFocus={keepDialogFocus}
+                          >
                             {displayedLocalRunning ? (
                               <>
-                                {(model.simulated ||
-                                  Boolean(onCreateSpace)) && (
-                                  <>
-                                    <DropdownMenuItem
-                                      onSelect={(event) => {
-                                        if (
-                                          event.currentTarget instanceof
-                                          HTMLElement
-                                        )
-                                          onCreateSpace?.(event.currentTarget);
-                                      }}
-                                    >
-                                      {language === "zh"
-                                        ? "创建记忆空间"
-                                        : "Create memory space"}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuSeparator className="service-menu-separator" />
-                                  </>
-                                )}
+                                <SpaceMenuActions
+                                  language={language}
+                                  active={state?.active}
+                                  profile={
+                                    localService?.profile ??
+                                    matchedLocalService?.profile
+                                  }
+                                  trigger={localActionsTrigger}
+                                  onCreateSpace={onCreateSpace}
+                                  onRenameSpace={onRenameSpace}
+                                />
                                 {(model.simulated ||
                                   Boolean(matchedLocalService)) && (
                                   <DropdownMenuItem
@@ -1711,9 +1712,19 @@ export function ServiceAgentWorkspace({
                   )
                 }
                 onCreateSpace={onCreateSpace}
+                onRenameSpace={onRenameSpace}
               />
             ))}
           </div>
+          {onOpenDiagnostics && (
+            <div className="service-diagnostics-link">
+              <Button type="button" variant="text" onClick={onOpenDiagnostics}>
+                {language === "zh"
+                  ? "查看运行状态与会话诊断"
+                  : "View runtime status & session diagnostics"}
+              </Button>
+            </div>
+          )}
         </>
       )}
       <AgentConnections
@@ -2281,6 +2292,48 @@ function ServiceMetadataCard({
   );
 }
 
+function keepDialogFocus(event: Event) {
+  // The dialog restores focus to the service button when it closes.
+  if (document.activeElement?.closest('[role="dialog"]'))
+    event.preventDefault();
+}
+
+function SpaceMenuActions({
+  language,
+  active,
+  profile,
+  trigger,
+  onCreateSpace,
+  onRenameSpace,
+}: Pick<Props, "language" | "onCreateSpace" | "onRenameSpace"> & {
+  active?: DesktopState["active"];
+  profile?: ProfileView;
+  trigger: React.RefObject<HTMLButtonElement | null>;
+}) {
+  if (!active || active.connectionId !== profile?.id) return null;
+  const rename = active.scope && onRenameSpace;
+  if (!onCreateSpace && !rename) return null;
+  return (
+    <>
+      {onCreateSpace && (
+        <DropdownMenuItem
+          onSelect={() => trigger.current && onCreateSpace(trigger.current)}
+        >
+          {language === "zh" ? "创建记忆空间" : "Create memory space"}
+        </DropdownMenuItem>
+      )}
+      {rename && (
+        <DropdownMenuItem
+          onSelect={() => trigger.current && rename(trigger.current)}
+        >
+          {language === "zh" ? "重命名当前空间" : "Rename current space"}
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator className="service-menu-separator" />
+    </>
+  );
+}
+
 function SavedService({
   profile,
   kind,
@@ -2298,6 +2351,7 @@ function SavedService({
   onAgentDeleted,
   onCaptureSaved,
   onCreateSpace,
+  onRenameSpace,
 }: {
   profile: ProfileView;
   kind: "local" | "remote";
@@ -2315,6 +2369,7 @@ function SavedService({
   onAgentDeleted: () => void;
   onCaptureSaved: (agentName: string, enabled: boolean) => void;
   onCreateSpace?: (trigger: HTMLElement) => void;
+  onRenameSpace?: (trigger: HTMLElement) => void;
 }) {
   const t = copy[language];
   const { confirm, confirmation } = useConfirmation(language);
@@ -2324,6 +2379,7 @@ function SavedService({
   >("idle");
   const [editOpen, setEditOpen] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
+  const moreActionsTrigger = useRef<HTMLButtonElement>(null);
   const [previewEdits, setPreviewEdits] =
     useState<Pick<ProfileView, "name" | "endpoint">>();
   const displayProfile =
@@ -2425,6 +2481,7 @@ function SavedService({
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
+                    ref={moreActionsTrigger}
                     size="icon-sm"
                     variant="outline"
                     aria-label={t.moreActions}
@@ -2433,7 +2490,10 @@ function SavedService({
                     <Ellipsis aria-hidden="true" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent
+                  align="end"
+                  onCloseAutoFocus={keepDialogFocus}
+                >
                   {onActivate &&
                     (state?.active?.connectionId !== profile.id ||
                       !state.active.scope) && (
@@ -2444,21 +2504,14 @@ function SavedService({
                         {t.useConnection}
                       </DropdownMenuItem>
                     )}
-                  {onCreateSpace && (
-                    <>
-                      <DropdownMenuItem
-                        onSelect={(event) => {
-                          if (event.currentTarget instanceof HTMLElement)
-                            onCreateSpace?.(event.currentTarget);
-                        }}
-                      >
-                        {language === "zh"
-                          ? "创建记忆空间"
-                          : "Create memory space"}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator className="service-menu-separator" />
-                    </>
-                  )}
+                  <SpaceMenuActions
+                    language={language}
+                    active={state?.active}
+                    profile={profile}
+                    trigger={moreActionsTrigger}
+                    onCreateSpace={onCreateSpace}
+                    onRenameSpace={onRenameSpace}
+                  />
                   <DropdownMenuItem onSelect={() => setEditOpen(true)}>
                     {t.editConnection}
                   </DropdownMenuItem>
