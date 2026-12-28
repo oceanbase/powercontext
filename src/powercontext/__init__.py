@@ -131,9 +131,16 @@ __all__ = [
 ]
 
 
+_PUBLIC_SUBMODULES = ("artifacts", "context", "errors", "sources", "triggers")
+
+
 def __getattr__(name: str) -> object:
     # A short-lived Ops process should not construct the SDK model graph just to
     # inspect local files. Keep the same exports and cache their original objects.
+    if name in _PUBLIC_SUBMODULES:
+        from importlib import import_module
+
+        return import_module(f".{name}", __name__)
     if name in __all__:
         from powercontext import artifacts, context, errors, sources, triggers
 
@@ -147,4 +154,4 @@ def __getattr__(name: str) -> object:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(__all__) | set(_PUBLIC_SUBMODULES))
