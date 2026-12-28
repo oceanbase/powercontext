@@ -51,6 +51,7 @@ _PHYSICAL_VALUES = frozenset({
     "pctfree",
     "auto_increment",
     "fts_index_type",  # OceanBase 4.6 reflects its server-selected FULLTEXT storage type.
+    "table_mode",  # How eagerly the server compacts a table; the queue table asks for the most eager level.
 })
 
 
@@ -248,8 +249,15 @@ class MySQLSchema:
         for revision in self.bundle.revisions:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
+            if self.bundle.gateway_state and "gateway_state" in entry:
+                for statement in entry["gateway_state"]:
+                    name, table = _parse_table(statement)
+                    statements.append(statement)
+                    changes.append({name: table})
+                    if name not in self.affected_objects:
+                        self.affected_objects = (*self.affected_objects, name)
             if (
-                not statements
+                (not statements and "gateway_state" not in entry)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):
@@ -681,7 +689,10 @@ def _validate_physical_value(option: str, value: str) -> None:
         "organization": {"index", "heap"},
         # PHRASE_MATCH also supports the term matching used by the registered layouts.
         "fts_index_type": {"match", "phrase_match"},
+        "table_mode": {"normal", "queuing", "moderate", "super", "extreme"},
     }
+    if option == "table_mode" and value.startswith("'"):
+        value = _literal(value).lower()
     if option in supported and value not in supported[option]:
         raise MigrationError("incompatible_schema", "An unsupported table engine or index organization was discovered.")
 

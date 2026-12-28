@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import stat
 from dataclasses import asdict, dataclass, field
@@ -98,6 +100,12 @@ class EnvironmentFileIdentity:
     owner_sid: str | None = None
     # Equality ignores st_dev; _same_open_file checks replacement within one read.
     device: int | None = field(default=None, compare=False)
+
+    def fingerprint(self) -> str:
+        """Compare the last registration with a candidate without retaining its path or file contents."""
+        fields = asdict(self)
+        del fields["device"]  # Match identity equality across device renumbering.
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode("utf-8")).hexdigest()
 
     @classmethod
     def from_stat(

@@ -26,6 +26,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -87,7 +88,20 @@ def _assert_exported_post(
     assert f'src="{cover_url}"' in listing
     assert post["coverAlt"] in html.unescape(article)
     assert (WEBSITE / "out" / cover_url.lstrip("/")).is_file()
-    assert 'property="og:image"' in article
+    site = os.environ.get("NEXT_PUBLIC_SITE_URL", "https://powercontext.oceanbase.io").rstrip("/")
+    article_url = f"{site}/{language}/blog/{post['slug']}/"
+    head = article.split("</head>", 1)[0]
+    assert f'<link rel="canonical" href="{article_url}"' in head
+    assert f'property="og:url" content="{article_url}"' in head
+    assert f'property="og:image" content="{site}{cover_url}"' in head
+    assert 'name="twitter:card" content="summary_large_image"' in head
+    assert f'name="twitter:image" content="{site}{cover_url}"' in head
+    assert f'name="twitter:image:alt" content="{post["coverAlt"]}"' in html.unescape(head)
+    share_links = re.findall(r'<a\b[^>]*href="https://x\.com/intent/tweet\?([^"]+)"[^>]*>(.*?)</a>', article, re.S)
+    assert len(share_links) == 1
+    query, label = share_links[0]
+    assert parse_qs(html.unescape(query)) == {"text": [post["title"]], "url": [article_url]}
+    assert ("分享到 X" if language == "zh" else "Share on X") in label
     if post["slug"] == "building-durable-project-context":
         # Diagrams are HTML figures; the two product screenshots stay images.
         for number in range(1, 8):
@@ -124,6 +138,7 @@ def test_exported_blog_and_original_pages() -> None:
             route = "blog/index.html" if page == 1 else f"blog/page/{page}/index.html"
             listing = (output / route).read_text(encoding="utf-8")
             assert f'<html lang="{language}"' in listing
+            assert 'href="https://x.com/intent/tweet?' not in listing
             expected_posts = posts[start : start + 10]
             listed_slugs = {
                 post["slug"] for post in posts if re.search(rf'href="/{language}/blog/{post["slug"]}/?"', listing)
@@ -143,8 +158,13 @@ def test_exported_blog_and_original_pages() -> None:
 def test_blog_language_is_consistent_in_text_examples_and_diagrams() -> None:
     """Catch untranslated prompts/comments and accidental cross-language image reuse."""
     original_images = {
+        # Original report excerpts retain their axes and legends; captions are localized.
+        *(f"minimax-m4-agent-token-efficiency/m4-figure-{number:02d}.png" for number in (2, 3, 11, 16, 28)),
         # Product screenshots keep their interface language in both editions.
         *(f"building-durable-project-context/figure-{number}.png" for number in (8, 9)),
+        # Original email and community screenshots have localized captions in both editions.
+        "codex-tool-output-compression/usage-notice.png",
+        "codex-tool-output-compression/community-estimate.png",
         "deepseek-harness-powercontext/dsh-web.png",
         "deepseek-harness-powercontext/plugin-list.png",
         "deepseek-harness-powercontext/pc-command.png",

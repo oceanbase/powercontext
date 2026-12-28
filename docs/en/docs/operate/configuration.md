@@ -180,6 +180,9 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_DATABASE_URL` | user data SQLite file | SQLAlchemy async URL for SQLite or OceanBase; do not set for seekdb |
 | `POWERCONTEXT_SERVER_DATABASE_PATH` | user data `seekdb` directory | Embedded seekdb path; used only when `DATABASE_KIND=seekdb` |
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB database name; explicitly set `test` to retain legacy data |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | Maximum connections each OceanBase or seekDB engine keeps for reuse (positive integer) |
+| `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | Additional connections each engine may open when its pool is full (nonnegative integer) |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | Seconds to wait for a free OceanBase or seekDB connection when all slots are busy (positive, finite, fractional seconds allowed) |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | Milliseconds a business connection waits for SQLite's single write lock before raising; it does not govern usage accounting, which has its own bounded budget |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Inactive scope compositions retained by the Runtime; in-flight scopes are never evicted |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
@@ -221,7 +224,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MIN_CANDIDATES` | `5` | Minimum historical recall count when the threshold returns too few candidates |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_MAX_WORKERS` | `10` | Topic Worker quota; `ARTIFACT_PROCESSING_MAX_WORKERS` is its compatibility alias |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Scope invocation timeout, including child startup; old `ARTIFACT_PROCESSING_WORKER_TIMEOUT_SECONDS` is its alias |
-| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` (see [Deployment layouts](#deployment-layouts)) |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` owns one Lease; `dedicated` owns one Lease per registered Family |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | inferred from models | JSON Family list; API-only instances can declare capabilities without model credentials |
 | `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | Linux only. When enabled, an eligible built-in Worker process handles up to 8 assignments for the same binding, artifact family and Supervisor group. Other platforms still start a fresh process per assignment. Worker concurrency limits are unchanged. Server tracing supports reuse and captures fresh trace context for each assignment. |
@@ -237,15 +240,16 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Memory Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Total Experience Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Total Profile Scope timeout |
-| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | Implementation of the processing queue. Only `memory` is supported: the queue lives in the process that holds the Lease and is not shared between processes |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | Implementation of the processing queue. `memory`: the queue lives in the process that holds the Lease, and only that process runs Workers. `database`: the queue is a database table, and every background process pops from it and runs Workers. `redis`: the same, with the queue in Redis (see [Processing in several processes](#processing-in-several-processes)) |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL` | unset | Redis URL of the `redis` queue, such as `redis://:<password>@redis.internal:6379/0`, or `rediss://` for TLS. Required when the queue is `redis` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` | `1` | Seconds between two scans of the Leader for pending Scopes |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` | `1` | Seconds between two pops of a node from the processing queue; a node pops at once when one of its Workers ends |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_LIMIT` | `100` | Maximum length of each artifact's processing queue; the Leader stops putting at the limit and continues at the next scan |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | Queued model-usage records per Runtime, excluding its in-flight batch; further records are dropped with a diagnostic |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per usage batch; only provably unapplied attempts may retry within it |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local usage at statistics reads and explicit flush boundaries; ordinary requests do not wait |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_QUEUE_CAPACITY` | `256` | Queued recall-token jobs per Runtime, excluding its in-flight job; further jobs are dropped with a diagnostic |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per recall-token job; recall-token evidence reads have a separate budget of the same duration; only provably unapplied writes may retry within it |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_QUEUE_CAPACITY` | `256` | Queued recall-token jobs per Runtime, excluding its in-flight batch of up to 128; further jobs are dropped with a diagnostic |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_WRITE_TIMEOUT_SECONDS` | `1` | Write budget per recall-token batch; recall-token evidence reads have a separate budget of the same duration. A budget that runs out drops at most one job, and the others get a new one; a write whose commit may have been applied is not repeated |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local recall-token jobs at statistics reads; ordinary requests do not wait |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL` | unset | Pydantic AI model used by configured extraction, generation, Handoff, and reranking operations |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` | provider default | Custom generation provider base URL |
@@ -275,7 +279,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` | `unit` | Vector normalization: `unit` or `none` |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | Timeout in seconds for one embedding request |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | Maximum texts sent in one embedding request |
-| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | unset | Estimated token ceiling for one text; exceeding it rejects before any request is sent |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | unset | Estimated token ceiling for one text; exceeding it rejects before any request is sent. Context preparation and default searches then answer an overlong query from text |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | unset | Estimated token ceiling for one embedding request batch; adapters slice contiguous inputs to fit and reject any single text that exceeds it before sending |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | Estimator identity used for embedding budgets; unknown identities fail at startup |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL` | generation model | Optional dedicated Pydantic AI model for LLM reranking |
@@ -619,8 +623,151 @@ generation model, semantic generation returns a capability error before persisti
 inspection and download, exact import, usage recording, and external Skill scan/list/resolve continue to work.
 
 Experience incubation has its own Supervisor binding and persisted Source cursor. Each invocation inspects a
-finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
-`"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+finite window controlled by `SOURCE_WINDOW_LIMIT`, at most 100 Sources, and exposes only Content Sources whose
+metadata contains `"kind": "task-outcome"` to the model. When the waiting Task Outcomes do not fit into one model
+request, the invocation handles the first ones that fit and leaves the rest to the next one. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+
+### Deployment layouts
+
+All processes of a deployment use one database, and each process has a role: `all` (the default) serves the API and
+runs background processing, `api` only serves the API, and `background` only runs background processing. SQLite and
+embedded seekdb support one `all` process. The `oceanbase` database kind, which also connects to a standalone seekdb
+server, supports any number of processes in each role. The processing queue decides which processes run Workers:
+
+| Layout | Database kind | Queue | Processes that run Workers |
+| --- | --- | --- | --- |
+| Single process | Any | `memory` (default) | The `all` process |
+| Leader and standbys | `oceanbase` | `memory` (default) | The `all` or `background` process that holds the Lease; the others stand by and take over when it stops |
+| Shared database queue | `oceanbase` | `database` | Every `all` and `background` process |
+| Shared Redis queue | `oceanbase`, plus a Redis server | `redis` | Every `all` and `background` process |
+
+The table assumes the default `global` Supervisor mode. In `dedicated` mode each Family has its own Lease, so with the
+`memory` queue the Workers of each Family run in the process that holds that Family's Lease.
+
+With several processes, start them all from one environment file, so that they share these settings:
+
+- **Database.** `DATABASE_KIND=oceanbase` and the same `DATABASE_URL`. Before the first start, prepare the database and
+  run `server db-migrate` with this file; see [Use OceanBase](../get-started/install-and-run.md#use-oceanbase).
+- **Processing configuration.** `db-migrate` records the Supervisor mode and the processing Families. Each process
+  compares its own with that record at startup and stops with `Processing configuration differs from the completed
+  maintenance manifest` when they differ. The Families are inferred from the model settings, so a process without a
+  model infers none. Give every process the same model settings, or set the same `ARTIFACT_PROCESSING_FAMILIES` list
+  on every process, which lets API processes run without model settings. Changing the mode or the Families takes
+  [processing configuration maintenance](database-migrations.md#processing-configuration-maintenance).
+- **Cursor signing secret.** Set `CURSOR_SIGNING_SECRET`. Without it, each host creates its own key, and a pagination
+  cursor issued by a process on one host is rejected by the processes on other hosts.
+- **Queue.** `ARTIFACT_PROCESSING_QUEUE` and its Redis URL are read only by `all` and `background` processes, which
+  must all use the same value.
+
+Per process, set only:
+
+- **Role.** `server run --role all|api|background`, or `ARTIFACT_PROCESSING_ROLE`.
+- **Ports, when processes share a host.** Each `all` or `api` process listens on its own `--port` (`HTTP_PORT`, default
+  `8000`). While metrics are enabled, each `background` process serves `/metrics` and `/health/live` on its own
+  `METRICS_BACKGROUND_PORT` (default `8001`).
+
+**Single process.** `powercontext server run` starts one `all` process with the `memory` queue, on SQLite in the user
+data directory. Background processing runs once a generation model is configured. An `oceanbase` database works with a
+single process too.
+
+**Leader and standbys.** The shared environment file:
+
+```dotenv
+POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
+POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encoded-password@host:2881/powercontext?charset=utf8mb4'
+POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET='<random secret of at least 32 bytes>'
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=provider:model-name
+# Plus the provider's credentials, such as OPENAI_API_KEY
+```
+
+One API process and two background processes on one host:
+
+```bash
+powercontext server run --env-file deployment.env --role api --port 8000
+POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT=8001 powercontext server run --env-file deployment.env --role background
+POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT=8002 powercontext server run --env-file deployment.env --role background
+```
+
+The process environment takes precedence over the file, so each background process gets its own port. More `api`
+processes behind a load balancer add request capacity. More `background` processes add standbys but no Workers.
+
+**Shared database queue.** Add one line to the environment file and start the same processes:
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database
+```
+
+Every background process now runs Workers up to its own `*_MAX_WORKERS`, so each one added raises the deployment's
+Worker capacity.
+
+**Shared Redis queue.** Instead of `database`:
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=redis
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL='redis://:<password>@redis.internal:6379/0'
+```
+
+Install the `redis` extra wherever `all` and `background` processes run; the Docker image includes it.
+
+To move between the last three layouts, stop every `all` and `background` process and start them with the new queue;
+no database maintenance is needed. [Processing in several processes](#processing-in-several-processes) describes how
+the shared queues behave and how to tune them. On Kubernetes, the Helm chart runs `api` and `background` Pods on
+OceanBase and selects the queue with `background.queue`; see [Deploy on Kubernetes](kubernetes.md).
+
+### Processing in several processes
+
+`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` or `redis` lets every `all` or `background` process
+of a deployment run Workers. There is still one Leader: it scans for pending Scopes and puts them into the queue, the
+database table `pc_artifact_processing_queue` or one Redis sorted set per binding. Every background process pops from
+the queue at the pop interval, claims the Scope on its processing intent, and starts a Worker. One Scope is processed by
+one process at a time.
+
+- **All background processes use the same value.** To switch the queue implementation, stop every `all` and
+  `background` process and start them with the new setting. Queue contents need no migration: the Leader puts the
+  pending Scopes again from their processing intents.
+- **Kubernetes.** The Helm chart sets the queue of its background Pods from `background.queue`; see
+  [Deploy on Kubernetes](kubernetes.md).
+- **Worker quotas are per process.** `*_MAX_WORKERS` limits each process, and the deployment runs the sum. Lower the
+  quota by the number of background processes when the model provider limits your request rate.
+- **Takeover after a crash.** The claim of a crashed process expires after the Worker timeout plus 60 seconds, and
+  another process then takes the Scope. A process that stops normally releases its claims at once.
+- **Single-process deployments.** SQLite and embedded seekdb accept `database` too, but with one process it brings
+  nothing: after a crash and restart, an interrupted Scope resumes only when its claim expires, while `memory` resumes
+  it at once.
+- **Database or Redis.** The database table needs no other service. A pop reads the oldest rows and then deletes them,
+  so processes that pop at the same moment compete for the same rows, and one of them can come away empty and pop
+  again at its next interval. Redis takes the queue traffic off the database, and a pop is one atomic command, so
+  processes never compete for a message. In Redis, a Scope whose processing state changes while it waits can be queued
+  twice; the older message is discarded when a process claims it.
+
+The Redis queue:
+
+- **Installation.** Install the `redis` extra, for example `uv tool install "powercontext[cli,server,redis]"`. The
+  Docker image includes it. Without the extra, a process that runs background processing on `redis` fails to start
+  and names the extra.
+- **Keys.** Each binding has one sorted set, `powercontext:processing-queue:<binding>`. Deployments that share a Redis
+  server need different database numbers in the URL.
+- **No persistence needed.** Messages lost to a Redis restart, a flush, or an eviction are put again by the Leader from
+  the processing intents, so Redis can run without AOF or RDB.
+- **Outages.** While Redis cannot be reached, running Workers continue, and new work waits until Redis is back.
+  Opening a connection and waiting for each reply time out separately, after 2 seconds each by default
+  (`socket_connect_timeout` and `socket_timeout`). These limits apply to each step, not to a whole call: on a new
+  connection, a call also waits for the connection setup before its command, so it can take longer than 2 seconds to
+  fail. A failed call is tried again at the next interval. Both options can be set in the URL's query string, for
+  example `?socket_timeout=1`.
+
+Tuning:
+
+| Symptom | Adjustment |
+| --- | --- |
+| New work starts slowly while Workers are free | Lower `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` or `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`. While Workers are free, shorter intervals shorten the wait for the scan and the pop that pick accepted work up. A backlog, or several processes popping the same queue entries, can add further waiting. When every Worker is busy, queued work waits for a Worker to end, and lower intervals do not start it sooner |
+| The Leader's scan query takes a visible share of the database | Raise `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS`; the pop interval need not follow |
+| Many background processes access the queue table too often | Raise `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`, or move the queue to Redis |
+| The model provider limits the request rate | Lower the `*_MAX_WORKERS` concerned by the number of background processes |
+| Work of a crashed process is taken over late | Lower the `*_WORKER_TIMEOUT_SECONDS` concerned; takeover waits for about that timeout plus 60 seconds |
+
+The metrics to watch are in [Logs, metrics, and tracing](observability.md): `discovery_seconds`,
+`unacknowledged_requests`, `ready`, and `used_workers` of each process.
 
 ### Automatic approval by Scope
 
@@ -737,6 +884,41 @@ Choose a name without backticks, such as `team_context`.
 Full OceanBase Server deployments require a prepared database and explicit Server schema maintenance before startup;
 database auto-provisioning does not replace that admission contract.
 See [Install and run](../get-started/install-and-run.md) for custom names, permissions, and old seekDB data handling.
+
+### OceanBase and seekDB connection pools
+
+Parallel retrieval can use several connections per request. Each OceanBase or seekDB engine that PowerContext creates
+opens connections on demand, up to `pool_size + max_overflow` (32 by default). When sizing the deployment, add the
+limits of all engines across all processes, including background workers. SQLite and externally supplied engines keep
+their own pool settings.
+
+Estimate pool capacity from the target request rate (QPS) and mean request latency in seconds.
+
+1. **Estimate concurrent requests per worker.** At 600 QPS spread evenly across 3 replicas with 2 workers each,
+   each worker receives `600 ÷ (3 × 2) = 100` QPS. At 0.08 seconds per request, expect `100 × 0.08 = 8`
+   requests in flight on average.
+2. **Allow for overlapping reads.** With two overlapping reads per request, budget for 16 connections.
+   Allow 2 more for background work sharing that pool. Starting with 20 reusable connections and no overflow
+   leaves 2 spare.
+3. **Check the deployment total.** With one engine per worker, the ceiling is `20 × 2 × 3 = 120` connections.
+   Two separate background engines capped at 10 each bring the total to 140. If the database allows 160
+   connections, that leaves 20 for other clients and administration.
+
+Averages do not predict bursts. Under representative peak load, check pool wait times, the rate of new
+connections and p95 request latency before changing the limits.
+
+For a short request deadline, reserve time for queries and response delivery. For example, set a 250 ms pool
+wait before starting the Server as shown below. In the Python SDK, set `pool_size=20`, `max_overflow=0` and
+`pool_timeout=0.25` on `OceanBaseConfig` or `SeekDBConfig`. This timeout covers each wait for a free slot.
+Connection establishment, SQL execution and the overall request need separate deadlines.
+
+```bash
+export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=20
+export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=0
+export POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25
+```
+
+To use SQLAlchemy's standard pool limits, set `pool_size=5`, `max_overflow=10` and `pool_timeout=30`.
 
 ### Embeddings and SQLite vector search
 

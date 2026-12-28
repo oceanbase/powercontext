@@ -129,6 +129,31 @@ agy
 
 To switch to a different Server URL, rerun `powercontext setup antigravity --server-url …` rather than setting `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` alone, because `PreToolUse` denies PowerContext MCP calls whenever the Hook's URL and `mcp_config.json` disagree.
 
+The Hooks and the bundled Scope resolver use the first Server URL that is set:
+
+1. `POWERCONTEXT_ANTIGRAVITY_SERVER_URL`, which does not change the MCP tools;
+2. the URL that setup saved in the plugin's `powercontext.json`, then the one in `~/.config/powercontext/clients.json`;
+3. the URL in the plugin's `mcp_config.json`;
+4. `POWERCONTEXT_CLIENT_SERVER_URL`;
+5. `http://127.0.0.1:8000`.
+
+After setup, `POWERCONTEXT_CLIENT_SERVER_URL` therefore does not move the Hooks to another Server. Setup itself still reads the variable when you omit `--server-url`. A plugin copy installed without setup uses the URL in its `mcp_config.json`, which is `http://127.0.0.1:8000/mcp/` unless you edit it; run setup to connect it to another Server.
+
+In earlier releases, `POWERCONTEXT_CLIENT_SERVER_URL` moved the Hooks away from the Server that setup saved, and `PreToolUse` then denied every PowerContext MCP call. Run setup again to update such an installation, and pass the `--server-url` you want, with its token if it requires one: that Server then serves both the Hooks and the MCP tools. If it is not the Server that the variable names, new prompts are no longer captured on the variable's Server.
+
+### Turn off prompt-time recall
+
+Before each prompt, the `PreInvocation` Hook prepares context and adds it to the turn. To stop this and keep prompt capture, set the variable for one launch:
+
+```bash
+export POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false
+agy
+```
+
+To keep it off, add `"prompt_recall": false` to `~/.gemini/config/plugins/powercontext/powercontext.json`. Running setup again keeps the value.
+
+The Hook then sends no preparation request and adds no prepared context. It still captures the prompt and adds PowerContext's short task-outcome guidance. With capture off as well, it sends no request and adds nothing. Bootstrap context and the MCP tools keep working, so the model can still search Memory when it needs to.
+
 ## Connect an authenticated Server
 
 Start the Server with its token loaded from your secret manager:
@@ -156,13 +181,14 @@ Recall and capture are independent and fail open. When Scope resolution fails, `
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` | `http://127.0.0.1:8000` | Server base URL used by Hooks (must match `mcp_config.json` for `PreToolUse`) |
+| `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` | URL saved by setup | Server base URL used by Hooks (must match `mcp_config.json` for `PreToolUse`) |
 | `POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP` | `false` | Explicitly permit non-loopback plaintext HTTP |
 | `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID` | unset | Override durable bindings and the Server default Scope |
 | `POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION` | unset | Complete `Bearer <token>` header overriding saved Hook credentials |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT` | `false` | Inject the curated bootstrap profile on `SessionStart` |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` | `4096` | Bootstrap package limit (512 through 8192 bytes) |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` | unset | JSON identity of one exact committed Handoff (`{"artifact_id":"...","revision":3}`) |
+| `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL` | `true` | Prepare and inject context for each prompt |
 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` | `true` | Capture user prompts as ordinary Source evidence |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture (intended for tests) |
 | `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Per-request Hook timeout. `PreToolUse` caps each Scope lookup at 3 s. |

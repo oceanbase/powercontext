@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
+from pydantic import SecretStr
 from starlette.datastructures import State
 from starlette.middleware import Middleware
 
@@ -58,12 +59,17 @@ from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.authz.worker import WorkerSecurity
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.inference import EmbeddingModel
+from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.records import RelationalRecordService
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import (
     BuiltinRuntime,
 )
-from powercontext.builtin.runtime.composition import artifact_processing_queue_options, open_builtin_runtime
+from powercontext.builtin.runtime.composition import (
+    artifact_processing_queue_options,
+    open_artifact_processing_queue,
+    open_builtin_runtime,
+)
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.context_bindings import BindingCodec
 from powercontext.builtin.runtime.context_check import (
@@ -103,6 +109,8 @@ from powercontext.server.context import current_principal, current_request_id
 from powercontext.server.cursor_secret import resolve_cursor_secret
 from powercontext.server.dashboard import mount_dashboard
 from powercontext.server.dream_access import DreamAccess
+from powercontext.server.gateway_epoch_api import mount_gateway_epoch_api
+from powercontext.server.gateway_epochs import EpochStore
 from powercontext.server.http_limits import HttpAdmissionMiddleware, HttpRequestBodyLimitMiddleware
 from powercontext.server.identity import ServerIdentityRepository
 from powercontext.server.info import server_info
@@ -352,10 +360,7 @@ def create_server_app(  # noqa: C901
             if not isinstance(records, RelationalRecordService):
                 raise TypeError("Plugins require relational record storage")  # noqa: TRY003
             _bind_evidence_access(runtime, active_access_control, resolved.access.mode)
-            dispatch_plugins = (
-                config.runtime.artifact_processing_supervisor_mode == "global"
-                and config.runtime.artifact_processing_role != "api"
-            )
+            dispatch_plugins = await _prepare_plugin_dispatch(config, records.database)
 
             def bind_supervisor(supervisors) -> None:
                 runtime.artifact_processing_supervisor = supervisors
@@ -388,7 +393,7 @@ def create_server_app(  # noqa: C901
                     rescan_seconds=resolved.plugins_rescan_seconds,
                     tag_max_per_artifact=resolved.runtime.tag_max_per_artifact,
                     tag_max_query_labels=resolved.runtime.tag_max_query_labels,
-                    supervisor_options=partial(artifact_processing_queue_options, config.runtime),
+                    supervisor_options=partial(artifact_processing_queue_options, config.runtime, records.database),
                     # Host processes authorize callers in every role that serves requests.
                     host_security_builder=lambda: build_host_security(
                         resolved,
@@ -437,6 +442,7 @@ def create_server_app(  # noqa: C901
             app.state.capabilities = capabilities
             app.state.capability_provider = current_capabilities
             app.state.server_info = server_info(server_id)
+            await _initialize_gateway_epoch_state(app, runtime, resolved.gateway_state_token, resources, metrics)
             await readiness_probe()
             if metrics is not None:
                 await resources.enter_async_context(readiness_probe.monitor())
@@ -558,6 +564,20 @@ def _upgrade_security(settings, access, legacy_static_principal, *, injected: bo
         return None
 
 
+async def _prepare_plugin_dispatch(config: BuiltinConfig, database: AsyncDatabase) -> bool:
+    """Whether plugins dispatch processing in this process, after checking that the configured queue opens.
+
+    A plugin opens the first Supervisor only when it is activated. A queue that cannot open, such as Redis without
+    its extra, fails startup here as it does for built-in processing.
+    """
+
+    runtime = config.runtime
+    if runtime.artifact_processing_supervisor_mode != "global" or runtime.artifact_processing_role == "api":
+        return False
+    await open_artifact_processing_queue(runtime, database).close()
+    return True
+
+
 async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: bytes | None) -> str:
     identity_repository = ServerIdentityRepository(runtime.primary_database)
     await identity_repository.initialize()
@@ -569,6 +589,22 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
             deployment_id=server_id,
         )
     return server_id
+
+
+async def _initialize_gateway_epoch_state(
+    app: FastAPI,
+    runtime: BuiltinRuntime,
+    token: SecretStr | None,
+    resources: AsyncExitStack,
+    metrics: ServerMetrics | None,
+) -> None:
+    if token is None:
+        return
+    store = EpochStore(runtime.primary_database)
+    await store.initialize()
+    await resources.enter_async_context(store.periodic_cleanup(metrics=metrics))
+    app.state.gateway_epoch_store = store
+    mount_gateway_epoch_api(app, store, token.get_secret_value())
 
 
 def _resolve_security_providers(

@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add the processing intent claim and report columns through the registered MySQL DDL executor."""
+"""Install the shared Dream history index and optional Gateway session state."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_3"
+down_revision = "v1_6_4"
 
 
 def upgrade() -> None:

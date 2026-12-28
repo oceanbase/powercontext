@@ -2,29 +2,17 @@
   "format": "powercontext.mysql-state-layouts.v1",
   "revisions": {
     "000": {
+      "gateway_state": [
+        "CREATE TABLE pc_gateway_epoch_admission (\n\tsingleton INTEGER NOT NULL,\n\tPRIMARY KEY (singleton)\n) DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin",
+        "CREATE TABLE pc_gateway_conversations (\n\thandle VARCHAR(64) NOT NULL,\n\tsession_key VARCHAR(64) NOT NULL,\n\tactive_key VARCHAR(64),\n\testablishment_reference VARCHAR(128) NOT NULL,\n\tcompatibility VARCHAR(1024) NOT NULL,\n\tlifecycle VARCHAR(16) NOT NULL,\n\texpires_at BIGINT NOT NULL,\n\tupdated_at BIGINT NOT NULL,\n\texecution_state VARCHAR(24) NOT NULL,\n\towner VARCHAR(128),\n\tprocess_generation VARCHAR(64) NOT NULL,\n\tversion BIGINT NOT NULL,\n\tlast_transition_id VARCHAR(128),\n\trequest_hash VARCHAR(64),\n\tresult_version BIGINT,\n\tPRIMARY KEY (handle),\n\tUNIQUE KEY uq_pc_gateway_active (active_key),\n\tUNIQUE KEY uq_pc_gateway_establishment (session_key, establishment_reference),\n\tUNIQUE KEY uq_pc_gateway_transition (session_key, last_transition_id),\n\tKEY ix_pc_gateway_expiry (owner, expires_at)\n) DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin"
+      ],
       "statements": [
-        "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_token VARCHAR(36) NULL",
-        "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_expires_at DATETIME(6) NULL",
-        "ALTER TABLE pc_artifact_processing_intents ADD COLUMN last_report MEDIUMBLOB NULL",
-        "ALTER TABLE pc_artifact_processing_intents ADD COLUMN report_generation BIGINT NOT NULL DEFAULT '0'"
+        "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs (scope_id, operation, accepted_at, run_id)"
       ],
       "changes": [
         {
-          "pc_artifact_processing_intents": {
+          "pc_dream_runs": {
             "columns": {
-              "binding_name": {
-                "type": [
-                  "varchar",
-                  [
-                    "128"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
               "scope_id": {
                 "type": [
                   "varchar",
@@ -38,327 +26,33 @@
                 "collation": "utf8mb4_bin",
                 "extra": []
               },
-              "pending_sequence": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "dirty_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "clean_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "requested_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "handled_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "last_auto_scan_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "consecutive_dream_attempts": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "is_requested": {
-                "type": [
-                  "tinyint",
-                  [
-                    "1"
-                  ]
-                ],
-                "nullable": false,
-                "default": [
-                  "literal",
-                  "0"
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "is_dirty": {
-                "type": [
-                  "tinyint",
-                  [
-                    "1"
-                  ]
-                ],
-                "nullable": false,
-                "default": [
-                  "literal",
-                  "0"
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "claim_token": {
+              "run_id": {
                 "type": [
                   "varchar",
                   [
-                    "36"
+                    "64"
                   ]
                 ],
-                "nullable": true,
+                "nullable": false,
                 "default": null,
-                "charset": null,
-                "collation": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
                 "extra": []
-              }
-            },
-            "primary_key": [
-              [
-                "binding_name",
-                null,
-                "asc"
-              ],
-              [
-                "scope_id",
-                null,
-                "asc"
-              ]
-            ],
-            "foreign_keys": [],
-            "checks": {
-              "ck_pc_processing_intent_sequence": {
-                "expression": [
-                  "binary",
-                  ">",
-                  [
-                    "column",
-                    "pending_sequence"
-                  ],
-                  [
-                    "number",
-                    0
-                  ]
-                ],
-                "enforced": true
               },
-              "ck_pc_processing_intent_dirty": {
-                "expression": [
-                  "binary",
-                  "and",
+              "principal_key": {
+                "type": [
+                  "varchar",
                   [
-                    "binary",
-                    ">=",
-                    [
-                      "column",
-                      "clean_generation"
-                    ],
-                    [
-                      "number",
-                      0
-                    ]
-                  ],
-                  [
-                    "binary",
-                    "<=",
-                    [
-                      "column",
-                      "clean_generation"
-                    ],
-                    [
-                      "column",
-                      "dirty_generation"
-                    ]
+                    "64"
                   ]
                 ],
-                "enforced": true
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
               },
-              "ck_pc_processing_intent_request": {
-                "expression": [
-                  "binary",
-                  "and",
-                  [
-                    "binary",
-                    ">=",
-                    [
-                      "column",
-                      "handled_generation"
-                    ],
-                    [
-                      "number",
-                      0
-                    ]
-                  ],
-                  [
-                    "binary",
-                    "<=",
-                    [
-                      "column",
-                      "handled_generation"
-                    ],
-                    [
-                      "column",
-                      "requested_generation"
-                    ]
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_scan": {
-                "expression": [
-                  "binary",
-                  ">=",
-                  [
-                    "column",
-                    "last_auto_scan_generation"
-                  ],
-                  [
-                    "number",
-                    0
-                  ]
-                ],
-                "enforced": true
-              }
-            },
-            "indexes": {
-              "pending_sequence": {
-                "columns": [
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": true
-              },
-              "ix_pc_processing_intent_binding_sequence": {
-                "columns": [
-                  [
-                    "binding_name",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              },
-              "ix_pc_processing_intent_requested": {
-                "columns": [
-                  [
-                    "binding_name",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "is_requested",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              },
-              "ix_pc_processing_intent_dirty": {
-                "columns": [
-                  [
-                    "binding_name",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "is_dirty",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              }
-            }
-          }
-        },
-        {
-          "pc_artifact_processing_intents": {
-            "columns": {
-              "binding_name": {
+              "idempotency_key": {
                 "type": [
                   "varchar",
                   [
@@ -371,11 +65,11 @@
                 "collation": "utf8mb4_bin",
                 "extra": []
               },
-              "scope_id": {
+              "request_digest": {
                 "type": [
                   "varchar",
                   [
-                    "256"
+                    "71"
                   ]
                 ],
                 "nullable": false,
@@ -384,344 +78,11 @@
                 "collation": "utf8mb4_bin",
                 "extra": []
               },
-              "pending_sequence": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "dirty_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "clean_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "requested_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "handled_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "last_auto_scan_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "consecutive_dream_attempts": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "is_requested": {
-                "type": [
-                  "tinyint",
-                  [
-                    "1"
-                  ]
-                ],
-                "nullable": false,
-                "default": [
-                  "literal",
-                  "0"
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "is_dirty": {
-                "type": [
-                  "tinyint",
-                  [
-                    "1"
-                  ]
-                ],
-                "nullable": false,
-                "default": [
-                  "literal",
-                  "0"
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "claim_token": {
+              "operation": {
                 "type": [
                   "varchar",
                   [
-                    "36"
-                  ]
-                ],
-                "nullable": true,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "claim_expires_at": {
-                "type": [
-                  "datetime",
-                  [
-                    "6"
-                  ]
-                ],
-                "nullable": true,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              }
-            },
-            "primary_key": [
-              [
-                "binding_name",
-                null,
-                "asc"
-              ],
-              [
-                "scope_id",
-                null,
-                "asc"
-              ]
-            ],
-            "foreign_keys": [],
-            "checks": {
-              "ck_pc_processing_intent_sequence": {
-                "expression": [
-                  "binary",
-                  ">",
-                  [
-                    "column",
-                    "pending_sequence"
-                  ],
-                  [
-                    "number",
-                    0
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_dirty": {
-                "expression": [
-                  "binary",
-                  "and",
-                  [
-                    "binary",
-                    ">=",
-                    [
-                      "column",
-                      "clean_generation"
-                    ],
-                    [
-                      "number",
-                      0
-                    ]
-                  ],
-                  [
-                    "binary",
-                    "<=",
-                    [
-                      "column",
-                      "clean_generation"
-                    ],
-                    [
-                      "column",
-                      "dirty_generation"
-                    ]
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_request": {
-                "expression": [
-                  "binary",
-                  "and",
-                  [
-                    "binary",
-                    ">=",
-                    [
-                      "column",
-                      "handled_generation"
-                    ],
-                    [
-                      "number",
-                      0
-                    ]
-                  ],
-                  [
-                    "binary",
-                    "<=",
-                    [
-                      "column",
-                      "handled_generation"
-                    ],
-                    [
-                      "column",
-                      "requested_generation"
-                    ]
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_scan": {
-                "expression": [
-                  "binary",
-                  ">=",
-                  [
-                    "column",
-                    "last_auto_scan_generation"
-                  ],
-                  [
-                    "number",
-                    0
-                  ]
-                ],
-                "enforced": true
-              }
-            },
-            "indexes": {
-              "pending_sequence": {
-                "columns": [
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": true
-              },
-              "ix_pc_processing_intent_binding_sequence": {
-                "columns": [
-                  [
-                    "binding_name",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              },
-              "ix_pc_processing_intent_requested": {
-                "columns": [
-                  [
-                    "binding_name",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "is_requested",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              },
-              "ix_pc_processing_intent_dirty": {
-                "columns": [
-                  [
-                    "binding_name",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "is_dirty",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              }
-            }
-          }
-        },
-        {
-          "pc_artifact_processing_intents": {
-            "columns": {
-              "binding_name": {
-                "type": [
-                  "varchar",
-                  [
-                    "128"
+                    "32"
                   ]
                 ],
                 "nullable": false,
@@ -730,11 +91,11 @@
                 "collation": "utf8mb4_bin",
                 "extra": []
               },
-              "scope_id": {
+              "status": {
                 "type": [
                   "varchar",
                   [
-                    "256"
+                    "16"
                   ]
                 ],
                 "nullable": false,
@@ -743,7 +104,7 @@
                 "collation": "utf8mb4_bin",
                 "extra": []
               },
-              "pending_sequence": {
+              "accepted_at": {
                 "type": [
                   "bigint",
                   []
@@ -754,258 +115,87 @@
                 "collation": null,
                 "extra": []
               },
-              "dirty_generation": {
+              "generation": {
                 "type": [
-                  "bigint",
+                  "int",
                   []
                 ],
                 "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "clean_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "requested_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "handled_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "last_auto_scan_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "consecutive_dream_attempts": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "is_requested": {
-                "type": [
-                  "tinyint",
-                  [
-                    "1"
-                  ]
-                ],
-                "nullable": false,
-                "default": [
-                  "literal",
-                  "0"
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "is_dirty": {
-                "type": [
-                  "tinyint",
-                  [
-                    "1"
-                  ]
-                ],
-                "nullable": false,
-                "default": [
-                  "literal",
-                  "0"
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "claim_token": {
-                "type": [
-                  "varchar",
-                  [
-                    "36"
-                  ]
-                ],
-                "nullable": true,
                 "default": null,
                 "charset": null,
                 "collation": null,
                 "extra": []
               },
-              "claim_expires_at": {
+              "request_generation": {
                 "type": [
-                  "datetime",
-                  [
-                    "6"
-                  ]
+                  "bigint",
+                  []
                 ],
-                "nullable": true,
+                "nullable": false,
                 "default": null,
                 "charset": null,
                 "collation": null,
                 "extra": []
               },
-              "last_report": {
+              "payload": {
                 "type": [
                   "mediumblob",
                   []
                 ],
-                "nullable": true,
+                "nullable": false,
                 "default": null,
                 "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "proposal_fingerprint": {
+                "type": [
+                  "varchar",
+                  [
+                    "71"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
                 "collation": null,
                 "extra": []
               }
             },
             "primary_key": [
               [
-                "binding_name",
+                "scope_id",
                 null,
                 "asc"
               ],
               [
-                "scope_id",
+                "run_id",
                 null,
                 "asc"
               ]
             ],
-            "foreign_keys": [],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "scope_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_scopes",
+                "referred_columns": [
+                  "scope_id"
+                ],
+                "ondelete": "cascade",
+                "onupdate": "restrict"
+              }
+            ],
             "checks": {
-              "ck_pc_processing_intent_sequence": {
-                "expression": [
-                  "binary",
-                  ">",
-                  [
-                    "column",
-                    "pending_sequence"
-                  ],
-                  [
-                    "number",
-                    0
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_dirty": {
-                "expression": [
-                  "binary",
-                  "and",
-                  [
-                    "binary",
-                    ">=",
-                    [
-                      "column",
-                      "clean_generation"
-                    ],
-                    [
-                      "number",
-                      0
-                    ]
-                  ],
-                  [
-                    "binary",
-                    "<=",
-                    [
-                      "column",
-                      "clean_generation"
-                    ],
-                    [
-                      "column",
-                      "dirty_generation"
-                    ]
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_request": {
-                "expression": [
-                  "binary",
-                  "and",
-                  [
-                    "binary",
-                    ">=",
-                    [
-                      "column",
-                      "handled_generation"
-                    ],
-                    [
-                      "number",
-                      0
-                    ]
-                  ],
-                  [
-                    "binary",
-                    "<=",
-                    [
-                      "column",
-                      "handled_generation"
-                    ],
-                    [
-                      "column",
-                      "requested_generation"
-                    ]
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_scan": {
+              "ck_pc_dream_generation": {
                 "expression": [
                   "binary",
                   ">=",
                   [
                     "column",
-                    "last_auto_scan_generation"
+                    "generation"
                   ],
                   [
                     "number",
@@ -1016,449 +206,110 @@
               }
             },
             "indexes": {
-              "pending_sequence": {
+              "uq_pc_dream_idempotency": {
                 "columns": [
                   [
-                    "pending_sequence",
+                    "scope_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "principal_key",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "idempotency_key",
                     null,
                     "asc"
                   ]
                 ],
                 "unique": true
               },
-              "ix_pc_processing_intent_binding_sequence": {
+              "ix_pc_dream_dispatch": {
                 "columns": [
                   [
-                    "binding_name",
+                    "scope_id",
                     null,
                     "asc"
                   ],
                   [
-                    "pending_sequence",
+                    "operation",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "status",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "request_generation",
                     null,
                     "asc"
                   ]
                 ],
                 "unique": false
               },
-              "ix_pc_processing_intent_requested": {
+              "ix_pc_dream_list": {
                 "columns": [
                   [
-                    "binding_name",
+                    "scope_id",
                     null,
                     "asc"
                   ],
                   [
-                    "is_requested",
+                    "accepted_at",
                     null,
                     "asc"
                   ],
                   [
-                    "pending_sequence",
+                    "run_id",
                     null,
                     "asc"
                   ]
                 ],
                 "unique": false
               },
-              "ix_pc_processing_intent_dirty": {
+              "ix_pc_dream_runs_proposal_fingerprint": {
                 "columns": [
                   [
-                    "binding_name",
+                    "scope_id",
                     null,
                     "asc"
                   ],
                   [
-                    "is_dirty",
+                    "principal_key",
                     null,
                     "asc"
                   ],
                   [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              }
-            }
-          }
-        },
-        {
-          "pc_artifact_processing_intents": {
-            "columns": {
-              "binding_name": {
-                "type": [
-                  "varchar",
-                  [
-                    "128"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "scope_id": {
-                "type": [
-                  "varchar",
-                  [
-                    "256"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "pending_sequence": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "dirty_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "clean_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "requested_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "handled_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "last_auto_scan_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "consecutive_dream_attempts": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "is_requested": {
-                "type": [
-                  "tinyint",
-                  [
-                    "1"
-                  ]
-                ],
-                "nullable": false,
-                "default": [
-                  "literal",
-                  "0"
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "is_dirty": {
-                "type": [
-                  "tinyint",
-                  [
-                    "1"
-                  ]
-                ],
-                "nullable": false,
-                "default": [
-                  "literal",
-                  "0"
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "claim_token": {
-                "type": [
-                  "varchar",
-                  [
-                    "36"
-                  ]
-                ],
-                "nullable": true,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "claim_expires_at": {
-                "type": [
-                  "datetime",
-                  [
-                    "6"
-                  ]
-                ],
-                "nullable": true,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "last_report": {
-                "type": [
-                  "mediumblob",
-                  []
-                ],
-                "nullable": true,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "report_generation": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": [
-                  "number",
-                  0
-                ],
-                "charset": null,
-                "collation": null,
-                "extra": []
-              }
-            },
-            "primary_key": [
-              [
-                "binding_name",
-                null,
-                "asc"
-              ],
-              [
-                "scope_id",
-                null,
-                "asc"
-              ]
-            ],
-            "foreign_keys": [],
-            "checks": {
-              "ck_pc_processing_intent_sequence": {
-                "expression": [
-                  "binary",
-                  ">",
-                  [
-                    "column",
-                    "pending_sequence"
-                  ],
-                  [
-                    "number",
-                    0
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_dirty": {
-                "expression": [
-                  "binary",
-                  "and",
-                  [
-                    "binary",
-                    ">=",
-                    [
-                      "column",
-                      "clean_generation"
-                    ],
-                    [
-                      "number",
-                      0
-                    ]
-                  ],
-                  [
-                    "binary",
-                    "<=",
-                    [
-                      "column",
-                      "clean_generation"
-                    ],
-                    [
-                      "column",
-                      "dirty_generation"
-                    ]
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_request": {
-                "expression": [
-                  "binary",
-                  "and",
-                  [
-                    "binary",
-                    ">=",
-                    [
-                      "column",
-                      "handled_generation"
-                    ],
-                    [
-                      "number",
-                      0
-                    ]
-                  ],
-                  [
-                    "binary",
-                    "<=",
-                    [
-                      "column",
-                      "handled_generation"
-                    ],
-                    [
-                      "column",
-                      "requested_generation"
-                    ]
-                  ]
-                ],
-                "enforced": true
-              },
-              "ck_pc_processing_intent_scan": {
-                "expression": [
-                  "binary",
-                  ">=",
-                  [
-                    "column",
-                    "last_auto_scan_generation"
-                  ],
-                  [
-                    "number",
-                    0
-                  ]
-                ],
-                "enforced": true
-              }
-            },
-            "indexes": {
-              "pending_sequence": {
-                "columns": [
-                  [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": true
-              },
-              "ix_pc_processing_intent_binding_sequence": {
-                "columns": [
-                  [
-                    "binding_name",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "pending_sequence",
+                    "proposal_fingerprint",
                     null,
                     "asc"
                   ]
                 ],
                 "unique": false
               },
-              "ix_pc_processing_intent_requested": {
+              "ix_pc_dream_operation_list": {
                 "columns": [
                   [
-                    "binding_name",
+                    "scope_id",
                     null,
                     "asc"
                   ],
                   [
-                    "is_requested",
+                    "operation",
                     null,
                     "asc"
                   ],
                   [
-                    "pending_sequence",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              },
-              "ix_pc_processing_intent_dirty": {
-                "columns": [
-                  [
-                    "binding_name",
+                    "accepted_at",
                     null,
                     "asc"
                   ],
                   [
-                    "is_dirty",
-                    null,
-                    "asc"
-                  ],
-                  [
-                    "pending_sequence",
+                    "run_id",
                     null,
                     "asc"
                   ]

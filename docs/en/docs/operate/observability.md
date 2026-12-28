@@ -248,6 +248,8 @@ Runtime/Supervisor instance and reset when that owner is recreated; scrapes do n
 | --- | --- |
 | `transport_requests_total`, `transport_request_duration_seconds` | `transport`, `operation`, `outcome`: external requests and duration |
 | `application_operations_total`, `application_operation_duration_seconds` | `operation`, `outcome`: application operations and duration |
+| `gateway_epoch_reclaim_sweeps_total` | Scheduled Epoch sweeps by `outcome`: `success` (including empty sweeps) or `failure` |
+| `gateway_epoch_reclaimed_total` | Epoch records removed by scheduled sweeps, excluding the Gateway startup sweep |
 | `service_role_info` | `role`: `all`, `api`, `background`, or `server`; value `1` identifies this process |
 | `runtime_ready` | Compatibility gauge: Runtime admission, not full model availability |
 | `runtime_readiness_state` | `state`: `unobserved`, `ready`, `degraded`, `not_ready` |
@@ -415,6 +417,12 @@ traffic, schedules, and expected worker duration. Do not apply a 600-second prob
 - Scrape API and background targets separately. Do not add API and background backlog snapshots or leader and standby
   counts for the same deployment/Family. Select the current running leader for backlog/capacity dashboards; preserve
   deployment/group boundaries when combining Families. Counter rates are process-local and may need aggregation
+- With `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` or `redis`, standby processes run Workers too.
+  `used_workers`, `available_workers`, `completed_total`, `failed_total`, `timeouts_total`, the attempt histogram, and
+  `last_acknowledgement_timestamp_seconds` describe the scraped process. Add the counts of all background targets of
+  the deployment, take the latest acknowledgement time among them, and assess acknowledgement progress over all of
+  them, not on the Leader alone. `ready`, `retry_wait`, `blocked`, `blocked_wait`, `unacknowledged_requests`, and the
+  discovery values are still produced by the Leader only: read them from the target that reports `leader`
   across role transitions, but the same target must never be scraped twice into the same total
 - Alert on increasing pending-observation failures, collection failures, and dropped log records. OTLP SDK queue occupancy and exporter drop counts
   are unsupported here: their absence means unavailable telemetry, not zero pressure or zero loss. Inspect the
@@ -488,9 +496,16 @@ standalone. With Core forwarding over UDS, `/metrics` continues to use the Serve
 handler. The [reference stack](reference-observability-stack.md) can scrape the Gateway under
 `job="powercontext-gateway"`.
 
+The Server logs `gateway_epoch.reclaim.completed` for failed or nonempty scheduled sweeps
+(`operation=gateway_epoch.reclaim`, `unit=background`). A success reports the number deleted in `result_count`;
+a failure emits a warning without database error text and the next sweep runs at the regular interval.
+
 The `powercontext_gateway_` prefix identifies these metric families. The `route` label uses `chat_completions`
 or `responses`.
 
+- With Epochs enabled, `epoch_cleanup_attempts_total{outcome}` counts ownership cleanup attempts, including retries.
+  Outcomes are `success`, `unavailable` (temporary failure) or `rejected` (no retry). Failure warnings identify
+  the attempted step and error class, not the Session or owner. Startup reclaim failures log a separate warning.
 - `calls_total` groups managed model calls by route, turn kind, execution terminal, and send outcome.
   Turn kinds are `user_turn`, `tool_continuation`, `assistant_only`, and `empty`. The `outcome` label uses
   `no_send` (no send attempted), `definitely_not_sent` (confirmed unsent), `possibly_sent` (possibly sent without

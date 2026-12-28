@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shlex
+import sys
 import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -34,7 +35,6 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-import powercontext.builtin.runtime.composition as runtime_composition
 from powercontext.builtin.artifacts.experience import ExperienceCandidateInput
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.authz import AccessControlService
@@ -52,11 +52,11 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
 )
 from powercontext.builtin.runtime import (
+    BuiltinConfigurationError,
     InferenceConfig,
     MemoryExtractionProfile,
     RuntimeConfig,
 )
-from powercontext.builtin.runtime.readiness import READINESS_PROBE_TIMEOUT_SECONDS
 from powercontext.http import (
     Capabilities,
     ReadinessResponse,
@@ -454,6 +454,8 @@ def test_server_settings_select_oceanbase(monkeypatch) -> None:
 
     assert isinstance(settings.database, OceanBaseConfig)
     assert settings.database.url.get_secret_value() == url
+    assert (settings.database.pool_size, settings.database.max_overflow) == (32, 0)
+    assert settings.database.pool_timeout == 30
 
 
 def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
@@ -466,7 +468,47 @@ def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
     assert isinstance(settings.database, SeekDBConfig)
     assert settings.database.path == data_dir / "seekdb"
     assert settings.database.database == "powercontext"
+    assert (settings.database.pool_size, settings.database.max_overflow) == (32, 0)
+    assert settings.database.pool_timeout == 30
     assert not data_dir.exists()
+
+
+@pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
+def test_server_database_pool_limits(monkeypatch, kind) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
+    if kind == "oceanbase":
+        monkeypatch.setenv(
+            "POWERCONTEXT_SERVER_DATABASE_URL", "mysql+aoceanbase://root@localhost:2881/db?charset=utf8mb4"
+        )
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_POOL_SIZE", "5")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW", "10")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT", "0.25")
+    database = ServerSettings().database
+    assert isinstance(database, (OceanBaseConfig, SeekDBConfig))
+    assert (database.pool_size, database.max_overflow) == (5, 10)
+    assert database.pool_timeout == 0.25
+
+
+@pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("pool_size", "0"),
+        ("max_overflow", "-1"),
+        ("pool_timeout", "0"),
+        ("pool_timeout", "inf"),
+        ("pool_timeout", "nan"),
+    ],
+)
+def test_server_rejects_unbounded_database_pools(monkeypatch, kind, field, value) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
+    if kind == "oceanbase":
+        monkeypatch.setenv(
+            "POWERCONTEXT_SERVER_DATABASE_URL", "mysql+aoceanbase://root@localhost:2881/db?charset=utf8mb4"
+        )
+    monkeypatch.setenv(f"POWERCONTEXT_SERVER_DATABASE_{field.upper()}", value)
+    with pytest.raises(ValidationError, match=field):
+        ServerSettings()
 
 
 @pytest.mark.parametrize("configured_path", ["", "   "])
@@ -566,6 +608,28 @@ def test_supervisor_uses_primary_database_without_scheduler_sidecar(tmp_path, mo
     with TestClient(app):
         assert (data_dir / "powercontext.db").is_file()
         assert not (data_dir / "scheduler.db").exists()
+
+
+def test_a_server_without_built_in_processing_names_the_missing_redis_extra_at_startup(tmp_path, monkeypatch) -> None:
+    # Only plugins would process here, and a plugin opens the first Supervisor when it is activated.
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "powercontext-data"))
+    # As in an installation without powercontext[redis].
+    for name in ["redis", *(name for name in sys.modules if name.startswith("redis."))]:
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "powercontext.builtin.runtime.processing_redis_queue", raising=False)
+    app = create_server_app(
+        settings=ServerSettings(
+            runtime=RuntimeConfig(
+                artifact_processing_families=(),
+                artifact_processing_queue="redis",
+                artifact_processing_queue_redis_url=SecretStr("redis://queue.test"),
+            ),
+            mcp=McpConfig(enabled=False),
+        ),
+    )
+
+    with pytest.raises(BuiltinConfigurationError, match=r"powercontext\[redis\]"), TestClient(app):
+        pass
 
 
 def test_server_app_ignores_deprecated_scheduler_path(tmp_path, monkeypatch) -> None:
@@ -839,24 +903,7 @@ def test_server_factory_reports_database_failure_as_not_ready(monkeypatch, tmp_p
     assert "secret database URL" not in response.text
 
 
-def test_server_factory_reports_database_and_configured_generation_readiness(monkeypatch, tmp_path) -> None:
-    probe_timeouts: list[float] = []
-    readiness_timeouts: list[float] = []
-    original_readiness_probe = runtime_composition.dependency_readiness_probe
-
-    async def probe_generation(_model, /, *, timeout_seconds: float, model_settings=None) -> None:
-        probe_timeouts.append(timeout_seconds)
-        assert model_settings is None
-
-    def capture_readiness_timeout(operation, *, timeout_seconds=READINESS_PROBE_TIMEOUT_SECONDS):
-        readiness_timeouts.append(timeout_seconds)
-        return original_readiness_probe(operation, timeout_seconds=timeout_seconds)
-
-    monkeypatch.setattr(
-        "powercontext.builtin.inference.pydantic_ai.probe_pydantic_ai_model",
-        probe_generation,
-    )
-    monkeypatch.setattr(runtime_composition, "dependency_readiness_probe", capture_readiness_timeout)
+def test_server_factory_reports_database_and_configured_generation_readiness(tmp_path) -> None:
     app = create_server_app(
         settings=ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime.db'}"),
@@ -883,8 +930,36 @@ def test_server_factory_reports_database_and_configured_generation_readiness(mon
             **_access_readiness_checks(),
         },
     }
-    assert probe_timeouts == [12.5]
-    assert 12.5 in readiness_timeouts
+
+
+def test_generation_readiness_bounds_a_stalled_probe_by_the_configured_deadline(monkeypatch, tmp_path) -> None:
+    # A provider can ignore its own timeout. The readiness check must still cancel it.
+    cancelled = asyncio.Event()
+
+    async def stalled_probe(_model, /, *, timeout_seconds: float, model_settings=None) -> None:
+        assert timeout_seconds == 0.05
+        assert model_settings is None
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=1)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr("powercontext.builtin.inference.pydantic_ai.probe_pydantic_ai_model", stalled_probe)
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime.db'}"),
+            inference=InferenceConfig(generation_model="test", generation_timeout_seconds=0.05),
+            mcp=McpConfig(enabled=False),
+        )
+    )
+    with TestClient(app) as client:
+        response = client.get("/health/ready")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert response.json()["checks"]["inference.generation"] == "timeout"
+    assert cancelled.is_set()
 
 
 def test_server_factory_applies_generation_model_settings_to_readiness(monkeypatch, tmp_path) -> None:

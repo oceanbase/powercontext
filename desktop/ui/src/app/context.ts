@@ -335,6 +335,16 @@ export async function refreshConnectionState(
   return next;
 }
 
+export function canonicalEndpoint(endpoint: string) {
+  try {
+    const url = new URL(endpoint);
+    url.pathname = url.pathname.replace(/\/+$/, "") + "/";
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
 // Compare the common canonical address spellings without rewriting what native receives.
 export function connectionEndpointKey(input: string): string {
   const address = input.trim().replace(/\/+$/, "");
