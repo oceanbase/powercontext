@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the shared Dream history index and optional Gateway session state."""
+"""Install the Dream history index and optional Gateway and vector backfill state."""
 
 from alembic import context
 

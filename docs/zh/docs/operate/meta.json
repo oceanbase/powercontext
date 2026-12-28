@@ -9,6 +9,7 @@
     "managed-local-server",
     "connect-remote-server",
     "database-migrations",
+    "vector-backfill",
     "artifact-processing-migration",
     "portable-archive",
     "context-protection",

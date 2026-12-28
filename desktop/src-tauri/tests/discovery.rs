@@ -370,6 +370,7 @@ async fn capabilities_restrict_artifact_and_search_operations_without_blocking_o
         json!({
             "source_types": [],
             "artifact_families": ["other-family"],
+            "vector_backfill": {"other-family": {"status": "ready", "last_error_code": null}},
             "memory_extraction": false,
             "handoff_generation": false,
             "search_modes": ["vector"],
