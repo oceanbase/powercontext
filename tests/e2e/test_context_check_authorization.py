@@ -28,6 +28,7 @@ from sqlalchemy import event
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.runtime import InferenceConfig
 from powercontext.builtin.runtime.application import ScopedContextApplication
+from powercontext.builtin.scope import ScopeDraft
 from powercontext.server.context import current_request_id
 from powercontext.server.metrics import ServerMetrics
 from tests.e2e.test_access_control_regressions import _grant, _scope, _server
@@ -247,6 +248,46 @@ def _audit_commits(access):
             commits.append(count)
 
     return commits
+
+
+@pytest.mark.parametrize("route", ["get_scope", "prepare"])
+def test_cold_static_preset_requires_a_durable_denial_before_granting_roles(tmp_path, route):
+    async def scenario():
+        async with _server(tmp_path) as (app, client, _):
+            scope = await app.state.application.scopes.create(
+                ScopeDraft(title="Existing", summary="No preset yet", idempotency_key="cold")
+            )
+            scope_id = scope.scope_id
+
+            async def read():
+                if route == "prepare":
+                    return await _prepare(client, scope_id, reuse=False)
+                return await client.get(f"/v1/scopes/{scope_id}")
+
+            with closing(sqlite3.connect(tmp_path / "regressions.db")) as db:
+                db.execute(
+                    "CREATE TRIGGER reject_audit BEFORE INSERT ON pc_access_audit "
+                    "BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END"
+                )
+                failed = await read()
+                assert failed.status_code == 503
+                assert failed.json()["error"]["code"] == "access_unavailable"
+                assert not db.execute(
+                    "SELECT 1 FROM pc_access_relationships WHERE scope_id = ?", (scope_id,)
+                ).fetchall()
+
+                db.execute("DROP TRIGGER reject_audit")
+                recovered = await read()
+                assert recovered.status_code == 200, recovered.text
+                reasons = [
+                    row[0]
+                    for row in db.execute(
+                        "SELECT reason_code FROM pc_access_audit WHERE scope_id = ? ORDER BY cursor", (scope_id,)
+                    )
+                ]
+                assert reasons[:6] == ["no-matching-binding", *(["binding-created"] * 4), "role-binding"]
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("outcome", ["allow", "deny", "audit-failure"])

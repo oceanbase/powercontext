@@ -182,8 +182,14 @@ def test_failed_recall_identifies_the_reader(tmp_path, monkeypatch, reader, oper
         config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/read.db"))
         async with open_builtin_runtime(config) as runtime:
             assert runtime.scopes is not None
+            shared = await runtime.scopes.create(ScopeDraft(title="Shared", summary="Reference", idempotency_key="ref"))
             scope = await runtime.scopes.create(
-                ScopeDraft(title="Failed read", summary="Read timeout", idempotency_key="read")
+                ScopeDraft(
+                    title="Failed read",
+                    summary="Read timeout",
+                    idempotency_key="read",
+                    context_references=(shared.scope_id,),
+                )
             )
             records = []
 
@@ -196,6 +202,10 @@ def test_failed_recall_identifies_the_reader(tmp_path, monkeypatch, reader, oper
             })
             with pytest.raises(InferenceTimeoutError):
                 await runtime.context.for_scope(scope.scope_id).prepare(request, diagnostic_sink=sink)
-            assert records[0]["diagnostics_payload"]["failed_stage"] == expected_stage
+            diagnostics = records[0]["diagnostics_payload"]
+            assert diagnostics["failed_stage"] == expected_stage
+            if expected_stage == "profile.read":
+                failed = [row for row in diagnostics["searches"] if row["outcome"] == "failed"]
+                assert [(row["family"], row["scope_id"]) for row in failed] == [("profile", None)]
 
     asyncio.run(scenario())

@@ -1811,7 +1811,7 @@ class ScopedContextApplication:
                         "profile",
                         "snapshot",
                         "failed",
-                        scope_id=scope_ids[0],
+                        scope_id=scope_ids[0] if len(scope_ids) == 1 else None,
                         configured=True,
                         duration_ms=(perf_counter() - started) * 1000,
                     )

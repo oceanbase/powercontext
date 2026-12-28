@@ -6701,6 +6701,8 @@ async def _authorize_checks(
         scopes.add(cast(str, resource.scope_id))
     if not scopes:
         return
+    # Preset grants commit independently. Persist the triggering denial before any grant can take effect.
+    await access.flush_deferred_decision_audit()
     for scope_id in sorted(scopes):
         await access.bootstrap_static_scope(principal, scope_id, context=context)
     if len(checks) == 1:

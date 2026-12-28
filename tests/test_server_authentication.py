@@ -74,6 +74,44 @@ def test_timed_out_identity_probes_share_the_inflight_read_and_observe_rotation(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("invalid_id", [42, " padded "])
+def test_invalid_credential_id_only_affects_the_matching_identity(tmp_path, invalid_id):
+    path = tmp_path / "identities.json"
+
+    def rotate(valid_token):
+        identities = [
+            {
+                "credential_id": credential_id,
+                "token_digest": sha256(token.encode()).hexdigest(),
+                "subject": {"type": "service", "id": subject},
+            }
+            for token, credential_id, subject in [(valid_token, "client", "valid"), ("bad", invalid_id, "other")]
+        ]
+        replacement = tmp_path / "new.json"
+        replacement.write_text(json.dumps({"identities": identities}))
+        replacement.chmod(0o600)
+        replacement.replace(path)
+
+    async def scenario():
+        rotate("old")
+        provider = MultiBearerAuthenticationProvider(path)
+
+        async def authenticate(token):
+            return await provider.authenticate(
+                AuthenticationRequest("http", {"authorization": f"Bearer {token}"}, None)
+            )
+
+        assert (await authenticate("old")).credential_id == "client"
+        rotate("new")
+        with pytest.raises(AuthenticationRejectedError):
+            await authenticate("old")
+        assert (await authenticate("new")).subject.id == "valid"
+        with pytest.raises(AuthenticationUnavailableError):
+            await authenticate("bad")
+
+    asyncio.run(scenario())
+
+
 def test_bearer_rotation_and_invalid_files_never_reuse_previous_authority(tmp_path):
     path = tmp_path / "identities.json"
 

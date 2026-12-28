@@ -278,7 +278,8 @@ def test_prepare_drains_referenced_scope_reads_during_close_while_rejecting_new_
     asyncio.run(scenario())
 
 
-def test_prepare_inside_in_memory_shared_transaction_does_not_deadlock() -> None:
+@pytest.mark.parametrize("read", ["default", "profile", "code"])
+def test_prepare_inside_in_memory_shared_transaction_does_not_deadlock(read: str) -> None:
     async def scenario() -> None:
         config = BuiltinConfig(
             database=SQLiteConfig(url="sqlite+aiosqlite:///:memory:"),
@@ -289,11 +290,12 @@ def test_prepare_inside_in_memory_shared_transaction_does_not_deadlock() -> None
             root = await _create_scope(runtime, "root", references=(shared,))
             await _seed(runtime, root, ["alpha beta gamma primary"])
             await _seed(runtime, shared, ["alpha beta gamma secondary"])
-            request = PrepareContextRequest(
-                query=_QUERY,
-                max_bytes=8000,
-                include_receipt=True,
-            )
+            payload = {"query": _QUERY, "include_receipt": True, "include_code": read == "code"}
+            if read == "profile":
+                payload["assembly"] = {
+                    "sections": [{"family": "memory", "limit": 6}, {"family": "profile", "limit": 1}]
+                }
+            request = PrepareContextRequest.model_validate(payload)
             async with runtime.primary_database.transaction():
                 async with asyncio.timeout(5):
                     prepared = await runtime.context.for_scope(root).prepare(request)
