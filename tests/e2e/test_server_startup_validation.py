@@ -27,7 +27,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from powercontext.builtin.persistence.migrations import server_readiness
-from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
@@ -365,8 +365,18 @@ def test_current_storage_still_requires_persisted_declarations(tmp_path, stateme
         prepare_server_storage(settings)
 
 
+def test_admission_requires_binding_declaration_even_without_a_comparison_target(tmp_path):
+    path = tmp_path / "current.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    prepare_server_storage(settings)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("UPDATE pc_artifact_processing_schema SET config_manifest='{}'")
+    runner = SQLiteMigrationRunner(path, server_bundle(), startup=True)
+    with pytest.raises(MigrationError, match="incompatible_processing_configuration"):
+        runner.plan(backup_policy="skip", admission_only=True)
+
+
 def test_upgrade_progress_only_reports_committed_revisions_and_safe_error_codes(tmp_path, monkeypatch):
-    from powercontext.builtin.persistence.migrations.deployment import server_bundle
     from powercontext.service import startup_progress
 
     path = tmp_path / "current.db"

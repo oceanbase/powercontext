@@ -141,8 +141,10 @@ def check_current_admission(connection, profile, configuration):
     except (TypeError, ValueError) as error:
         raise MigrationError("incompatible_processing_configuration", "Invalid Processing declaration.") from error
     target = configuration.get("processing_manifest")
-    if not isinstance(manifest, dict) or (
-        target and any(manifest.get(key) != target[key] for key in ("bindings", "mode", "capabilities"))
+    if (
+        not isinstance(manifest, dict)
+        or not isinstance(manifest.get("bindings"), dict)
+        or (target and any(manifest.get(key) != target[key] for key in ("bindings", "mode", "capabilities")))
     ):
         raise MigrationError(
             "incompatible_processing_configuration", "Processing ownership differs from the migrated declaration."
