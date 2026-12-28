@@ -29,6 +29,7 @@ MAX_FALSE_ACCUSATION_RATE = 0.15
 MAX_MISSED_UNSUPPORTED_RATE = 0.25
 SEMANTIC = (CaseCategory.TOO_BROAD, CaseCategory.PARTLY_TESTED, CaseCategory.CONTRADICTED)
 LIMITS = {
+    "judged_false_accusation_rate": MAX_FALSE_ACCUSATION_RATE,
     "false_accusation_rate": MAX_FALSE_ACCUSATION_RATE,
     "missed_unsupported_rate": MAX_MISSED_UNSUPPORTED_RATE,
     "effective_missed_unsupported_rate": MAX_MISSED_UNSUPPORTED_RATE,
@@ -96,6 +97,7 @@ def _cost(rows: Rows) -> Report:
 
 def score(rows: Rows) -> Report:
     accurate = tuple(pair for pair in rows if pair[0].expectation == EvidenceExpectation.SUPPORTED)
+    judged_accurate = tuple(pair for pair in accurate if pair[1].coverage == "adjudicated")
     unsupported = tuple(pair for pair in rows if pair[0].expectation == EvidenceExpectation.FLAG_UNSUPPORTED)
     judged = tuple(pair for pair in unsupported if pair[1].coverage == "adjudicated")
     contradictions = [row for case, row in rows if case.category == CaseCategory.CONTRADICTED]
@@ -107,10 +109,11 @@ def score(rows: Rows) -> Report:
         )
         / len(rows),
         "adjudication_coverage": sum(row.coverage == "adjudicated" for _, row in rows) / len(rows),
-        "adjudicated_accurate": sum(row.coverage == "adjudicated" for _, row in accurate),
+        "adjudicated_accurate": len(judged_accurate),
         "not_attempted": sum(row.status == "not_attempted" for _, row in rows),
         "fallback_by_reason": dict(Counter(row.fallback_reason for _, row in rows if row.used_fallback)),
         "flags": sum(row.advisory_flag for _, row in rows),
+        **_error("judged_false_accusation", sum(row.advisory_flag for _, row in judged_accurate), judged_accurate),
         **_error("false_accusation", sum(row.advisory_flag for _, row in accurate), accurate),
         **_error("missed_unsupported", sum(not row.advisory_flag for _, row in judged), judged),
         **_error("effective_missed_unsupported", sum(not row.advisory_flag for _, row in unsupported), unsupported),
@@ -170,7 +173,7 @@ def _decision(candidate: Candidate, measured: Report, reference: Report) -> tupl
     overall = measured["overall"]
     if candidate == Candidate.DETERMINISTIC:
         return "not_assessed", ["deterministic comparator only"]
-    if overall["not_attempted"] or not overall["adjudicated_accurate"] or any(overall[k] is None for k in LIMITS):
+    if overall["not_attempted"] or any(overall[k] is None for k in LIMITS):
         return "not_assessed", ["incomplete held-out run or missing adjudicated class"]
     reasons = [f"{name} {overall[name]:.6g} exceeds {limit}" for name, limit in LIMITS.items() if overall[name] > limit]
     for category in SEMANTIC:
@@ -207,8 +210,8 @@ def render_markdown_report(report: Report) -> str:
         f"Limits are {MAX_FALSE_ACCUSATION_RATE:.0%} false accusations and {MAX_MISSED_UNSUPPORTED_RATE:.0%} misses. "
         "Brackets show 95% Wilson intervals.",
         "",
-        "| Sample | N | Inputs | Adjudicated | False accusations | Missed (judged) | Missed (effective) | Contradiction recall |",
-        "| --- | ---: | ---: | ---: | --- | --- | --- | --- |",
+        "| Sample | N | Inputs | Adjudicated | False accusations (judged) | False accusations (effective) | Missed (judged) | Missed (effective) | Contradiction recall |",
+        "| --- | ---: | ---: | ---: | --- | --- | --- | --- | --- |",
     ]
     metrics = report.get("held_out", report["calibration"])
     samples = {"Calibration": report["calibration"]["overall"]}
@@ -220,7 +223,8 @@ def render_markdown_report(report: Report) -> str:
         recall = result["contradiction_recall"]
         lines.append(
             f"| {name} | {result['cases']} | {result['input_coverage']:.1%} | {result['adjudication_coverage']:.1%} | "
-            f"{_rate_cell(result, 'false_accusation')} | {_rate_cell(result, 'missed_unsupported')} | "
+            f"{_rate_cell(result, 'judged_false_accusation')} | {_rate_cell(result, 'false_accusation')} | "
+            f"{_rate_cell(result, 'missed_unsupported')} | "
             f"{_rate_cell(result, 'effective_missed_unsupported')} | {format(recall, '.1%') if recall is not None else '—'} |"
         )
     if "held_out" in report and report["candidate"] != Candidate.DETERMINISTIC:

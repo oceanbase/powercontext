@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Hosted candidates for public, manually authored Work fixtures."""
+"""Hosted candidates for the public Work pilot fixtures."""
 
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 import httpx
@@ -85,11 +86,30 @@ class JevBackend(PublicJevModel):
 
     @override
     def _result(self, payload: Any) -> DecisionResult:
-        result = super()._result(payload)
+        # Usage can be valid even when the choice is malformed. Validate each field independently.
+        normalized = payload
+        if isinstance(payload, dict) and isinstance(usage := payload.get("usage"), dict):
+            counts = {
+                name: value
+                for name in ("input_tokens", "output_tokens")
+                if type(value := usage.get(name)) is int and value >= 0
+            }
+            cost = usage.get("cost")
+            if type(cost) not in (int, float) or not 0 <= cost <= sys.float_info.max:
+                cost = None
+            self._usage = Usage(
+                requests=1,
+                input_tokens=counts.get("input_tokens"),
+                output_tokens=counts.get("output_tokens"),
+                cost_usd=cost,
+            )
+            normalized = {**payload, "usage": {**counts, "cost": cost}}
+        result = super()._result(normalized)
         self._probabilities = Probabilities.model_validate(payload["answers"]["decision"]["probabilities"])
         return result
 
     async def assess(self, request: DecisionRequest) -> Answer:
+        self._usage = Usage(requests=1)
         try:
             result = await self.evaluate(request)
         except (InferenceError, ValueError, OverflowError):
@@ -97,19 +117,14 @@ class JevBackend(PublicJevModel):
             return Answer(
                 verdict=AssessmentVerdict.UNKNOWN,
                 fallback_reason=TypeAdapter(Failure).validate_python(reason),
-                usage=Usage(requests=int(reason != "backend_input_rejected")),
+                usage=Usage() if reason == "backend_input_rejected" else self._usage,
             )
         return Answer(
             verdict=JEV_VERDICTS[result.outcome],
             choice=result.outcome,
             confidence=result.confidence,
             probabilities=self._probabilities,
-            usage=Usage(
-                requests=result.usage.requests,
-                input_tokens=result.usage.input_tokens,
-                output_tokens=result.usage.output_tokens,
-                cost_usd=self.last_cost_usd,
-            ),
+            usage=self._usage,
         )
 
 

@@ -407,6 +407,129 @@ def test_rejects_high_error_or_missing_lift(tmp_path: Path, scenario: str, reaso
         assert result["held_out"]["overall"]["missed_unsupported_rate"] == 0
 
 
+def test_invalid_jev_decisions_keep_reported_usage(tmp_path: Path) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "answers": {},
+                "usage": {"input_tokens": 10, "output_tokens": 1, "cost": 0.001},
+            },
+        )
+
+    result = _run(tmp_path, Candidate.JEV, handler, calibration_only=True)
+    metrics = result["calibration"]["overall"]
+    assert metrics["fallback_by_reason"] == {"invalid_backend_output": 24}
+    cost = metrics["cost"]
+    assert cost["requests"] == 24
+    assert cost["input_tokens_known_subtotal"] == 240
+    assert cost["output_tokens_known_subtotal"] == 24
+    assert cost["cost_usd_known_subtotal"] == pytest.approx(0.024)
+    for row in result["cases"]["calibration"]:
+        if row["model_version"]:
+            assert row["used_fallback"] and row["coverage"] == "unadjudicated"
+            assert row["verdict"] == "unknown" and not row["advisory_flag"]
+
+
+def test_jev_usage_ignores_invalid_fields_and_does_not_leak_between_attempts(tmp_path: Path) -> None:
+    responses = iter((
+        {"input_tokens": 7, "output_tokens": -1, "cost": float("inf")},
+        {"input_tokens": False, "output_tokens": 5, "cost": -0.1},
+        {"input_tokens": 3.5, "output_tokens": "7", "cost": 0.003},
+    ))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        usage = next(responses, None)
+        if usage is None:
+            raise httpx.ReadTimeout("offline", request=request)
+        return httpx.Response(200, content=json.dumps({"answers": {}, "usage": usage}))
+
+    metrics = _run(tmp_path, Candidate.JEV, handler, calibration_only=True)["calibration"]["overall"]
+    assert metrics["fallback_by_reason"] == {"invalid_backend_output": 3, "backend_timeout": 21}
+    cost = metrics["cost"]
+    assert cost["input_tokens_known_subtotal"] == 7
+    assert cost["output_tokens_known_subtotal"] == 5
+    assert cost["cost_usd_known_subtotal"] == 0.003
+    assert cost["input_tokens"] is cost["output_tokens"] is cost["cost_usd"] is None
+
+
+@pytest.mark.parametrize("answers", [1, 19, 20])
+def test_minimum_calibration_answers_apply_to_fresh_and_reused_runs(tmp_path: Path, answers: int) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls <= answers:
+            return _jev("abstain")
+        raise httpx.ReadTimeout("offline", request=request)
+
+    complete = answers >= 20
+    report = _run(tmp_path / "first", Candidate.JEV, handler, calibration_only=complete)
+    assert calls == 24 and "held_out" not in report
+    saved = tmp_path / "calibration.json"
+    saved.write_text(json.dumps(report))
+    if complete:
+        assert report["selected_configuration"] is not None
+        reused = _run(tmp_path / "second", Candidate.JEV, lambda _: _jev("yes"), calibration_report=saved)
+        assert reused["held_out"]["overall"]["cost"]["requests"] == 36
+    else:
+        assert report["selected_configuration"] is None and report["adoption_decision"] == "not_assessed"
+        assert report["decision_reasons"] == ["incomplete calibration"]
+        with pytest.raises(ValueError, match="incomplete calibration report"):
+            _run(tmp_path / "second", Candidate.JEV, lambda _: pytest.fail("unexpected call"), calibration_report=saved)
+
+
+@pytest.mark.parametrize(("judged", "flags"), [(1, 0), (2, 1), (0, 0)])
+def test_judged_false_accusations_exclude_accurate_timeouts(tmp_path: Path, judged: int, flags: int) -> None:
+    cases = _cases()
+    accurate = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal accurate
+        case = cases[_claim(request)]
+        if case.case_id.startswith("h") and case.category == CaseCategory.ACCURATE:
+            accurate += 1
+            if accurate > judged:
+                raise httpx.ReadTimeout("offline", request=request)
+            if accurate <= flags:
+                return _llm("contradicts")
+        return _llm(case.expected_verdict)
+
+    result = _run(tmp_path, Candidate.LLM, handler)
+    metrics = result["held_out"]["overall"]
+    assert metrics["fallback_by_reason"] == {"backend_timeout": 12 - judged}
+    assert metrics["false_accusation_rate"] == flags / 12
+    assert metrics["judged_false_accusation_denominator"] == judged
+    assert metrics["judged_false_accusation"] == flags
+    assert metrics["judged_false_accusation_rate"] == (flags / judged if judged else None)
+    assert (metrics["judged_false_accusation_wilson_95"] is not None) == bool(judged)
+    if not judged:
+        assert result["adoption_decision"] == "not_assessed"
+    if flags:
+        assert result["adoption_decision"] == "do_not_adopt"
+        assert result["decision_reasons"] == ["judged_false_accusation_rate 0.5 exceeds 0.15"]
+        summary = render_markdown_report(result)
+        assert "1/2 (50.0%)" in summary and "1/12 (8.3%)" in summary
+
+
+def test_flagged_jev_abstentions_count_only_in_effective_false_accusations(tmp_path: Path) -> None:
+    cases = _cases()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        case = cases[_claim(request)]
+        if case.category != CaseCategory.ACCURATE or case.case_id in {"h001", "h002"}:
+            return _jev("abstain")
+        return _jev("yes")
+
+    result = _run(tmp_path, Candidate.JEV, handler)
+    metrics = result["held_out"]["overall"]
+    assert metrics["judged_false_accusation_denominator"] == 10
+    assert metrics["judged_false_accusation_rate"] == 0
+    assert metrics["false_accusation_rate"] == 2 / 12
+    assert result["adoption_decision"] == "do_not_adopt"
+
+
 def test_judge_rejects_conflicting_or_unbounded_answers_and_accounts_for_partial_usage(tmp_path: Path) -> None:
     errors = iter((
         _llm("supports", rationale_code="partial"),
@@ -457,21 +580,33 @@ def test_cli_jev_endpoint_model_and_measurements(tmp_path: Path, monkeypatch: py
     assert report["calibration"]["overall"]["fallback_by_reason"] == {"rate_limited": 1}
 
 
-def test_cli_does_not_forward_openrouter_key_to_custom_jev_endpoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("candidate", "options", "credential"),
+    [
+        (
+            Candidate.JEV,
+            ["--jev-endpoint", "https://api.typesafe.ai/v1/systemone", "--jev-model", "jev-1.13.0"],
+            "POWERCONTEXT_EVAL_JEV_API_KEY",
+        ),
+        (
+            Candidate.LLM,
+            ["--llm-base-url", "https://judge.example/complete", "--llm-model", "test/judge"],
+            "POWERCONTEXT_EVAL_LLM_API_KEY",
+        ),
+    ],
+)
+def test_cli_does_not_forward_openrouter_key_to_custom_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, candidate: Candidate, options: list[str], credential: str
 ) -> None:
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: pytest.fail("unexpected request")))
     monkeypatch.setattr(httpx, "AsyncClient", lambda: client)
-    monkeypatch.delenv("POWERCONTEXT_EVAL_JEV_API_KEY", raising=False)
+    monkeypatch.delenv(credential, raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", KEY.get_secret_value())
     with pytest.raises(SystemExit, match="2"):
         main([
             "--candidate",
-            Candidate.JEV,
-            "--jev-endpoint",
-            "https://api.typesafe.ai/v1/systemone",
-            "--jev-model",
-            "jev-1.13.0",
+            candidate,
+            *options,
             "--output",
             str(tmp_path / "report.json"),
         ])

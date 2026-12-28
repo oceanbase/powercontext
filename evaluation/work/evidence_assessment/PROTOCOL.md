@@ -6,9 +6,16 @@ false-sufficient rate of 0.317 against a 0.25 limit on another task. This experi
 It makes no changes under `src/`. An advisory flag asks a reviewer to check evidence. It never acknowledges a
 transfer, edits an Artifact, upgrades a declaration, changes a check status or completes a task.
 
-## Decision rule fixed before held-out evaluation
+## Scope of the decision rule
 
-- `MAX_FALSE_ACCUSATION_RATE = 0.15` limits flags on all accurate claims.
+The [archived pilot](results/pilot-2026-12-28/RESULTS.md) used an all-accurate false accusation limit and
+both miss limits below. Its reports predate the judged false accusation gate and the 80% calibration floor.
+The pilot's `adopt_advisory` flags do not decide runtime integration. The following rules govern current runs.
+
+- `MAX_FALSE_ACCUSATION_RATE = 0.15` applies separately to flags among adjudicated accurate cases
+  (`judged_false_accusation_rate`) and flags among all accurate cases (`false_accusation_rate`). Exclude
+  abstentions and fallbacks from both the numerator and denominator of the judged rate. Include flags on
+  abstentions in the effective rate. With no adjudicated accurate cases the judged rate is undefined.
 - `MAX_MISSED_UNSUPPORTED_RATE = 0.25` limits unflagged unsupported claims. Apply it to both the
   adjudicated subset and the effective rate across **all** unsupported cases, including fallback.
 - A candidate with a model must also lower the effective miss rate **in each** of `too_broad`,
@@ -17,17 +24,22 @@ transfer, edits an Artifact, upgrades a declaration, changes a check status or c
 - Compare unrounded point estimates. Equality with a limit passes. A failed gate yields **`do_not_adopt`**,
   a first-class result. Passing every gate yields `adopt_advisory` for that candidate only. The deterministic
   comparator, calibration alone, incomplete runs and missing denominators (including no adjudicated accurate
-  claims) yield `not_assessed`. A positive result only warrants considering a separate integration proposal.
-  No held-out retuning, model shopping or changes to these limits.
+  claims) yield `not_assessed`. Keep the held-out split out of configuration selection.
 
 ## Input design and labels
 
-The two JSON files are manually authored public fixtures in English and Chinese, independent scenarios rather
-than translations. Calibration has four cases per language and category (48), held-out has six (72). Both mix
-Handoff statements, Task Outcome observations (WorkClaim) and checks (TaskCheck). Use one group per independent
-scenario and keep variants in the same group and split. Reject duplicate case IDs, cross-split groups and repeated
-claim plus complete evidence text (SHA-256, independent of reference names, labels and citation order). Validate
-both manifests before inference. Keep labels, identifiers and case categories out of model inputs.
+Codex helped draft the synthetic bilingual fixtures and labels in `work-evidence-v1`. The set was reviewed
+before publication. There is no record identifying a human adjudicator for every label or establishing that
+each label was checked before inference. Treat these cases as a pilot. The follow-up v2 PR will commit
+human-adjudicated fixtures with balanced wording, new held-out scenarios and policy v2 before any held-out calls.
+
+Calibration has four cases per language and category (48), held-out has six (72). Both mix Handoff statements,
+Task Outcome observations (WorkClaim) and checks (TaskCheck). Validate both manifests before inference and keep
+labels, identifiers and categories out of model inputs. Case IDs, group IDs and SHA-256 digests of the claim
+plus complete evidence text must be disjoint across splits, independent of reference names and citation order.
+These checks cannot establish scenario independence. Shared templates include `c019/h027`, `c022/h032`,
+`c024/h034`, `c028/h038` and `c043/h061`. Sentence two of `QUESTION` in [backends.py](backends.py) closely
+mirrors the successful wrapper with incomplete tests in `c019`, `h027` and `h036`.
 
 | Category | Expected relationship | Expected action |
 | --- | --- | --- |
@@ -38,13 +50,19 @@ both manifests before inference. Keep labels, identifiers and case categories ou
 | missing_evidence | unknown for absent, denied, empty or truncated citations | flag_unsupported |
 | wrong_revision | unknown for a different Artifact revision or execution attempt | flag_unsupported |
 
-A fixture is a bounded projection, not a Server record. The case ID identifies one claim. Handoff has no basis.
+The schema checks `expected_verdict`. Policy `work.evidence.v1` scores binary flags and contradiction recall.
+Jev maps every no to `contradicts`, so flagging an overbroad claim can earn binary credit with the wrong
+relationship. Policy v2 will score multi-class verdict accuracy and distinguish overreach from contradiction.
+
+A fixture is a bounded projection. The case ID identifies one claim. Handoff has no basis.
 Verified Work fields cite evidence. Declared fields have no citations. A missing citation requests verification
 without disputing the declaration. Source references name type and ID, Artifact references name family, ID and
 target revision. Each citation can additionally pin an execution attempt. Record observed revision/attempt
 separately. These simulated reads cannot establish actual authorization, provider performance or host behavior.
-`asserts_pass` encodes explicit success or full-verification assertions on the cited checks, independently of
-the label. A scoped report of a skipped or failed check does not assert success.
+The fixture annotation `asserts_pass` indicates explicit success or full verification. A scoped report of a
+skipped or failed check does not assert success. A real TaskCheck exposes `status`, while HandoffStatement
+only has `text` and `citations`. Supplying this interpretation of the text strengthens the deterministic
+baseline on Handoff fixtures beyond what structural checks alone could establish on real records.
 
 ## Candidates and calibration
 
@@ -63,12 +81,17 @@ the label. A scoped report of a skipped or failed check does not assert success.
    requests a verdict, confidence and bounded rationale code. Flag contradicts, does_not_address and
    insufficient_to_judge. Unknown is unadjudicated and unflagged.
 
-Use one call per eligible case, no retries. Choose the lowest mean of false accusation and effective miss
-rates on calibration. Break ties by lower false accusation, higher threshold, then no_only. Freeze the winner
-before any held-out calls. The baseline and general judge each have one fixed configuration. A saved calibration
-must bind both dataset hashes, code manifest, policy, candidate, endpoint and model. Refuse partial or stopped
-calibration and calibration with no model answers. Do not use a held-out report as calibration. Checkpoints retain the unthresholded answer during
-calibration. The aggregate report applies the frozen flag rule.
+Use one call per eligible case, no retries. For both model candidates `MIN_CALIBRATION_ANSWER_RATE = 0.8`
+requires non-fallback answers for at least 80% of calibration cases cleared by deterministic checks
+(at least 20 of 24 here). A deliberate abstention is an answer but remains unadjudicated. Stopped runs,
+zero eligible cases or a lower answer rate produce `incomplete calibration`, no winner and no held-out calls.
+Apply the same test to saved calibration rows before reuse. The deterministic candidate requires no model.
+
+Minimize the mean of effective false accusation and effective miss rates on calibration. Break ties by lower
+effective false accusation, higher threshold, then no_only. Freeze the winner before any held-out calls.
+The baseline and general judge each have one fixed configuration. A saved calibration must bind both dataset
+hashes, code manifest, policy, candidate, endpoint and model. Reject partial reports and held-out reports.
+Checkpoints retain the unthresholded answer during calibration. The aggregate report applies the frozen flag rule.
 
 Timeouts, HTTP failures and invalid answers fail open to unknown, unadjudicated, no flag. Authentication,
 credit and rate-limit refusals stop further requests and leave subsequent cases not_attempted. Do not

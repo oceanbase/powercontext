@@ -29,13 +29,14 @@ from pydantic import TypeAdapter
 
 from powercontext.builtin.runtime.decision_model import DecisionOutcome
 
-from .assessment import POLICY_VERSION, Answer, Assessment, Candidate, rescore
+from .assessment import POLICY_VERSION, Answer, Assessment, Candidate, Check, rescore
 from .backends import JEV_VERDICTS, Backend, decision_request
 from .dataset import AssessmentVerdict, Case, Dataset, load_dataset, validate_split_pair
 from .deterministic import assess_deterministic
 from .report import LIMITS, Report, Rows, breakdown, calibration_grid, held_out_report, select_configuration
 
 STOP_REASONS = {"credential_rejected", "insufficient_credit", "rate_limited"}
+MIN_CALIBRATION_ANSWER_RATE = 0.8
 
 
 def _identity(backend: Backend | None, dataset_id: str, hashes: dict[str, str]) -> Report:
@@ -66,6 +67,7 @@ def _identity(backend: Backend | None, dataset_id: str, hashes: dict[str, str]) 
         "endpoint_sha256": sha256(backend.endpoint.encode()).hexdigest() if backend else None,
         "policy_version": POLICY_VERSION,
         "decision_limits": LIMITS,
+        "min_calibration_answer_rate": MIN_CALIBRATION_ANSWER_RATE,
     }
 
 
@@ -153,6 +155,16 @@ def _valid_measurement(row: Assessment, base: Assessment, backend: Backend | Non
     return row == rescore(_model_row(base, answer, backend.model_id, row.latency_ms), selected)
 
 
+def _complete_calibration(rows: Rows, backend: Backend | None) -> bool:
+    if backend is None:
+        return True
+    if any(row.fallback_reason in STOP_REASONS for _, row in rows):
+        return False
+    eligible = [row for _, row in rows if row.deterministic_checks == (Check.CLEAR,)]
+    answered = sum(row.model_version is not None and not row.used_fallback for row in eligible)
+    return bool(eligible) and answered / len(eligible) >= MIN_CALIBRATION_ANSWER_RATE
+
+
 def _reuse(
     raw: bytes, calibration: Dataset, identity: Report, backend: Backend | None, configuration: str | None
 ) -> Rows:
@@ -165,6 +177,8 @@ def _reuse(
     if len(records) != len(calibration.cases):
         raise ValueError("incomplete calibration report")  # noqa: TRY003
     rows = tuple(zip(calibration.cases, records, strict=True))
+    if not _complete_calibration(rows, backend):
+        raise ValueError("incomplete calibration report")  # noqa: TRY003
     selected = select_configuration(calibration_grid(rows, Candidate(identity["candidate"])))
     for case, row in rows:
         if not _valid_measurement(row, assess_deterministic(case), backend, selected):
@@ -203,9 +217,7 @@ async def run_evaluation(
         if rows is None:
             rows = await evaluate_dataset(train, backend, checkpoint=stream)
         grid = calibration_grid(rows, candidate)
-        stopped = any(row.fallback_reason in STOP_REASONS for _, row in rows)
-        no_answers = backend is not None and not any(row.model_version and not row.used_fallback for _, row in rows)
-        selected = None if stopped or no_answers else select_configuration(grid)
+        selected = select_configuration(grid) if _complete_calibration(rows, backend) else None
         if cached is None and configuration is not None and selected is not None and selected != configuration:
             raise ValueError("configuration must match calibration winner")  # noqa: TRY003
         if selected:
@@ -220,9 +232,7 @@ async def run_evaluation(
             "calibration": breakdown(rows),
             "cases": {"calibration": [row.model_dump(mode="json") for _, row in rows]},
             "adoption_decision": "not_assessed",
-            "decision_reasons": [
-                "calibration stopped" if stopped else "no model answers" if no_answers else "calibration only"
-            ],
+            "decision_reasons": ["incomplete calibration" if selected is None else "calibration only"],
         }
         if not calibration_only and selected is not None:
             measured = await evaluate_dataset(test, backend, configuration=selected, checkpoint=stream)

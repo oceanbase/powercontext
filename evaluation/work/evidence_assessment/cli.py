@@ -34,7 +34,7 @@ from .report import Report, render_markdown_report
 from .runner import run_evaluation
 
 
-def _key(path: Path | None, name: str, *, openrouter_fallback: bool = True) -> SecretStr:
+def _key(path: Path | None, name: str, *, openrouter_fallback: bool) -> SecretStr:
     key = path.read_text(encoding="utf-8") if path else os.getenv(name, "")
     if path is None and not key and openrouter_fallback:
         key = os.getenv("OPENROUTER_API_KEY", "")
@@ -67,11 +67,10 @@ async def _run(args: argparse.Namespace, checkpoint: Path) -> Report:
                     client, key, model_id=JEV_MODEL if args.jev_model is None else args.jev_model, endpoint=endpoint
                 )
             )
-        return await evaluate(
-            LLMJudgeBackend(
-                client, _key(args.llm_key_file, "POWERCONTEXT_EVAL_LLM_API_KEY"), args.llm_model, args.llm_base_url
-            )
+        key = _key(
+            args.llm_key_file, "POWERCONTEXT_EVAL_LLM_API_KEY", openrouter_fallback=args.llm_base_url == LLM_ENDPOINT
         )
+        return await evaluate(LLMJudgeBackend(client, key, args.llm_model, args.llm_base_url))
 
 
 def main(argv: list[str] | None = None) -> int:

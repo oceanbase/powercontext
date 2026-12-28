@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Frozen, manually labelled Work evidence projections."""
+"""Frozen Work evidence projections for the bilingual pilot."""
 
 from __future__ import annotations
 

@@ -6,9 +6,26 @@ compares exact checks alone, checks plus Jev, and checks plus a general LLM judg
 motivates measuring this task independently. The evaluator reads public fixtures and writes local reports.
 It makes no changes under `src/` and never connects to a PowerContext Server or updates a Handoff or Task Outcome.
 
-Read [the protocol](PROTOCOL.md) before making calls. It fixes the two error limits at 15% false accusations
-and 25% misses and requires improvement over the baseline on each semantic category. **`do_not_adopt` is
-a valid outcome.** Neither offline tests nor the deterministic comparator measure live model quality.
+Read [the protocol](PROTOCOL.md) and [the archived pilot results](results/pilot-2026-12-28/RESULTS.md).
+Neither pilot `adopt_advisory` flag decides runtime integration. Current runs apply the 15% false accusation
+and 25% miss limits to both adjudicated and effective rates and require improvement in each semantic
+category. **`do_not_adopt` is a valid outcome.** No adjudicated accurate claims means `not_assessed`.
+
+## Pilot data and interpretation
+
+Codex helped draft the `work-evidence-v1` fixtures and labels. The set was reviewed before publication.
+Individual human adjudication before inference is undocumented. The follow-up v2 PR will commit a fresh,
+human-adjudicated set with balanced wording and policy v2 before any held-out run.
+
+The validator keeps case IDs, group IDs and claim-plus-evidence digests disjoint. Structural templates
+still recur across splits in `c019/h027`, `c022/h032`, `c024/h034`, `c028/h038` and `c043/h061`.
+The second sentence of `QUESTION` in [backends.py](backends.py) closely mirrors the successful-wrapper cases.
+The fixture annotation `asserts_pass` gives the baseline an advantage on Handoff statements. Real
+`HandoffStatement` records have only `text` and `citations`, while `TaskCheck` has a structured `status`.
+
+The schema validates `expected_verdict`. Policy `work.evidence.v1` scores binary flags and contradiction
+recall. Policy v2 will score multi-class accuracy, including whether a `too_broad` claim was incorrectly
+classified as `contradicts`.
 
 ## Offline run
 
@@ -52,8 +69,9 @@ uv run python -m evaluation.work.evidence_assessment --candidate deterministic_p
 ## One general LLM judge
 
 Set `JUDGE_MODEL` to the chosen provider model ID before calibration. Supply `--llm-key-file` or set
-`POWERCONTEXT_EVAL_LLM_API_KEY` or `OPENROUTER_API_KEY`, in that order. The default `--llm-base-url` is
-`https://openrouter.ai/api/v1/chat/completions`. An override is the complete OpenAI-compatible endpoint.
+`POWERCONTEXT_EVAL_LLM_API_KEY`. Only the default OpenRouter `--llm-base-url`,
+`https://openrouter.ai/api/v1/chat/completions`, falls back to `OPENROUTER_API_KEY`.
+An override is the complete OpenAI-compatible endpoint and requires the judge's own credential.
 Requests use temperature zero and a 30-second HTTP timeout.
 Use the same model, endpoint and credential options in both commands. The prompt in [backends.py](backends.py)
 defines the permitted JSON verdict and rationale codes.
@@ -71,7 +89,9 @@ uv run python -m evaluation.work.evidence_assessment --candidate deterministic_p
 Compare the two hosted reports against their same-input deterministic results. Verify matching
 `dataset_hashes`, `evaluation_code_digest` and `policy_version` across runs. Reports bind the Git commit,
 code manifest, endpoint digest and requested model ID. A versioned ID cannot guarantee immutable hosted weights.
-A calibration-only report can be reused only with matching inputs and complete measurements. Without one, a
+Fresh and reused model calibration require `MIN_CALIBRATION_ANSWER_RATE = 0.8`. At least 20 of the 24 eligible
+cases must return a non-fallback answer, including deliberate abstentions. Incomplete calibration selects no
+configuration and never starts held-out calls. A saved report must match the current inputs. Without one, a
 full run calibrates and freezes the winning configuration in memory before starting held-out requests.
 `--configuration` asserts the selected Jev winner. It cannot override calibration.
 
@@ -80,8 +100,10 @@ failures. An interrupted checkpoint alone cannot substitute for calibration. Aut
 errors stop calls. Reports exclude credentials, prompts, evidence bodies and raw responses. Exact reference IDs
 remain visible. Calibration calls reused in a later report represent the original spend.
 
-Read `held_out.overall`, `by_category` and `by_language` alongside `deterministic_baseline`. Compare
+Read `held_out.overall`, `by_category` and `by_language` alongside `deterministic_baseline`.
+`judged_false_accusation_rate` counts flags among adjudicated accurate claims. The effective
+`false_accusation_rate` includes every accurate claim and counts flags even on abstentions. Compare
 `missed_unsupported_rate` with `effective_missed_unsupported_rate` to see how abstentions and outages affect
 review. Missing or stale inputs remain unknown and flagged. Backend failures remain unknown and unflagged.
 A dash in Markdown denotes unavailable measurements. The JSON includes known usage subtotals when totals
-are unknown. The decision is advisory and specific to these small, manually labelled samples.
+are unknown. The decision applies only to these pilot fixtures.
