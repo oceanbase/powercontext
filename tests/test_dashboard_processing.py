@@ -144,6 +144,7 @@ def test_memory_source_login_returns_to_the_exact_memory(dashboard):
     page = dashboard.get("/dashboard/notes", params={"scope": scope, "artifact": artifact, "revision": 1, "lang": "en"})
     source_url = links(page.text, f"/dashboard/evidence/{old['sources'][0]['source_id']}")[0]
     token = dashboard.headers.pop("Authorization").removeprefix("Bearer ")
+    dashboard.base_url = "http://127.0.0.1"
     login = dashboard.get(source_url)
     assert login.status_code == 401
     match = re.search(r'name="next" value="([^"]+)"', login.text)
@@ -157,7 +158,7 @@ def test_memory_source_login_returns_to_the_exact_memory(dashboard):
     resumed = dashboard.post(
         "/dashboard/session",
         data={"token": token, "next": destination},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "http://127.0.0.1"},
         follow_redirects=False,
     )
     assert resumed.status_code == 303

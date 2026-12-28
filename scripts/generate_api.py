@@ -521,12 +521,26 @@ def _with_nested_model_defaults(source: str) -> str:
     return source
 
 
+def _token_constraints(schemas: dict[str, Schema | Reference]) -> tuple[int, frozenset[str]]:
+    token_schema = schemas["CreatePersonalToken"]
+    if not isinstance(token_schema, Schema) or not token_schema.properties:
+        raise ContractGenerationError("CreatePersonalToken", token_schema)
+    scopes = token_schema.properties["scope_ids"]
+    if not isinstance(scopes, Schema) or not scopes.maxItems:
+        raise ContractGenerationError("scope_ids", scopes)
+    profile = token_schema.properties["permission_profile"]
+    if not isinstance(profile, Schema) or not profile.enum:
+        raise ContractGenerationError("permission_profile", profile)
+    return scopes.maxItems, frozenset(str(item) for item in profile.enum)
+
+
 def _generate_operations(
     contract: OpenAPI,
     schemas: dict[str, Schema | Reference],
 ) -> str:
     imports: set[tuple[str, str]] = set()
     operations: list[str] = []
+    scope_limit, allowed_profiles = _token_constraints(schemas)
     feature_operations: list[tuple[str, OpenAPIOperation]] = []
     for path, path_item in (contract.paths or {}).items():
         if isinstance(path_item, dict):
@@ -541,6 +555,17 @@ def _generate_operations(
             operation_id = operation.operationId
             feature_operations.append((operation_id, operation))
             access = _access_requirement(operation, operation_id)
+            security = operation.security if operation.security is not None else contract.security or []
+            session = any("SessionCookie" in requirement for requirement in security)
+            bearer = any("BearerAuth" in requirement for requirement in security)
+            profiles = (operation.model_extra or {}).get("x-pat-profiles", [])
+            if (
+                not isinstance(profiles, list)
+                or any(not isinstance(item, str) or item not in allowed_profiles for item in profiles)
+                or len(set(profiles)) != len(profiles)
+                or (profiles and (access is None or not bearer))
+            ):
+                raise ContractGenerationError(f"{operation_id} x-pat-profiles", profiles)  # noqa: TRY003
             parameters = _operation_parameters(path_item, operation)
             request_model = _request_model(operation, parameters, schemas)
             if request_model is not None:
@@ -575,12 +600,15 @@ def _generate_operations(
                         for code, response in operation.responses.items()
                     },
                     access=access,
+                    pat_profiles=tuple(profiles),
+                    session_cookie=("optional" if bearer else "required") if session else None,
                 )
             )
 
     feature_contracts = _feature_contracts(contract, feature_operations)
     import_lines = "\n".join(f"from {module} import {name}" for module, name in sorted(imports))
     rendered_operations = "\n\n".join(operations)
+    operation_names = ", ".join(name.upper() for name, _ in feature_operations)
     source = f"""# generated from openapi/powercontext.yaml; do not edit.
 
 from __future__ import annotations
@@ -595,6 +623,7 @@ OPENAPI_VERSION = {contract.openapi!r}
 API_TITLE = {contract.info.title!r}
 API_DESCRIPTION = {contract.info.description!r}
 API_VERSION = {contract.info.version!r}
+TOKEN_SCOPE_LIMIT = {scope_limit!r}
 FEATURE_CONTRACTS: dict[str, dict[str, JsonValue]] = {pformat(feature_contracts, sort_dicts=False)}
 
 RequestT = TypeVar("RequestT")
@@ -615,6 +644,8 @@ class Operation(BaseModel, Generic[RequestT, ResponseT]):
     scope_mode: Literal["none", "current", "selection"]
     responses: dict[int | str, dict[str, JsonValue]]
     access: AccessRequirement | None
+    pat_profiles: tuple[str, ...] = ()
+    session_cookie: Literal["optional", "required"] | None = None
 
 
 class AccessRequirement(BaseModel):
@@ -625,6 +656,11 @@ class AccessRequirement(BaseModel):
 
 
 {rendered_operations}
+
+
+OPERATIONS_BY_ROUTE = {{
+    (op.method, op.path): op for op in ({operation_names},)
+}}
 """
     formatter = CodeFormatter(
         python_version=PythonVersion.PY_311,
@@ -885,6 +921,8 @@ def _render_operation(
     scope_mode: Literal["none", "current", "selection"],
     responses: dict[int | str, dict[str, JsonValue]],
     access: _AccessRequirement | None,
+    pat_profiles: tuple[str, ...],
+    session_cookie: str | None,
 ) -> str:
     request_type = "None" if request_model is None else request_model
     response_type = "None" if response_model is None else response_model
@@ -897,6 +935,11 @@ def _render_operation(
         f"scope_id_field={access['scope_id_field']!r}, "
         f"resolver={access['resolver']!r})"
     )
+    credentials = ""
+    if pat_profiles:
+        credentials += f"\n    pat_profiles={pat_profiles!r},"
+    if session_cookie:
+        credentials += f"\n    session_cookie={session_cookie!r},"
     return f"""{constant_name} = Operation[{request_type}, {response_type}](
     method={method!r},
     path={path!r},
@@ -910,7 +953,7 @@ def _render_operation(
     tags={tags!r},
     scope_mode={scope_mode!r},
     responses={pformat(responses, width=100, sort_dicts=False)},
-    access={rendered_access},
+    access={rendered_access},{credentials}
 )"""
 
 

@@ -19,11 +19,13 @@ import json
 import re
 import shutil
 import subprocess
+from secrets import token_urlsafe
 
 import httpx
 import pytest
 
-from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, create_scope, running_server
+from tests.e2e.account_client import browser_client, register_owner
+from tests.e2e.plugin_server import create_scope, dashboard_sign_in, running_server
 
 PLUGIN = """
 from pydantic import BaseModel
@@ -91,11 +93,54 @@ plugin = ArtifactPlugin(
 PAGE = '<!doctype html><title>Demo</title><script src="/dashboard/plugins/_client.js"></script>'
 
 
-def test_plugin_page_is_sandboxed_and_forwards_only_same_origin_session_requests(tmp_path):
+def _demo_plugin(tmp_path):
     plugins = tmp_path / "plugins"
     (plugins / "demo" / "ui").mkdir(parents=True)
     (plugins / "demo" / "plugin.py").write_text(PLUGIN, encoding="utf-8")
     (plugins / "demo" / "ui" / "index.html").write_text(PAGE, encoding="utf-8")
+    return plugins
+
+
+@pytest.mark.anyio
+async def test_member_plugin_delegation_cannot_exceed_current_scope_grant(tmp_path):
+    env = {"POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true"}
+    async with (
+        running_server(tmp_path, _demo_plugin(tmp_path), public_cli=True, extra_env=env) as admin,
+        browser_client(admin) as browser,
+    ):
+        owner = await register_owner(admin, browser, token_urlsafe(32))
+        scope = await create_scope(admin, "independent")
+        notes = f"/dashboard/plugins/demo/artifacts/{scope}"
+        # Membership as an organization administrator does not grant access to this Scope.
+        assert (await browser.get(notes)).status_code == 403
+        binding = await admin.post(
+            "/v1/access/bindings/create",
+            json={
+                "subject": {"type": "user", "id": owner},
+                "resource": {"type": "scope", "scope_id": scope},
+                "role": "scope.viewer",
+                "idempotency_key": "viewer",
+            },
+        )
+        assert binding.status_code == 201
+        visible = await browser.get(notes)
+        assert visible.status_code == 200 and visible.json()["items"] == []
+        assert (await browser.post(notes, json={"content": {"text": "private"}})).status_code == 403
+        assert (await browser.get(notes, headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"})).status_code == 403
+        revoked = await admin.post(
+            "/v1/access/bindings/revoke",
+            json={
+                "binding_id": binding.json()["binding_id"],
+                "expected_version": binding.json()["version"],
+                "idempotency_key": "revoke",
+            },
+        )
+        assert revoked.status_code == 200
+        assert (await browser.get(notes)).status_code == 403
+
+
+def test_plugin_page_is_sandboxed_and_forwards_only_same_origin_session_requests(tmp_path):
+    plugins = _demo_plugin(tmp_path)
     pages = "/dashboard/plugins/demo"
     environment = {
         "POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true",
@@ -127,14 +172,13 @@ def test_plugin_page_is_sandboxed_and_forwards_only_same_origin_session_requests
                 )
                 assert unauthenticated.status_code == 401
 
-            session = {"powercontext_dashboard_token": ADMIN_AUTHORIZATION_VALUE}
-            async with httpx.AsyncClient(base_url=client.base_url, cookies=session, timeout=20) as browser:
+            async with httpx.AsyncClient(base_url=client.base_url, timeout=20) as browser:
+                same_origin = await dashboard_sign_in(browser)
                 page = await browser.get(pages, params={"lang": "en"})
                 assert page.status_code == 200, page.text
                 assert 'sandbox="allow-scripts' in page.text and "Demo notes" in page.text
                 assert f'href="{pages}?' in (await browser.get("/dashboard/home")).text
 
-                same_origin = {"Sec-Fetch-Site": "same-origin"}
                 echoed = await browser.post(f"{pages}/api/echo", json={"text": "hello"}, headers=same_origin)
                 assert echoed.status_code == 200, echoed.text
                 assert echoed.json() == {"text": "hello"}
@@ -250,12 +294,14 @@ def test_host_page_forwards_only_destinations_inside_its_plugin(tmp_path):
 
     async def host_page() -> str:
         environment = {"POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true"}
-        async with running_server(tmp_path, plugins, extra_env=environment) as client:
-            session = {"powercontext_dashboard_token": ADMIN_AUTHORIZATION_VALUE}
-            async with httpx.AsyncClient(base_url=client.base_url, cookies=session, timeout=20) as browser:
-                page = await browser.get("/dashboard/plugins/demo", params={"lang": "en"})
-                assert page.status_code == 200, page.text
-                return page.text
+        async with (
+            running_server(tmp_path, plugins, extra_env=environment) as client,
+            httpx.AsyncClient(base_url=client.base_url, timeout=20) as browser,
+        ):
+            await dashboard_sign_in(browser)
+            page = await browser.get("/dashboard/plugins/demo", params={"lang": "en"})
+            assert page.status_code == 200, page.text
+            return page.text
 
     (script,) = re.findall(r"<script>\s*(me\(\)\.run\(section => \{.*?)</script>", asyncio.run(host_page()), re.S)
     (tmp_path / "host-page.js").write_text(script, encoding="utf-8")

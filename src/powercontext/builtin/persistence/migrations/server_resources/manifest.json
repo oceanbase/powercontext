@@ -79,7 +79,7 @@
   ],
   "gateway_state": {
     "revision": "000",
-    "sqlite_fingerprint": "e7c1393aee8b539af5f97457e4a756727c730e1597a0e632410b6daaab06b6dd"
+    "sqlite_fingerprint": "7c8fa85adfb184654aefcd09b064b7112d493f91d04c064a316fb92453cc0ffc"
   },
   "sqlite_baselines": {
     "11e8770068a5fe32dfb25681564dbbe586ba0fd0238ed01adf1b09dde8a49f22": "s1300"
@@ -134,7 +134,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "88d32ca840b1893cce4dfdc0408fb8d2460c6fb5185daf7a45719da8b2d2d862"
+      "2e890fe89520a688d8c4af63742a242d2f454ad342f6ad47a6279505eb7b5dc5"
     ]
   },
   "affected_objects": [
@@ -268,7 +268,19 @@
     "pc_organization_scope_owners",
     "pc_organizations",
     "pc_projects",
-    "pc_teams"
+    "pc_teams",
+    "ix_pc_auth_recovery_account",
+    "ix_pc_auth_sessions_absolute",
+    "ix_pc_auth_sessions_account",
+    "ix_pc_auth_sessions_idle",
+    "ix_pc_auth_tokens_account",
+    "pc_auth_passwords",
+    "pc_auth_rate_limits",
+    "pc_auth_recovery_codes",
+    "pc_auth_sessions",
+    "pc_auth_token_scopes",
+    "pc_auth_tokens",
+    "ix_pc_auth_rate_limits_updated"
   ],
   "readiness_scope": "server",
   "retained_objects": [

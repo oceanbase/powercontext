@@ -19,9 +19,11 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 
 from powercontext.builtin.authz import AccessAuditContext, AccessIdentityRequiredError, PrincipalRef
+from powercontext.builtin.authz._pat import PatToken, begin_pat, reset_pat
 from powercontext.server.authentication import AuthenticationResult
 
 _internal_bridge: ContextVar[bool] = ContextVar("powercontext_internal_bridge", default=False)
+dashboard_delegation: ContextVar[bool] = ContextVar("powercontext_dashboard_delegation", default=False)
 _request_id: ContextVar[str | None] = ContextVar("powercontext_request_id", default=None)
 _principal: ContextVar[PrincipalRef | None] = ContextVar("powercontext_principal", default=None)
 _authentication: ContextVar[AuthenticationResult | None] = ContextVar("powercontext_authentication", default=None)
@@ -53,14 +55,28 @@ def current_principal() -> PrincipalRef | None:
 
 def bind_authentication(
     result: AuthenticationResult,
-) -> tuple[Token[AuthenticationResult | None], Token[PrincipalRef | None]]:
+) -> tuple[Token[AuthenticationResult | None], Token[PrincipalRef | None], PatToken | None]:
     """Bind one immutable trusted authentication result for the request lifetime."""
 
-    return _authentication.set(result), _principal.set(result.subject)
+    pat = None
+    credential = result.credential
+    if credential is not None and credential.kind == "pat":
+        pat = begin_pat(
+            result.subject,
+            credential_id=credential.credential_id,
+            permission_profile=credential.permission_profile,
+            resource_mode=credential.resource_mode,
+            scope_ids=credential.scope_ids,
+        )
+    return _authentication.set(result), _principal.set(result.subject), pat
 
 
-def reset_authentication(tokens: tuple[Token[AuthenticationResult | None], Token[PrincipalRef | None]]) -> None:
-    authentication_token, principal_token = tokens
+def reset_authentication(
+    tokens: tuple[Token[AuthenticationResult | None], Token[PrincipalRef | None], PatToken | None],
+) -> None:
+    authentication_token, principal_token, pat = tokens
+    if pat is not None:
+        reset_pat(pat)
     _principal.reset(principal_token)
     _authentication.reset(authentication_token)
 
@@ -91,7 +107,7 @@ def require_principal() -> PrincipalRef:
 def access_audit_context(operation: str) -> AccessAuditContext:
     authentication = current_authentication()
     return AccessAuditContext(
-        transport="mcp" if is_internal_bridge() else "http",
+        transport="mcp" if is_internal_bridge() else "dashboard" if dashboard_delegation.get() else "http",
         operation=operation,
         request_id=current_request_id(),
         actor=None if authentication is None else authentication.actor,
@@ -108,6 +124,7 @@ __all__ = [
     "current_authentication",
     "current_principal",
     "current_request_id",
+    "dashboard_delegation",
     "is_internal_bridge",
     "require_principal",
     "reset_authentication",

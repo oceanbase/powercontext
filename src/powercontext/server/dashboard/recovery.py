@@ -15,15 +15,11 @@ from pydantic import ValidationError
 
 from powercontext.http._generated.models import RetryTopicMemoryProcessingRequest, RetryTopicMemoryProcessingResponse
 from powercontext.server.dashboard.errors import ReadError
-from powercontext.server.dashboard.session import same_origin
+from powercontext.server.dashboard.interactive import submission_form
 
 
 async def submit_topic_retry(api, request):
-    if not same_origin(request):
-        raise ReadError(403, "cross_origin_request")
-    if len(await request.body()) > 2000:
-        raise ReadError(413, "invalid_request")
-    form = await request.form()
+    form = await submission_form(request, limit=2000)
     if set(form) != {"scope", "block_id"} or any(len(form.getlist(key)) != 1 for key in form):
         raise ReadError(422, "invalid_request")
     try:

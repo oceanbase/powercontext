@@ -224,13 +224,13 @@ powercontext config validate --env-file /path/to/powercontext.env
 powercontext server run --env-file /path/to/powercontext.env
 ```
 
-Open `http://127.0.0.1:8000/dashboard/home`, using the actual port if you change it. With authentication disabled, the page opens directly. When enabled, sign in with the Server token and configure connected Agents to use it for API and MCP requests. The CLI does not automatically load a directory's `.env` file.
+Open `http://127.0.0.1:8000/dashboard/home`, using the actual port if you change it. With authentication disabled, the page opens directly. In enforced mode, members sign in with an email address and password and create a separate personal access token for each connected Agent. The CLI does not automatically load a directory's `.env` file.
 
 The first visit selects the Server default Scope. Pages are empty until content is saved. Save a Memory through an Agent or public API, then refresh Memories in the same Scope. Experiences, skills, handoffs, and usage also come from saved records. The Dashboard does not capture sessions, run generation, or approve candidates. The Dashboard and Agent must use the same Server and Scope.
 
 Open **Profile** to read the saved profile, inspect **Version history**, or verify its sources. Selecting a historical revision does not change the current profile. In **Handoff**, use **Export Markdown** on a collection entry or its detail page to download that exact revision, including its full text, omissions, and citations. If sign-in expires, sign in again to return to the selected detail, then repeat the download.
 
-When authentication is enabled, all token holders use one identity. Multi-user RBAC deployments should leave the Dashboard disabled and use the API, MCP, or host integrations. See [Deploy the Server](../operate/deploy-server.md) for network and credential configuration.
+The deployment token represents a shared administrator identity. Use [member accounts](../workflows/scopes-and-access.md#onboard-an-organization) for individual access. See [Deploy the Server](../operate/deploy-server.md) for network and credential configuration.
 
 This minimal launch does not enable model-backed extraction or vector search. To generate and validate one explicit environment file for those capabilities, continue with the [Enable extraction and vector search](configure-models.md).
 

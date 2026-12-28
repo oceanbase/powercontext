@@ -3965,6 +3965,160 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	login_account: {
+		method: "POST",
+		path: "/v1/auth/login",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	get_auth_session: {
+		method: "GET",
+		path: "/v1/auth/session",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	logout_account: {
+		method: "POST",
+		path: "/v1/auth/logout",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: ["X-CSRF-Token", "Origin"],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	reauthenticate_account: {
+		method: "POST",
+		path: "/v1/auth/reauthenticate",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: ["X-CSRF-Token", "Origin"],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	change_account_password: {
+		method: "PUT",
+		path: "/v1/auth/password",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: ["X-CSRF-Token", "Origin"],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	reset_account_password: {
+		method: "POST",
+		path: "/v1/auth/password/reset",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_my_sessions: {
+		method: "GET",
+		path: "/v1/my/sessions",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	revoke_my_session: {
+		method: "DELETE",
+		path: "/v1/my/sessions/{session_id}",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["session_id"],
+		queryParams: [],
+		headerParams: ["X-CSRF-Token", "Origin"],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	revoke_other_sessions: {
+		method: "POST",
+		path: "/v1/my/sessions/revoke-others",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: ["X-CSRF-Token", "Origin"],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_my_tokens: {
+		method: "GET",
+		path: "/v1/my/tokens",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	create_my_token: {
+		method: "POST",
+		path: "/v1/my/tokens",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: ["X-CSRF-Token", "Origin"],
+		successStatuses: [201],
+		emptyStatuses: []
+	},
+	revoke_my_token: {
+		method: "DELETE",
+		path: "/v1/my/tokens/{token_id}",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["token_id"],
+		queryParams: [],
+		headerParams: ["X-CSRF-Token", "Origin"],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	revoke_all_tokens: {
+		method: "POST",
+		path: "/v1/my/tokens/revoke-all",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: ["X-CSRF-Token", "Origin"],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	issue_password_reset: {
+		method: "POST",
+		path: "/v1/admin/accounts/{account_id}/password-reset",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["account_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [201],
+		emptyStatuses: []
+	},
 	get_organization: {
 		method: "GET",
 		path: "/v1/orgs/{slug}",
@@ -4063,17 +4217,6 @@ const OPERATIONS = {
 		headerParams: [],
 		successStatuses: [200],
 		emptyStatuses: []
-	},
-	rotate_organization_account_token: {
-		method: "PUT",
-		path: "/v1/my/account-token",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [204],
-		emptyStatuses: [204]
 	},
 	list_my_organization_requests: {
 		method: "GET",

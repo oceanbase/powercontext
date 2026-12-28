@@ -17,17 +17,21 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 from secrets import compare_digest
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
+
+from fastapi.security.utils import get_authorization_scheme_param
 
 from powercontext.builtin.authz import GroupRef, PrincipalRef
 from powercontext.server.organization.accounts import (
-    AccountBearerStore,
     OrganizationAccount,
     OrganizationDirectoryUnavailableError,
+    email_key,
 )
 
 _MAX_AUTHENTICATED_GROUPS = 100
@@ -43,6 +47,18 @@ class AuthenticationRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class CredentialContext:
+    """Server-side properties of the credential used by this particular request."""
+
+    kind: Literal["session", "pat", "static_bearer", "external"]
+    credential_id: str
+    permission_profile: str | None = None
+    resource_mode: Literal["all_authorized", "selected"] | None = None
+    scope_ids: frozenset[str] = frozenset()
+    authenticated_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AuthenticationResult:
     """Immutable trusted identity facts for one request."""
 
@@ -50,8 +66,11 @@ class AuthenticationResult:
     actor: PrincipalRef | None = None
     subject_groups: tuple[GroupRef, ...] = ()
     credential_id: str | None = None
+    credential: CredentialContext | None = None
 
     def __post_init__(self) -> None:
+        if self.credential is not None and self.credential.credential_id != self.credential_id:
+            raise ValueError("Inconsistent credential identity")  # noqa: TRY003
         if not isinstance(self.subject, PrincipalRef) or (
             self.actor is not None and not isinstance(self.actor, PrincipalRef)
         ):
@@ -98,12 +117,28 @@ class AuthenticationProvider(Protocol):
     async def readiness(self) -> ProviderReadiness: ...
 
 
+def bearer_credential(authorization: str | None, *, allow_pat: bool = False) -> str | None:
+    scheme, credential = get_authorization_scheme_param(authorization)
+    if (
+        scheme.lower() != "bearer"
+        or authorization != f"{scheme} {credential}"
+        or not re.fullmatch(r"[!-~]+", credential)
+        or "," in credential
+        or credential.startswith("pc_sess_")
+        or (not allow_pat and credential.startswith("pc_pat_"))
+    ):
+        return None
+    return credential
+
+
 class StaticBearerAuthenticationProvider:
     """Map one constant-time validated bearer token to one fixed service Principal."""
 
     def __init__(self, token: str, principal: PrincipalRef) -> None:
         if not token:
             raise ValueError("Bearer token must not be empty")  # noqa: TRY003
+        if token.startswith(("pc_sess_", "pc_pat_")):
+            raise ValueError("Reserved bearer credential prefix")  # noqa: TRY003
         self._token = token.encode()
         self._principal = principal
 
@@ -115,16 +150,8 @@ class StaticBearerAuthenticationProvider:
         return compare_digest(self.bearer_digest, token_digest)
 
     async def authenticate(self, request: AuthenticationRequest, /) -> AuthenticationResult:
-        authorization = request.headers.get("authorization")
-        if authorization is None:
-            raise AuthenticationRejectedError
-        scheme, separator, credential = authorization.partition(" ")
-        if (
-            not separator
-            or scheme.casefold() != "bearer"
-            or not credential
-            or not compare_digest(credential.encode(), self._token)
-        ):
+        credential = bearer_credential(request.headers.get("authorization"))
+        if credential is None or not compare_digest(credential.encode(), self._token):
             raise AuthenticationRejectedError
         return AuthenticationResult(subject=self._principal, credential_id="static-bearer")
 
@@ -138,6 +165,7 @@ __all__ = (
     "AuthenticationRequest",
     "AuthenticationResult",
     "AuthenticationUnavailableError",
+    "CredentialContext",
     "ProviderReadiness",
     "StaticBearerAuthenticationProvider",
 )
@@ -216,7 +244,7 @@ class MultiBearerAuthenticationProvider:
             email = identity.get("verified_email", "")
             if not isinstance(email, str):
                 raise OrganizationDirectoryUnavailableError
-            email = email.strip().casefold()
+            email = email_key(email)
             profile = OrganizationAccount(principal, email, name=principal.description or principal.id)
             if not email:
                 accounts.setdefault(principal.id, profile)
@@ -260,31 +288,5 @@ class MultiBearerAuthenticationProvider:
 
 def bearer_token_digest(headers: Mapping[str, str]) -> str | None:
     """Return the digest of the Bearer credential carried by an HTTP request."""
-    scheme, separator, credential = headers.get("authorization", "").partition(" ")
-    if not separator or scheme.casefold() != "bearer" or not credential:
-        return None
-    return sha256(credential.encode()).hexdigest()
-
-
-class OrganizationBearerAuthenticationProvider:
-    """Authenticate shared-database accounts through the existing Bearer boundary."""
-
-    def __init__(self, accounts: Callable[[], AccountBearerStore | None], fallback: AuthenticationProvider) -> None:
-        self._accounts = accounts
-        self._fallback = fallback
-
-    async def authenticate(self, request: AuthenticationRequest, /) -> AuthenticationResult:
-        try:
-            return await self._fallback.authenticate(request)
-        except AuthenticationRejectedError:
-            accounts = self._accounts()
-            digest = bearer_token_digest(request.headers)
-            if accounts is None or digest is None:
-                raise
-            account_id = await accounts.account_id_for_token(digest)
-            if account_id is None:
-                raise
-        return AuthenticationResult(PrincipalRef(type="user", id=account_id), credential_id=account_id)
-
-    async def readiness(self) -> ProviderReadiness:
-        return await self._fallback.readiness()
+    credential = bearer_credential(headers.get("authorization"))
+    return sha256(credential.encode()).hexdigest() if credential is not None else None

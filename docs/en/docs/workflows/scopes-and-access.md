@@ -34,9 +34,7 @@ callers without that permission receive 403 without the target ID.
 ## Enable access control
 
 For shared or remote use, follow [deployment authentication](../operate/deploy-server.md#enable-authentication) and
-set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`. The built-in static bearer token represents one administrator
-Principal; it does not distinguish individual users. A multi-user deployment must supply an Authentication Provider
-and an appropriate AccessControlService as described in [Configuration](../operate/configuration.md).
+set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`. The deployment token identifies a single administrator. Use [organization accounts](#onboard-an-organization) for local members or supply an Authentication Provider for external identities. See [Configuration](../operate/configuration.md).
 
 Inspect `GET /v1/access/me` for the active identity and provider capabilities. Roles and Bindings govern Server,
 Scope, and Artifact actions. Scope creation requires `server.admin`; Prompt changes require current `scope.admin`.
@@ -54,9 +52,7 @@ target's tags follows that target's write permission. Use [Tags](manage-artifact
 
 ## Team access
 
-Teams use the API, MCP, or host integrations with their own identities and permissions. The Dashboard is limited to
-personal and demonstration deployments, with optional static token authentication. It is not a team RBAC interface; leave
-`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` in team deployments.
+Give each member their own identity. Use the Dashboard for interactive sessions and separate personal access tokens (PATs) for tools.
 
 ## Onboard an organization
 
@@ -74,11 +70,11 @@ Organization administrators issue subsequent codes for that organization through
 `POST /v1/orgs/{slug}/members/invite`. Existing accounts accept pending invitations through
 `POST /v1/my/org-membership-requests/{slug}/accept`.
 
-The Python client's `register_organization_account` generates a random Bearer token and calls the supplied
-`save_token` callback before it sends `POST /v1/org-registration`. The request carries the invitation code
-and SHA-256 token digest. Pass the saved token back through the `token` argument when retrying. The client
-uses that token for subsequent Bearer requests. The Server stores the account and digest in the shared database.
-Use the returned `personal_scope_id` as the explicit Scope for the first session.
+Members open `/dashboard/join` and enter their invitation code, or follow the private join link. Confirm the invited email and set a password of 15–256 Unicode characters. Spaces are significant. The Python equivalent is `await client.register_organization_account(code, password=password, name=name)`. Registration returns the personal Scope ID and sets an HttpOnly session cookie. Invitations are single-use. If the response is lost, sign in with the same email and password. Reusing the invitation returns `409`.
+
+In **Account security**, create a separate named PAT for each tool. Select `read` for retrieval, `contribute` for reading and writing, `review` for review decisions, or `workspace` for supported workspace operations. Limit the token to selected Scopes or explicitly allow all authorized resources. A PAT can only narrow current grants and cannot manage accounts, memberships or permissions. Organization removal revokes all local PATs.
+
+Copy the secret once into the host's credential store. Use `PowerContextClient(base_url, token=pat)` or send `Authorization: Bearer <pat>` to the API or MCP. A repeated creation request with the same idempotency key returns metadata only. Revoke the token and issue a replacement if the secret was lost. For members without `server.observe`, use an explicit Scope ID or discover readable Scopes through `POST /v1/access/resources/list` with `{"action":"scope.read","resource_type":"scope"}`.
 
 Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can pass
 an existing account directory to `create_server_app` for authenticated accounts provisioned outside PowerContext.

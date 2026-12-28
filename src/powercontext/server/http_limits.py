@@ -18,26 +18,77 @@ from __future__ import annotations
 
 import re
 
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from powercontext.http import ErrorDetail, ErrorResponse
 from powercontext.http._generated.operations import ENROLL_REMOTE_SKILL_TARGET
 from powercontext.server.context import is_internal_bridge
-from powercontext.server.dashboard.session import DASHBOARD_SESSION_MAX_BODY_BYTES
-from powercontext.server.middleware import is_bodyless_public_request
 
+_BODYLESS_PUBLIC_PATHS = frozenset({"/", "/docs", "/health/live", "/health/ready"})
+_PLUGIN_ASSET = re.compile(r"^/dashboard/plugins/[a-z][a-z0-9-]*/ui/")
 _PLUGIN_API = re.compile(r"^/(?:v1|dashboard)/plugins/[^/]+/api/")
 _REMOTE_ENROLLMENT_MAX_BODY_BYTES = 8 * 1024
+DASHBOARD_SESSION_MAX_BODY_BYTES = 32 * 1024
+
+
+def is_bodyless_public_request(scope: Scope, *, dashboard_enabled: bool) -> bool:
+    if scope["method"] not in {"GET", "HEAD"}:
+        return False
+    path = scope["path"]
+    return (
+        path in _BODYLESS_PUBLIC_PATHS
+        or path == "/dashboard/static/account.js"
+        or (
+            dashboard_enabled
+            and (
+                path.startswith("/dashboard/static/")
+                # Plugin page files are plugin code and assets, never user data.
+                or path == "/dashboard/plugins/_client.js"
+                or _PLUGIN_ASSET.match(path) is not None
+            )
+        )
+    )
 
 
 class HttpAdmissionMiddleware:
     """Bound concurrent external response lifetimes."""
 
-    def __init__(self, app: ASGIApp, *, max_concurrent_requests: int) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_concurrent_requests: int,
+        max_request_body_bytes: int,
+        plugin_api_max_body_bytes: int | None,
+        dashboard_enabled: bool,
+    ) -> None:
         self.app = app
         self._max_requests = max_concurrent_requests
         self._active = 0
+        self._max_body = max_request_body_bytes
+        self._plugin_max_body = plugin_api_max_body_bytes or max_request_body_bytes
+        self._dashboard_enabled = dashboard_enabled
+
+    def _limit(self, scope: Scope) -> int:
+        path = scope["path"]
+        if path == ENROLL_REMOTE_SKILL_TARGET.path:
+            return min(self._max_body, _REMOTE_ENROLLMENT_MAX_BODY_BYTES)
+        if self._dashboard_enabled and scope["method"] == "POST" and path == "/dashboard/session":
+            return min(self._max_body, DASHBOARD_SESSION_MAX_BODY_BYTES)
+        return self._plugin_max_body if _PLUGIN_API.match(path) else self._max_body
+
+    @staticmethod
+    def _declared_too_large(scope: Scope, limit: int) -> bool:
+        for name, value in scope.get("headers", []):
+            if name == b"content-length":
+                try:
+                    if int(value) > limit:
+                        return True
+                except ValueError:
+                    continue
+        return False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         # MCP's trusted in-process HTTP projection belongs to its admitted request.
@@ -50,10 +101,17 @@ class HttpAdmissionMiddleware:
                     error=ErrorDetail(code="server_overloaded", message="The Server is at HTTP capacity.", details=None)
                 ).model_dump(mode="json"),
                 status_code=503,
-                headers={"Retry-After": "1"},
+                headers={"Retry-After": "1", "Cache-Control": "no-store"},
             )
             await response(scope, receive, send)
             return
+        # Reject declared oversize before authentication can touch session or PAT activity.
+        # Streaming uploads still wait for authentication before buffering any bytes.
+        limit = self._limit(scope)
+        if self._declared_too_large(scope, limit):
+            await _reject_body(scope, receive, send)
+            return
+        scope["powercontext.body_limit"] = limit
         # Admission has no await between checking capacity and reserving a slot.
         self._active += 1
         released = False
@@ -88,76 +146,48 @@ class _RequestBodyDisconnected(Exception):
     """The client left before its request body arrived."""
 
 
+class RequestBodyTooLarge(ValueError):
+    """The streaming request exceeded its applicable byte limit."""
+
+
+async def limited_body(request: Request, limit: int) -> bytearray:
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > limit - len(body):
+            raise RequestBodyTooLarge
+        body.extend(chunk)
+    return body
+
+
 class HttpRequestBodyLimitMiddleware:
     """Bound external request bodies before downstream parsing."""
 
-    def __init__(
-        self,
-        app: ASGIApp,
-        *,
-        max_request_body_bytes: int,
-        plugin_api_max_body_bytes: int | None = None,
-        dashboard_enabled: bool = False,
-    ) -> None:
+    def __init__(self, app: ASGIApp, *, dashboard_enabled: bool) -> None:
         self.app = app
-        self._max_body = max_request_body_bytes
-        # Plugin routes declare their own limits under a separate deployment ceiling.
-        self._plugin_max_body = plugin_api_max_body_bytes or max_request_body_bytes
         self._dashboard_enabled = dashboard_enabled
-
-    def _limit(self, scope: Scope) -> int:
-        path = scope["path"]
-        if path == ENROLL_REMOTE_SKILL_TARGET.path:
-            return min(self._max_body, _REMOTE_ENROLLMENT_MAX_BODY_BYTES)
-        if self._dashboard_enabled and scope["method"] == "POST" and path == "/dashboard/session":
-            return min(self._max_body, DASHBOARD_SESSION_MAX_BODY_BYTES)
-        return self._plugin_max_body if _PLUGIN_API.match(path) else self._max_body
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or is_internal_bridge():
             await self.app(scope, receive, send)
             return
-        limit = self._limit(scope)
-        if self._declared_too_large(scope, limit):
-            await _reject_body(scope, receive, send)
-            return
         if is_bodyless_public_request(scope, dashboard_enabled=self._dashboard_enabled):
             await self.app(scope, receive, send)
             return
-        body = await self._receive_body(scope, receive, send, limit)
-        if body is None:
+        if "powercontext.dashboard_form" in scope:
+            # The session guard already bounded and decoded the form.
+            await self.app(scope, receive, send)
             return
-        await self.app(scope, _replay_body(body, receive), send)
-
-    async def _receive_body(self, scope: Scope, receive: Receive, send: Send, limit: int) -> bytearray | None:
-        body = bytearray()
-        while True:
-            message = await receive()
-            if message["type"] == "http.disconnect":
-                # The BaseHTTPMiddleware layers around this one fail if no response
-                # is sent, so admission catches this outside them and ends the request.
-                raise _RequestBodyDisconnected
-            chunk = message.get("body", b"")
-            if len(chunk) > limit - len(body):
-                await _reject_body(scope, receive, send)
-                return None
-            body.extend(chunk)
-            if not message.get("more_body", False):
-                return body
-
-    @staticmethod
-    def _declared_too_large(scope: Scope, limit: int) -> bool:
-        for name, value in scope.get("headers", []):
-            if name == b"content-length":
-                try:
-                    if int(value) > limit:
-                        return True
-                except ValueError:
-                    continue
-        return False
+        try:
+            body = await limited_body(Request(scope, receive), scope["powercontext.body_limit"])
+        except ClientDisconnect as error:
+            raise _RequestBodyDisconnected from error
+        except RequestBodyTooLarge:
+            await _reject_body(scope, receive, send)
+            return
+        await self.app(scope, replay_body(body, receive), send)
 
 
-def _replay_body(body: bytearray, receive: Receive) -> Receive:
+def replay_body(body: bytearray, receive: Receive) -> Receive:
     complete = False
 
     async def replay() -> Message:
@@ -180,5 +210,6 @@ async def _reject_body(scope: Scope, receive: Receive, send: Send) -> None:
             )
         ).model_dump(mode="json"),
         status_code=413,
+        headers={"Cache-Control": "no-store"},
     )
     await response(scope, receive, send)

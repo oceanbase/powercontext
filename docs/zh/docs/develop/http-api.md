@@ -179,7 +179,7 @@ curl --fail \
 | Target 注册与 Receiver 同步 | 注册用一次性 enrollment code；reconcile / download / receipt 使用独立签发的 `TargetBearerAuth` |
 
 > [!NOTE]
-> 内置静态 token 仅代表单个本地管理员，无法区分多用户。多用户部署需为每位调用者认证独立 Principal 并接入 Authorization Provider。HTTP 与 MCP 共用同一鉴权策略；MCP 列表可见的工具在调用时仍受当前身份权限约束。
+> 部署令牌代表单个管理员。每位[组织成员](../workflows/scopes-and-access.md#启用组织并接纳成员)通过 `POST /v1/auth/login` 登录后，可在 `/v1/my/tokens` 签发个人访问令牌。HTTP 与 MCP 执行相同的授权和令牌限制。调用 MCP 列表中可见的工具仍需鉴权。
 
 ## 查找操作
 

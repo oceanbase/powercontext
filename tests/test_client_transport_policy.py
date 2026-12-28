@@ -20,6 +20,7 @@ import asyncio
 import importlib
 import json
 from pathlib import Path
+from secrets import token_urlsafe
 
 import httpx
 import pytest
@@ -285,3 +286,24 @@ def test_pydantic_ai_does_not_transfer_saved_consent_when_copying_settings(
     asyncio.run(agent.run("use the configured Server"))
     assert RecordingClient.instances[0].base_url == "http://other.example"
     assert RecordingClient.instances[0].allow_insecure_http is False
+
+
+@pytest.mark.anyio
+async def test_account_secrets_require_secure_transport_even_with_plaintext_opt_in():
+    url = "http://memory.example"
+    with pytest.raises(ValueError, match="non-loopback"):
+        PowerContextClient(url, allow_insecure_http=True, token="pc_pat_" + token_urlsafe(16))
+    async with PowerContextClient(url, allow_insecure_http=True) as client:
+        with pytest.raises(ValueError, match="HTTPS"):
+            await client.register_organization_account("invitation", password=token_urlsafe(24))
+        with pytest.raises(ValueError, match="HTTPS"):
+            await client.issue_password_reset("account")
+
+
+@pytest.mark.anyio
+async def test_invalid_registration_does_not_echo_the_password():
+    async with PowerContextClient("https://memory.example") as client:
+        invalid = token_urlsafe(6)
+        with pytest.raises(ValueError, match="Invalid invitation") as error:
+            await client.register_organization_account("invitation", password=invalid)
+        assert invalid not in str(error.value)

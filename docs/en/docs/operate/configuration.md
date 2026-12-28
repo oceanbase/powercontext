@@ -153,7 +153,8 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server startup directory | Resolution root for local project Agent Skill folders |
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | Enable Streamable HTTP MCP |
 | `POWERCONTEXT_SERVER_MCP_PATH` | `/mcp` | MCP path |
-| `POWERCONTEXT_SERVER_DASHBOARD_ENABLED` | `false` | Personal and demonstration Dashboard; local `ACCESS_MODE=disabled` needs no token, while `enforced` requires a static Bearer token; injected authentication or authorization Providers are unsupported |
+| `POWERCONTEXT_SERVER_DASHBOARD_ENABLED` | `false` | Member and deployment sign-in in enforced mode with a static deployment token. Local disabled mode requires no sign-in. Injected providers are unsupported. |
+| `POWERCONTEXT_SERVER_ACCOUNT_SECURITY` | JSON object | [Password hashing budget and PAT lifetimes](deploy-server.md#dashboard-and-account-security) |
 | `POWERCONTEXT_SERVER_AUTH_ENABLED` | `false` | Legacy static bearer switch; `true` maps to `ACCESS_MODE=enforced` and requires `AUTH_TOKEN` |
 | `POWERCONTEXT_SERVER_AUTH_TOKEN` | unset | Legacy static bearer token; used as compatibility authentication and mapped to the built-in administrator when no Authentication Provider is injected |
 | `POWERCONTEXT_SERVER_ACCESS_MODE` | `disabled` | The only supported Access switch: `disabled` or `enforced` |
@@ -405,15 +406,13 @@ authenticated Server over a network.
 trusted local boundary. `enforced` enables one policy enforcement point plus Binding and audit behavior. Authorization
 defaults to the built-in implementation and can be replaced through `create_server_app(access_control=...)`;
 Authentication is supplied through `create_server_app(authentication_provider=...)`. Without an injected Authentication
-Provider, the Server accepts only the legacy `AUTH_TOKEN` fallback and bootstraps its fixed `server-token` Principal as a
-built-in administrator. Startup fails when neither is available. The old `AUTH_ENABLED=true` plus `AUTH_TOKEN`
+Provider, configure `AUTH_TOKEN` to bootstrap the fixed `server-token` Principal as a deployment administrator. Startup fails when neither is available. The old `AUTH_ENABLED=true` plus `AUTH_TOKEN`
 configuration maps automatically to `ACCESS_MODE=enforced`.
 
 Authentication establishes a Principal; Access Control decides what that Principal may do. Principal IDs are
 deployment-wide unique, non-reused identifiers; `description` is display metadata and is not part of identity. The
 built-in static token always represents one service Principal, so it cannot distinguish user A from user B. The
-compatibility token materializes explicit Server and per-scope roles for that Principal. Inject the deployment
-Authentication Provider and corresponding AccessControlService when different users or groups need different access.
+compatibility token materializes explicit Server and per-scope roles for that Principal. Each organization member has a distinct Principal shared by their browser sessions and PATs. Inject a provider for external identities.
 
 Source-driven background Memory, Topic Memory, Experience, and Profile processing use the service Principal selected by
 `ACCESS_BACKGROUND_PRINCIPAL_ID`, falling back to the fixed static Principal. That Principal must have

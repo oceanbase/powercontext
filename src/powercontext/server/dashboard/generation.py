@@ -28,9 +28,9 @@ from powercontext.http._generated.models import (
 )
 from powercontext.server.dashboard.api import segment
 from powercontext.server.dashboard.errors import ReadError
+from powercontext.server.dashboard.interactive import submission_form
 from powercontext.server.dashboard.pagination import PAGE_SIZE, cursor_links
 from powercontext.server.dashboard.processing import present_source
-from powercontext.server.dashboard.session import same_origin
 
 
 def evidence_types(family):
@@ -123,11 +123,7 @@ def _generation_selection(form):
 
 
 async def submit_generation(api, request):
-    if not same_origin(request):
-        raise ReadError(403, "cross_origin_request")
-    if len(await request.body()) > 32_000:
-        raise ReadError(413, "invalid_request")
-    family, selected = _generation_selection(await request.form())
+    family, selected = _generation_selection(await submission_form(request, limit=32_000))
     try:
         async with asyncio.timeout(120):
             response = await api.client.post(f"/v1/{family}/generate", json=selected.model_dump(mode="json"))
@@ -144,11 +140,7 @@ async def submit_generation(api, request):
 
 
 async def submit_profile_generation(api, request):
-    if not same_origin(request):
-        raise ReadError(403, "cross_origin_request")
-    if len(await request.body()) > 2000:
-        raise ReadError(413, "invalid_request")
-    form = await request.form()
+    form = await submission_form(request, limit=2000)
     if set(form) != {"scope"} or len(form.getlist("scope")) != 1:
         raise ReadError(422, "invalid_request")
     try:
@@ -171,11 +163,7 @@ async def submit_profile_generation(api, request):
 
 async def submit_dream_generation(api, request):
     """Create a durable task from exact saved artifacts through the Dream API."""
-    if not same_origin(request):
-        raise ReadError(403, "cross_origin_request")
-    if len(await request.body()) > 32_000:
-        raise ReadError(413, "invalid_request")
-    form = await request.form()
+    form = await submission_form(request, limit=32_000)
     if set(form) - {"scope", "kind", "evidence_type", "evidence", "idempotency_key"} or any(
         len(form.getlist(key)) != 1 for key in form if key != "evidence"
     ):

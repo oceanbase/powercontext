@@ -1,0 +1,188 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% from "components/account-fields.html" import email_input, logout_form %}
+{% from "components/page-heading.html" import page_heading %}
+{% set heading = {'account':t.account_security, 'organizations':t.account_organizations, 'join':t.join_organization, 'reset':t.reset_password}[page] %}
+<!doctype html>
+<html lang="{{ html_language }}">
+<head>
+
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% if page != 'account' %}<meta name="referrer" content="no-referrer">{% endif %}
+  <title>{{ heading }} · PowerContext</title>
+  {% if dashboard_enabled %}
+  {% include "components/account-assets.html" %}
+  {% if page == 'account' %}{% include "components/scope-assets.html" %}{% endif %}
+  {% else %}
+  <style>
+    body { font: 1rem/1.5 system-ui, sans-serif; margin: 3rem auto; padding: 0 1rem; max-width: 32rem; color: #16243b }
+    label, input, button { display: block; margin: .5rem 0; font: inherit }
+    input, button { border: 1px solid #8391a3; border-radius: .375rem; padding: .55rem .8rem }
+    input { width: 100%; box-sizing: border-box }
+    button { cursor: pointer; background: #1359a2; color: white; border-color: transparent }
+    .alert-danger { color: #ad172e }
+    .text-secondary, .form-hint { color: #485a70 }
+  </style>
+  {% endif %}
+  <script defer src="/dashboard/static/account.js"></script>
+</head>
+<body>
+<main class="{{ 'container-md' if page == 'account' else 'container-tight' }} py-4" id="account" data-page="{{ page }}" data-dashboard="{{ dashboard_enabled|tojson }}" data-csrf="{{ csrf or '' }}">
+  {% if dashboard_enabled %}
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <a href="{{ '/dashboard/home' if page == 'account' else '/dashboard/login' }}">{% include 'components/brand.html' %}</a>
+    {% include 'components/preferences.html' %}
+  </div>
+  {% call page_heading(heading) %}
+    <div class="d-flex justify-content-md-end">
+      {% if page == 'account' %}{{ logout_form(csrf, t.sign_out) }}{% else %}<a href="/dashboard/login">{{ t.login }}</a>{% endif %}
+    </div>
+  {% endcall %}
+  {% else %}
+  <strong>PowerContext</strong>
+  <h1>{{ heading }}</h1>
+  {% endif %}
+  <div role="status" id="status" class="alert sticky-top" hidden></div>
+  <script type="application/json" id="labels">{{ {
+    'done':t.account_done, 'resetDone':t.account_reset_done, 'error':t.account_error, 'denied':t.error_403, 'invalid':t.account_invalid_code,
+    'throttled':t.auth_throttled, 'reauth':t.account_reauth_needed, 'current':t.account_current,
+    'resources':t.account_resources, 'empty':t.account_empty, 'created':t.account_created, 'expires':t.account_expires, 'idle':t.account_idle_expiry, 'active':t.account_last_seen,
+    'accept':t.account_accept, 'reject':t.account_reject, 'revoke':t.account_revoke, 'revoked':t.account_revoked,
+    'pending':t.account_invite_pending, 'invite':t.account_invite_link, 'confirm':t.account_confirm_all,
+    'inviteTitle':t.account_invite_title, 'tokenTitle':t.account_token_title,
+    'token':t.account_token_once, 'unavailable':t.account_token_unavailable, 'all':t.account_all_authorized, 'failed':t.invalid_credentials
+  }|tojson }}</script>
+  {% macro password_input() %}
+    <label for="new-password" class="form-label">{{ t.account_new_password }}</label>
+    <input type="password" id="new-password" name="new_password" class="form-control" autocomplete="new-password" aria-describedby="password-policy" required>
+    <p class="form-hint mb-3" id="password-policy">{{ t.account_password_policy }}</p>
+  {% endmacro %}
+  {% if page == 'join' %}
+    <section class="card"><div class="card-body">
+      <form method="post" id="preview">
+        <label for="code" class="form-label">{{ t.invitation_code }}</label>
+        <input class="form-control mb-3" type="password" name="code" id="code" required autocomplete="off">
+        <button class="btn btn-primary">{{ t.account_preview }}</button>
+      </form>
+      <form method="post" id="register" hidden>
+        <h2 class="text-break" id="organization"></h2>
+        <label for="email" class="form-label">{{ t.account_email }}</label>
+        {{ email_input("email", readonly=true) }}
+        <label for="name" class="form-label">{{ t.account_name }}</label>
+        <input id="name" name="name" maxlength="255" class="form-control mb-3" autocomplete="name">
+        {{ password_input() }}
+        <button class="btn btn-primary">{{ t.account_register }}</button>
+      </form>
+    </div></section>
+  {% elif page == 'organizations' %}
+    <div class="list-group list-group-flush" id="organizations"></div>
+  {% elif page == 'reset' %}
+    <form class="card card-body" method="post" id="reset">
+      <p>{{ t.account_recovery_hint }}</p>
+      <label for="code" class="form-label">{{ t.account_recovery }}</label>
+      <input id="code" name="code" type="password" class="form-control mb-3" autocomplete="off" required>
+      {{ password_input() }}
+      <button class="btn btn-primary">{{ t.reset_password }}</button>
+    </form>
+  {% else %}
+    <section class="card card-body mb-3">
+      <h2 class="text-break" id="account-name"></h2><p class="text-secondary text-break" id="email"></p>
+      <h3>{{ t.account_organizations }}</h3>
+      <div class="list-group list-group-flush" id="organizations"></div>
+      <form method="post" id="invite" hidden>
+        <label class="form-label mt-3" for="invitee">{{ t.account_email }}</label>
+        <div class="input-group">{{ email_input("invitee", username=false) }}<button class="btn">{{ t.account_invite }}</button></div>
+      </form>
+    </section>
+    <form class="card card-body mb-3" method="post" id="change">
+      <h2>{{ t.account_change }}</h2>
+      <p class="text-secondary">{{ t.account_change_hint }}</p>
+      <label class="form-label" for="current-password">{{ t.account_current_password }}</label>
+      <input id="current-password" name="current_password" type="password" autocomplete="current-password" class="form-control mb-3" required>
+      {{ password_input() }}
+      <label class="form-check"><input type="checkbox" name="revoke_tokens" class="form-check-input">{{ t.account_revoke_all }}</label>
+      <button class="btn align-self-start">{{ t.account_change }}</button>
+    </form>
+    <form class="card card-body mb-3" id="reauth" method="post">
+      <h2>{{ t.account_reauthenticate }}</h2>
+      <p class="text-secondary">{{ t.account_reauth_hint }}</p>
+      <label for="password" class="form-label">{{ t.account_current_password }}</label>
+      <div class="input-group"><input id="password" class="form-control" type="password" name="password" autocomplete="current-password" required><button class="btn">{{ t.account_reauthenticate }}</button></div>
+    </form>
+    <section class="card card-body mb-3">
+      <h2>{{ t.account_sessions }}</h2>
+      <div class="list-group list-group-flush" id="sessions"></div>
+      <button class="btn align-self-start mt-3" id="revoke-others">{{ t.account_revoke_others }}</button>
+    </section>
+    <section class="card card-body">
+      <h2>{{ t.account_tokens }}</h2>
+      <div class="list-group list-group-flush" id="tokens"></div>
+      <button id="revoke-all" class="btn btn-outline-danger align-self-start my-3">{{ t.account_revoke_all }}</button>
+      <form id="create-token" class="border-top pt-3" method="post">
+        <label for="token-name" class="form-label">{{ t.account_token_name }}</label>
+        <input class="form-control mb-3" id="token-name" name="name" maxlength="255" required>
+        <label for="description" class="form-label">{{ t.account_token_description }}</label>
+        <input class="form-control mb-3" id="description" name="description" maxlength="1024">
+        <div class="row gy-3 mb-3">
+          <div class="col-sm">
+            <label for="profile" class="form-label">{{ t.account_profile }}</label>
+            <select class="form-select" id="profile" name="permission_profile">
+              {% for value in profiles %}<option value="{{ value }}">{{ t['account_' ~ value] }} ({{ value }})</option>{% endfor %}
+            </select>
+          </div>
+          <div class="col-sm">
+            <label for="expiry" class="form-label">{{ t.account_expiry }}</label>
+            <input type="number" class="form-control" id="expiry" name="expires_in_days" min="{{ 0 if config.allow_non_expiring_tokens else 1 }}" max="{{ config.max_token_days }}" value="{{ [90, config.max_token_days]|min }}" required>
+          </div>
+        </div>
+        <label class="form-label" for="resources">{{ t.account_resources }}</label>
+        <select id="resources" class="form-select mb-2" name="resource_mode">
+          {% for mode in resource_modes %}<option value="{{ mode }}">{{ t['account_' ~ mode] }}</option>{% endfor %}
+        </select>
+        <fieldset class="text-break" id="scopes">
+          <label for="choices" class="form-label">{{ t.account_selected }}</label>
+          <select id="choices" name="scope_id" class="form-select" multiple data-no-results="{{ t.scope_no_match }}" data-limit="{{ scope_limit }}"></select>
+          <p class="text-danger small" data-scope-error role="status" hidden>{{ t.account_error }}</p>
+        </fieldset>
+        <button class="btn btn-primary mt-3">{{ t.account_create_token }}</button>
+      </form>
+    </section>
+  {% endif %}
+</main>
+{% if page == 'account' %}
+<div class="modal" tabindex="-1" id="secret" aria-labelledby="secret-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="secret-title"></h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t.account_hide }}"></button>
+      </div>
+      <div class="modal-body">
+        <label id="secret-label" class="form-label" for="value"></label>
+        <textarea class="form-control font-monospace" id="value" rows="4" readonly spellcheck="false" autocomplete="off"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="hide" class="btn" data-bs-dismiss="modal">{{ t.account_hide }}</button>
+        <button type="button" id="copy" class="btn btn-primary">{{ t.account_copy }}</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+</body>
+</html>

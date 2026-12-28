@@ -20,6 +20,7 @@ import asyncio
 import hashlib
 import json
 import os
+import socket
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -27,9 +28,24 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from lxml import html
 
 ADMIN_AUTHORIZATION_VALUE = "plugin-e2e-admin"
 REPOSITORY = Path(__file__).resolve().parents[2]
+
+
+async def dashboard_sign_in(browser: httpx.AsyncClient) -> dict[str, str]:
+    """Sign in through the standalone entry point and read the rendered form proof."""
+    origin = str(browser.base_url).rstrip("/")
+    login = await browser.post(
+        "/dashboard/session", data={"token": ADMIN_AUTHORIZATION_VALUE}, headers={"Origin": origin}
+    )
+    assert login.status_code == 303, login.text
+    home = await browser.get(login.headers["location"])
+    assert home.status_code == 200, home.text
+    csrf = html.fromstring(home.content).find(".//input[@name='csrf']")
+    assert csrf is not None
+    return {"Origin": origin, "X-CSRF-Token": csrf.get("value", ""), "Sec-Fetch-Site": "same-origin"}
 
 
 async def _published_server_port(process: asyncio.subprocess.Process, directory: Path) -> int:
@@ -40,6 +56,28 @@ async def _published_server_port(process: asyncio.subprocess.Process, directory:
     return json.loads(port_file.read_text())["port"]
 
 
+def _server_command(port_file: Path, *, public_cli: bool) -> tuple[list[str], int | None]:
+    entrypoint = Path(sys.executable).with_name("powercontext")
+    args = ["server", "run", "--no-env-file", "--host", "127.0.0.1"]
+    if public_cli:
+        # Exercise the unmodified installed CLI, including its listener setup.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        command = [sys.executable, str(entrypoint), *args, "--port", str(port)]
+    else:
+        port = None
+        port_file.unlink(missing_ok=True)
+        command = [
+            sys.executable,
+            str(Path(__file__).with_name("plugin_server_process.py")),
+            str(entrypoint),
+            str(port_file),
+            *args,
+        ]
+    return command, port
+
+
 @asynccontextmanager
 async def running_server(
     directory: Path,
@@ -48,6 +86,7 @@ async def running_server(
     extra_env: Mapping[str, str | None] | None = None,
     startup_seconds: float = 60,
     identities: dict[str, str] | None = None,
+    public_cli: bool = False,
 ):
     """Run Server with the admin Bearer, or with an identity map of ``{name: token}`` where ``admin`` administers.
 
@@ -55,7 +94,6 @@ async def running_server(
     """
 
     port_file = directory / "server-port.json"
-    port_file.unlink(missing_ok=True)
     env = {key: value for key, value in os.environ.items() if not key.startswith("POWERCONTEXT_SERVER_")}
     env.update({
         "POWERCONTEXT_SERVER_DATABASE": json.dumps({
@@ -84,18 +122,10 @@ async def running_server(
             env[key] = value
     if plugins is not None:
         env["POWERCONTEXT_SERVER_PLUGINS_DIR"] = str(plugins)
-    entrypoint = Path(sys.executable).with_name("powercontext")
+    command, port = _server_command(port_file, public_cli=public_cli)
     with (directory / "server.log").open("a") as log:
         process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            str(Path(__file__).with_name("plugin_server_process.py")),
-            str(entrypoint),
-            str(port_file),
-            "server",
-            "run",
-            "--no-env-file",
-            "--host",
-            "127.0.0.1",
+            *command,
             cwd=directory,
             env=env,
             stdout=log,
@@ -104,7 +134,7 @@ async def running_server(
         try:
             async with AsyncExitStack() as resources:
                 async with asyncio.timeout(startup_seconds):
-                    port = await _published_server_port(process, directory)
+                    port = port or await _published_server_port(process, directory)
                     client = await resources.enter_async_context(
                         httpx.AsyncClient(
                             base_url=f"http://127.0.0.1:{port}",

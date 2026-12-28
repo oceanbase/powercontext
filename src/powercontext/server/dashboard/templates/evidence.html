@@ -18,14 +18,20 @@ limitations under the License.
   me .original-content { white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain; }
 </style>
 {% set selected = namespace(number=none) %}
+{% set standalone = standalone|default(false) %}
+{% set panel = 'card' if standalone else 'modal' %}
 {% for item in related_sources %}{% if item.source_id == source_id and item.source_type == source_type %}{% set selected.number = loop.index %}{% endif %}{% endfor %}
-<div class="modal-header">
+<div class="{{ panel }}-header">
   <div class="w-100">
     <div class="d-flex align-items-center flex-wrap gap-3">
+      {% if standalone %}
+      <h1 class="card-title mb-0">{{ t.source_label }}</h1>
+      {% else %}
       <h2 class="modal-title" id="evidence-title">{{ t.source_label }}</h2>
+      {% endif %}
       {% if related_sources|length > 1 %}
       <div class="dropdown">
-        <button id="evidence-source-picker" class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" {% if not standalone|default(false) %}autofocus{% endif %}>{{ t.no_title }} {{ selected.number or '' }}</button>
+        <button id="evidence-source-picker" class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" {% if not standalone %}autofocus{% endif %}>{{ t.no_title }} {{ selected.number or '' }}</button>
         <div class="dropdown-menu dropdown-menu-scrollable">
           {% for item in related_sources %}
           <a href="{{ link('evidence/' ~ item.source_id, origin=origin, source_type=item.source_type) }}" class="dropdown-item {% if loop.index == selected.number %}active{% endif %}"
@@ -37,17 +43,17 @@ limitations under the License.
         </div>
       </div>
       {% endif %}
-      <span class="htmx-indicator spinner-border spinner-border-sm ms-auto" id="evidence-loading" role="status" aria-label="{{ t.loading }}"></span>
+      {% if not standalone %}<span class="htmx-indicator spinner-border spinner-border-sm ms-auto" id="evidence-loading" role="status" aria-label="{{ t.loading }}"></span>{% endif %}
     </div>
     {% if not page_error and source.source_id %}<code class="d-block text-secondary bg-transparent p-0 text-truncate mt-2" title="{{ source.source_id }}">{{ source.source_id }}</code>{% endif %}
-    {% if not standalone|default(false) %}{% include 'components/source-network-error.html' %}{% endif %}
+    {% if not standalone %}{% include 'components/source-network-error.html' %}{% endif %}
   </div>
-  {% if not standalone|default(false) %}<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t.evidence_close }}"></button>{% endif %}
+  {% if not standalone %}<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t.evidence_close }}"></button>{% endif %}
 </div>
 {% if page_error %}
-<div class="modal-body">
+<div class="{{ panel }}-body">
   {% from 'components/read-error.html' import read_error with context %}{{ read_error(page_error, t.source_label, link('evidence/' ~ source_id, origin=origin, source_type=source_type)) }}
 </div>
 {% else %}
-<div class="modal-body original-content" tabindex="0" role="region" aria-label="{{ t.source_original }}">{{ source.text }}</div>
+<div class="{{ panel }}-body original-content" tabindex="0" role="region" aria-label="{{ t.source_original }}">{{ source.text }}</div>
 {% endif %}

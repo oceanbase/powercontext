@@ -14,31 +14,49 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+{% from "components/account-fields.html" import csrf_field, email_input %}
 <!doctype html>
 <html lang="{{ html_language }}">
 <head>
-  <script src="/dashboard/static/vendor/tabler-theme.min.js"></script>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="icon" type="image/svg+xml" href="/dashboard/static/brand/favicon-color.svg" media="(prefers-color-scheme: light)">
-  <link rel="icon" type="image/svg+xml" href="/dashboard/static/brand/favicon-reverse.svg" media="(prefers-color-scheme: dark)">
   <title>{{ t.login }} · PowerContext</title>
-  <link rel="stylesheet" href="/dashboard/static/vendor/tabler.min.css">
-  <link rel="stylesheet" href="/dashboard/static/layout.css">
-  <script src="/dashboard/static/vendor/surreal.js"></script>
-  <script src="/dashboard/static/vendor/tabler.min.js"></script>
+  {% include "components/account-assets.html" %}
 </head>
 <body class="d-flex flex-column">
 <main id="workspace" class="page page-center"><div class="container container-tight py-4">
   <div class="d-flex justify-content-end mb-3">{% include 'components/preferences.html' %}</div>
   <div class="mb-4">{% include 'components/brand.html' %}</div>
-  <form class="card card-md" action="/dashboard/session" method="post" hx-boost="false"><div class="card-body">
-    {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
-    <h2>{{ t.login }}</h2><p>{{ t.login_body }}</p>
-    <label class="form-label" for="token">{{ t.token }}</label>
-    <input class="form-control" type="password" name="token" id="token" autocomplete="current-password" required>
-    {% if status == 503 %}<p class="text-secondary mt-3" role="alert">{{ t.error_503 }}</p>{% elif rejected %}<p class="text-secondary mt-3" role="alert">{{ t.invalid_token }}</p>{% endif %}
-    <button class="btn btn-primary mt-3" type="submit">{{ t.login }}</button>
-  </div></form>
+  <section class="card card-md"><div class="card-body">
+    <h1 class="h2">{{ t.login }}</h1>
+    {% if status == 503 %}<p class="alert alert-warning" role="alert">{{ t.error_503 }}</p>
+    {% elif status == 429 %}<p class="alert alert-warning" role="alert">{{ t.auth_throttled }}</p>
+    {% elif rejected %}<p class="alert alert-danger" role="alert">{{ t.invalid_credentials }}</p>{% endif %}
+    {% if member_login %}
+    <form action="/dashboard/session" method="post" hx-boost="false">
+      {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+      {{ csrf_field(nonce) }}
+      <label class="form-label" for="email">{{ t.account_email }}</label>
+      {{ email_input("email") }}
+      <label class="form-label" for="password">{{ t.account_password }}</label>
+      <input class="form-control" type="password" name="password" id="password" autocomplete="current-password" required>
+      <button class="btn btn-primary mt-3 w-100" type="submit">{{ t.login }}</button>
+    </form>
+    <div class="d-flex justify-content-between mt-3">
+      <a href="/dashboard/join">{{ t.join_organization }}</a>
+      <a href="/dashboard/reset">{{ t.reset_password }}</a>
+    </div>
+    {% endif %}
+    {% if deployment_login %}
+    <details class="mt-3"{% if not member_login %} open{% endif %}><summary>{{ t.deployment_signin }}</summary>
+      <form class="mt-3" action="/dashboard/session" method="post" hx-boost="false">
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+        <label class="form-label" for="token">{{ t.deployment_token }}</label>
+        <input class="form-control" type="password" name="token" id="token" autocomplete="off" required>
+        <button class="btn mt-3 w-100" type="submit">{{ t.login }}</button>
+      </form>
+    </details>
+    {% endif %}
+  </div></section>
 </div></main>
 </body>
 </html>

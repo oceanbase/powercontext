@@ -45,54 +45,25 @@ limitations under the License.
     const controller = new AbortController();
     let navigation;
     const picker = new TomSelect(me('select', component), {
-      plugins: ['dropdown_input', 'virtual_scroll'],
-      valueField: 'scope_id',
-      labelField: 'display_title',
-      searchField: ['title', 'display_title'],
-      preload: true,
-      loadThrottle: 300,
-      firstUrl(query) {
-        return '/dashboard/scope-options?' + new URLSearchParams({query, current: {{ scope|tojson }} || ''});
-      },
-      load(query, callback) {
-        const url = this.getUrl(query);
-        if (!url) { callback(); return; }
-        fetch(url, {credentials: 'same-origin', signal: controller.signal})
-          .then(response => { if (!response.ok) throw new Error('scope discovery failed'); return response.json(); })
-          .then(result => {
-            const failure = component.closest('form').querySelector('[data-scope-error]');
-            if (failure) failure.hidden = true;
-            const next = result.next_cursor
-              ? '/dashboard/scope-options?' + new URLSearchParams({query, cursor: result.next_cursor, current: {{ scope|tojson }} || ''})
-              : false;
-            this.setNextUrl(query, next);
-            if (result.parent) {
-              this.addOption({...result.parent, $optgroup: 'parent'});
-            }
-            if (result.current) {
-              if (this.options[result.current.scope_id]) this.updateOption(result.current.scope_id, result.current);
-              else this.addOption(result.current);
-              // After navigation begins, an empty value can be the user's selection.
-              if (!navigation && {{ scope|tojson }} === result.current.scope_id && !this.getValue()) {
-                this.setValue(result.current.scope_id, true);
-              }
-            }
-            const related = result.parent || result.items.some(item => item.parent_scope_id === {{ scope|tojson }});
-            for (const item of result.items) {
-              if (item.scope_id === {{ scope|tojson }}) continue;
-              item.$optgroup = result.parent && item.scope_id === result.parent.scope_id ? 'parent'
-                : !related ? undefined : item.parent_scope_id === {{ scope|tojson }} ? 'children' : 'others';
-            }
-            callback(result.items);
-          })
-          .catch(() => {
-            if (!controller.signal.aborted) {
-              const failure = component.closest('form').querySelector('[data-scope-error]');
-              if (failure) failure.hidden = false;
-            }
-            callback();
-          });
-      },
+      ...scopePickerOptions(component, controller.signal, {{ scope|tojson }} || '', function(result) {
+        if (result.parent) {
+          this.addOption({...result.parent, $optgroup: 'parent'});
+        }
+        if (result.current) {
+          if (this.options[result.current.scope_id]) this.updateOption(result.current.scope_id, result.current);
+          else this.addOption(result.current);
+          // After navigation begins, an empty value can be the user's selection.
+          if (!navigation && {{ scope|tojson }} === result.current.scope_id && !this.getValue()) {
+            this.setValue(result.current.scope_id, true);
+          }
+        }
+        const related = result.parent || result.items.some(item => item.parent_scope_id === {{ scope|tojson }});
+        for (const item of result.items) {
+          if (item.scope_id === {{ scope|tojson }}) continue;
+          item.$optgroup = result.parent && item.scope_id === result.parent.scope_id ? 'parent'
+            : !related ? undefined : item.parent_scope_id === {{ scope|tojson }} ? 'children' : 'others';
+        }
+      }),
       optgroups: [
         {value: 'parent', label: {{ t.parent_scope|tojson }}},
         {value: 'children', label: {{ t.child_scope|tojson }}},
@@ -101,13 +72,7 @@ limitations under the License.
       optgroupField: '$optgroup',
       controlInput: {{ scope_input|tojson }},
       allowEmptyOption: true,
-      maxOptions: null,
       lockOptgroupOrder: true,
-      render: {
-        loading_more: () => null,
-        no_more_results: () => null,
-        no_results: (data, escape) => `<div class="no-results">${escape(component.dataset.noResults)}</div>`,
-      },
     });
     const form = component.closest('form');
     const switchError = component.querySelector('[data-scope-switch-error]');
@@ -130,7 +95,8 @@ limitations under the License.
     }, {signal: controller.signal});
     component.closest('#workspace').addEventListener('htmx:beforeSwap', event => {
       if (event.detail.shouldSwap && event.detail.target.contains(component)) {
-        // Do not restore the outgoing picker's focus into the new workspace.
+        // dropdown_input returns focus to the control on close. Blur it before HTMX restores focus.
+        picker.close();
         picker.blur();
       }
     }, {signal: controller.signal});

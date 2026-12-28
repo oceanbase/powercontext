@@ -55,11 +55,12 @@ def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: 
             route.fulfill(status=response.status_code, headers=headers, body=response.content)
 
         page.route("http://testserver/**", serve)
-        page.goto(f"http://testserver/dashboard/home?scope={first}")
-        page.locator(".scope-picker .ts-control").click()
-        search = page.locator(".scope-picker .dropdown-input")
+        page.goto(f"http://testserver/dashboard/home?lang=en&scope={first}")
+        picker = page.get_by_role("combobox", name="Scope", exact=True)
+        picker.click()
+        search = page.get_by_role("textbox", name="Scope", exact=True)
         search.fill("Browser scope Beta")
-        option = page.locator(f'.scope-picker .option[data-value="{second}"]')
+        option = page.get_by_role("option").filter(has_text="Browser scope Beta")
         option.wait_for(state="visible")
         if selection == "mouse":
             option.click()
@@ -67,16 +68,15 @@ def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: 
             search.press("ArrowDown")
             search.press("Enter")
         page.wait_for_url(f"**scope={second}")
-        page.wait_for_function("document.querySelector('#scope').tomselect.loading === 0")
-        assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
-        assert page.locator("#main").evaluate("element => element === document.activeElement")
+        playwright.expect(page.get_by_role("main")).to_be_focused()
+        playwright.expect(picker).to_have_attribute("aria-expanded", "false")
 
         # The replacement picker must still open, search, and close normally.
-        page.locator(".scope-picker .ts-control").click()
+        picker.click()
         search.fill("Browser scope Alpha")
-        page.locator(f'.scope-picker .option[data-value="{first}"]').wait_for(state="visible")
+        playwright.expect(page.get_by_role("option").filter(has_text="Browser scope Alpha")).to_be_visible()
         search.press("Escape")
-        assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
+        playwright.expect(picker).to_have_attribute("aria-expanded", "false")
         assert not errors
         browser.close()
 

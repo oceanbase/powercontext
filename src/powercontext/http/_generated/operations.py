@@ -18,6 +18,11 @@ from powercontext.http._generated.models import (
     AccessOwnershipPlan,
     AccessResourcePage,
     AccessRolePage,
+    AccountLoginRequest,
+    AccountPasswordChange,
+    AccountPasswordReset,
+    AccountReauthentication,
+    AccountSessions,
     AcknowledgeHandoffRequest,
     ActivateHandoffRequest,
     ApplyAccessOwnershipRequest,
@@ -43,6 +48,7 @@ from powercontext.http._generated.models import (
     AtomicMemoryRestorationRequest,
     AtomicMemoryRestorationResponse,
     AtomicMemoryStateResponse,
+    AuthSession,
     BindArtifactHandleRequest,
     BootstrapContext,
     BootstrapContextRequest,
@@ -71,7 +77,9 @@ from powercontext.http._generated.models import (
     CreateAccessBindingRequest,
     CreateArtifactRequest,
     CreateDreamRunRequest,
+    CreatedToken,
     CreateOrganizationEntityRequest,
+    CreatePersonalToken,
     CreateRemoteSkillTargetRequest,
     CreateScopeRequest,
     CreateSourceRequest,
@@ -164,6 +172,9 @@ from powercontext.http._generated.models import (
     OrganizationSession,
     OrganizationTeam,
     OrganizationTeams,
+    PasswordResetIssueRequest,
+    PasswordResetIssueResponse,
+    PersonalTokens,
     PlanAccessOwnershipRequest,
     PluginOpenApiDocument,
     PluginPage,
@@ -218,7 +229,6 @@ from powercontext.http._generated.models import (
     ReviseMemoryEntryRequest,
     RevokeAccessBindingRequest,
     RevokeRemoteSkillTargetRequest,
-    RotateOrganizationAccountTokenRequest,
     ScanExternalSkillsRequest,
     ScanExternalSkillsResponse,
     ScopeBinding,
@@ -272,6 +282,7 @@ OPENAPI_VERSION = "3.0.3"
 API_TITLE = "PowerContext API"
 API_DESCRIPTION = "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities."
 API_VERSION = "1.6.4"
+TOKEN_SCOPE_LIMIT = 500
 FEATURE_CONTRACTS: dict[str, dict[str, JsonValue]] = {
     "connection.identity": {"version": {"major": 1, "minor": 0}, "operations": ["get_connection_identity"]},
     "access.principal": {"version": {"major": 1, "minor": 0}, "operations": ["get_access_principal"]},
@@ -303,6 +314,8 @@ class Operation(BaseModel, Generic[RequestT, ResponseT]):
     scope_mode: Literal["none", "current", "selection"]
     responses: dict[int | str, dict[str, JsonValue]]
     access: AccessRequirement | None
+    pat_profiles: tuple[str, ...] = ()
+    session_cookie: Literal["optional", "required"] | None = None
 
 
 class AccessRequirement(BaseModel):
@@ -353,14 +366,430 @@ REGISTER_ORGANIZATION_ACCOUNT = Operation[OrganizationRegistrationRequest, Organ
     responses={
         200: {
             "description": "The account, membership, and personal Scope are ready.",
-            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+            "headers": {
+                "Set-Cookie": {"schema": {"type": "string"}},
+                "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+            },
         },
         400: {"$ref": "#/components/responses/InvalidRequest"},
         403: {"$ref": "#/components/responses/Forbidden"},
         409: {"$ref": "#/components/responses/Conflict"},
         503: {"$ref": "#/components/responses/Unavailable"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
     },
     access=None,
+)
+
+LOGIN_ACCOUNT = Operation[AccountLoginRequest, AuthSession](
+    method="POST",
+    path="/v1/auth/login",
+    operation_id="login_account",
+    request_type=AccountLoginRequest,
+    request_location="body",
+    path_parameters=(),
+    response_type=AuthSession,
+    success_status=200,
+    summary="Sign in with email and password",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        200: {
+            "description": "Operation completed.",
+            "headers": {
+                "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+                "Set-Cookie": {"schema": {"type": "string"}},
+            },
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=None,
+)
+
+GET_AUTH_SESSION = Operation[None, AuthSession](
+    method="GET",
+    path="/v1/auth/session",
+    operation_id="get_auth_session",
+    request_type=None,
+    request_location=None,
+    path_parameters=(),
+    response_type=AuthSession,
+    success_status=200,
+    summary="Read the current account and session",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        200: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+LOGOUT_ACCOUNT = Operation[None, None](
+    method="POST",
+    path="/v1/auth/logout",
+    operation_id="logout_account",
+    request_type=None,
+    request_location=None,
+    path_parameters=(),
+    response_type=None,
+    success_status=204,
+    summary="End the current session",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        204: {
+            "description": "Operation completed.",
+            "headers": {
+                "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+                "Set-Cookie": {"schema": {"type": "string"}},
+            },
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+REAUTHENTICATE_ACCOUNT = Operation[AccountReauthentication, None](
+    method="POST",
+    path="/v1/auth/reauthenticate",
+    operation_id="reauthenticate_account",
+    request_type=AccountReauthentication,
+    request_location="body",
+    path_parameters=(),
+    response_type=None,
+    success_status=204,
+    summary="Verify the current password again",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        204: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+CHANGE_ACCOUNT_PASSWORD = Operation[AccountPasswordChange, None](
+    method="PUT",
+    path="/v1/auth/password",
+    operation_id="change_account_password",
+    request_type=AccountPasswordChange,
+    request_location="body",
+    path_parameters=(),
+    response_type=None,
+    success_status=204,
+    summary="Change the password and replace the session",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        204: {
+            "description": "Operation completed.",
+            "headers": {
+                "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+                "Set-Cookie": {"schema": {"type": "string"}},
+            },
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+RESET_ACCOUNT_PASSWORD = Operation[AccountPasswordReset, None](
+    method="POST",
+    path="/v1/auth/password/reset",
+    operation_id="reset_account_password",
+    request_type=AccountPasswordReset,
+    request_location="body",
+    path_parameters=(),
+    response_type=None,
+    success_status=204,
+    summary="Redeem a recovery code and revoke all credentials",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        204: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=None,
+)
+
+LIST_MY_SESSIONS = Operation[None, AccountSessions](
+    method="GET",
+    path="/v1/my/sessions",
+    operation_id="list_my_sessions",
+    request_type=None,
+    request_location=None,
+    path_parameters=(),
+    response_type=AccountSessions,
+    success_status=200,
+    summary="List active browser sessions",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        200: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+REVOKE_MY_SESSION = Operation[None, None](
+    method="DELETE",
+    path="/v1/my/sessions/{session_id}",
+    operation_id="revoke_my_session",
+    request_type=None,
+    request_location=None,
+    path_parameters=("session_id",),
+    response_type=None,
+    success_status=204,
+    summary="Revoke one browser session",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        204: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+REVOKE_OTHER_SESSIONS = Operation[None, None](
+    method="POST",
+    path="/v1/my/sessions/revoke-others",
+    operation_id="revoke_other_sessions",
+    request_type=None,
+    request_location=None,
+    path_parameters=(),
+    response_type=None,
+    success_status=204,
+    summary="Revoke all other browser sessions",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        204: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+LIST_MY_TOKENS = Operation[None, PersonalTokens](
+    method="GET",
+    path="/v1/my/tokens",
+    operation_id="list_my_tokens",
+    request_type=None,
+    request_location=None,
+    path_parameters=(),
+    response_type=PersonalTokens,
+    success_status=200,
+    summary="List personal access token metadata",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        200: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+CREATE_MY_TOKEN = Operation[CreatePersonalToken, CreatedToken](
+    method="POST",
+    path="/v1/my/tokens",
+    operation_id="create_my_token",
+    request_type=CreatePersonalToken,
+    request_location="body",
+    path_parameters=(),
+    response_type=CreatedToken,
+    success_status=201,
+    summary="Create a personal access token",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        201: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+REVOKE_MY_TOKEN = Operation[None, None](
+    method="DELETE",
+    path="/v1/my/tokens/{token_id}",
+    operation_id="revoke_my_token",
+    request_type=None,
+    request_location=None,
+    path_parameters=("token_id",),
+    response_type=None,
+    success_status=204,
+    summary="Revoke one personal access token",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        204: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+REVOKE_ALL_TOKENS = Operation[None, None](
+    method="POST",
+    path="/v1/my/tokens/revoke-all",
+    operation_id="revoke_all_tokens",
+    request_type=None,
+    request_location=None,
+    path_parameters=(),
+    response_type=None,
+    success_status=204,
+    summary="Revoke all personal access tokens",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        204: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="required",
+)
+
+ISSUE_PASSWORD_RESET = Operation[PasswordResetIssueRequest, PasswordResetIssueResponse](
+    method="POST",
+    path="/v1/admin/accounts/{account_id}/password-reset",
+    operation_id="issue_password_reset",
+    request_type=PasswordResetIssueRequest,
+    request_location="body",
+    path_parameters=("account_id",),
+    response_type=PasswordResetIssueResponse,
+    success_status=201,
+    summary="Issue a single-use recovery code for a local account",
+    tags=("authentication",),
+    scope_mode="none",
+    responses={
+        201: {
+            "description": "Operation completed.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+        },
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        429: {"$ref": "#/components/responses/AuthenticationRateLimit"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
 GET_ORGANIZATION = Operation[None, Organization](
@@ -385,6 +814,7 @@ GET_ORGANIZATION = Operation[None, Organization](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 EDIT_ORGANIZATION = Operation[EditOrganizationRequest, None](
@@ -409,6 +839,7 @@ EDIT_ORGANIZATION = Operation[EditOrganizationRequest, None](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 LIST_ORGANIZATION_MEMBERS = Operation[None, OrganizationRoster](
@@ -433,6 +864,7 @@ LIST_ORGANIZATION_MEMBERS = Operation[None, OrganizationRoster](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 LIST_ORGANIZATION_MEMBER_KINDS = Operation[None, OrganizationMemberKinds](
@@ -457,6 +889,7 @@ LIST_ORGANIZATION_MEMBER_KINDS = Operation[None, OrganizationMemberKinds](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 INVITE_ORGANIZATION_MEMBER = Operation[InviteOrganizationMemberRequest, InviteOrganizationMemberResponse](
@@ -485,6 +918,7 @@ INVITE_ORGANIZATION_MEMBER = Operation[InviteOrganizationMemberRequest, InviteOr
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 EDIT_ORGANIZATION_MEMBER = Operation[EditOrganizationMemberRequest, None](
@@ -509,6 +943,7 @@ EDIT_ORGANIZATION_MEMBER = Operation[EditOrganizationMemberRequest, None](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 REMOVE_ORGANIZATION_MEMBER = Operation[None, None](
@@ -533,6 +968,7 @@ REMOVE_ORGANIZATION_MEMBER = Operation[None, None](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 LIST_MY_ORGANIZATIONS = Operation[None, OrganizationMembers](
@@ -557,6 +993,7 @@ LIST_MY_ORGANIZATIONS = Operation[None, OrganizationMembers](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 GET_MY_ORGANIZATION_SESSION = Operation[None, OrganizationSession](
@@ -580,29 +1017,7 @@ GET_MY_ORGANIZATION_SESSION = Operation[None, OrganizationSession](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
-)
-
-ROTATE_ORGANIZATION_ACCOUNT_TOKEN = Operation[RotateOrganizationAccountTokenRequest, None](
-    method="PUT",
-    path="/v1/my/account-token",
-    operation_id="rotate_organization_account_token",
-    request_type=RotateOrganizationAccountTokenRequest,
-    request_location="body",
-    path_parameters=(),
-    response_type=None,
-    success_status=204,
-    summary="Replace the current account's Bearer token",
-    tags=("organizations",),
-    scope_mode="none",
-    responses={
-        204: {"description": "The credential was replaced."},
-        400: {"$ref": "#/components/responses/InvalidRequest"},
-        401: {"$ref": "#/components/responses/Unauthorized"},
-        403: {"$ref": "#/components/responses/Forbidden"},
-        409: {"$ref": "#/components/responses/Conflict"},
-        503: {"$ref": "#/components/responses/Unavailable"},
-    },
-    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 LIST_MY_ORGANIZATION_REQUESTS = Operation[None, OrganizationMembershipRequests](
@@ -627,6 +1042,7 @@ LIST_MY_ORGANIZATION_REQUESTS = Operation[None, OrganizationMembershipRequests](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 ACCEPT_ORGANIZATION_REQUEST = Operation[None, None](
@@ -651,6 +1067,7 @@ ACCEPT_ORGANIZATION_REQUEST = Operation[None, None](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 REJECT_ORGANIZATION_REQUEST = Operation[None, None](
@@ -675,6 +1092,7 @@ REJECT_ORGANIZATION_REQUEST = Operation[None, None](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 LIST_ORGANIZATION_TEAMS = Operation[None, OrganizationTeams](
@@ -699,6 +1117,7 @@ LIST_ORGANIZATION_TEAMS = Operation[None, OrganizationTeams](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 CREATE_ORGANIZATION_TEAM = Operation[CreateOrganizationEntityRequest, OrganizationTeam](
@@ -723,6 +1142,7 @@ CREATE_ORGANIZATION_TEAM = Operation[CreateOrganizationEntityRequest, Organizati
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 ASSIGN_ORGANIZATION_TEAM = Operation[AssignOrganizationTeamRequest, None](
@@ -747,6 +1167,7 @@ ASSIGN_ORGANIZATION_TEAM = Operation[AssignOrganizationTeamRequest, None](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 LIST_ORGANIZATION_PROJECTS = Operation[None, OrganizationProjects](
@@ -771,6 +1192,7 @@ LIST_ORGANIZATION_PROJECTS = Operation[None, OrganizationProjects](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 CREATE_ORGANIZATION_PROJECT = Operation[CreateOrganizationEntityRequest, OrganizationProject](
@@ -795,6 +1217,7 @@ CREATE_ORGANIZATION_PROJECT = Operation[CreateOrganizationEntityRequest, Organiz
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 GET_RECALL_MANIFEST = Operation[RecallManifestRequest, RecallManifestResponse](
@@ -821,6 +1244,7 @@ GET_RECALL_MANIFEST = Operation[RecallManifestRequest, RecallManifestResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 LIST_ATOMIC_MEMORIES = Operation[ListAtomicMemoryRequest, ListAtomicMemoryResponse](
@@ -846,6 +1270,7 @@ LIST_ATOMIC_MEMORIES = Operation[ListAtomicMemoryRequest, ListAtomicMemoryRespon
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 SEARCH_ATOMIC_MEMORY = Operation[SearchAtomicMemoryRequest, SearchAtomicMemoryResponse](
@@ -871,6 +1296,7 @@ SEARCH_ATOMIC_MEMORY = Operation[SearchAtomicMemoryRequest, SearchAtomicMemoryRe
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 MERGE_ATOMIC_MEMORIES = Operation[MergeAtomicMemoryRequest, AtomicMemoryMutationResponse](
@@ -896,6 +1322,7 @@ MERGE_ATOMIC_MEMORIES = Operation[MergeAtomicMemoryRequest, AtomicMemoryMutation
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
+    pat_profiles=("workspace",),
 )
 
 CHANGE_ATOMIC_MEMORY_LIFECYCLE = Operation[AtomicMemoryLifecycleRequest, AtomicMemoryMutationResponse](
@@ -921,6 +1348,7 @@ CHANGE_ATOMIC_MEMORY_LIFECYCLE = Operation[AtomicMemoryLifecycleRequest, AtomicM
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
+    pat_profiles=("workspace",),
 )
 
 PREVIEW_ATOMIC_MEMORY_RESTORATION = Operation[AtomicMemoryRestorationPreviewRequest, AtomicMemoryRestorationPreview](
@@ -946,6 +1374,7 @@ PREVIEW_ATOMIC_MEMORY_RESTORATION = Operation[AtomicMemoryRestorationPreviewRequ
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
+    pat_profiles=("workspace",),
 )
 
 RESTORE_ATOMIC_MEMORY = Operation[AtomicMemoryRestorationRequest, AtomicMemoryRestorationResponse](
@@ -971,6 +1400,7 @@ RESTORE_ATOMIC_MEMORY = Operation[AtomicMemoryRestorationRequest, AtomicMemoryRe
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
+    pat_profiles=("workspace",),
 )
 
 GET_ATOMIC_MEMORY_STATE = Operation[None, AtomicMemoryStateResponse](
@@ -1008,6 +1438,8 @@ GET_ATOMIC_MEMORY_STATE = Operation[None, AtomicMemoryStateResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_state_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 CREATE_SUBJECT_SOURCE = Operation[CreateSubjectSourceRequest, CreateSubjectSourceResponse](
@@ -1038,6 +1470,8 @@ CREATE_SUBJECT_SOURCE = Operation[CreateSubjectSourceRequest, CreateSubjectSourc
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("workspace",),
+    session_cookie="optional",
 )
 
 GET_PROFILE_POLICY = Operation[None, ProfilePolicyResponse](
@@ -1066,6 +1500,8 @@ GET_PROFILE_POLICY = Operation[None, ProfilePolicyResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 PUT_PROFILE_POLICY = Operation[PutProfilePolicyRequest, ProfilePolicyResponse](
@@ -1094,6 +1530,7 @@ PUT_PROFILE_POLICY = Operation[PutProfilePolicyRequest, ProfilePolicyResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
+    session_cookie="optional",
 )
 
 FLUSH_PROFILE = Operation[FlushProfileRequest, FlushProfileResponse](
@@ -1124,6 +1561,7 @@ FLUSH_PROFILE = Operation[FlushProfileRequest, FlushProfileResponse](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("workspace",),
 )
 
 GET_LIVENESS = Operation[None, HealthResponse](
@@ -1201,6 +1639,7 @@ GET_SERVER_INFO = Operation[None, ServerInfo](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 GET_CAPABILITIES = Operation[GetCapabilitiesRequest, Capabilities](
@@ -1226,6 +1665,7 @@ GET_CAPABILITIES = Operation[GetCapabilitiesRequest, Capabilities](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 GET_SOURCE_LIMITS = Operation[None, SourceLimits](
@@ -1250,6 +1690,7 @@ GET_SOURCE_LIMITS = Operation[None, SourceLimits](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 LIST_SCOPES = Operation[ListScopesRequest, ScopePage](
@@ -1275,6 +1716,8 @@ LIST_SCOPES = Operation[ListScopesRequest, ScopePage](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 CREATE_SCOPE = Operation[CreateScopeRequest, ScopeDescriptor](
@@ -1299,6 +1742,7 @@ CREATE_SCOPE = Operation[CreateScopeRequest, ScopeDescriptor](
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 PUBLISH_ARTIFACT = Operation[PublishArtifactRequest, ArtifactPublication](
@@ -1345,6 +1789,8 @@ GET_SCOPE = Operation[None, ScopeDescriptor](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 UPDATE_SCOPE = Operation[UpdateScopeRequest, ScopeDescriptor](
@@ -1369,6 +1815,7 @@ UPDATE_SCOPE = Operation[UpdateScopeRequest, ScopeDescriptor](
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_admin_access"),
+    session_cookie="optional",
 )
 
 GET_DEFAULT_SCOPE = Operation[None, ScopeDescriptor](
@@ -1392,6 +1839,8 @@ GET_DEFAULT_SCOPE = Operation[None, ScopeDescriptor](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 SET_DEFAULT_SCOPE = Operation[SetDefaultScopeRequest, ScopeDescriptor](
@@ -1414,6 +1863,7 @@ SET_DEFAULT_SCOPE = Operation[SetDefaultScopeRequest, ScopeDescriptor](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 RESOLVE_SCOPE_SELECTION = Operation[ResolveScopeSelectionRequest, ScopePage](
@@ -1437,6 +1887,8 @@ RESOLVE_SCOPE_SELECTION = Operation[ResolveScopeSelectionRequest, ScopePage](
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="scope_selection_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 RESOLVE_SCOPE_BINDING = Operation[ResolveScopeBindingRequest, ScopeDescriptor](
@@ -1461,6 +1913,8 @@ RESOLVE_SCOPE_BINDING = Operation[ResolveScopeBindingRequest, ScopeDescriptor](
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 SET_SCOPE_BINDING = Operation[SetScopeBindingRequest, ScopeBinding](
@@ -1484,6 +1938,7 @@ SET_SCOPE_BINDING = Operation[SetScopeBindingRequest, ScopeBinding](
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 CLEAR_SCOPE_BINDING = Operation[ClearScopeBindingRequest, ClearScopeBindingResponse](
@@ -1506,6 +1961,7 @@ CLEAR_SCOPE_BINDING = Operation[ClearScopeBindingRequest, ClearScopeBindingRespo
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 CAPTURE_CONTENT_SOURCE = Operation[CaptureContentSourceRequest, CaptureContentSourceResponse](
@@ -1535,6 +1991,7 @@ CAPTURE_CONTENT_SOURCE = Operation[CaptureContentSourceRequest, CaptureContentSo
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 CAPTURE_CONTENT_SOURCES = Operation[CaptureContentSourcesRequest, CaptureContentSourcesResponse](
@@ -1564,6 +2021,7 @@ CAPTURE_CONTENT_SOURCES = Operation[CaptureContentSourcesRequest, CaptureContent
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 CAPTURE_WORKING_NOTE = Operation[CaptureWorkingNoteRequest, CaptureContentSourceResponse](
@@ -1593,6 +2051,7 @@ CAPTURE_WORKING_NOTE = Operation[CaptureWorkingNoteRequest, CaptureContentSource
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 REGISTER_SOURCE_DEFINITION = Operation[RegisterSourceDefinitionRequest, SourceDefinitionManifest](
@@ -1641,6 +2100,7 @@ GET_CONNECTOR_CHECKPOINT = Operation[GetConnectorCheckpointRequest, ConnectorChe
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="binding.scope_id", resolver="request"
     ),
+    pat_profiles=("workspace",),
 )
 
 SUBMIT_SOURCE_OBSERVATION = Operation[SubmitSourceObservationRequest, SourceObservationReceipt](
@@ -1667,6 +2127,7 @@ SUBMIT_SOURCE_OBSERVATION = Operation[SubmitSourceObservationRequest, SourceObse
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("workspace",),
 )
 
 COMMIT_CONNECTOR_CHECKPOINT = Operation[CommitConnectorCheckpointRequest, ConnectorCheckpointState](
@@ -1692,6 +2153,7 @@ COMMIT_CONNECTOR_CHECKPOINT = Operation[CommitConnectorCheckpointRequest, Connec
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="binding.scope_id", resolver="request"
     ),
+    pat_profiles=("workspace",),
 )
 
 QUERY_CODE = Operation[CodeQueryRequest, CodeQueryResponse](
@@ -1721,6 +2183,8 @@ QUERY_CODE = Operation[CodeQueryRequest, CodeQueryResponse](
         501: {"description": "The requested code capability is unsupported."},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 PREPARE_CONTEXT = Operation[PrepareContextRequest, PrepareContextResult](
@@ -1747,6 +2211,7 @@ PREPARE_CONTEXT = Operation[PrepareContextRequest, PrepareContextResult](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 CHECK_CONTEXT = Operation[CheckContextRequest, ContextCheckResult](
@@ -1774,6 +2239,7 @@ CHECK_CONTEXT = Operation[CheckContextRequest, ContextCheckResult](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 PREPARE_BOOTSTRAP_CONTEXT = Operation[BootstrapContextRequest, BootstrapContext](
@@ -1801,6 +2267,7 @@ PREPARE_BOOTSTRAP_CONTEXT = Operation[BootstrapContextRequest, BootstrapContext]
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 RECORD_BOOTSTRAP_DELIVERY = Operation[RecordBootstrapDeliveryRequest, BootstrapDeliveryReceipt](
@@ -1824,6 +2291,7 @@ RECORD_BOOTSTRAP_DELIVERY = Operation[RecordBootstrapDeliveryRequest, BootstrapD
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 CREATE_WORK_CONTRACT = Operation[CreateWorkContractRequest, WorkSourceReceipt](
@@ -1854,6 +2322,7 @@ CREATE_WORK_CONTRACT = Operation[CreateWorkContractRequest, WorkSourceReceipt](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 HANDOFF_CURRENT_WORK = Operation[HandoffCurrentWorkRequest, PreparedWorkHandoff](
@@ -1884,6 +2353,7 @@ HANDOFF_CURRENT_WORK = Operation[HandoffCurrentWorkRequest, PreparedWorkHandoff]
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 ACKNOWLEDGE_HANDOFF = Operation[AcknowledgeHandoffRequest, HandoffAcknowledgement](
@@ -1912,6 +2382,7 @@ ACKNOWLEDGE_HANDOFF = Operation[AcknowledgeHandoffRequest, HandoffAcknowledgemen
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="acknowledge_handoff_access"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 RECORD_TASK_OUTCOME = Operation[RecordTaskOutcomeRequest, WorkSourceReceipt](
@@ -1943,6 +2414,7 @@ RECORD_TASK_OUTCOME = Operation[RecordTaskOutcomeRequest, WorkSourceReceipt](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 ACTIVATE_HANDOFF = Operation[ActivateHandoffRequest, HandoffActivation](
@@ -1972,6 +2444,7 @@ ACTIVATE_HANDOFF = Operation[ActivateHandoffRequest, HandoffActivation](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 PREPARE_HANDOFF = Operation[PrepareHandoffRequest, HandoffDraft](
@@ -2001,6 +2474,7 @@ PREPARE_HANDOFF = Operation[PrepareHandoffRequest, HandoffDraft](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 FINALIZE_HANDOFF = Operation[FinalizeHandoffRequest, PreparedHandoff](
@@ -2030,6 +2504,7 @@ FINALIZE_HANDOFF = Operation[FinalizeHandoffRequest, PreparedHandoff](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 COMMIT_HANDOFF = Operation[CommitHandoffRequest, CommittedHandoff](
@@ -2058,6 +2533,7 @@ COMMIT_HANDOFF = Operation[CommitHandoffRequest, CommittedHandoff](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="commit_handoff_access"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 CONTINUE_HANDOFF = Operation[ContinueHandoffRequest, HandoffResolution](
@@ -2085,6 +2561,7 @@ CONTINUE_HANDOFF = Operation[ContinueHandoffRequest, HandoffResolution](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="continue_handoff_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 PREPARE_HANDOFF_HINT = Operation[PrepareHandoffHintRequest, PreparedContext](
@@ -2112,6 +2589,7 @@ PREPARE_HANDOFF_HINT = Operation[PrepareHandoffHintRequest, PreparedContext](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="continue_handoff_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 FLUSH_TOPIC_MEMORY = Operation[FlushTopicMemoryRequest, FlushTopicMemoryResponse](
@@ -2140,6 +2618,7 @@ FLUSH_TOPIC_MEMORY = Operation[FlushTopicMemoryRequest, FlushTopicMemoryResponse
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 LIST_PLUGINS = Operation[None, PluginPage](
@@ -2341,6 +2820,7 @@ PC_SOURCE_STATUS = Operation[None, SourceTargetPage](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    session_cookie="optional",
 )
 
 PC_SOURCE_ADD = Operation[SourceTargetCreateRequest, SourceTarget](
@@ -2367,6 +2847,7 @@ PC_SOURCE_ADD = Operation[SourceTargetCreateRequest, SourceTarget](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    session_cookie="optional",
 )
 
 PC_SOURCE_TARGET_DELETE = Operation[None, None](
@@ -2391,6 +2872,7 @@ PC_SOURCE_TARGET_DELETE = Operation[None, None](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    session_cookie="optional",
 )
 
 PC_SOURCE_TARGET_SET_ENABLED = Operation[SourceTargetUpdateRequest, SourceTarget](
@@ -2416,6 +2898,7 @@ PC_SOURCE_TARGET_SET_ENABLED = Operation[SourceTargetUpdateRequest, SourceTarget
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    session_cookie="optional",
 )
 
 PC_SOURCE_TARGET_TRANSFER = Operation[SourceTargetTransferRequest, SourceTarget](
@@ -2442,6 +2925,7 @@ PC_SOURCE_TARGET_TRANSFER = Operation[SourceTargetTransferRequest, SourceTarget]
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    session_cookie="optional",
 )
 
 LIST_PLUGIN_SCOPES = Operation[ListPluginScopesRequest, PluginScopePage](
@@ -2488,6 +2972,8 @@ MERGE_ARTIFACTS = Operation[MergeArtifactsRequest, ArtifactGovernanceResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="artifact_merge_domain_access"),
+    pat_profiles=("workspace",),
+    session_cookie="optional",
 )
 
 GET_ARTIFACT_GOVERNANCE = Operation[None, ArtifactGovernanceRecord](
@@ -2511,6 +2997,8 @@ GET_ARTIFACT_GOVERNANCE = Operation[None, ArtifactGovernanceRecord](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="artifact_merge_domain_access"),
+    pat_profiles=("workspace",),
+    session_cookie="optional",
 )
 
 FORGET_ARTIFACT = Operation[ForgetArtifactRequest, ArtifactGovernanceResponse](
@@ -2535,6 +3023,8 @@ FORGET_ARTIFACT = Operation[ForgetArtifactRequest, ArtifactGovernanceResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="artifact_merge_domain_access"),
+    pat_profiles=("workspace",),
+    session_cookie="optional",
 )
 
 RESTORE_ARTIFACT = Operation[RestoreArtifactRequest, ArtifactRestorationResult](
@@ -2559,6 +3049,8 @@ RESTORE_ARTIFACT = Operation[RestoreArtifactRequest, ArtifactRestorationResult](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="artifact_merge_domain_access"),
+    pat_profiles=("workspace",),
+    session_cookie="optional",
 )
 
 SEARCH_ARTIFACTS = Operation[SearchArtifactsRequest, SearchArtifactsResponse](
@@ -2583,6 +3075,8 @@ SEARCH_ARTIFACTS = Operation[SearchArtifactsRequest, SearchArtifactsResponse](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_TOPIC_MEMORY_PROCESSING_STATUS = Operation[TopicMemoryProcessingStatusRequest, TopicMemoryProcessingStatus](
@@ -2609,6 +3103,7 @@ GET_TOPIC_MEMORY_PROCESSING_STATUS = Operation[TopicMemoryProcessingStatusReques
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 GET_TOPIC_MEMORY_PROCESSING_BLOCK = Operation[GetTopicMemoryProcessingBlockRequest, TopicMemoryProcessingBlock](
@@ -2636,6 +3131,7 @@ GET_TOPIC_MEMORY_PROCESSING_BLOCK = Operation[GetTopicMemoryProcessingBlockReque
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 RETRY_TOPIC_MEMORY_PROCESSING = Operation[RetryTopicMemoryProcessingRequest, RetryTopicMemoryProcessingResponse](
@@ -2690,6 +3186,7 @@ SEARCH_TOPIC_MEMORY = Operation[SearchTopicMemoryRequest, SearchTopicMemoryRespo
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 GET_TOPIC_MEMORY = Operation[GetTopicMemoryRequest, TopicMemoryArtifact](
@@ -2717,6 +3214,7 @@ GET_TOPIC_MEMORY = Operation[GetTopicMemoryRequest, TopicMemoryArtifact](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 FLUSH_MEMORY = Operation[FlushMemoryRequest, FlushMemoryResponse](
@@ -2745,6 +3243,7 @@ FLUSH_MEMORY = Operation[FlushMemoryRequest, FlushMemoryResponse](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 REMEMBER_MEMORY = Operation[RememberMemoryRequest, MemoryMutationResponse](
@@ -2774,6 +3273,7 @@ REMEMBER_MEMORY = Operation[RememberMemoryRequest, MemoryMutationResponse](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 SEARCH_MEMORY = Operation[SearchMemoryRequest, SearchMemoryResponse](
@@ -2801,6 +3301,7 @@ SEARCH_MEMORY = Operation[SearchMemoryRequest, SearchMemoryResponse](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 GET_MEMORY_CAPACITY = Operation[GetMemoryCapacityRequest, MemoryCapacity](
@@ -2828,6 +3329,7 @@ GET_MEMORY_CAPACITY = Operation[GetMemoryCapacityRequest, MemoryCapacity](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 LIST_MEMORY_ENTRIES = Operation[ListMemoryEntriesRequest, ListMemoryEntriesResponse](
@@ -2855,6 +3357,7 @@ LIST_MEMORY_ENTRIES = Operation[ListMemoryEntriesRequest, ListMemoryEntriesRespo
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 GET_MEMORY_ENTRY = Operation[GetMemoryEntryRequest, GetMemoryEntryResponse](
@@ -2882,6 +3385,7 @@ GET_MEMORY_ENTRY = Operation[GetMemoryEntryRequest, GetMemoryEntryResponse](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_memory_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 REVISE_MEMORY_ENTRY = Operation[ReviseMemoryEntryRequest, MemoryMutationResponse](
@@ -2910,6 +3414,7 @@ REVISE_MEMORY_ENTRY = Operation[ReviseMemoryEntryRequest, MemoryMutationResponse
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_memory_write_access"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 RETIRE_MEMORY_ENTRY = Operation[RetireMemoryEntryRequest, MemoryMutationResponse](
@@ -2938,6 +3443,7 @@ RETIRE_MEMORY_ENTRY = Operation[RetireMemoryEntryRequest, MemoryMutationResponse
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_memory_write_access"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 LIST_MEMORY_CHANGES = Operation[ListMemoryChangesRequest, ListMemoryChangesResponse](
@@ -2965,6 +3471,7 @@ LIST_MEMORY_CHANGES = Operation[ListMemoryChangesRequest, ListMemoryChangesRespo
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 GET_ARTIFACT_PROCESSING_STATUS = Operation[GetArtifactProcessingStatusRequest, ArtifactProcessingStatusResponse](
@@ -2996,6 +3503,8 @@ GET_ARTIFACT_PROCESSING_STATUS = Operation[GetArtifactProcessingStatusRequest, A
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
@@ -3026,6 +3535,8 @@ LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 CREATE_DREAM_RUN = Operation[CreateDreamRunRequest, DreamRun](
@@ -3063,6 +3574,8 @@ CREATE_DREAM_RUN = Operation[CreateDreamRunRequest, DreamRun](
         },
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    pat_profiles=("contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_DREAM_RUN = Operation[None, DreamRun](
@@ -3092,6 +3605,8 @@ GET_DREAM_RUN = Operation[None, DreamRun](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 PROPOSE_EXPERIENCE = Operation[ProposeExperienceRequest, Candidate](
@@ -3121,6 +3636,7 @@ PROPOSE_EXPERIENCE = Operation[ProposeExperienceRequest, Candidate](
     access=AccessRequirement(
         action=None, resource=None, scope_id_field=None, resolver="experience_candidate_write_access"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 GENERATE_EXPERIENCE = Operation[GenerateExperienceRequest, GeneratedCandidateResponse](
@@ -3150,6 +3666,7 @@ GENERATE_EXPERIENCE = Operation[GenerateExperienceRequest, GeneratedCandidateRes
     access=AccessRequirement(
         action=None, resource=None, scope_id_field=None, resolver="experience_candidate_write_access"
     ),
+    pat_profiles=("contribute", "workspace"),
 )
 
 GET_EXPERIENCE = Operation[GetExperienceRequest, ExperienceArtifact](
@@ -3177,6 +3694,7 @@ GET_EXPERIENCE = Operation[GetExperienceRequest, ExperienceArtifact](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_experience_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 PROPOSE_SKILL = Operation[ProposeSkillRequest, Candidate](
@@ -3204,6 +3722,7 @@ PROPOSE_SKILL = Operation[ProposeSkillRequest, Candidate](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_candidate_write_access"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 GENERATE_SKILL = Operation[GenerateSkillRequest, GeneratedCandidateResponse](
@@ -3231,6 +3750,7 @@ GENERATE_SKILL = Operation[GenerateSkillRequest, GeneratedCandidateResponse](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_candidate_write_access"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 GET_SKILL = Operation[GetSkillRequest, SkillArtifact](
@@ -3258,6 +3778,7 @@ GET_SKILL = Operation[GetSkillRequest, SkillArtifact](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_skill_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 LIST_MANAGED_SKILLS = Operation[ListManagedSkillsRequest, ListManagedSkillsResponse](
@@ -3284,6 +3805,7 @@ LIST_MANAGED_SKILLS = Operation[ListManagedSkillsRequest, ListManagedSkillsRespo
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 UPDATE_SKILL_LIFECYCLE = Operation[UpdateSkillLifecycleRequest, SkillGovernance](
@@ -3312,6 +3834,7 @@ UPDATE_SKILL_LIFECYCLE = Operation[UpdateSkillLifecycleRequest, SkillGovernance]
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_identity_write_access"),
+    pat_profiles=("workspace",),
 )
 
 GET_SKILL_PACKAGE_MANIFEST = Operation[GetSkillPackageRequest, SkillPackageManifest](
@@ -3336,6 +3859,7 @@ GET_SKILL_PACKAGE_MANIFEST = Operation[GetSkillPackageRequest, SkillPackageManif
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_skill_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 DOWNLOAD_SKILL_PACKAGE = Operation[GetSkillPackageRequest, SkillPackageDownload](
@@ -3360,6 +3884,7 @@ DOWNLOAD_SKILL_PACKAGE = Operation[GetSkillPackageRequest, SkillPackageDownload]
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_skill_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 PROPOSE_SKILL_PACKAGE = Operation[ProposeSkillPackageRequest, Candidate](
@@ -3384,6 +3909,7 @@ PROPOSE_SKILL_PACKAGE = Operation[ProposeSkillPackageRequest, Candidate](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_candidate_write_access"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 RECORD_SKILL_USAGE = Operation[RecordSkillUsageRequest, CaptureContentSourceResponse](
@@ -3409,6 +3935,7 @@ RECORD_SKILL_USAGE = Operation[RecordSkillUsageRequest, CaptureContentSourceResp
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_usage_access"),
+    pat_profiles=("contribute", "workspace"),
 )
 
 LIST_REMOTE_SKILL_TARGETS = Operation[ListRemoteSkillTargetsRequest, ListRemoteSkillTargetsResponse](
@@ -3781,6 +4308,7 @@ LIST_CANDIDATES = Operation[ListCandidatesRequest, CandidatePage](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "review", "workspace"),
 )
 
 GET_CANDIDATE = Operation[GetCandidateRequest, Candidate](
@@ -3809,6 +4337,7 @@ GET_CANDIDATE = Operation[GetCandidateRequest, Candidate](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "review", "workspace"),
 )
 
 APPROVE_CANDIDATE = Operation[ApproveCandidateRequest, Candidate](
@@ -3838,6 +4367,7 @@ APPROVE_CANDIDATE = Operation[ApproveCandidateRequest, Candidate](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.review", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("review", "workspace"),
 )
 
 REJECT_CANDIDATE = Operation[RejectCandidateRequest, Candidate](
@@ -3867,6 +4397,7 @@ REJECT_CANDIDATE = Operation[RejectCandidateRequest, Candidate](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.review", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("review", "workspace"),
 )
 
 REVISE_CANDIDATE = Operation[ReviseCandidateRequest, Candidate](
@@ -3896,6 +4427,7 @@ REVISE_CANDIDATE = Operation[ReviseCandidateRequest, Candidate](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.review", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("review", "workspace"),
 )
 
 GET_CANDIDATE_HISTORY = Operation[GetCandidateRequest, CandidateHistory](
@@ -3922,6 +4454,7 @@ GET_CANDIDATE_HISTORY = Operation[GetCandidateRequest, CandidateHistory](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "review", "workspace"),
 )
 
 GET_STATS = Operation[GetStatsRequest, ScopedStats](
@@ -3954,6 +4487,8 @@ GET_STATS = Operation[GetStatsRequest, ScopedStats](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="scope_selection_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_HANDOFF_REPORT = Operation[GetHandoffReportRequest, HandoffReportResponse](
@@ -4000,6 +4535,7 @@ GET_HANDOFF_REPORT = Operation[GetHandoffReportRequest, HandoffReportResponse](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="scope_selection_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 LIST_SOURCES = Operation[ListSourcesRequest, SourcePage](
@@ -4029,6 +4565,8 @@ LIST_SOURCES = Operation[ListSourcesRequest, SourcePage](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 CREATE_SOURCE = Operation[CreateSourceRequest, SourceRecord](
@@ -4061,6 +4599,8 @@ CREATE_SOURCE = Operation[CreateSourceRequest, SourceRecord](
     access=AccessRequirement(
         action="scope.contribute", resource="scope", scope_id_field="scope_id", resolver="request"
     ),
+    pat_profiles=("contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_SOURCE = Operation[None, SourceRecord](
@@ -4088,6 +4628,8 @@ GET_SOURCE = Operation[None, SourceRecord](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 CREATE_ARTIFACT = Operation[CreateArtifactRequest, ArtifactCreated](
@@ -4119,6 +4661,8 @@ CREATE_ARTIFACT = Operation[CreateArtifactRequest, ArtifactCreated](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="create_artifact_access"),
+    pat_profiles=("contribute", "workspace"),
+    session_cookie="optional",
 )
 
 LIST_ARTIFACTS = Operation[ListArtifactsRequest, ArtifactPage](
@@ -4147,6 +4691,8 @@ LIST_ARTIFACTS = Operation[ListArtifactsRequest, ArtifactPage](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 RESOLVE_ARTIFACT_HANDLE = Operation[None, ArtifactHandleBinding](
@@ -4171,6 +4717,8 @@ RESOLVE_ARTIFACT_HANDLE = Operation[None, ArtifactHandleBinding](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 BIND_ARTIFACT_HANDLE = Operation[BindArtifactHandleRequest, ArtifactHandleBinding](
@@ -4196,6 +4744,7 @@ BIND_ARTIFACT_HANDLE = Operation[BindArtifactHandleRequest, ArtifactHandleBindin
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
+    session_cookie="optional",
 )
 
 GET_ARTIFACT = Operation[None, ArtifactRevision](
@@ -4233,6 +4782,8 @@ GET_ARTIFACT = Operation[None, ArtifactRevision](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 REPLACE_ARTIFACT = Operation[ReplaceArtifactRequest, ArtifactRevision](
@@ -4266,6 +4817,8 @@ REPLACE_ARTIFACT = Operation[ReplaceArtifactRequest, ArtifactRevision](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_write_access"),
+    pat_profiles=("contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_ARTIFACT_TAGS = Operation[None, ArtifactTagSet](
@@ -4300,6 +4853,8 @@ GET_ARTIFACT_TAGS = Operation[None, ArtifactTagSet](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 REPLACE_ARTIFACT_TAGS = Operation[ReplaceArtifactTagsRequest, ArtifactTagSet](
@@ -4334,6 +4889,8 @@ REPLACE_ARTIFACT_TAGS = Operation[ReplaceArtifactTagsRequest, ArtifactTagSet](
     access=AccessRequirement(
         action=None, resource=None, scope_id_field=None, resolver="path_artifact_tags_write_access"
     ),
+    pat_profiles=("contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_MEMORY_ENTRY_TAGS = Operation[None, ArtifactTagSet](
@@ -4368,6 +4925,8 @@ GET_MEMORY_ENTRY_TAGS = Operation[None, ArtifactTagSet](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_memory_entry_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 REPLACE_MEMORY_ENTRY_TAGS = Operation[ReplaceArtifactTagsRequest, ArtifactTagSet](
@@ -4402,6 +4961,8 @@ REPLACE_MEMORY_ENTRY_TAGS = Operation[ReplaceArtifactTagsRequest, ArtifactTagSet
     access=AccessRequirement(
         action=None, resource=None, scope_id_field=None, resolver="path_memory_entry_write_access"
     ),
+    pat_profiles=("contribute", "workspace"),
+    session_cookie="optional",
 )
 
 QUERY_ARTIFACT_TAGS = Operation[QueryArtifactTagsRequest, ArtifactTagPage](
@@ -4427,6 +4988,8 @@ QUERY_ARTIFACT_TAGS = Operation[QueryArtifactTagsRequest, ArtifactTagPage](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_ARTIFACT_REVISION = Operation[None, ArtifactRevision](
@@ -4454,6 +5017,8 @@ GET_ARTIFACT_REVISION = Operation[None, ArtifactRevision](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_ARTIFACT_RENDERING = Operation[GetArtifactRenderingRequest, ArtifactRendering](
@@ -4479,6 +5044,8 @@ GET_ARTIFACT_RENDERING = Operation[GetArtifactRenderingRequest, ArtifactRenderin
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 LIST_ARTIFACT_REVISIONS = Operation[ListArtifactRevisionsRequest, ArtifactRevisionPage](
@@ -4505,6 +5072,8 @@ LIST_ARTIFACT_REVISIONS = Operation[ListArtifactRevisionsRequest, ArtifactRevisi
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[None, DeploymentPromptAssignment](
@@ -4530,6 +5099,7 @@ GET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[None, DeploymentPromptAssignment](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 SET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[SetDeploymentPromptAssignment, DeploymentPromptAssignment](
@@ -4555,6 +5125,7 @@ SET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[SetDeploymentPromptAssignment, Depl
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 GET_PROMPT_CONFIGURATION = Operation[None, PromptConfiguration](
@@ -4585,6 +5156,8 @@ GET_PROMPT_CONFIGURATION = Operation[None, PromptConfiguration](
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 GENERATE_PROMPT_DEMONSTRATIONS = Operation[GeneratePromptDemonstrationsRequest, PromptDemonstrationResult](
@@ -4609,6 +5182,7 @@ GENERATE_PROMPT_DEMONSTRATIONS = Operation[GeneratePromptDemonstrationsRequest, 
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
+    session_cookie="optional",
 )
 
 GET_CONNECTION_IDENTITY = Operation[None, ConnectionIdentity](
@@ -4630,6 +5204,7 @@ GET_CONNECTION_IDENTITY = Operation[None, ConnectionIdentity](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
 )
 
 GET_ACCESS_PRINCIPAL = Operation[None, AccessMeResponse](
@@ -4651,6 +5226,8 @@ GET_ACCESS_PRINCIPAL = Operation[None, AccessMeResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 CHECK_ACCESS = Operation[AccessCheckRequest, AccessCheckResponse](
@@ -4673,6 +5250,8 @@ CHECK_ACCESS = Operation[AccessCheckRequest, AccessCheckResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 LIST_ACCESS_RESOURCES = Operation[ListAccessResourcesRequest, AccessResourcePage](
@@ -4695,6 +5274,8 @@ LIST_ACCESS_RESOURCES = Operation[ListAccessResourcesRequest, AccessResourcePage
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    pat_profiles=("read", "contribute", "workspace"),
+    session_cookie="optional",
 )
 
 LIST_ACCESS_ROLES = Operation[ListAccessRolesRequest, AccessRolePage](
@@ -4717,6 +5298,7 @@ LIST_ACCESS_ROLES = Operation[ListAccessRolesRequest, AccessRolePage](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 LIST_ACCESS_BINDINGS = Operation[ListAccessBindingsRequest, AccessBindingPage](
@@ -4739,6 +5321,7 @@ LIST_ACCESS_BINDINGS = Operation[ListAccessBindingsRequest, AccessBindingPage](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 CREATE_ACCESS_BINDING = Operation[CreateAccessBindingRequest, AccessBinding](
@@ -4762,6 +5345,7 @@ CREATE_ACCESS_BINDING = Operation[CreateAccessBindingRequest, AccessBinding](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 REVOKE_ACCESS_BINDING = Operation[RevokeAccessBindingRequest, AccessBinding](
@@ -4785,6 +5369,7 @@ REVOKE_ACCESS_BINDING = Operation[RevokeAccessBindingRequest, AccessBinding](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 REPLACE_ACCESS_BINDING = Operation[ReplaceAccessBindingRequest, AccessBindingReplacement](
@@ -4808,6 +5393,7 @@ REPLACE_ACCESS_BINDING = Operation[ReplaceAccessBindingRequest, AccessBindingRep
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 LIST_ACCESS_AUDIT = Operation[ListAccessAuditRequest, AccessAuditPage](
@@ -4830,6 +5416,7 @@ LIST_ACCESS_AUDIT = Operation[ListAccessAuditRequest, AccessAuditPage](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 PLAN_ACCESS_OWNERSHIP = Operation[PlanAccessOwnershipRequest, AccessOwnershipPlan](
@@ -4852,6 +5439,7 @@ PLAN_ACCESS_OWNERSHIP = Operation[PlanAccessOwnershipRequest, AccessOwnershipPla
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
 
 APPLY_ACCESS_OWNERSHIP = Operation[ApplyAccessOwnershipRequest, AccessOwnershipApplyResult](
@@ -4874,4 +5462,200 @@ APPLY_ACCESS_OWNERSHIP = Operation[ApplyAccessOwnershipRequest, AccessOwnershipA
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+    session_cookie="optional",
 )
+
+
+OPERATIONS_BY_ROUTE = {
+    (op.method, op.path): op
+    for op in (
+        BOOTSTRAP_ORGANIZATION,
+        REGISTER_ORGANIZATION_ACCOUNT,
+        LOGIN_ACCOUNT,
+        GET_AUTH_SESSION,
+        LOGOUT_ACCOUNT,
+        REAUTHENTICATE_ACCOUNT,
+        CHANGE_ACCOUNT_PASSWORD,
+        RESET_ACCOUNT_PASSWORD,
+        LIST_MY_SESSIONS,
+        REVOKE_MY_SESSION,
+        REVOKE_OTHER_SESSIONS,
+        LIST_MY_TOKENS,
+        CREATE_MY_TOKEN,
+        REVOKE_MY_TOKEN,
+        REVOKE_ALL_TOKENS,
+        ISSUE_PASSWORD_RESET,
+        GET_ORGANIZATION,
+        EDIT_ORGANIZATION,
+        LIST_ORGANIZATION_MEMBERS,
+        LIST_ORGANIZATION_MEMBER_KINDS,
+        INVITE_ORGANIZATION_MEMBER,
+        EDIT_ORGANIZATION_MEMBER,
+        REMOVE_ORGANIZATION_MEMBER,
+        LIST_MY_ORGANIZATIONS,
+        GET_MY_ORGANIZATION_SESSION,
+        LIST_MY_ORGANIZATION_REQUESTS,
+        ACCEPT_ORGANIZATION_REQUEST,
+        REJECT_ORGANIZATION_REQUEST,
+        LIST_ORGANIZATION_TEAMS,
+        CREATE_ORGANIZATION_TEAM,
+        ASSIGN_ORGANIZATION_TEAM,
+        LIST_ORGANIZATION_PROJECTS,
+        CREATE_ORGANIZATION_PROJECT,
+        GET_RECALL_MANIFEST,
+        LIST_ATOMIC_MEMORIES,
+        SEARCH_ATOMIC_MEMORY,
+        MERGE_ATOMIC_MEMORIES,
+        CHANGE_ATOMIC_MEMORY_LIFECYCLE,
+        PREVIEW_ATOMIC_MEMORY_RESTORATION,
+        RESTORE_ATOMIC_MEMORY,
+        GET_ATOMIC_MEMORY_STATE,
+        CREATE_SUBJECT_SOURCE,
+        GET_PROFILE_POLICY,
+        PUT_PROFILE_POLICY,
+        FLUSH_PROFILE,
+        GET_LIVENESS,
+        GET_READINESS,
+        GET_SERVER_INFO,
+        GET_CAPABILITIES,
+        GET_SOURCE_LIMITS,
+        LIST_SCOPES,
+        CREATE_SCOPE,
+        PUBLISH_ARTIFACT,
+        GET_SCOPE,
+        UPDATE_SCOPE,
+        GET_DEFAULT_SCOPE,
+        SET_DEFAULT_SCOPE,
+        RESOLVE_SCOPE_SELECTION,
+        RESOLVE_SCOPE_BINDING,
+        SET_SCOPE_BINDING,
+        CLEAR_SCOPE_BINDING,
+        CAPTURE_CONTENT_SOURCE,
+        CAPTURE_CONTENT_SOURCES,
+        CAPTURE_WORKING_NOTE,
+        REGISTER_SOURCE_DEFINITION,
+        GET_CONNECTOR_CHECKPOINT,
+        SUBMIT_SOURCE_OBSERVATION,
+        COMMIT_CONNECTOR_CHECKPOINT,
+        QUERY_CODE,
+        PREPARE_CONTEXT,
+        CHECK_CONTEXT,
+        PREPARE_BOOTSTRAP_CONTEXT,
+        RECORD_BOOTSTRAP_DELIVERY,
+        CREATE_WORK_CONTRACT,
+        HANDOFF_CURRENT_WORK,
+        ACKNOWLEDGE_HANDOFF,
+        RECORD_TASK_OUTCOME,
+        ACTIVATE_HANDOFF,
+        PREPARE_HANDOFF,
+        FINALIZE_HANDOFF,
+        COMMIT_HANDOFF,
+        CONTINUE_HANDOFF,
+        PREPARE_HANDOFF_HINT,
+        FLUSH_TOPIC_MEMORY,
+        LIST_PLUGINS,
+        GET_PLUGIN,
+        GET_PLUGIN_OPENAPI,
+        PC_SOURCE_RUNNERS,
+        REGISTER_SOURCE_RUNNER,
+        SYNC_SOURCE_RUNNER,
+        DELETE_SOURCE_RUNNER,
+        UPDATE_SOURCE_RUNNER,
+        PC_SOURCE_STATUS,
+        PC_SOURCE_ADD,
+        PC_SOURCE_TARGET_DELETE,
+        PC_SOURCE_TARGET_SET_ENABLED,
+        PC_SOURCE_TARGET_TRANSFER,
+        LIST_PLUGIN_SCOPES,
+        MERGE_ARTIFACTS,
+        GET_ARTIFACT_GOVERNANCE,
+        FORGET_ARTIFACT,
+        RESTORE_ARTIFACT,
+        SEARCH_ARTIFACTS,
+        GET_TOPIC_MEMORY_PROCESSING_STATUS,
+        GET_TOPIC_MEMORY_PROCESSING_BLOCK,
+        RETRY_TOPIC_MEMORY_PROCESSING,
+        SEARCH_TOPIC_MEMORY,
+        GET_TOPIC_MEMORY,
+        FLUSH_MEMORY,
+        REMEMBER_MEMORY,
+        SEARCH_MEMORY,
+        GET_MEMORY_CAPACITY,
+        LIST_MEMORY_ENTRIES,
+        GET_MEMORY_ENTRY,
+        REVISE_MEMORY_ENTRY,
+        RETIRE_MEMORY_ENTRY,
+        LIST_MEMORY_CHANGES,
+        GET_ARTIFACT_PROCESSING_STATUS,
+        LIST_DREAM_RUNS,
+        CREATE_DREAM_RUN,
+        GET_DREAM_RUN,
+        PROPOSE_EXPERIENCE,
+        GENERATE_EXPERIENCE,
+        GET_EXPERIENCE,
+        PROPOSE_SKILL,
+        GENERATE_SKILL,
+        GET_SKILL,
+        LIST_MANAGED_SKILLS,
+        UPDATE_SKILL_LIFECYCLE,
+        GET_SKILL_PACKAGE_MANIFEST,
+        DOWNLOAD_SKILL_PACKAGE,
+        PROPOSE_SKILL_PACKAGE,
+        RECORD_SKILL_USAGE,
+        LIST_REMOTE_SKILL_TARGETS,
+        CREATE_REMOTE_SKILL_TARGET,
+        ENROLL_REMOTE_SKILL_TARGET,
+        RENAME_REMOTE_SKILL_TARGET,
+        REVOKE_REMOTE_SKILL_TARGET,
+        PUBLISH_REMOTE_SKILL,
+        UNPUBLISH_REMOTE_SKILL,
+        RECONCILE_REMOTE_SKILLS,
+        DOWNLOAD_REMOTE_SKILL_PACKAGE,
+        RECORD_REMOTE_SKILL_RECEIPT,
+        SCAN_EXTERNAL_SKILLS,
+        LIST_EXTERNAL_SKILLS,
+        RESOLVE_EXTERNAL_SKILL,
+        IMPORT_EXTERNAL_SKILL,
+        LIST_CANDIDATES,
+        GET_CANDIDATE,
+        APPROVE_CANDIDATE,
+        REJECT_CANDIDATE,
+        REVISE_CANDIDATE,
+        GET_CANDIDATE_HISTORY,
+        GET_STATS,
+        GET_HANDOFF_REPORT,
+        LIST_SOURCES,
+        CREATE_SOURCE,
+        GET_SOURCE,
+        CREATE_ARTIFACT,
+        LIST_ARTIFACTS,
+        RESOLVE_ARTIFACT_HANDLE,
+        BIND_ARTIFACT_HANDLE,
+        GET_ARTIFACT,
+        REPLACE_ARTIFACT,
+        GET_ARTIFACT_TAGS,
+        REPLACE_ARTIFACT_TAGS,
+        GET_MEMORY_ENTRY_TAGS,
+        REPLACE_MEMORY_ENTRY_TAGS,
+        QUERY_ARTIFACT_TAGS,
+        GET_ARTIFACT_REVISION,
+        GET_ARTIFACT_RENDERING,
+        LIST_ARTIFACT_REVISIONS,
+        GET_DEPLOYMENT_PROMPT_ASSIGNMENT,
+        SET_DEPLOYMENT_PROMPT_ASSIGNMENT,
+        GET_PROMPT_CONFIGURATION,
+        GENERATE_PROMPT_DEMONSTRATIONS,
+        GET_CONNECTION_IDENTITY,
+        GET_ACCESS_PRINCIPAL,
+        CHECK_ACCESS,
+        LIST_ACCESS_RESOURCES,
+        LIST_ACCESS_ROLES,
+        LIST_ACCESS_BINDINGS,
+        CREATE_ACCESS_BINDING,
+        REVOKE_ACCESS_BINDING,
+        REPLACE_ACCESS_BINDING,
+        LIST_ACCESS_AUDIT,
+        PLAN_ACCESS_OWNERSHIP,
+        APPLY_ACCESS_OWNERSHIP,
+    )
+}

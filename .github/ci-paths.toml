@@ -23,7 +23,11 @@ ignore = [
 
 [suites]
 
-knowledge_base = ["evaluation/knowledge_base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
+knowledge_base = [
+  "evaluation/knowledge_base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py",
+  # The plugin job also runs the Dashboard suites that require a real browser.
+  "tests/e2e/test_account_dashboard.py", "tests/e2e/test_account_recovery_cli.py",
+]
 
 gateway = [
   "gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py",

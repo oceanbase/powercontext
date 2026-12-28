@@ -29,14 +29,14 @@ Scope 用于隔离项目上下文。不透明的 `scope_id` 仅标识数据边�
 
 共享或远程部署时，按[部署认证](../operate/deploy-server.md)将 `POWERCONTEXT_SERVER_ACCESS_MODE` 设为 `enforced`：
 
-- **身份提供方**：内置静态 Bearer token 仅代表单个管理员 Principal，无法区分多用户；多用户部署须注入 Authentication Provider 与 `AccessControlService`，详见[配置](../operate/configuration.md)。
+- **身份提供方**：部署令牌代表单个管理员。本地成员使用组织账号，外部身份可由注入的 Authentication Provider 提供，详见[配置](../operate/configuration.md)。
 - **角色与边界**：通过 `GET /v1/access/me` 检查当前身份与 Provider 能力。Role 与 Binding 共同控制 Server、Scope 与 Artifact 权限：创建 Scope 需 `server.admin`，修改 Prompt 需当前 `scope.admin`，读权限与审批权限相互独立。
 - **分离提交与审批**：如需 Agent 提交 Experience/Skill Candidate 并由独立审核者审批，请分别为不同身份分配 `scope.contributor` 与 `scope.reviewer`，并将审核者凭据隔离在 Agent 环境之外（同一 Principal 同时持有两者时仍可自审）。步骤见[分离 Agent 提交与审核](review-candidates.md#分离-agent-提交与审核)。
 - **后台与标签权限**：后台定时任务须配置具备相应权限的后台 Principal；标签查询需 `scope.read`，修改标签遵循目标自身写权限，见[标签](manage-artifact-tags.md)与 [Scope Profile](use-profiles.md)。
 
 ## 团队使用入口
 
-团队成员应通过 API、MCP 或宿主集成以各自身份访问服务。Dashboard 仅面向个人和演示部署，不支持团队 RBAC；团队部署请保持 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false`。
+为团队成员分配独立身份。成员使用 Dashboard 交互会话，为每个工具单独签发个人访问令牌（PAT）。
 
 ## 启用组织并接纳成员
 
@@ -52,10 +52,11 @@ POWERCONTEXT_SERVER_AUTH_TOKEN=<deployment-administrator-token>
 后续由组织管理员通过 `POST /v1/orgs/{slug}/members/invite` 为该组织签发邀请码。已有账号通过
 `POST /v1/my/org-membership-requests/{slug}/accept` 接受待处理邀请。
 
-Python 客户端的 `register_organization_account` 生成随机 Bearer Token，并在发出 `POST /v1/org-registration`
-之前调用传入的 `save_token` 保存凭据。请求携带邀请码和 Token 的 SHA-256 摘要。重试时通过 `token`
-参数传入已保存的 Token。客户端随后用该 Token 发起 Bearer 请求。Server 将账号和摘要存入共享数据库。
-首次会话显式选择返回的 `personal_scope_id`。
+成员打开 `/dashboard/join` 输入邀请码，或通过私下收到的加入链接进入。核对受邀邮箱后设置 15–256 个 Unicode 字符的密码，空格会保留。Python 客户端可调用 `await client.register_organization_account(code, password=password, name=name)`。注册成功后返回个人 Scope ID 并设置 HttpOnly 会话 Cookie。邀请码只能使用一次。若响应丢失，直接用相同邮箱和密码登录。重复兑换返回 `409`。
+
+在**账号安全**中为每个工具创建独立的命名 PAT。检索用 `read`，读写用 `contribute`，审核决策用 `review`，受支持的工作区操作用 `workspace`。选择指定 Scope，或明确允许所有已授权资源。PAT 只能缩小当前授权范围，不能管理账号、成员或权限。成员移出组织后，该账号的全部本地 PAT 失效。
+
+将只展示一次的密钥复制到宿主凭据库。使用 `PowerContextClient(base_url, token=pat)`，或通过 `Authorization: Bearer <pat>` 访问 API 或 MCP。相同幂等键的重复创建请求只返回元数据。丢失密钥后请撤销原令牌并重新签发。没有 `server.observe` 的成员可显式指定 Scope ID，或通过 `POST /v1/access/resources/list` 提交 `{"action":"scope.read","resource_type":"scope"}` 发现可读 Scope。
 
 Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式部署可向 `create_server_app` 传入已有账号目录，
 接纳在 PowerContext 之外配置的认证账号。

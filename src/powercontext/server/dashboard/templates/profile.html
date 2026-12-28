@@ -13,13 +13,14 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+{% from "components/account-fields.html" import csrf_field %}
 
 {% from 'components/pagination.html' import pagination %}
 {% from 'components/page-heading.html' import page_heading %}
 {% from 'components/record-references.html' import record_references with context %}
 {% from 'macros.html' import evidence_link with context %}
 {% macro generate_button() %}
-{% if not request_revision and not profile_history_view %}<form action="{{ link('profile/generate',revision=none,view=none,return_to=none,profile_generation_result=none) }}" method="post" hx-boost="false" onsubmit="this.querySelector('button').disabled=true; this.querySelector('button').textContent=this.dataset.pending" data-pending="{{ t.method_generation_pending }}"><input type="hidden" name="scope" value="{{ scope }}"><button class="btn btn-primary" type="submit">{{ t.profile_generate }}</button></form>{% endif %}
+{% if not request_revision and not profile_history_view %}<form action="{{ link('profile/generate',revision=none,view=none,return_to=none,profile_generation_result=none) }}" method="post" hx-boost="false" onsubmit="this.querySelector('button').disabled=true; this.querySelector('button').textContent=this.dataset.pending" data-pending="{{ t.method_generation_pending }}">{{ csrf_field(csrf|default(none)) }}<input type="hidden" name="scope" value="{{ scope }}"><button class="btn btn-primary" type="submit">{{ t.profile_generate }}</button></form>{% endif %}
 {% endmacro %}
 {% macro prompt_button() %}
 <a class="btn" href="{{ link('prompts',prompt_key='profile.generate',revision=none,view=none,return_to=none,profile_cursor=none,profile_history=none,profile_generation_result=none,lang=request.query_params.get('lang')) }}">{{ t.profile_generation_prompt }}</a>

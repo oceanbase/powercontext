@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -50,15 +50,17 @@ from powercontext.server.organization.accounts import (
     OrganizationAccountDirectory,
     OrganizationDirectoryUnavailableError,
     RelationalOrganizationAccounts,
+    email_key,
+    revoke_account_credentials,
 )
 from powercontext.server.organization.storage import ACCOUNTS, INVITATIONS
 
 Row = RowMapping | dict[str, Any]
+PasswordEnrollment = Callable[[AsyncConnection, str], Awaitable[None]]
 INVITATION_LIFETIME = timedelta(days=7)
 MEMBER_KINDS = ("admin", "collaborator")
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
-_TOKEN_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 class OrganizationError(Exception):
@@ -86,7 +88,7 @@ def _not_found() -> OrganizationError:
 
 
 def _email(value: str) -> str:
-    email = value.strip().casefold()
+    email = email_key(value)
     if len(email) > 255 or not _EMAIL.fullmatch(email):
         raise OrganizationError(400, "invalid_invitation_email", "A valid email address is required.")
     return email
@@ -130,11 +132,6 @@ def _configuration_mismatch() -> OrganizationError:
     return OrganizationError(503, "organization_configuration_mismatch", "Organization configuration differs.")
 
 
-def _validate_token_digest(token_digest: str) -> None:
-    if not _TOKEN_DIGEST.fullmatch(token_digest):
-        raise OrganizationError(400, "invalid_credential_digest", "A SHA-256 credential digest is required.")
-
-
 class OrganizationApplication:
     def __init__(
         self,
@@ -144,7 +141,6 @@ class OrganizationApplication:
         identities: OrganizationAccountDirectory | None,
         *,
         invitation_secret: bytes,
-        credential_in_use: Callable[[str], bool] | None = None,
         background_principal_id: str | None = None,
     ) -> None:
         self.database = database
@@ -153,7 +149,6 @@ class OrganizationApplication:
         self.identities = RelationalOrganizationAccounts(database, identities)
         self._invitation_secret = invitation_secret
         self._invitation_key_id = invitation_key_id(invitation_secret)
-        self._credential_in_use = credential_in_use
         self._background_principal = (
             None if background_principal_id is None else PrincipalRef(type="service", id=background_principal_id)
         )
@@ -337,109 +332,66 @@ class OrganizationApplication:
                 code = await self._issue_invitation(connection, email, "admin", org_name=name, org_slug=slug)
             return {"org_slug": slug, "invitation_code": code}
 
-    async def register(
-        self, code: str, token_digest: str, *, name: str | None, context: AccessAuditContext
+    async def _registration_target(self, connection: AsyncConnection, code: str) -> tuple[Row, Row | None, Row | None]:
+        invitation = await _one(connection, INVITATIONS, INVITATIONS.c.code == _code_hash(code))
+        if invitation is None or invitation["deleted_at"] is not None:
+            raise _invalid_invitation()
+        if not compare_digest(code, self._code(invitation["invitation_id"], org_id=invitation["org_id"])):
+            raise _configuration_mismatch()
+        org = await _one(connection, ORGANIZATIONS)
+        self._require_configuration(org)
+        if invitation["used_at"] is not None:
+            raise OrganizationError(409, "invitation_consumed", "The invitation was already consumed.")
+        if datetime.now(UTC) >= _expires(invitation):
+            raise _invalid_invitation()
+        if invitation["org_id"] is None:
+            if org is not None:
+                raise _already_initialized()
+            return invitation, None, None
+        if org is None or org["state"] != "active" or org["org_id"] != invitation["org_id"]:
+            raise _invalid_invitation()
+        member = await self._invitation_member(connection, org, invitation)
+        if member["account_id"] is not None or member["state"] != "invited":
+            raise _invalid_invitation()
+        return invitation, org, member
+
+    async def invitation_info(self, code: str) -> dict[str, str]:
+        async with self.database.transaction(consistent_snapshot=True) as connection:
+            invitation, org, _ = await self._registration_target(connection, code)
+            return {
+                "email": invitation["email"],
+                "name": invitation["org_name"] if org is None else org["name"],
+                "slug": invitation["org_slug"] if org is None else org["slug"],
+            }
+
+    async def register_password(
+        self, code: str, *, name: str | None, context: AccessAuditContext, enroll: PasswordEnrollment
     ) -> dict[str, str]:
-        _validate_token_digest(token_digest)
+        """Persist a precomputed verifier and session in the onboarding transaction."""
         display_name = None if name is None else _label(name)
         async with self._write() as connection:
-            invitation = await _one(connection, INVITATIONS, INVITATIONS.c.code == _code_hash(code))
-            if invitation is None or invitation["deleted_at"] is not None:
-                raise _invalid_invitation()
-            unassociated = invitation["org_id"] is None
-            if unassociated and not compare_digest(code, self._code(invitation["invitation_id"], org_id=None)):
-                raise _configuration_mismatch()
-            org = await _one(connection, ORGANIZATIONS)
-            self._require_configuration(org)
-            if invitation["used_at"] is not None:
-                return await self._registered_session(connection, org, invitation, token_digest)
-            if datetime.now(UTC) >= _expires(invitation):
-                raise _invalid_invitation()
-            if unassociated:
-                if org is not None:
-                    raise _already_initialized()
-                return await self._register_creator(connection, invitation, display_name, token_digest, context)
-            org = self._invitation_organization(org, invitation)
-            member = await self._invitation_member(connection, org, invitation)
-            if member["account_id"] is not None or member["state"] != "invited":
-                raise _invalid_invitation()
-            account = await self._create_account(connection, invitation["email"], display_name, token_digest)
+            # A prior preview is not proof that this invitation can still be redeemed.
+            invitation, org, member = await self._registration_target(connection, code)
+            email = invitation["email"]
+            account = await self.identities.create(connection, email=email, name=display_name or email)
+            if account is None:
+                raise OrganizationError(409, "organization_account_conflict", "The account already exists.")
+            if org is None:
+                slug = invitation["org_slug"]
+                org_id = await self._insert_organization(connection, account.principal, slug, invitation["org_name"])
+                member = await self._insert_member(connection, org_id, email, "admin", None)
+            else:
+                slug = org["slug"]
+                member = _required(member)
             scope_id = await self._consume_invitation(connection, invitation, member, account, context)
-            return {"org_slug": org["slug"], "personal_scope_id": scope_id}
-
-    async def rotate_token(self, principal: PrincipalRef, current_digest: str | None, token_digest: str) -> None:
-        if principal.type != "user" or current_digest is None:
-            raise AccessDeniedError
-        _validate_token_digest(token_digest)
-        async with self._write() as connection:
-            # Recheck the presented credential under the same lock used by registration and rotation.
-            if await self.identities.account_id_for_token(current_digest, connection) != principal.id:
-                raise AccessDeniedError
-            reserved = self._credential_in_use is not None and self._credential_in_use(token_digest)
-            if reserved or await self.identities.account_id_for_token(token_digest, connection) is not None:
-                raise OrganizationError(409, "organization_credential_conflict", "The token is already in use.")
-            await connection.execute(
-                update(ACCOUNTS).where(ACCOUNTS.c.account_id == principal.id).values(token_digest=token_digest)
-            )
-            members = select(MEMBERS.c.member_id).where(MEMBERS.c.account_id == principal.id)
-            await connection.execute(
-                update(INVITATIONS)
-                .where(
-                    INVITATIONS.c.member_id.in_(members),
-                    INVITATIONS.c.used_at.is_not(None),
-                    INVITATIONS.c.deleted_at.is_(None),
+            if org is None:
+                await connection.execute(
+                    update(ORGANIZATIONS)
+                    .where(ORGANIZATIONS.c.org_id == member["org_id"])
+                    .values(state="active", updated_at=_now())
                 )
-                .values(deleted_at=_now())
-            )
-
-    async def _create_account(
-        self, connection: AsyncConnection, email: str, name: str | None, token_digest: str
-    ) -> OrganizationAccount:
-        fallback = self.identities.fallback
-        reserved = self._credential_in_use is not None and self._credential_in_use(token_digest)
-        if not reserved and (fallback is None or await fallback.find_account(email) is None):
-            account = await self.identities.create(
-                connection, email=email, name=name or email, token_digest=token_digest
-            )
-            if account is not None:
-                return account
-        raise OrganizationError(409, "organization_account_conflict", "The account or credential already exists.")
-
-    async def _register_creator(
-        self,
-        connection: AsyncConnection,
-        invitation: Row,
-        name: str | None,
-        token_digest: str,
-        context: AccessAuditContext,
-    ) -> dict[str, str]:
-        email, slug = invitation["email"], invitation["org_slug"]
-        account = await self._create_account(connection, email, name, token_digest)
-        org_id = await self._insert_organization(connection, account.principal, slug, invitation["org_name"])
-        member = await self._insert_member(connection, org_id, email, "admin", None)
-        scope_id = await self._consume_invitation(connection, invitation, member, account, context)
-        await connection.execute(
-            update(ORGANIZATIONS).where(ORGANIZATIONS.c.org_id == org_id).values(state="active", updated_at=_now())
-        )
-        return {"org_slug": slug, "personal_scope_id": scope_id}
-
-    async def _registered_session(
-        self, connection: AsyncConnection, org: Row | None, invitation: Row, token_digest: str
-    ) -> dict[str, str]:
-        org = self._invitation_organization(org, invitation)
-        member = await self._invitation_member(connection, org, invitation)
-        account_id = await self.identities.account_id_for_token(token_digest, connection)
-        if account_id is None or member["account_id"] != account_id or member["state"] != "active":
-            raise _invalid_invitation()
-        return {"org_slug": org["slug"], "personal_scope_id": member["personal_scope_id"]}
-
-    @staticmethod
-    def _invitation_organization(org: Row | None, invitation: Row) -> Row:
-        if org is None or org["state"] != "active":
-            raise _invalid_invitation()
-        if invitation["org_id"] is not None and invitation["org_id"] != org["org_id"]:
-            raise _invalid_invitation()
-        return org
+            await enroll(connection, account.principal.id)
+            return {"org_slug": slug, "personal_scope_id": scope_id}
 
     async def _require_server_admin(
         self, connection: AsyncConnection, principal: PrincipalRef, context: AccessAuditContext
@@ -816,6 +768,10 @@ class OrganizationApplication:
             if target_id == caller["member_id"]:
                 raise AccessDeniedError
             if member["account_id"] is not None:
+                if member["state"] == "active":
+                    await revoke_account_credentials(
+                        connection, member["account_id"], sessions=False, tokens=True, revoked_by=principal.id
+                    )
                 await self.access.revoke_scope_bindings(
                     connection,
                     principal,

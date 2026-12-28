@@ -24,6 +24,7 @@ from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from sqlite3 import SQLITE_CANTOPEN
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, cast
+from urllib.parse import urlencode
 
 import typer
 from pydantic import ValidationError
@@ -61,6 +62,8 @@ from powercontext.builtin.runtime.atomic_memory_rebuild import rebuild_atomic_me
 from powercontext.builtin.runtime.composition import _embedding_models, open_builtin_runtime
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
+from powercontext.client import ClientError, PowerContextClient, ServerResponseError
+from powercontext.client.transport_policy import normalize_client_url
 from powercontext.env_file import environment_context
 from powercontext.server import database_migration
 from powercontext.server.configuration import (
@@ -83,6 +86,7 @@ from powercontext.server.settings import (
     ServerSettings,
     UnauthenticatedNonLoopbackBindError,
 )
+from powercontext.transport import is_loopback_host, is_plaintext_non_loopback
 
 if TYPE_CHECKING:
     from socket import socket
@@ -334,6 +338,52 @@ async def _processing_maintenance(
             verification = await verify_processing_migration(connection, config_manifest=manifest)
         typer.echo(verification.model_dump_json())
         return verification.ready
+
+
+@app.command("password-reset")
+def password_reset(
+    account_id: Annotated[str, typer.Argument(help="Local account ID whose owner has been verified.")],
+    env_file: Annotated[Path | None, typer.Option(help="Load deployment settings from this environment file.")] = None,
+    server_url: Annotated[str | None, typer.Option(help="Server URL used for issuance and the Dashboard link.")] = None,
+) -> None:
+    """Issue a single-use password reset link. Share it privately with the verified account owner."""
+    try:
+        with server_settings_context(env_file=env_file) as settings:
+            secret = settings.auth.token
+            if secret is None or not secret.get_secret_value():
+                raise typer.BadParameter("Set POWERCONTEXT_SERVER_AUTH_TOKEN for deployment administration.")  # noqa: TRY003
+            endpoint = _recovery_endpoint(settings, server_url)
+            code = asyncio.run(_issue_password_reset(endpoint, secret.get_secret_value(), account_id))
+    except ServerConfigurationError:
+        raise typer.BadParameter("Check the Server environment file, ACCESS_MODE and AUTH_TOKEN settings.") from None  # noqa: TRY003
+    except ServerResponseError as error:
+        typer.echo(f"Password reset issuance failed (HTTP {error.status_code}).", err=True)
+        raise typer.Exit(1) from None
+    except (ClientError, ValueError):
+        typer.echo("Could not obtain a password reset link. Check the Server URL and connection.", err=True)
+        raise typer.Exit(1) from None
+    # A fragment keeps the recovery credential out of HTTP request targets and access logs.
+    typer.echo(f"{endpoint}/dashboard/reset#{urlencode({'code': code})}")
+
+
+def _recovery_endpoint(settings: ServerSettings, server_url: str | None) -> str:
+    url = server_url or settings.public_url
+    if url is None:
+        host = settings.http.host
+        if settings.http.uds or not is_loopback_host(host):
+            raise typer.BadParameter("Specify --server-url or POWERCONTEXT_SERVER_PUBLIC_URL.")  # noqa: TRY003
+        if ":" in host:
+            host = f"[{host.strip('[]')}]"
+        url = f"http://{host}:{settings.http.port}"
+    endpoint = normalize_client_url(url)
+    if is_plaintext_non_loopback(endpoint):
+        raise typer.BadParameter("Password reset requires HTTPS outside loopback.")  # noqa: TRY003
+    return endpoint
+
+
+async def _issue_password_reset(endpoint: str, token: str, account_id: str) -> str:
+    async with PowerContextClient(endpoint, token=token, allow_insecure_http=False) as client:
+        return (await client.issue_password_reset(account_id)).code
 
 
 @app.command("identity-reset")

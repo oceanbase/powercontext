@@ -50,28 +50,32 @@ class DreamModel:
                     "proposal": {"kind": "preference", "text": "Use verbose SQL queries."},
                     "evidence_ids": [item["evidence_id"] for item in evidence],
                 }
-        return {
-            "id": "resp_test",
-            "object": "response",
-            "created_at": 1800000000,
-            "status": "completed",
-            "model": body["model"],
-            "output": [
-                {
-                    "id": "msg_test",
-                    "type": "message",
-                    "role": "assistant",
-                    "status": "completed",
-                    "content": [{"type": "output_text", "text": json.dumps(plan), "annotations": []}],
-                }
-            ],
-            "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
-        }
+        return structured_response(body["model"], plan)
+
+
+def structured_response(model: str, output: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": "resp_test",
+        "object": "response",
+        "created_at": 1800000000,
+        "status": "completed",
+        "model": model,
+        "output": [
+            {
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": json.dumps(output), "annotations": []}],
+            }
+        ],
+        "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
+    }
 
 
 @asynccontextmanager
 async def dream_server(
-    directory, *, identities=None, worker=None, personal=False, schedule=False, busy_timeout_ms=None
+    directory, *, identities=None, worker=None, personal=False, schedule=False, busy_timeout_ms=None, public_cli=False
 ):
     model = DreamModel()
     app = FastAPI()
@@ -103,7 +107,7 @@ async def dream_server(
             })
         if worker:
             env["POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID"] = worker
-        async with running_server(directory, extra_env=env, identities=identities) as client:
+        async with running_server(directory, extra_env=env, identities=identities, public_cli=public_cli) as client:
             if personal:
                 client.headers.pop("Authorization")
             client.headers.update(DREAM_HEADERS)
