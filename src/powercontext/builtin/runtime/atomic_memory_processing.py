@@ -20,7 +20,7 @@ import logging
 import math
 from base64 import urlsafe_b64encode
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -217,7 +217,10 @@ class AtomicMemorySourceWindowProcessor:
         # Scope checks may retain a separate configured audit connection. Flush its
         # decision events after every business transaction in this operation closes.
         async with deferred_decision_audit(selected_context):
-            with self._stage("memory.flush", {"powercontext.memory.flush.source_count": 0}) as span:
+            with (
+                self.application.vector_readiness.capture(),
+                self._stage("memory.flush", {"powercontext.memory.flush.source_count": 0}) as span,
+            ):
                 if self.prompts is not None:
                     keys = ("memory.extract", "atomic_memory.extract", "atomic_memory.reconcile")
                     async with self.prompts.snapshot(scope_id, keys):
@@ -261,6 +264,14 @@ class AtomicMemorySourceWindowProcessor:
             if not transition.actions:
                 if processing is not None:
                     await processing.complete(connection, remaining_work=False)
+                return self._result(state.sequence, state.sequence, high_watermark, 0)
+            if (
+                application.vector_readiness.snapshot.atomic_memory.pending
+                and self.config.related_mode in {"hybrid", "vector"}
+                and not self.config.related_fts_fallback
+            ):
+                if processing is not None:
+                    await processing.complete(connection, remaining_work=True)
                 return self._result(state.sequence, state.sequence, high_watermark, 0)
             action = transition.actions[0]
             window = await self.sources.list_window(connection, scope_id, after=action.after, through=action.through)
@@ -397,12 +408,12 @@ class AtomicMemorySourceWindowProcessor:
 
     @staticmethod
     async def _lock_publication(connection, scope_id: str, processing: ScopeInvocation | None) -> None:
-        if processing is None:
-            await lock_source_head(connection, scope_id)
-            return
-        await processing.leases.lock_source_window(connection, processing.assignment.fence, scope_id)
-        # Revalidate the term after waiting for the journal, then lock the intent.
-        await processing.guard(connection)
+        # Every Atomic write uses journal -> heads. Source capture's journal
+        # reservation prevents the exact window changing under validation.
+        await lock_source_head(connection, scope_id)
+        if processing is not None:
+            # Validate the claim after waiting for the journal; this locks the intent.
+            await processing.guard(connection)
 
     async def _publish(
         self,
@@ -771,8 +782,8 @@ class AtomicMemorySourceWindowProcessor:
             except PrefixedExtractionUnavailable as error:
                 reason = error.reason
             except InvalidInferenceOutputError as error:
-                # Sending the evidence the normal way only adds to an input that is already over its budget.
-                if error.operation == "atomic-memory-input-budget":
+                # Resending the evidence cannot resolve an over-budget input or contradictory recheck decisions.
+                if error.operation in {"atomic-memory-input-budget", "atomic-memory-recheck-conflict"}:
                     raise
                 reason = "invalid_output"
             else:
@@ -893,7 +904,9 @@ class AtomicMemorySourceWindowProcessor:
                     *(workset.items[workset.resolve(item)] for label in batch for item in unseen[label].values()),
                 ),
             )
-            try:
+            # A memory merged by an earlier batch holds several identities. Once identity correction is exhausted,
+            # keep this batch's creations unchanged and discard the rejected reply.
+            with suppress(AtomicMemoryRevisionIdentityError):
                 rechecked = await conversation.turn(
                     message,
                     partial(
@@ -905,11 +918,10 @@ class AtomicMemorySourceWindowProcessor:
                     ),
                     operations,
                 )
-            except AtomicMemoryRevisionIdentityError:
-                # A memory merged by an earlier batch holds several identities. Once correction is exhausted, keep
-                # this batch's created memories unchanged, as a create for each; the rejected reply is not applied.
-                pass
-            else:
+                if rechecked.output is None:
+                    raise InvalidInferenceOutputError(
+                        "atomic-memory-recheck-conflict", "conflicting decisions for the same rechecked memory"
+                    )
                 workset = rechecked.output
             for label in batch:
                 del pending[label]
@@ -1135,6 +1147,10 @@ class AtomicMemorySourceWindowProcessor:
             return ()
         application = self.application
         mode = self.config.related_mode
+        if application.vector_readiness.snapshot.atomic_memory.pending and (
+            mode == "auto" or self.config.related_fts_fallback
+        ):
+            mode = "fts"
         profile = application.index.capabilities.embedding_profile
         if mode == "auto":
             mode = "fts" if profile is None else "hybrid"

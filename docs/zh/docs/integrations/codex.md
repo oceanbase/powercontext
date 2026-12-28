@@ -83,18 +83,30 @@ approval_mode = "approve"
 ### Scope 解析与 Worktree 绑定
 
 - **优先级与绑定**：Session 启动时按 `POWERCONTEXT_CODEX_SCOPE_ID` -> 已有 Session binding -> 持久化 workspace binding -> Server 默认 Scope 顺序固定 Scope。`PreToolUse` 将该绑定注入所有数据类 MCP 工具（参数传入 `null` 等同于省略，Server 级控制面调用无 Scope 限制）。
+- **重试范围**：遇到传输故障或 HTTP 502、503、504 时，仅当原有 HTTP 时间预算剩余超过 800 毫秒时，`PreToolUse` 才会等待 300 毫秒。等待结束后，若剩余时间仍超过 500 毫秒，则重试一次只读 Scope 查询。两次查询使用相同的绑定键和截止时间。Hook 不重试 MCP 工具调用或绑定写入。
 - **拒绝与降级**：无法解析绑定、载荷不完整或 Hook 报错时直接拒绝调用；仅当 Hook 进程未能启动或超过 10 秒超时未返回时，Codex 才按自身参数执行（仍受已保存凭据权限约束）。
 
-将当前 Git 根目录注册为持久化 workspace binding（不创建新 Scope）：
+将当前 Git 根目录注册为跨宿主共享的持久化 workspace binding（不创建新 Scope）：
 
 ```bash
 uv run --frozen --quiet --project "$PLUGIN_ROOT" python "$PLUGIN_ROOT/scripts/scope_binding.py" \
   --cwd "$PWD" --bind-scope "SCOPE_ID"
 ```
 
-在普通终端中将 `$PLUGIN_ROOT` 替换为插件目录（如缓存路径 `powercontext/powercontext/<version>` 或 `integrations/codex/plugins/powercontext`）；省略 `--bind-scope` 可查看解析结果，`--clear-scope` 仅移除绑定而不删数据。
+在普通终端中将 `$PLUGIN_ROOT` 替换为插件目录（如缓存路径 `powercontext/powercontext/<version>` 或 `integrations/codex/plugins/powercontext`）。
 
-未单独绑定的 linked Git worktree 沿用主仓库绑定；如需隔离，请在对应 worktree 内单独执行绑定（`powercontext session import` 在该 worktree 存在时同样适用）。
+- **绑定一次，所有宿主共用**：命令写入 `integration=shared`、`kind=workspace` 的绑定，外部身份为真实 Git 根路径的 SHA-256，解析时优先于旧的 `integration=codex` 绑定，本机所有 PowerContext 宿主都会使用该 Scope。
+- **查看解析结果**：省略 `--bind-scope` 可查看当前解析到的 Scope，加 `--diagnose` 可查看 `matched_key`（`"explicit"`、`"<integration>:<kind>:<id>"` 或 `"default"`）。
+- **清除绑定**：`--clear-scope` 同时删除该 checkout 的 `shared` 绑定与 Codex 的旧 workspace 绑定，不删除数据；其他宿主在该 checkout 上也随之解绑，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+- **Linked worktree**：未单独绑定的 linked Git worktree 沿用主仓库绑定；如需隔离，请在对应 worktree 内单独执行绑定（`powercontext session import` 在该 worktree 存在时同样适用）。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ### 提示词召回边界
 
@@ -178,9 +190,11 @@ codex
 
 ## 把提示词时上下文交给 gateway
 
-当 Codex 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会自动采集完成轮次。Codex 会将此前插件注入的上下文保留在 `developer` 消息中随历史重发，gateway 会在请求到达 Core 与模型前自动剔除这些插件块。
+当 Codex 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会自动采集完成轮次。Codex 会将此前插件注入的上下文保留在 `developer` 消息中随历史重发，gateway 在准备模型请求前会自动剔除这些插件块。受管路由保留 Core 检查。启动时由 Core 确认独立执行后，gateway 仅因记忆操作访问 Core，免去逐请求检查。
 
 如果 Codex 直连模型、请求不经过 gateway，请保留插件默认值。使用 ChatGPT 订阅时，可通过 [OAuth 订阅](../operate/deploy-server.md#网关-oauth-订阅)（`PC_GATEWAY_SUBSCRIPTION=codex`）让 gateway 复用 Codex CLI 登录。
+
+使用独立订阅路由时，客户端沿用原有 HTTP 配置。渲染后的历史前缀、上轮输出和请求设置都匹配时，gateway 可以通过上游 WebSocket 只向 Codex 发送新增的工具结果。连接断开后，下一次请求会发送完整历史。模型消息写入后若交付不明，gateway 不会自动重发。详见[网关 OAuth 订阅](../operate/deploy-server.md#网关-oauth-订阅)。
 
 ### 1. 让 Core 运行在非 enforcing 模式
 
@@ -366,6 +380,7 @@ powercontext setup codex --remove
 | `POWERCONTEXT_CODEX_FLUSH_MAX_CALLS` | `4` | 每个提示词最多执行的 flush 次数 |
 
 - **传输**：Hook 默认允许环回 HTTP。远程 HTTP 需要显式同意，HTTPS 证书校验保持启用。setup 保存同意并更新已安装插件的 `.mcp.json`，Hook 和原生 MCP 都从该文件读取地址。只修改 Hook 的 URL 环境变量不会改变原生地址；升级覆盖 `.mcp.json` 后需重新运行 setup。Codex 自身的 MCP 策略仍然生效。见[连接远程 Server](../operate/connect-remote-server.md)。
+- **排查绑定错误**：`PreToolUse` 拒绝调用时，超时或 Server 不可用并不能证明缺少绑定，请先检查连接。遇到 `scope_not_found`（404）时检查配置的 Scope 和绑定。遇到 `scope_binding_target_missing`（409）时请运维人员修复已保存的绑定。Hook 单独提示响应格式错误，拒绝原因中不包含原始响应正文或传输异常消息。
 - **外层时限**：Codex Hook 的外层超时是十秒。Server 不可用或拒绝鉴权时，召回、采集和 flush 各自失败，不会阻塞 Codex。
 - **Scope 与进程环境**：未显式指定 Scope 时，插件依次解析 Session binding、workspace binding 和 Server 默认 Scope。进程级配置必须存在于启动 Codex 的环境中。Windows 上 setup 把鉴权写入用户环境，Desktop 仍需重启才能继承。
 

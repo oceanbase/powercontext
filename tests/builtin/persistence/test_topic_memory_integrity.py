@@ -33,17 +33,23 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.artifacts.search import AdmissionFloor, analyze_fts_query
 from powercontext.builtin.artifacts.topic_memory import (
+    MAX_TOPIC_MEMORY_QUERY_TERMS,
     TopicMemory,
     TopicMemoryContent,
     TopicMemoryDraft,
+    TopicMemorySearchChannels,
+    TopicMemorySearchRequest,
     TopicMemoryStorageInvariantError,
+    chunk_topic_memory_detail,
     prepare_topic_memory_projection,
 )
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
     OceanBaseTopicMemoryFTSIndex,
+    OceanBaseTopicMemoryIndex,
     OceanBaseTopicMemoryVectorIndex,
 )
 from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
@@ -197,6 +203,85 @@ def test_mysql_topic_vector_bulk_publication_is_readable(tmp_path: Path, backend
                     *(f"bulk-{number}" for number in range(3)),
                 }
                 await store.repository.initialize(connection, configure_retrieval_shape=False)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backend", [_SEEKDB, _OB])
+def test_mysql_topic_hybrid_preserves_independent_rankings_and_admission(tmp_path: Path, backend: str) -> None:
+    async def scenario() -> None:
+        async with _open_store(tmp_path, backend, vector=True) as store:
+            alternate = (0.0, 1.0, 0.0)
+            content = TopicMemoryContent(
+                title="Runtime validation",
+                summary="Verified evidence for owner's review",
+                detail="Verified runtime evidence " * 250,
+            )
+            projection = prepare_topic_memory_projection(
+                content,
+                topic_embedding=alternate,
+                chunk_embeddings=(_VECTOR,) * len(chunk_topic_memory_detail(content.detail)),
+                embedding_profile=_PROFILE,
+            )
+            async with store.database.transaction() as connection:
+                await store.repository.publish_create(
+                    connection, "scope-a", "verified-id", TopicMemoryDraft(content=content), projection
+                )
+            hybrid = OceanBaseTopicMemoryIndex(_PROFILE)
+            async with store.reader.transaction(consistent_snapshot=True) as connection:
+
+                async def search(
+                    query: str,
+                    *,
+                    scope: str = "scope-a",
+                    limit: int = 2,
+                    vector: tuple[float, ...] = _VECTOR,
+                    floor: AdmissionFloor | None = None,
+                ) -> TopicMemorySearchChannels:
+                    request = TopicMemorySearchRequest(
+                        query=query,
+                        analyzed_query=analyze_fts_query(query),
+                        candidate_limit=limit,
+                        mode="hybrid",
+                        query_vector=vector,
+                        embedding_profile=_PROFILE,
+                        admission=floor,
+                    )
+                    expected = await store.index.search(connection, scope, request)
+                    actual = await hybrid.search(connection, scope, request)
+                    assert actual == expected
+                    return actual
+
+                # A query matching both title terms and only one detail term must preserve
+                # the raw detail score even when the top document and snippet are unchanged.
+                ranked = await search("runtime validation")
+                assert ranked.detail_fts[0].raw_score is not None
+
+                # Reuse the same two-term shape with different Scope, terms, vector and limits.
+                first = await search("verified absent", limit=1)
+                assert first.topic_fts[0].artifact_ref.artifact_id == "verified-id"
+                assert first.topic_vector[0].artifact_ref.artifact_id == "shared-id"
+                other = await search("durable evidence", scope="scope-b")
+                assert [hit.artifact_ref.artifact_id for hit in other.topic_vector] == ["shared-id"]
+                escaped = await search("owner's % missing", vector=alternate)
+                assert [hit.artifact_ref.artifact_id for hit in escaped.topic_fts] == ["verified-id"]
+                assert escaped.topic_vector[0].artifact_ref.artifact_id == "verified-id"
+
+                query = "verified evidence missing"
+                filtered = await search(query)
+                assert filtered.topic_fts_retrieved == filtered.detail_fts_retrieved == 2
+                assert filtered.topic_fts_eligible == filtered.detail_fts_eligible == 1
+                relaxed = await search(query, floor=AdmissionFloor(lexical_min_matched_terms=1))
+                assert relaxed.topic_fts_eligible == relaxed.detail_fts_eligible == 2
+                for result in (
+                    await search("!!!"),
+                    await search(query, floor=AdmissionFloor(lexical_min_matched_terms=4)),
+                ):
+                    assert not result.topic_fts and not result.detail_fts
+                    assert result.topic_vector and result.detail_vector
+                extras = " ".join(f"absent{i}" for i in range(MAX_TOPIC_MEMORY_QUERY_TERMS - 2))
+                longest = await search(f"verified evidence {extras}", floor=AdmissionFloor(lexical_coverage=0))
+                assert longest.topic_fts_eligible == longest.detail_fts_eligible == 1
 
     asyncio.run(scenario())
 

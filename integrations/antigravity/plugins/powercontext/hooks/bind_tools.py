@@ -282,8 +282,9 @@ def _bind_operation(
         ANTIGRAVITY,
         cwd,
         session_id=session_id,
-        settings=loaded.scope_binding_settings(),
+        settings=loaded.scope_binding_settings(pre_tool_use=True),
         deadline=monotonic() + budget,
+        retry_transient=True,
     )
     updated = dict(tool_input)
     if selection:

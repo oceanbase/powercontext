@@ -109,7 +109,8 @@ powercontext server run
 ```
 
 该 job 处理有界的 Content Source window，并且只考虑 metadata 包含 `"kind": "task-outcome"` 的 Source。每次
-activation 最多检查 32 条 Source，普通 Prompt Source 会被忽略。
+activation 最多检查 100 条 Source。待处理的 Task Outcome 一次模型请求放不下时，先处理放得下的前几条，
+其余由下一次 activation 继续处理。普通 Prompt Source 会被忽略。
 
 定时孵化同样遵循该 Scope 的 Experience 自动审批配置，默认进入 Review Inbox。
 

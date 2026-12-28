@@ -21,6 +21,8 @@ import type {
   FoundationInfo,
   WriteOutcome,
   AtomicMemoryDetail,
+  AtomicMemoryEditOutcome,
+  AtomicMemoryStateResponse,
   ArtifactReference,
   AtomicMemoryState,
   ListAtomicMemoryResponse,
@@ -31,6 +33,8 @@ import type {
   ReadinessStatus,
   DesktopState,
   ProfileInput,
+  ScopeExternalReference,
+  ScopeMutationResult,
   ScopePage,
   ScopeDescriptor,
   SessionSummary,
@@ -81,6 +85,35 @@ export const desktopApi = {
     invoke<MemorySearchResponse>("search_memory", { generation, query }),
   atomicEntry: (generation: number, artifact: ArtifactReference) =>
     invoke<AtomicMemoryDetail>("atomic_memory_entry", { generation, artifact }),
+  atomicMemoryState: (generation: number, artifactId: string) =>
+    invoke<AtomicMemoryStateResponse>("atomic_memory_state", {
+      generation,
+      artifactId,
+    }),
+  replaceAtomicMemory: (
+    generation: number,
+    artifact: ArtifactReference,
+    kind: string,
+    text: string,
+    description?: string,
+  ) =>
+    invoke<AtomicMemoryEditOutcome>("replace_atomic_memory", {
+      generation,
+      artifact,
+      kind,
+      text,
+      description,
+    }),
+  forgetAtomicMemory: (
+    generation: number,
+    artifact: ArtifactReference,
+    stateVersion: number,
+  ) =>
+    invoke<WriteOutcome>("forget_atomic_memory", {
+      generation,
+      artifact,
+      stateVersion,
+    }),
   cancelMemory: (generation: number) =>
     invoke<void>("cancel_memory_reads", { generation }),
   state: () => invoke<DesktopState>("desktop_state"),
@@ -90,8 +123,11 @@ export const desktopApi = {
     invoke<DesktopState>("remove_profile", { id, revision }),
   check: (id: string, activate: boolean) =>
     invoke<DesktopState>("check_connection", { id, activate }),
-  retryConnection: (generation: number) =>
-    invoke<DesktopState>("retry_connection", { generation }),
+  retryConnection: (generation: number, recheckActive = false) =>
+    invoke<DesktopState>(
+      "retry_connection",
+      recheckActive ? { generation, recheckActive } : { generation },
+    ),
   probeReadiness: (id: string, revision: number) =>
     invoke<DesktopState>("probe_readiness", { id, revision }),
   disconnect: () => invoke<DesktopState>("disconnect"),
@@ -105,4 +141,40 @@ export const desktopApi = {
     invoke<void>("cancel_scope_reads", { generation }),
   selectScope: (generation: number, id: string) =>
     invoke<DesktopState>("select_scope", { generation, id }),
+  createScope: (
+    generation: number,
+    title: string,
+    summary: string,
+    idempotencyKey: string,
+    parentScopeId?: string | null,
+    contextReferences?: string[],
+  ) =>
+    invoke<ScopeMutationResult>("create_scope", {
+      generation,
+      title,
+      summary,
+      idempotencyKey,
+      parentScopeId: parentScopeId ?? null,
+      contextReferences,
+    }),
+  updateScope: (
+    generation: number,
+    scopeId: string,
+    expectedVersion: number,
+    title: string,
+    summary: string,
+    parentScopeId?: string | null,
+    contextReferences?: string[],
+    externalReferences?: ScopeExternalReference[],
+  ) =>
+    invoke<ScopeMutationResult>("update_scope", {
+      generation,
+      scopeId,
+      expectedVersion,
+      title,
+      summary,
+      parentScopeId: parentScopeId ?? null,
+      contextReferences,
+      externalReferences,
+    }),
 };

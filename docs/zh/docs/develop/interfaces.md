@@ -151,7 +151,7 @@ powercontext external-skill import --scope-id "$POWERCONTEXT_SCOPE_ID" --fingerp
 - **环境文件管理（`config`）**：用于生成、脱敏显示和校验显式环境文件。CLI 不会隐式搜索 `.env`，使用 `config show`、`config validate` 或 `server run` 时需通过 `--env-file` 传入。优先级与凭据规则见[配置](../operate/configuration.md)。
 - **批量接入（`setup`）**：支持的 Agent 包括 `codex`、`claude-code`、`dsh`、`hermes`、`kimi-code`、`openclaw`、`opencode`、`pi`、`workbuddy` 和 `zcode`。无参数时进入交互选择，指定名称则支持非交互和多 Agent 安装。Setup 会安装、配置、按宿主能力启用插件并运行 doctor；各 Agent 失败互相隔离。
 - **更新连接（`config agent`）**：仅更新已保存的 Agent 连接配置，不会重新安装或启用插件。
-- **环境诊断（`doctor`）**：检查指定 Agent，未指定时检查全部已保存连接；若无已保存连接，则检查安装包和 Server。缺少必需宿主 CLI 时检查失败。Doctor 保留宿主专有项（如 OpenCode 的 `plugin` 与 `skill`、DSH 原生注册、Pi 已注册 package）。
+- **环境诊断（`doctor`）**：检查指定 Agent，未指定时检查全部已保存连接，其中 DSH 只在 `DSH_HOME` 选定的主目录有记录时才算已保存；若无已保存连接，则检查安装包和 Server。缺少必需宿主 CLI 时检查失败。Doctor 保留宿主专有项（如 OpenCode 的 `plugin` 与 `skill`、当前 DSH 主目录所保存 profile 的原生注册、Pi 已注册 package）。
 
 ### 移除已配置的 Agent（`setup --remove`）
 
@@ -164,7 +164,7 @@ powercontext external-skill import --scope-id "$POWERCONTEXT_SCOPE_ID" --fingerp
 
 | Agent 宿主 | `--remove` 行为与宿主 CLI 缺失时的降级 |
 | --- | --- |
-| Codex、Claude Code、Pi、DSH | 由各自 CLI 管理原生注册。CLI 或对应 DSH profile 命令不可用时，仍删除 PowerContext 文件、凭据和连接，报告 `"host_registration": "not_checked"`（正常为 `"checked"`），并提示需手动执行的宿主命令。DSH 还会通过 `result.remaining_profiles` 列出仍注册了插件的其他 profile |
+| Codex、Claude Code、Pi、DSH | 由各自 CLI 管理原生注册。CLI 或对应 DSH profile 命令不可用时，仍删除 PowerContext 文件、凭据和连接，报告 `"host_registration": "not_checked"`（正常为 `"checked"`），并提示需手动执行的宿主命令。DSH 的移除作用于 `DSH_HOME` 选定的主目录（默认是 `~/.dsh`），只删除 `hosts.dsh` 中该主目录的记录，并通过 `result.remaining_profiles` 列出该主目录中仍注册了插件的其他 profile，参见[其他 DSH 主目录](../integrations/dsh.md#其他-dsh-主目录) |
 | OpenCode | 配置目录由 OpenCode CLI 报告。CLI 不可用时，仅删除凭据和连接，报告 `"host_registration": "not_checked"`，并在提示中列出残留项 |
 | Hermes、OpenClaw、MiniMax | 不支持 `--remove`（其 setup 修改了无法归属到 PowerContext 的宿主状态），请按各自集成指南使用宿主命令移除 |
 

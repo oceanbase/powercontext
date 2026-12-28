@@ -14,14 +14,15 @@
 
 //! 入口请求尾部的回合类型判定。
 //!
-//! 判定只使用规范化消息的角色、工具调用是否存在，以及 Responses 透传 item 自身的
-//! `role`/`type`；不读取正文，也不调用模型。Responses 入口把非用户 item 原样封装为
+//! 独立的宿主提醒不构成新的用户消息。其余消息按规范化角色、工具调用以及 Responses 透传 item
+//! 自身的 `role`/`type` 判定。Responses 入口把非用户 item 原样封装为
 //! `Role::Tool` 承载（渲染器依赖这一形态逐字透出），因此该形态必须回到 item 本身取语义角色。
 //!
 //! 判定锚点是最后一条用户消息，而不是整个列表的最后一条：客户端与网关固定指令会在用户
 //! 提问之后追加 developer/system 提示，这类尾部不构成新回合，也不应隐藏该用户回合。
 
 use crate::render::RESPONSES_LIST_KEY;
+use crate::turn_message::is_host_reminder;
 use crate::{CanonicalMessage, CanonicalRequest, Role};
 use pc_gateway_types::TurnKind;
 use serde_json::Value;
@@ -37,17 +38,19 @@ pub fn turn_kind(request: &CanonicalRequest, list_key: &str) -> TurnKind {
     let Some(last_user) = request
         .messages
         .iter()
-        .rposition(|message| is_user_message(message, list_key))
+        .rposition(|message| is_user_message(message, list_key) && !is_host_reminder(message))
     else {
         return request
             .messages
-            .last()
+            .iter()
+            .rev()
+            .find(|message| !is_host_reminder(message))
             .map_or(TurnKind::Empty, |message| classify(message, list_key));
     };
     match request.messages[last_user + 1..]
         .iter()
         .rev()
-        .find(|message| !is_system_like(message, list_key))
+        .find(|message| !is_system_like(message, list_key) && !is_host_reminder(message))
     {
         Some(message) => classify(message, list_key),
         None => TurnKind::UserTurn,

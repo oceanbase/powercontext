@@ -104,8 +104,10 @@ Atomic Memory 将每条事实、偏好或决策保存为独立 Artifact：正文
 
 检索模式与行为如下：
 
-- **模式与前提**：`mode` 支持 `text`、`vector`、`hybrid`（默认 `text`）；向量与混合模式要求已配置匹配的 Embedding profile。
+- **模式与前提**：`mode` 支持 `text`、`vector`、`hybrid`（默认 `text`）；向量与混合模式要求已配置匹配的 Embedding profile，否则返回 HTTP `422`，`error.code` 为 `artifact_search_not_supported`。
 - **结果范围**：仅返回 `active` 记忆。`hits[].memory` 包含正文、精确 Artifact 引用和状态版本，并附带 `score` 与 `matched_by`；引用结果时请保留 `memory.artifact`。
+- **分数含义**：`score` 是 RRF 排名分（单路最大 1/61，混合最大 2/61），不是相似度。每条命中还带有 `matched_by` 中各路的 `scores`：`scores.vector.similarity` 是余弦相似度，`scores.vector.distance` 是单位向量之间的欧氏距离，`scores.text.relevance` 是归一化到 0 到 1 的文本相关性。响应中的 `fusion` 固定为 `rrf`；`reranked` 为 `true` 表示启用了精排且最终顺序由重排模型决定，此时 `score` 仍是精排前的值。
+- **相似度下限**：`min_similarity` 只在 `mode` 为 `vector` 或 `hybrid` 时生效，取值为 0 到 1，省略或传 `null` 时使用默认值 0.3。默认的 `text` 模式会忽略该参数，混合检索的文本路也不受影响。OceanBase 和 seekdb 对 ANN 找到的候选应用阈值。
 - **后端向量实现**：seekdb 与 OceanBase 使用原生近似最近邻（ANN）检索，Scope、`kind` 和 `tag` 过滤在截断条数前执行；SQLite 使用按 Scope 分区的 sqlite-vec 精确 KNN。
 - **向量完整性核查**：服务启动时核查向量部署完整性；普通 Top-K 查询校验选中结果，抽取阶段的完整阈值枚举与精确恢复探测则要求范围内向量完整，且在所有后端保持精确。
 
@@ -220,6 +222,20 @@ outcome = await runtime.artifact_merge.for_scope("S", "atomic-memory").restorati
 > 恢复与合并接口没有 `idempotency_key`，不会自动重放历史响应。不带 token 的恢复按当前关系重新计算，可能撤销之后新发生的合并；带 token 的重发可能返回 `preview_stale`。提交期间若连接中断，请先查询各对象当前状态再决定是否重新预览。Python SDK 不会盲目重试结果未知的写入。
 
 签名密钥、有效期及直接恢复重试预算详见[配置](../operate/configuration.md#atomic-memory)。
+
+### 在另一个客户端恢复记忆
+
+假设当前是修订版 2，手机端预览了恢复修订版 1 的效果。用户确认前，电脑端修改了内容，或将记忆标为 `forgotten`。
+这两种操作都会使预览失效。遗忘操作不会改变内容的 `ETag`，但此时恢复会让这条记忆重新生效。
+
+收到 `409 preview_stale` 后，读取 `/state` 并重新预览。向用户展示变更后的状态和预计影响，待用户再次确认后提交新令牌。
+不要去掉令牌重试，也不要自动确认新预览。
+
+本例只恢复一条记忆，可将用户确认的预览中的 `restore[0].source_revision` 与响应中的新引用 `restored[0]` 配对记录。
+如果电脑端已将内容改到修订版 3，恢复修订版 1 的内容会生成修订版 4，而不会退回编号 1。
+发起恢复的客户端需要由应用单独记录，不能从内容来源版本推断。
+
+在仓库根目录运行 `uv run --locked pytest -q tests/e2e/test_atomic_memory_stale_restore.py` 即可验证这两种情况。
 
 ## 旧 Memory API 兼容
 

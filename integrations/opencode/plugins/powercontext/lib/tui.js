@@ -15,7 +15,7 @@
  */
 import { createElement, insert, setProp } from "@opentui/solid";
 import { createSignal, onCleanup } from "solid-js";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
@@ -240,10 +240,10 @@ const OPERATIONS = {
 	get_capabilities: {
 		method: "GET",
 		path: "/v1/capabilities",
-		location: null,
+		location: "query",
 		scopeMode: "none",
 		pathParameters: [],
-		queryParams: [],
+		queryParams: ["include_vector_backfill"],
 		headerParams: [],
 		successStatuses: [200],
 		emptyStatuses: []
@@ -1861,6 +1861,60 @@ const OPERATIONS = {
 const OPERATION_IDS = Object.keys(OPERATIONS);
 
 //#endregion
+//#region src/request-construction.ts
+function queryString(payload) {
+	const params = new URLSearchParams();
+	for (const [key, value] of Object.entries(payload ?? {})) {
+		if (value === void 0 || value === null) continue;
+		for (const item of Array.isArray(value) ? value : [value]) params.append(key, String(item));
+	}
+	const encoded = params.toString();
+	return encoded ? `?${encoded}` : "";
+}
+function encodePathSegment(value) {
+	return encodeURIComponent(String(value)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+function headerPayloadKey(name) {
+	return name.toLowerCase().replaceAll("-", "_");
+}
+function prepareRequest(spec, payload) {
+	const remaining = { ...payload ?? {} };
+	let path = spec.path;
+	for (const name of spec.pathParameters) {
+		const value = remaining[name];
+		if (value === void 0 || value === null) throw new TypeError(`${spec.method} ${spec.path} requires ${name}`);
+		path = path.replace(`{${name}}`, encodePathSegment(value));
+		delete remaining[name];
+	}
+	const headers = {};
+	for (const name of spec.headerParams) {
+		const alias = headerPayloadKey(name);
+		const value = remaining[name] ?? remaining[alias];
+		delete remaining[name];
+		delete remaining[alias];
+		if (value !== void 0 && value !== null) headers[name] = String(value);
+	}
+	const queryPayload = {};
+	for (const name of spec.queryParams) {
+		const value = remaining[name];
+		delete remaining[name];
+		if (value !== void 0 && value !== null) queryPayload[name] = value;
+	}
+	return {
+		path,
+		query: queryString(queryPayload),
+		headers,
+		body: spec.location === "body" ? remaining : void 0
+	};
+}
+function hasStatus(statuses, status) {
+	return statuses.includes(status);
+}
+function isRedirect(status) {
+	return status >= 300 && status < 400;
+}
+
+//#endregion
 //#region src/transport.ts
 function optionalText(value) {
 	return typeof value === "string" ? value.trim() || void 0 : void 0;
@@ -2044,57 +2098,6 @@ async function readLimitedBody(response) {
 	}
 	return body;
 }
-function queryString(payload) {
-	const params = new URLSearchParams();
-	for (const [key, value] of Object.entries(payload ?? {})) {
-		if (value === void 0 || value === null) continue;
-		for (const item of Array.isArray(value) ? value : [value]) params.append(key, String(item));
-	}
-	const encoded = params.toString();
-	return encoded ? `?${encoded}` : "";
-}
-function encodePathSegment(value) {
-	return encodeURIComponent(String(value)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-function headerPayloadKey(name) {
-	return name.toLowerCase().replaceAll("-", "_");
-}
-function prepareRequest(spec, payload) {
-	const remaining = { ...payload ?? {} };
-	let path = spec.path;
-	for (const name of spec.pathParameters) {
-		const value = remaining[name];
-		if (value === void 0 || value === null) throw new TypeError(`${spec.method} ${spec.path} requires ${name}`);
-		path = path.replace(`{${name}}`, encodePathSegment(value));
-		delete remaining[name];
-	}
-	const headers = {};
-	for (const name of spec.headerParams) {
-		const alias = headerPayloadKey(name);
-		const value = remaining[name] ?? remaining[alias];
-		delete remaining[name];
-		delete remaining[alias];
-		if (value !== void 0 && value !== null) headers[name] = String(value);
-	}
-	const queryPayload = {};
-	for (const name of spec.queryParams) {
-		const value = remaining[name];
-		delete remaining[name];
-		if (value !== void 0 && value !== null) queryPayload[name] = value;
-	}
-	return {
-		path,
-		query: queryString(queryPayload),
-		headers,
-		body: spec.location === "body" ? remaining : void 0
-	};
-}
-function hasStatus(statuses, status) {
-	return statuses.includes(status);
-}
-function isRedirect(status) {
-	return status >= 300 && status < 400;
-}
 var PowerContextClient = class {
 	fetchImpl;
 	constructor(options) {
@@ -2183,11 +2186,14 @@ var PowerContextClient = class {
 
 //#endregion
 //#region src/memory-compatibility.ts
-const MEMORY_PROTOCOL_RECOVERY = "Update the PowerContext CLI/SDK and plugin to a release compatible with the Server; run powercontext setup opencode for the affected profile, then fully restart the host and rerun Doctor. Search again for an Atomic Memory artifact reference before retrying. Do not drop collection CAS preconditions or automatically replay writes.";
+/** Build the host-specific recovery instruction for an incompatible Memory protocol. */
+function memoryProtocolRecovery(setupCommand) {
+	return `Update the PowerContext CLI/SDK and plugin to a release compatible with the Server; run powercontext setup ${setupCommand} for the affected profile, then fully restart the host and rerun Doctor. Search again for an Atomic Memory artifact reference before retrying. Do not drop collection CAS preconditions or automatically replay writes.`;
+}
 function record(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function memoryProtocolCheck(contracts, projection = "server-info") {
+function memoryProtocolCheck(contracts, projection, setupCommand) {
 	const memory = record(contracts) ? contracts["memory.explicit"] : void 0;
 	const version = record(memory) ? projection === "openapi" ? memory : memory.version : void 0;
 	return record(version) && version.major === 1 && Number.isInteger(version.minor) && Number(version.minor) >= 0 ? {
@@ -2198,7 +2204,7 @@ function memoryProtocolCheck(contracts, projection = "server-info") {
 		ok: false,
 		code: "memory_protocol_mismatch",
 		message: "The Server does not declare the Atomic Memory protocol required by this plugin. Health checks alone do not establish compatibility.",
-		recovery: MEMORY_PROTOCOL_RECOVERY
+		recovery: memoryProtocolRecovery(setupCommand)
 	};
 }
 
@@ -2212,6 +2218,10 @@ var MemoryOperationError = class extends Error {
 		this.code = code;
 	}
 };
+const DEFAULT_HINTS = {
+	revision: "Use the content ETag returned by pc_memory_get for this exact current revision.",
+	stateVersion: "Supply the current state_version from search, list or pc_memory_state."
+};
 function atomicReference(value) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new MemoryOperationError("invalid_request", "Supply the exact Atomic Memory artifact reference.");
 	const ref = value;
@@ -2222,8 +2232,8 @@ function atomicReference(value) {
 		revision: ref.revision
 	};
 }
-/** Translate the maintained Memory tool names at their identity and write boundary. */
-async function requestMemoryOperation(client, operationId, payload, scopeId, signal) {
+/** Translate maintained Memory operations at their identity and write boundary. */
+async function requestMemoryOperation(client, operationId, payload, scopeId, signal, hints = DEFAULT_HINTS) {
 	const body = payload ?? {};
 	if (operationId === "list_memory_entries") return client.request("list_atomic_memories", {
 		scope_id: scopeId,
@@ -2257,7 +2267,7 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 		}, signal);
 	}
 	if (operationId === "revise_memory_entry") {
-		if (typeof body.if_match !== "string" || body.if_match !== `"revision:${ref.revision}"`) throw new MemoryOperationError("invalid_request", "Use the content ETag returned by pc_memory_get for this exact current revision.");
+		if (typeof body.if_match !== "string" || body.if_match !== `"revision:${ref.revision}"`) throw new MemoryOperationError("invalid_request", hints.revision);
 		return client.request("replace_artifact", {
 			...identity,
 			if_match: body.if_match,
@@ -2267,7 +2277,7 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 			}
 		}, signal);
 	}
-	if (typeof body.state_version !== "number" || !Number.isSafeInteger(body.state_version) || body.state_version < 0) throw new MemoryOperationError("invalid_request", "Supply the current state_version from search, list or pc_memory_state.");
+	if (typeof body.state_version !== "number" || !Number.isSafeInteger(body.state_version) || body.state_version < 0) throw new MemoryOperationError("invalid_request", hints.stateVersion);
 	return client.request("change_atomic_memory_lifecycle", {
 		scope_id: scopeId,
 		target: {
@@ -2333,7 +2343,7 @@ function errorResult(error) {
 			ok: false,
 			code: error.code,
 			message: "This request uses the unsupported legacy Memory collection protocol.",
-			recovery: MEMORY_PROTOCOL_RECOVERY,
+			recovery: memoryProtocolRecovery("opencode"),
 			status: 422,
 			request_id: error.requestId
 		};
@@ -2474,9 +2484,9 @@ async function handleDoctor(runtime, scopeId, signal) {
 	const live = await invokeOperation(runtime.client, "get_liveness", {}, scopeId, signal);
 	const ready = await invokeOperation(runtime.client, "get_readiness", {}, scopeId, signal);
 	const info = await invokeOperation(runtime.client, "get_server_info", {}, scopeId, signal);
-	const memory = info.ok ? memoryProtocolCheck(info.data?.feature_contracts) : {
+	const memory = info.ok ? memoryProtocolCheck(info.data?.feature_contracts, "server-info", "opencode") : {
 		...info,
-		recovery: "Memory compatibility is unverified. Check the discovery endpoint and its permissions. " + MEMORY_PROTOCOL_RECOVERY
+		recovery: "Memory compatibility is unverified. Check the discovery endpoint and its permissions. " + memoryProtocolRecovery("opencode")
 	};
 	const ok = live.ok && ready.ok && memory.ok;
 	return {
@@ -2540,35 +2550,9 @@ async function handlePcCommand(rawInput, runtime, scopeId, signal) {
 }
 
 //#endregion
-//#region src/config.ts
-const DEFAULTS = {
-	baseUrl: "http://127.0.0.1:8000",
-	allowInsecureHttp: false,
-	scopeId: void 0,
-	authorization: void 0,
-	promptRecall: true,
-	gatewayProvider: void 0,
-	capturePrompts: true,
-	requestTimeoutMs: 3e3,
-	generationTimeoutMs: 6e4,
-	httpBudgetMs: 6e3,
-	maxBytes: 8e3,
-	flushOnCapture: false,
-	flushMaxCalls: 4
-};
+//#region src/host-config.ts
 function envString(env, name) {
 	return env[name]?.trim() || void 0;
-}
-function contextAssembly(raw) {
-	if (raw === void 0) return void 0;
-	let value;
-	try {
-		value = JSON.parse(raw);
-	} catch {
-		throw new Error("PowerContext context assembly must be a JSON object");
-	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
-	return value;
 }
 function envBoolean(env, name) {
 	const value = envString(env, name)?.toLowerCase();
@@ -2594,6 +2578,36 @@ function envInteger(env, name, fallback, minimum, maximum) {
 	if (!Number.isInteger(value) || value < minimum || value > maximum) throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`);
 	return value;
 }
+/** Only an absent `raw` uses `fallback`, which is checked like a parsed value and returned without a copy. */
+function contextAssembly(raw, fallback) {
+	let value;
+	try {
+		value = raw === void 0 ? fallback : JSON.parse(raw);
+	} catch {
+		throw new Error("PowerContext context assembly must be a JSON object");
+	}
+	if (value === void 0) return void 0;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
+	return value;
+}
+
+//#endregion
+//#region src/config.ts
+const DEFAULTS = {
+	baseUrl: "http://127.0.0.1:8000",
+	allowInsecureHttp: false,
+	scopeId: void 0,
+	authorization: void 0,
+	promptRecall: true,
+	gatewayProvider: void 0,
+	capturePrompts: true,
+	requestTimeoutMs: 3e3,
+	generationTimeoutMs: 6e4,
+	httpBudgetMs: 6e3,
+	maxBytes: 8e3,
+	flushOnCapture: false,
+	flushMaxCalls: 4
+};
 function resolveConfig(env = process.env) {
 	const transport = resolveTransport("opencode", env, void 0, void 0, DEFAULTS.baseUrl);
 	const requestTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS", DEFAULTS.requestTimeoutMs, 50, 3e4);
@@ -2620,6 +2634,7 @@ function resolveConfig(env = process.env) {
 
 //#endregion
 //#region src/git-worktree.ts
+const SHARED_WORKSPACE_INTEGRATION = "shared";
 const GIT_ARGUMENTS = [
 	"rev-parse",
 	"--show-toplevel",
@@ -2646,28 +2661,91 @@ const runGit = promisify(execFile);
 * directory falls back to the parent of that directory, since Git records no other main worktree. A second path that
 * is the same directory as `directory` is left out. Both Git calls together stay within `timeout`.
 */
-async function workspacePaths(directory, gitRoot, timeout) {
+/** Normalize Windows extended-length prefixes and drive-letter casing so Python and Node.js hash identical paths. */
+function normalizeWindowsRealPath(value, win32) {
+	if (!(win32 === void 0 ? process.platform === "win32" : win32)) return value;
+	let resolved = value;
+	if (resolved.slice(0, 8).toUpperCase() === "\\\\?\\UNC\\") resolved = "\\\\" + resolved.slice(8);
+	else if (resolved.slice(0, 4) === "\\\\?\\" && /^[A-Za-z]:/u.test(resolved.slice(4, 6))) resolved = resolved.slice(4);
+	if (/^[a-z]:/u.test(resolved)) resolved = resolved.slice(0, 1).toUpperCase() + resolved.slice(1);
+	return resolved;
+}
+/** Return the OS-canonical real path of an existing `directory`, or `undefined` when unavailable. */
+function realWorkspacePath(directory) {
+	if (!directory) return void 0;
+	let expanded = directory;
+	if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+		const home = homedir();
+		expanded = expanded === "~" ? home : join(home, expanded.slice(2));
+	}
+	const input = isAbsolute(expanded) ? expanded : process.cwd() + sep + expanded;
+	try {
+		const resolved = realpathSync.native(input);
+		if (!statSync(resolved).isDirectory()) return void 0;
+		return normalizeWindowsRealPath(resolved);
+	} catch {
+		return;
+	}
+}
+/** Return the lowercase hex SHA-256 of the UTF-8 canonical real path of an existing `directory`. */
+function workspaceIdentity(directory) {
+	const canonical = realWorkspacePath(directory);
+	if (canonical === void 0) return void 0;
+	if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(canonical)) return void 0;
+	return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+function guardedGitTop(directory, top) {
+	if (!top) return "";
+	const topReal = realWorkspacePath(top);
+	if (topReal === void 0) return "";
+	if (topReal !== realWorkspacePath(directory) && (dirname(topReal) === topReal || topReal === realWorkspacePath(homedir()))) return "";
+	return top;
+}
+/**
+* Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
+*
+* `sharedRoot` is always the Git top level inside a work tree (unless guarded by home/filesystem-root rules), or
+* `directory` outside Git. When the shared guard blocks Git root climbing in a linked worktree, the main-checkout
+* fallback still preserves `hostPath` with an empty `sharedRoot`. `hostPath` preserves the host's legacy rule from
+* the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or links back to
+* `directory`.
+*/
+async function workspaceLocations(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
-	const [top = "", gitDir = "", common = ""] = gitPaths(await gitOutput([
-		"-C",
-		directory,
-		...GIT_ARGUMENTS
-	], timeout));
-	const first = gitRoot && top ? top : directory;
-	const main = mainPath(directory, top, gitDir, common, gitRoot);
-	if (main === void 0) return [first];
-	return (await gitOutput([
-		"-C",
-		directory,
+	const [sharedRawTop = "", legacyRawTop = "", gitDir = "", common = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
+	const top = guardedGitTop(directory, sharedRawTop);
+	const sharedOwn = top || directory;
+	const hostOwn = gitRoot ? legacyRawTop || directory : directory;
+	if (!sharedRawTop || !common) return [[sharedOwn, hostOwn]];
+	const sharedMain = mainWorktreeRoot(sharedRawTop, gitDir, common);
+	const legacyMain = mainWorktreeRoot(legacyRawTop, gitDir, common);
+	if (sharedMain === void 0 && legacyMain === void 0) return [[sharedOwn, hostOwn]];
+	if ((await gitOutput(directory, [
 		"--git-dir",
 		common,
 		...BARE_ARGUMENTS
-	], deadline - Date.now())).trim() === "false" ? [first, main] : [first];
+	], deadline - Date.now())).trim() !== "false") return [[sharedOwn, hostOwn]];
+	const hostMain = legacyMain === void 0 ? void 0 : gitRoot ? legacyMain : mainWorktreeSubdir(directory, legacyRawTop, legacyMain);
+	const sharedSecond = !top || sharedMain === void 0 ? "" : sharedMain;
+	if (!sharedSecond && hostMain === void 0) return [[sharedOwn, hostOwn]];
+	return hostMain === void 0 ? [[sharedOwn, hostOwn], [sharedSecond]] : [[sharedOwn, hostOwn], [sharedSecond, hostMain]];
 }
-async function gitOutput(args, timeout) {
-	if (timeout <= 0) return "";
+function existingDirectory(directory) {
+	if (!directory) return false;
 	try {
-		return (await runGit("git", args, {
+		return statSync(directory, { throwIfNoEntry: false })?.isDirectory() === true;
+	} catch {
+		return false;
+	}
+}
+async function gitOutput(directory, args, timeout) {
+	if (timeout <= 0 || !existingDirectory(directory)) return "";
+	try {
+		return (await runGit("git", [
+			"-C",
+			directory,
+			...args
+		], {
 			encoding: "utf8",
 			timeout,
 			windowsHide: true
@@ -2682,26 +2760,32 @@ function gitPaths(output) {
 	const rest = commonSplit < 0 ? "" : lines.slice(0, commonSplit);
 	const gitDirSplit = rest.lastIndexOf("\n");
 	const head = gitDirSplit < 0 ? "" : rest.slice(0, gitDirSplit);
-	if (head.endsWith(UNKNOWN_FORMAT)) return [
-		head.slice(0, -23).trim(),
-		"",
-		""
-	];
+	if (head.endsWith(UNKNOWN_FORMAT)) {
+		const rawHead = head.slice(0, -23);
+		return [
+			rawHead.replace(/\r+$/u, ""),
+			rawHead.trim(),
+			"",
+			""
+		];
+	}
 	return [
+		head.replace(/\r+$/u, ""),
 		head.trim(),
 		rest.slice(gitDirSplit + 1),
 		lines.slice(commonSplit + 1)
 	];
 }
-function mainPath(directory, top, gitDir, common, gitRoot) {
+function mainWorktreeRoot(top, gitDir, common) {
 	if (!top || !gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return void 0;
 	const commonDirectory = realPath(common);
 	if (realPath(gitDir) === commonDirectory || basename(commonDirectory) !== ".git") return void 0;
 	const mainRoot = dirname(commonDirectory);
-	const worktreeRoot = realPath(top);
-	if (mainRoot === worktreeRoot) return void 0;
-	if (gitRoot) return mainRoot;
-	const position = relative(worktreeRoot, realPath(directory));
+	return mainRoot === realPath(top) ? void 0 : mainRoot;
+}
+function mainWorktreeSubdir(directory, top, mainRoot) {
+	if (!top) return void 0;
+	const position = relative(realPath(top), realPath(directory));
 	if (position === ".." || position.startsWith(".." + sep) || isAbsolute(position)) return void 0;
 	const main = join(mainRoot, position);
 	return realPath(main) === realPath(directory) ? void 0 : main;
@@ -2724,16 +2808,26 @@ function sessionBindingKey(sessionID) {
 		external_id: sessionID
 	};
 }
-function workspaceBindingKey(cwd) {
+function legacyWorkspaceBindingKey(cwd) {
 	return {
 		integration: "opencode",
 		kind: "workspace",
 		external_id: createHash("sha256").update(resolve(cwd)).digest("hex")
 	};
 }
-/** Return the workspace keys that resolution tries in order, with a linked worktree's main checkout after its own. */
+/** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
 async function workspaceBindingKeys(cwd) {
-	return (await workspacePaths(cwd, false, GIT_TIMEOUT_MS)).map(workspaceBindingKey);
+	const keys = [];
+	for (const [sharedRoot = cwd, hostPath] of await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)) {
+		const externalId = workspaceIdentity(sharedRoot);
+		if (externalId !== void 0) keys.push({
+			integration: SHARED_WORKSPACE_INTEGRATION,
+			kind: "workspace",
+			external_id: externalId
+		});
+		if (hostPath !== void 0) keys.push(legacyWorkspaceBindingKey(hostPath));
+	}
+	return keys;
 }
 async function resolveScopeId(client, input, signal) {
 	const sessionID = input.sessionID?.trim();
@@ -2760,19 +2854,57 @@ async function resolveScopeId(client, input, signal) {
 const COMMAND_NAME = "powercontext.pc";
 const STATUS_REFRESH_MS = 3e4;
 const STATUS_TIMEOUT_MS = 3e3;
-function sessionDirectory(api, sessionID) {
-	if (sessionID) {
-		const directory = api.state.session.get(sessionID)?.directory?.trim();
-		if (directory) return directory;
-	}
-	return api.state.path.directory?.trim() || void 0;
+function v1Host(api) {
+	return {
+		signal: api.lifecycle.signal,
+		colors: () => api.theme.current,
+		directory(sessionID) {
+			if (sessionID) {
+				const directory = api.state.session.get(sessionID)?.directory?.trim();
+				if (directory) return directory;
+			}
+			return api.state.path.directory?.trim() || void 0;
+		},
+		sessionID() {
+			const route = api.route.current;
+			if (route.name === "session" && "params" in route && route.params && typeof route.params.sessionID === "string") return route.params.sessionID;
+		},
+		show(result) {
+			const DialogAlert = api.ui.DialogAlert;
+			api.ui.dialog.setSize("large");
+			api.ui.dialog.replace(() => DialogAlert({
+				title: resultTitle(result),
+				message: result.text,
+				onConfirm: () => api.ui.dialog.clear()
+			}));
+		}
+	};
 }
-function currentSessionID(api) {
-	const route = api.route.current;
-	if (route.name === "session" && "params" in route && route.params && typeof route.params.sessionID === "string") return route.params.sessionID;
+function v2Host(context, signal) {
+	return {
+		signal,
+		colors: () => context.theme,
+		directory(sessionID) {
+			if (sessionID) {
+				const directory = context.data.session.get(sessionID)?.location?.directory?.trim();
+				if (directory) return directory;
+			}
+			return context.location?.directory?.trim() || void 0;
+		},
+		sessionID() {
+			const route = context.ui.router.current();
+			return route.type === "session" && typeof route.sessionID === "string" ? route.sessionID : void 0;
+		},
+		show(result) {
+			context.ui.dialog.alert({
+				title: resultTitle(result),
+				message: result.text
+			}).catch(() => void 0);
+		}
+	};
 }
-function currentDirectory(api) {
-	return sessionDirectory(api, currentSessionID(api));
+function resultTitle(result) {
+	return result.kind === "success" ? "PowerContext" : "PowerContext error";
 }
 function compactTokens(value) {
 	const absolute = Math.abs(value);
@@ -2815,9 +2947,9 @@ function savingsPhrase(reduction, suffix) {
 	const amount = compactTokens(Math.abs(reduction));
 	return `${reduction >= 0 ? "saved" : "cost"} ${amount} ${suffix}`;
 }
-function savingsColor(reduction, api) {
-	if (reduction === void 0 || reduction === 0) return api.theme.current.textMuted;
-	return reduction > 0 ? api.theme.current.success : api.theme.current.error;
+function savingsColor(reduction, host) {
+	if (reduction === void 0 || reduction === 0) return host.colors().textMuted;
+	return reduction > 0 ? host.colors().success : host.colors().error;
 }
 function formatPowerContextStatus(today, month) {
 	return `PC online · ${savingsPhrase(reductionOf(today), "today")} · ${savingsPhrase(reductionOf(month), "in 30d")}`;
@@ -2910,7 +3042,7 @@ async function loadStatuslineStatus(runtime, sessionID, cwd, signal) {
 		};
 	}
 }
-function tokenSavingsView(api, runtime, sessionID) {
+function tokenSavingsView(host, connect, sessionID) {
 	const [state, setState] = createSignal({
 		connected: false,
 		label: "PC offline"
@@ -2921,7 +3053,7 @@ function tokenSavingsView(api, runtime, sessionID) {
 	setProp(root, "flexDirection", "row");
 	setProp(root, "gap", 1);
 	setProp(root, "alignItems", "center");
-	const loadStatus = () => loadStatuslineStatus(runtime, sessionID, sessionDirectory(api, sessionID), combineSignals([api.lifecycle.signal, controller.signal]));
+	const loadStatus = async () => loadStatuslineStatus(connect(), sessionID, host.directory(sessionID), combineSignals([host.signal, controller.signal]));
 	const refresh = () => {
 		withTimeout(loadStatus(), STATUS_TIMEOUT_MS * 2 + 1e3).then((value) => {
 			if (!disposed) setState(value);
@@ -2934,14 +3066,15 @@ function tokenSavingsView(api, runtime, sessionID) {
 	};
 	insert(root, () => {
 		const current = state();
-		const connectionColor = current.connected ? api.theme.current.success : api.theme.current.error;
-		if (!current.connected) return [textNode("●", connectionColor, () => void refresh()), textNode(current.label, api.theme.current.textMuted)];
+		const colors = host.colors();
+		const connectionColor = current.connected ? colors.success : colors.error;
+		if (!current.connected) return [textNode("●", connectionColor, () => void refresh()), textNode(current.label, colors.textMuted)];
 		return [
 			textNode("●", connectionColor, () => void refresh()),
-			textNode("PC online · ", api.theme.current.textMuted),
-			textNode(savingsPhrase(current.todayReduction, "today"), savingsColor(current.todayReduction, api)),
-			textNode(" · ", api.theme.current.textMuted),
-			textNode(savingsPhrase(current.monthReduction, "in 30d"), savingsColor(current.monthReduction, api))
+			textNode("PC online · ", colors.textMuted),
+			textNode(savingsPhrase(current.todayReduction, "today"), savingsColor(current.todayReduction, host)),
+			textNode(" · ", colors.textMuted),
+			textNode(savingsPhrase(current.monthReduction, "in 30d"), savingsColor(current.monthReduction, host))
 		];
 	});
 	refresh();
@@ -2953,61 +3086,56 @@ function tokenSavingsView(api, runtime, sessionID) {
 	});
 	return root;
 }
-function showResult(api, result) {
-	const DialogAlert = api.ui.DialogAlert;
-	api.ui.dialog.setSize("large");
-	api.ui.dialog.replace(() => DialogAlert({
-		title: result.kind === "success" ? "PowerContext" : "PowerContext error",
-		message: result.text,
-		onConfirm: () => api.ui.dialog.clear()
-	}));
-}
-async function runCommand(api, runtime, rawInput) {
-	api.ui.dialog.clear();
+async function runCommand(host, connect, rawInput) {
+	let runtime;
 	try {
-		const cwd = currentDirectory(api);
+		runtime = connect();
+	} catch (error) {
+		host.show({
+			kind: "error",
+			text: `PowerContext configuration rejected: ${String(error)}`
+		});
+		return;
+	}
+	try {
+		const sessionID = host.sessionID();
+		const cwd = host.directory(sessionID);
 		if (!cwd && !runtime.config.scopeId) {
-			showResult(api, {
+			host.show({
 				kind: "error",
 				text: "PowerContext could not resolve the current OpenCode project directory."
 			});
 			return;
 		}
-		showResult(api, await handlePcCommand(rawInput, runtime, await resolveScopeId(runtime.client, {
+		const scopeId = await resolveScopeId(runtime.client, {
 			cwd,
-			sessionID: currentSessionID(api),
+			sessionID,
 			configuredScopeId: runtime.config.scopeId
-		}, api.lifecycle.signal), api.lifecycle.signal));
+		}, host.signal);
+		host.show(await handlePcCommand(rawInput, runtime, scopeId, host.signal));
 	} catch {
-		showResult(api, {
+		host.show({
 			kind: "error",
 			text: "PowerContext is unavailable; continue normal work."
 		});
 	}
 }
-function showCommandPrompt(api, runtime) {
+function showCommandPrompt(api, host, connect) {
 	const DialogPrompt = api.ui.DialogPrompt;
 	api.ui.dialog.setSize("large");
 	api.ui.dialog.replace(() => DialogPrompt({
 		title: "PowerContext /pc",
 		placeholder: PC_COMMAND_USAGE,
-		onConfirm: (value) => void runCommand(api, runtime, value),
+		onConfirm: (value) => {
+			api.ui.dialog.clear();
+			runCommand(host, connect, value);
+		},
 		onCancel: () => api.ui.dialog.clear()
 	}));
 }
-const PowerContextTuiPlugin = async (api) => {
-	let config;
-	try {
-		config = resolveConfig();
-	} catch (error) {
-		api.ui.toast({
-			variant: "error",
-			title: "PowerContext",
-			message: `configuration rejected: ${String(error)}`
-		});
-		return;
-	}
-	const runtime = {
+function createRuntime() {
+	const config = resolveConfig();
+	return {
 		config,
 		client: new PowerContextClient({
 			baseUrl: config.baseUrl,
@@ -3016,6 +3144,21 @@ const PowerContextTuiPlugin = async (api) => {
 			requestTimeoutMs: config.requestTimeoutMs
 		})
 	};
+}
+const PowerContextTuiPlugin = async (api) => {
+	let runtime;
+	try {
+		runtime = createRuntime();
+	} catch (error) {
+		api.ui.toast({
+			variant: "error",
+			title: "PowerContext",
+			message: `configuration rejected: ${String(error)}`
+		});
+		return;
+	}
+	const host = v1Host(api);
+	const connect = () => runtime;
 	api.keymap.registerLayer({ commands: [{
 		name: COMMAND_NAME,
 		title: "PowerContext command",
@@ -3023,20 +3166,64 @@ const PowerContextTuiPlugin = async (api) => {
 		namespace: "palette",
 		slashName: "pc",
 		slashAliases: ["powercontext"],
-		run: () => showCommandPrompt(api, runtime)
+		run: () => showCommandPrompt(api, host, connect)
 	}] });
 	api.slots.register({
 		order: 50,
 		slots: { session_prompt_right(_context, props) {
-			return tokenSavingsView(api, runtime, props.session_id);
+			return tokenSavingsView(host, connect, props.session_id);
 		} }
 	});
 };
+async function PowerContextTuiSetup(context) {
+	try {
+		createRuntime();
+	} catch (error) {
+		context.ui.toast.show({
+			variant: "error",
+			title: "PowerContext",
+			message: `configuration rejected: ${String(error)}`
+		});
+		return;
+	}
+	const lifecycle = new AbortController();
+	const host = v2Host(context, lifecycle.signal);
+	context.keymap.layer(() => ({
+		mode: "global",
+		commands: [{
+			id: COMMAND_NAME,
+			title: "PowerContext command",
+			group: "PowerContext",
+			palette: true,
+			slash: {
+				name: "pc",
+				aliases: ["powercontext"]
+			},
+			run: () => {
+				context.ui.dialog.prompt({
+					title: "PowerContext /pc",
+					placeholder: PC_COMMAND_USAGE
+				}).then((value) => {
+					if (value !== void 0) runCommand(host, createRuntime, value);
+				}, () => void 0);
+			}
+		}]
+	}));
+	const release = context.ui.slot({
+		append: "prompt.footer.status",
+		render: (input) => input.sessionID ? tokenSavingsView(host, createRuntime, input.sessionID) : null
+	});
+	return () => {
+		release();
+		lifecycle.abort();
+	};
+}
 const plugin = {
 	id: `${PLUGIN_NAME}-tui`,
-	tui: PowerContextTuiPlugin
+	tui: PowerContextTuiPlugin,
+	setup: PowerContextTuiSetup
 };
 var tui_default = plugin;
 
 //#endregion
-export { PowerContextTuiPlugin, tui_default as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };
+export { PowerContextTuiPlugin, PowerContextTuiSetup, tui_default as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };

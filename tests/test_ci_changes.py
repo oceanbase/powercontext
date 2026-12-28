@@ -46,6 +46,8 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/e2e/gateway_core_process.py"], {"tests", "gateway"}),
         (["tests/e2e/gateway_process_fixture.py"], {"tests", "gateway"}),
         (["tests/e2e/test_gateway_process_fixture.py"], {"tests", "gateway"}),
+        (["tests/evaluation/gateway/benchmark.py"], {"tests", "gateway"}),
+        (["tests/evaluation/gateway/test_benchmark.py"], {"tests", "gateway"}),
         (["tests/test_installation_contract.py"], {"tests", "packaging"}),
         (["tests/native/test_installation.py"], {"tests", "native", "packaging"}),
         (["tests/native/test_install_sources.py"], {"tests", "native", "packaging"}),

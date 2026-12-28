@@ -189,7 +189,15 @@ impl HttpBody for EvidenceBody {
 impl Drop for EvidenceBody {
     fn drop(&mut self) {
         if !self.completed {
-            self.record(DeliveryBoundary::BodyDropped);
+            // An independent stream can finish at its protocol marker. A
+            // client closing after that frame has been flushed is normal.
+            let flushed = self.observation.snapshot().local_delivery
+                == pc_gateway_core::LocalDeliveryState::Completed;
+            self.record(if flushed {
+                DeliveryBoundary::BodyCompleted
+            } else {
+                DeliveryBoundary::BodyDropped
+            });
         }
     }
 }

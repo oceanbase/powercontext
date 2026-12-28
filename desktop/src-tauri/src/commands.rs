@@ -17,14 +17,14 @@
 use crate::{
     connections::{
         profiles::ProfileInput,
-        session::{ConnectionManager, DesktopState},
+        session::{ConnectionManager, DesktopState, ScopeMutationResult},
     },
     error::SafeError,
     ipc::authorize_window,
     session_observations::{SessionObservations, SessionSummary},
     transport::{
         ApiFailure,
-        wire::{ScopeDescriptor, ScopePage},
+        wire::{ScopeDescriptor, ScopeExternalReference, ScopePage},
     },
 };
 pub struct HostState {
@@ -123,8 +123,11 @@ pub async fn retry_connection<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
     generation: u32,
+    recheck_active: Option<bool>,
 ) -> Result<DesktopState, ApiFailure> {
-    manager(&window, &state)?.retry_connection(generation).await
+    manager(&window, &state)?
+        .retry_connection(generation, recheck_active.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
@@ -189,6 +192,58 @@ pub async fn select_scope<R: tauri::Runtime>(
 ) -> Result<DesktopState, ApiFailure> {
     manager(&window, &state)?
         .select_scope(generation, &id)
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn create_scope<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    title: String,
+    summary: String,
+    idempotency_key: String,
+    parent_scope_id: Option<String>,
+    context_references: Option<Vec<String>>,
+) -> Result<ScopeMutationResult, ApiFailure> {
+    manager(&window, &state)?
+        .create_scope(
+            generation,
+            &title,
+            &summary,
+            &idempotency_key,
+            parent_scope_id.as_deref(),
+            context_references.as_deref(),
+        )
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn update_scope<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    scope_id: String,
+    expected_version: i64,
+    title: String,
+    summary: String,
+    parent_scope_id: Option<String>,
+    context_references: Option<Vec<String>>,
+    external_references: Option<Vec<ScopeExternalReference>>,
+) -> Result<ScopeMutationResult, ApiFailure> {
+    manager(&window, &state)?
+        .update_scope(
+            generation,
+            &scope_id,
+            expected_version,
+            &title,
+            &summary,
+            parent_scope_id.as_deref(),
+            context_references.as_deref(),
+            external_references.as_deref(),
+        )
         .await
 }
 
@@ -312,6 +367,43 @@ pub async fn atomic_memory_entry<R: tauri::Runtime>(
 ) -> Result<crate::transport::AtomicMemoryDetail, ApiFailure> {
     manager(&window, &state)?
         .atomic_memory_entry(generation, &artifact)
+        .await
+}
+#[tauri::command]
+pub async fn atomic_memory_state<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact_id: String,
+) -> Result<crate::transport::wire::AtomicMemoryStateResponse, ApiFailure> {
+    manager(&window, &state)?
+        .atomic_memory_state(generation, &artifact_id)
+        .await
+}
+#[tauri::command]
+pub async fn replace_atomic_memory<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact: crate::transport::wire::ArtifactReference,
+    kind: String,
+    text: String,
+    description: Option<String>,
+) -> Result<crate::connections::session::AtomicMemoryEditOutcome, ApiFailure> {
+    manager(&window, &state)?
+        .replace_atomic_memory(generation, &artifact, &kind, &text, description.as_deref())
+        .await
+}
+#[tauri::command]
+pub async fn forget_atomic_memory<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact: crate::transport::wire::ArtifactReference,
+    state_version: i64,
+) -> Result<crate::connections::session::WriteOutcome, ApiFailure> {
+    manager(&window, &state)?
+        .forget_atomic_memory(generation, &artifact, state_version)
         .await
 }
 #[tauri::command]
@@ -450,9 +542,8 @@ pub async fn connect_local_server<R: tauri::Runtime>(
         return Err(SafeError::StaleContext.into());
     }
     let host = ops.inner().clone();
-    let qualifications = manager.state()?.compatibility_profiles;
-    let (endpoint, qualification, version) =
-        tauri::async_runtime::spawn_blocking(move || host.connection_target(&qualifications))
+    let (endpoint, version) =
+        tauri::async_runtime::spawn_blocking(move || host.connection_target())
             .await
             .map_err(|_| SafeError::ProcessFailure)?
             .map_err(|error| match error {
@@ -469,9 +560,7 @@ pub async fn connect_local_server<R: tauri::Runtime>(
                 }
                 _ => SafeError::ProcessFailure,
             })?;
-    manager
-        .connect_local(generation, endpoint, qualification, version)
-        .await
+    manager.connect_local(generation, endpoint, version).await
 }
 
 #[tauri::command]

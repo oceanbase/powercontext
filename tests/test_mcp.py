@@ -67,6 +67,20 @@ def test_mcp_guidance_is_visible_without_loading_a_skill() -> None:
             (Path(directory) / f"{host}.json").write_text(json.dumps(catalog, indent=2), encoding="utf-8")
 
 
+def test_mcp_guidance_and_tool_descriptions_fit_host_limits() -> None:
+    # Hosts keep only the beginning of longer text: OpenClaw keeps the first 2,000 characters of
+    # server instructions, Claude Code 2,048 (2.1.277) or 4,096 (2.1.337), and Claude Code is reported
+    # to cut tool descriptions at 2,048.
+    async def inspect() -> tuple[str, list[Any]]:
+        async with Client(create_mcp_server(create_app())) as client:
+            assert client.initialize_result is not None
+            return client.initialize_result.instructions or "", await client.list_tools()
+
+    guidance, tools = asyncio.run(inspect())
+    assert len(guidance) <= 2000
+    assert {tool.name: len(tool.description or "") for tool in tools if len(tool.description or "") > 2048} == {}
+
+
 def run_async(operation: Callable[[], Coroutine[Any, Any, ResultT]]) -> ResultT:
     return asyncio.run(operation())
 

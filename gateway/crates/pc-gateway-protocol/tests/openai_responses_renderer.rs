@@ -385,3 +385,110 @@ fn conversation_field_reaches_wire_body() {
         "conversation 参数必须原样到达 Responses wire body"
     );
 }
+
+#[test]
+fn complex_history_wire_bytes_are_stable() {
+    let mut passthrough_fields = serde_json::Map::new();
+    passthrough_fields.insert("include".into(), serde_json::json!(["usage"]));
+    let function_call = serde_json::json!({
+        "type": "function_call",
+        "call_id": "call-1",
+        "name": "lookup",
+        "arguments": "{}"
+    });
+
+    let request = CanonicalRequest {
+        model: "gpt-test".into(),
+        messages: vec![
+            CanonicalMessage {
+                role: Role::User,
+                content: vec![serde_json::json!("first")],
+                content_null: false,
+                tool_calls: None,
+                extra_fields: Default::default(),
+                tool_call_id: None,
+            },
+            CanonicalMessage {
+                role: Role::Tool,
+                content: vec![function_call.clone()],
+                content_null: false,
+                tool_calls: None,
+                extra_fields: Default::default(),
+                tool_call_id: None,
+            },
+            CanonicalMessage {
+                role: Role::User,
+                content: vec![
+                    serde_json::json!({"type": "input_text", "text": "[context]"}),
+                    serde_json::json!({"type": "input_image", "image_url": "data:image/png;base64,x"}),
+                ],
+                content_null: false,
+                tool_calls: None,
+                extra_fields: Default::default(),
+                tool_call_id: None,
+            },
+            CanonicalMessage {
+                role: Role::Assistant,
+                content: Vec::new(),
+                content_null: true,
+                tool_calls: None,
+                extra_fields: Default::default(),
+                tool_call_id: None,
+            },
+        ],
+        tools: vec![serde_json::json!({
+            "type": "function",
+            "name": "lookup",
+            "parameters": {"type": "object"}
+        })],
+        instructions: Some("be concise".into()),
+        native_cache_fields: Some(serde_json::json!({"prompt_cache_key": "native"})),
+        output_limits: OutputLimits {
+            max_output_tokens: Some(32),
+        },
+        stream: true,
+        response_format: Some(serde_json::json!({"format": {"type": "json_schema"}})),
+        tool_choice: Some(serde_json::json!("auto")),
+        store: Some(false),
+        previous_response_id: Some("resp-1".into()),
+        conversation: Some("conv-1".into()),
+        passthrough_fields: Some(passthrough_fields),
+        token_limit_field: None,
+    };
+    let plan = serde_json::json!({"cache_control": {"type": "ephemeral"}});
+    let payload = OpenAiResponsesRenderer
+        .render(&request, Some(&plan))
+        .unwrap();
+    let expected = serde_json::json!({
+        "cache_control": {"type": "ephemeral"},
+        "conversation": "conv-1",
+        "include": ["usage"],
+        "input": [
+            {"content": "first", "role": "user"},
+            function_call,
+            {
+                "content": [
+                    {"type": "input_text", "text": "[context]"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,x"}
+                ],
+                "role": "user"
+            },
+            {"content": null, "role": "assistant"}
+        ],
+        "instructions": "be concise",
+        "max_output_tokens": 32,
+        "model": "gpt-test",
+        "previous_response_id": "resp-1",
+        "prompt_cache_key": "native",
+        "store": false,
+        "stream": true,
+        "text": {"format": {"type": "json_schema"}},
+        "tool_choice": "auto",
+        "tools": [{"name": "lookup", "parameters": {"type": "object"}, "type": "function"}]
+    });
+    assert_eq!(
+        payload.bytes.as_ref(),
+        serde_json::to_vec(&expected).unwrap().as_slice(),
+        "the optimized renderer must preserve the exact Responses wire bytes"
+    );
+}

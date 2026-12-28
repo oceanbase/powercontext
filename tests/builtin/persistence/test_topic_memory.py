@@ -98,8 +98,8 @@ class _SwitchableIndex:
     async def initialize(self, connection: AsyncConnection, /) -> None:
         await self.delegate.initialize(connection)
 
-    async def validate_current(self, connection: AsyncConnection, /) -> None:
-        await self.delegate.validate_current(connection)
+    async def validate_current(self, connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None) -> None:
+        await self.delegate.validate_current(connection, scope_ids=scope_ids)
 
     async def replace(
         self,
@@ -237,7 +237,9 @@ def test_topic_search_deployment_weights_change_results_and_request_fusion_repla
         async def initialize(self, _connection: AsyncConnection, /) -> None:
             pass
 
-        async def validate_current(self, _connection: AsyncConnection, /) -> None:
+        async def validate_current(
+            self, _connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None
+        ) -> None:
             pass
 
         async def replace(
@@ -1965,6 +1967,9 @@ def test_sqlite_vector_and_hybrid_require_complete_active_embeddings() -> None:
                         SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.artifact_id == "topic-alpha"
                     )
                 )
+            with pytest.raises(TopicMemoryStorageInvariantError, match="incomplete-vector"):
+                async with profile.database.transaction() as connection:
+                    await index.validate_current(connection, scope_ids=("scope-a",))
             with pytest.raises(TopicMemoryStorageInvariantError, match="incomplete-vector"):
                 async with profile.database.transaction() as connection:
                     await repository.initialize(connection)

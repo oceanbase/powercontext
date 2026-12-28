@@ -98,6 +98,7 @@ from powercontext.http._generated.models import (
     GetArtifactProcessingStatusRequest,
     GetArtifactRenderingRequest,
     GetCandidateRequest,
+    GetCapabilitiesRequest,
     GetConnectorCheckpointRequest,
     GetExperienceRequest,
     GetHandoffReportRequest,
@@ -250,7 +251,7 @@ from powercontext.http._generated.models import (
 OPENAPI_VERSION = "3.0.3"
 API_TITLE = "PowerContext API"
 API_DESCRIPTION = "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities."
-API_VERSION = "1.6.3"
+API_VERSION = "1.6.4"
 FEATURE_CONTRACTS: dict[str, dict[str, JsonValue]] = {
     "connection.identity": {"version": {"major": 1, "minor": 0}, "operations": ["get_connection_identity"]},
     "access.principal": {"version": {"major": 1, "minor": 0}, "operations": ["get_access_principal"]},
@@ -697,12 +698,12 @@ GET_SERVER_INFO = Operation[None, ServerInfo](
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-GET_CAPABILITIES = Operation[None, Capabilities](
+GET_CAPABILITIES = Operation[GetCapabilitiesRequest, Capabilities](
     method="GET",
     path="/v1/capabilities",
     operation_id="get_capabilities",
-    request_type=None,
-    request_location=None,
+    request_type=GetCapabilitiesRequest,
+    request_location="query",
     path_parameters=(),
     response_type=Capabilities,
     success_status=200,
@@ -716,6 +717,7 @@ GET_CAPABILITIES = Operation[None, Capabilities](
         },
         401: {"$ref": "#/components/responses/Unauthorized"},
         403: {"$ref": "#/components/responses/Forbidden"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),

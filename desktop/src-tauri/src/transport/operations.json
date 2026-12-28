@@ -1,9 +1,17 @@
 {
-  "contractSha256": "673e1338450a7ed5aa321f1e2019d45324dd69e759bd15fb58e0874344195a4c",
+  "contractSha256": "fb7ebcc0dab52634ad301d2dc0cc40d0944c9d974e596a1d1aec46b6aebb4bed",
   "operations": {
     "list_atomic_memories": {
       "method": "POST",
       "path": "/v1/atomic-memory/list"
+    },
+    "change_atomic_memory_lifecycle": {
+      "method": "POST",
+      "path": "/v1/atomic-memory/lifecycle"
+    },
+    "get_atomic_memory_state": {
+      "method": "GET",
+      "path": "/v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/state"
     },
     "get_liveness": {
       "method": "GET",
@@ -25,8 +33,16 @@
       "method": "GET",
       "path": "/v1/scopes"
     },
+    "create_scope": {
+      "method": "POST",
+      "path": "/v1/scopes"
+    },
     "get_scope": {
       "method": "GET",
+      "path": "/v1/scopes/{scope_id}"
+    },
+    "update_scope": {
+      "method": "PUT",
       "path": "/v1/scopes/{scope_id}"
     },
     "get_default_scope": {
@@ -44,6 +60,10 @@
     "get_stats": {
       "method": "POST",
       "path": "/v1/stats"
+    },
+    "replace_artifact": {
+      "method": "PUT",
+      "path": "/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}"
     },
     "get_artifact_revision": {
       "method": "GET",
@@ -80,6 +100,8 @@
     },
     "operationFeatures": {
       "list_atomic_memories": [],
+      "change_atomic_memory_lifecycle": [],
+      "get_atomic_memory_state": [],
       "get_liveness": [],
       "get_readiness": [],
       "get_server_info": [],
@@ -87,9 +109,11 @@
       "list_scopes": [
         "scope.selection"
       ],
+      "create_scope": [],
       "get_scope": [
         "scope.selection"
       ],
+      "update_scope": [],
       "get_default_scope": [
         "scope.selection"
       ],
@@ -100,6 +124,7 @@
         "memory.explicit"
       ],
       "get_stats": [],
+      "replace_artifact": [],
       "get_artifact_revision": [],
       "get_connection_identity": [
         "connection.identity"

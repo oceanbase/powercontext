@@ -91,6 +91,7 @@ class PydanticAIConfigurationError(InferenceConfigurationError):
             "embedder-instance": "embedder must contain an already constructed Pydantic AI embedding model",
             "embedding-model": "embedder does not contain a Pydantic AI embedding model",
             "embedding-batch-size": "embedding batch size must be positive",
+            "embedding-backfill-provider": "embedding provider cannot isolate background retry settings",
             "embedding-input-override": "embedding extra_body must not override input",
             "dimension-positive": "embedding profile dimension must be positive",
             "profile-identifiers": "embedding profile identifiers must not be empty",
@@ -177,6 +178,12 @@ def _anthropic_default_max_tokens(profile: Any, settings: dict[str, object]) -> 
     return max(default, (budget if isinstance(budget, int) else 0) + _ANTHROPIC_MIN_TOKENS_AFTER_THINKING_BUDGET)
 
 
+def _unwrap_model(model: Model) -> Model:
+    while isinstance(model, WrapperModel):
+        model = model.wrapped
+    return model
+
+
 def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dict[str, object]:
     """Return settings that the pinned provider will pass to its request builder."""
 
@@ -184,9 +191,7 @@ def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dic
     profile = getattr(model, "profile", None)
     if not hasattr(profile, "get"):
         return effective
-    adapter = model
-    while isinstance(adapter, WrapperModel):
-        adapter = adapter.wrapped
+    adapter = _unwrap_model(model)
     # An adapter instance can only come from a loaded module. Inspect it
     # without importing an unrelated provider SDK to classify this request.
     anthropic_model = getattr(sys.modules.get("pydantic_ai.models.anthropic"), "AnthropicModel", ())
@@ -253,6 +258,7 @@ _SAFE_FINISH_REASONS = _TRUNCATED_FINISH_REASONS | {
 @dataclass(slots=True)
 class _GenerationResponseEvidence:
     latest: ProcessingDiagnostics | None = None
+    cache_read_missing: bool = False
 
 
 _response_evidence: ContextVar[_GenerationResponseEvidence | None] = ContextVar(
@@ -299,6 +305,11 @@ class _ResponseDiagnosticsModel(WrapperModel):
     def __init__(self, wrapped: Model, *, allow_continuations: bool) -> None:
         super().__init__(wrapped)
         self._allow_continuations = allow_continuations
+        # Only this adapter distinguishes an explicit cache-read zero from the SDK's default zero.
+        chat_adapter = sys.modules.get("powercontext.builtin.inference.openai_chat")
+        self._tracks_missing_cache_reads = isinstance(
+            _unwrap_model(wrapped), getattr(chat_adapter, "OpenAIChatUsageModel", ())
+        )
 
     @override
     async def request(
@@ -314,6 +325,12 @@ class _ResponseDiagnosticsModel(WrapperModel):
         diagnostics = _response_diagnostics(response)
         if evidence is not None:
             evidence.latest = diagnostics
+            if (
+                self._tracks_missing_cache_reads
+                and not response.usage.cache_read_tokens
+                and response.usage.details.get("cache_read_tokens") != 0
+            ):
+                evidence.cache_read_missing = True
         truncated = diagnostics is not None and diagnostics.reason is ProcessingFailureReason.OUTPUT_TRUNCATED
         if not self._allow_continuations and (response.state != "complete" or truncated):
             raise attach_diagnostics(
@@ -538,7 +555,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
             "max_requests": self._limits.max_requests,
         }
 
-    async def generate(self, value: InputT, /) -> GenerationResult[OutputT]:  # noqa: C901 - retain failure evidence and usage
+    async def generate(self, value: InputT, /) -> GenerationResult[OutputT]:
         """Generate one structured value within the configured request and time limits."""
 
         if not isinstance(value, self._input_type):
@@ -587,31 +604,23 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                # An exhausted retry budget reports the rule the last response broke, not a generic failure.
-                rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
-                mapped = rejected or _map_error(
+                mapped = _map_generation_error(
                     error,
-                    operation="generate",
                     timeout_seconds=self._limits.timeout_seconds,
+                    run_usage=run_usage,
+                    raw_usage=raw_usage,
+                    evidence=evidence,
                     output_fields=self._output_fields,
                 )
-                if mapped is not None and raw_usage:
-                    prior = approved_usage(raw_usage)
-                    mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-                elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                    prior = _generation_usage(run_usage)
-                    if isinstance(mapped, InferenceBudgetExceededError):
-                        prior = prior.model_copy(update={"requests": mapped.requests_sent})
-                    mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-                if mapped is None:
+                if mapped is None or mapped is error:
                     raise
-                if mapped is error:
-                    raise
-                if rejected is None and evidence.latest is not None:
-                    _enrich_output_failure(mapped, evidence.latest)
                 raise mapped from error
 
-            usage = approved_usage(raw_usage) if raw_usage else _generation_usage(result.usage)
+            usage = (
+                approved_usage(raw_usage)
+                if raw_usage
+                else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+            )
             return GenerationResult(output=cast(OutputT, result.output), usage=usage)
 
 
@@ -741,25 +750,22 @@ async def _run_bounded(
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            # An exhausted retry budget reports the rule the last response broke, not a generic failure.
-            rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
-            mapped = rejected or _map_error(error, operation="generate", timeout_seconds=limits.timeout_seconds)
-            if mapped is not None and raw_usage:
-                prior = approved_usage(raw_usage)
-                mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-            elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                prior = _generation_usage(run_usage)
-                if isinstance(mapped, InferenceBudgetExceededError):
-                    prior = prior.model_copy(update={"requests": mapped.requests_sent})
-                mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-            if mapped is None:
+            mapped = _map_generation_error(
+                error,
+                timeout_seconds=limits.timeout_seconds,
+                run_usage=run_usage,
+                raw_usage=raw_usage,
+                evidence=evidence,
+            )
+            if mapped is None or mapped is error:
                 raise
-            if mapped is error:
-                raise
-            if rejected is None and evidence.latest is not None:
-                _enrich_output_failure(mapped, evidence.latest)
             raise mapped from error
-    return result, approved_usage(raw_usage) if raw_usage else _generation_usage(result.usage)
+    usage = (
+        approved_usage(raw_usage)
+        if raw_usage
+        else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+    )
+    return result, usage
 
 
 class PydanticAIEmbeddingModel:
@@ -799,6 +805,21 @@ class PydanticAIEmbeddingModel:
         adapter = copy(self)
         adapter._embedder = copy(self._embedder)
         adapter._embedder.instrument = False
+        return adapter
+
+    def _for_backfill(self) -> Self:
+        """Disable SDK retries without altering online calls or protected transports.
+
+        OpenAI-compatible SDK retries are disabled on the copy so the backfill
+        manager owns each retry. Injected custom models own their request and
+        retry semantics; no physical-request guarantee is inferred for them.
+        """
+
+        adapter = copy(self)
+        adapter._embedder = copy(self._embedder)
+        adapter._embedder._model = _embedding_model_for_backfill(
+            cast(PydanticAIEmbeddingModelBase, self._embedder.model)
+        )
         return adapter
 
     async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
@@ -914,6 +935,28 @@ class PydanticAIEmbeddingModel:
         return tuple(vectors)
 
 
+def _embedding_model_for_backfill(model: PydanticAIEmbeddingModelBase) -> PydanticAIEmbeddingModelBase:
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+    from pydantic_ai.embeddings.wrapper import WrapperEmbeddingModel
+
+    if isinstance(model, WrapperEmbeddingModel):
+        wrapped = copy(model)
+        wrapped.wrapped = _embedding_model_for_backfill(model.wrapped)
+        return wrapped
+    if isinstance(model, OpenAIEmbeddingModel):
+        bounded = copy(model)
+        provider = copy(model._provider)
+        client = provider.client.with_options(max_retries=0)
+        # Keep the provider's identity and profile, as well as its HTTP transport.
+        # The pinned OpenAI-compatible providers store their SDK in _client.
+        cast(Any, provider)._client = client
+        if provider.client is not client:
+            raise PydanticAIConfigurationError("embedding-backfill-provider")
+        bounded._provider = provider
+        return bounded
+    return model
+
+
 async def probe_pydantic_ai_model(
     model: Model,
     /,
@@ -945,16 +988,56 @@ async def probe_pydantic_ai_model(
         raise mapped from error
 
 
-def _generation_usage(value: RunUsage) -> InferenceUsage:
+def _generation_usage(value: RunUsage, *, cache_read_missing: bool) -> InferenceUsage:
+    # The SDK adds known counts even when some responses omitted the field.
+    cache_read = None
+    if not cache_read_missing:
+        cache_read = value.cache_read_tokens or (0 if value.details.get("cache_read_tokens") == 0 else None)
     return InferenceUsage(
         requests=value.requests,
         input_tokens=value.input_tokens,
         output_tokens=value.output_tokens,
-        cache_read_tokens=value.cache_read_tokens or None,
+        cache_read_tokens=cache_read,
         cache_write_tokens=value.cache_write_tokens or None,
         reasoning_tokens=value.details.get("reasoning_tokens"),
         incomplete=value.input_tokens == 0 and value.output_tokens == 0,
     )
+
+
+def _map_generation_error(
+    error: Exception,
+    *,
+    timeout_seconds: float,
+    run_usage: RunUsage,
+    raw_usage: list[InferenceUsage],
+    evidence: _GenerationResponseEvidence,
+    output_fields: frozenset[str] = frozenset(),
+) -> InferenceError | None:
+    rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
+    mapped = rejected or _map_error(
+        error, operation="generate", timeout_seconds=timeout_seconds, output_fields=output_fields
+    )
+    if mapped is None:
+        return None
+    if mapped is not error and isinstance(mapped, InvalidInferenceOutputError):
+        # Domain and schema failures both consume responses. Provider and SDK totals cover the same attempts.
+        if raw_usage:
+            mapped.usage = approved_usage(raw_usage)
+        elif mapped.usage is None and run_usage.requests:
+            mapped.usage = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
+        if rejected is None and evidence.latest is not None:
+            _enrich_output_failure(mapped, evidence.latest)
+        return mapped
+
+    if raw_usage:
+        prior = approved_usage(raw_usage)
+        mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
+    elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
+        prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
+        if isinstance(mapped, InferenceBudgetExceededError):
+            prior = prior.model_copy(update={"requests": mapped.requests_sent})
+        mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
+    return mapped
 
 
 def _enrich_output_failure(error: InferenceError, response: ProcessingDiagnostics) -> None:
@@ -1185,6 +1268,19 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
     return None
 
 
+_INPUT_LIMIT_MESSAGE = re.compile(
+    r"(?:prompt|input) is too long:\s*\d+\s+tokens\s*>\s*\d+\s+maximum\b"
+    # OpenAI, for embedding requests.
+    r"|invalid 'input(?:\[\d+\])?': maximum (?:context|input) length is \d+ tokens\b"
+    # Ollama, when it does not truncate.
+    r"|(?:the )?input length exceeds (?:the|maximum) context length\b"
+    # Text Embeddings Inference, and services that host its models.
+    r"|(?:input validation error: )?`?inputs?`? must have less than \d+ tokens\b"
+    # Alibaba Cloud Model Studio.
+    r"|(?:<400> )?(?:internalerror\.algo\.invalidparameter: )?range of input length should be \[1, \d+\]"
+)
+
+
 def _looks_like_context_overflow(error: ModelHTTPError) -> bool:
     """Classify only when the provider's own response names a context limit."""
 
@@ -1201,7 +1297,7 @@ def _looks_like_context_overflow(error: ModelHTTPError) -> bool:
     if not isinstance(details, str):
         return False
     message = re.sub(r"^(?:400|413|422):\s*", "", details[:1024].lower())
-    if re.match(r"(?:prompt|input) is too long:\s*\d+\s+tokens\s*>\s*\d+\s+maximum\b", message):
+    if _INPUT_LIMIT_MESSAGE.match(message):
         return True
     return message.startswith((
         "this model's maximum context length is",

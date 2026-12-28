@@ -32,9 +32,7 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.dream import DreamRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import (
-    ARTIFACT_PROCESSING_LEASES_TABLE,
     DREAM_RUNS_TABLE,
     TOPIC_MEMORY_WORK_BLOCKS_TABLE,
     TOPIC_MEMORY_WORK_BUDGETS_TABLE,
@@ -51,10 +49,10 @@ from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.processing_observation import observe_processing
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.scope.errors import ScopeNotFoundError
-from powercontext.builtin.scope.repository import ScopeRepository
 from powercontext.builtin.sources import SourceCursor
 from powercontext.builtin.statistics.models import ProcessingObservation
 from powercontext.builtin.tags import ArtifactTagTarget
+from tests.processing_claims import claim_intent, expire_claim, hold_claim
 
 
 @asynccontextmanager
@@ -407,9 +405,8 @@ async def _topic_budget(connection, scope, *, started=False, finished=False):
             attempt_source_through=1,
             started_at=datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None) if started else None,
             finished_at=datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None) if finished else None,
-            supervisor_group="global" if started else None,
-            supervisor_generation=1 if started else None,
-            holder_id="owner" if started else None,
+            # A started attempt records the claim of the invocation that runs it.
+            holder_id="attempt-worker" if started else None,
         )
     )
 
@@ -519,51 +516,84 @@ def test_retry_removes_current_block_from_projection(tmp_path):
     asyncio.run(scenario())
 
 
-def test_only_scope_bound_local_observations_identify_executor(tmp_path, monkeypatch):
+def test_executor_state_is_read_from_the_intent_row_and_local_samples_only_add_timing(tmp_path, monkeypatch):
     async def scenario():
         async with _runtime(tmp_path) as (runtime, scopes):
-            local = ProcessingObservation(
-                binding=FAMILY_BINDINGS["memory"],
+            binding = FAMILY_BINDINGS["memory"]
+            intents = ArtifactProcessingIntentRepository()
+            async with runtime.primary_database.transaction() as connection:
+                for scope in scopes[:2]:
+                    await intents.request(connection, scope, binding)
+                await claim_intent(connection, scopes[0], binding, "worker")
+                await claim_intent(connection, scopes[1], binding, "worker-of-another-node")
+            sample = ProcessingObservation(
+                binding=binding,
                 family="memory",
                 state="running",
                 observed_at=datetime.now(UTC),
                 scheduler_observed=True,
                 worker_id="worker",
+                running_seconds=12.5,
+                attempt_generation=1,
             )
             monkeypatch.setattr(
                 ArtifactProcessingSupervisors,
                 "observe_scope",
-                lambda self, scope: (local,) if scope == scopes[0] else (),
+                lambda self, scope: (sample,) if scope == scopes[0] else (),
             )
             supervisors = ArtifactProcessingSupervisors(())
             async with runtime.primary_database.transaction(consistent_snapshot=True) as connection:
-                result = await ProcessingStatusInspector().status(
-                    connection, scopes[0], "memory", supervisors=supervisors
-                )
-                other = await ProcessingStatusInspector().status(
+                own = await ProcessingStatusInspector().status(connection, scopes[0], "memory", supervisors=supervisors)
+                remote = await ProcessingStatusInspector().status(
                     connection, scopes[1], "memory", supervisors=supervisors
                 )
-            assert result.executor is local and other.executor is None
-            restarted = await ProcessingStatusApplication(runtime).for_scope(scopes[0]).status("memory")
-            assert restarted.executor is None
+            assert own.executor is not None and remote.executor is not None
+            assert (own.executor.state, own.executor.reason, own.executor.worker_id) == (
+                "running",
+                "executing",
+                "worker",
+            )
+            assert own.executor.running_seconds == 12.5 and own.executor.attempt_generation == 1
+            # The row says that another node runs this Scope; only that node knows for how long.
+            assert (remote.executor.state, remote.executor.worker_id) == ("running", "worker-of-another-node")
+            assert remote.executor.scheduler_observed and remote.executor.running_seconds is None
+            # A process without background processing reports durable progress only.
+            api_only = await ProcessingStatusApplication(runtime).for_scope(scopes[0]).status("memory")
+            assert api_only.executor is None and api_only.invocation is not None
 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("finished", [False, True])
-def test_active_final_topic_attempt_is_not_reported_as_a_block(tmp_path, finished):
+@pytest.mark.parametrize(
+    ("claim", "finished", "blocked"),
+    [
+        ("held", False, False),
+        # Until a successor replaces the token, the holder of an expired claim can still publish.
+        ("expired", False, False),
+        ("held", True, True),
+        ("replaced", False, True),
+        ("released", False, True),
+    ],
+)
+def test_final_topic_attempt_is_a_block_only_after_it_ended_or_lost_its_claim(tmp_path, claim, finished, blocked):
     async def scenario():
         async with _runtime(tmp_path) as (runtime, scopes):
             scope = scopes[0]
+            binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
             await runtime.sources.for_scope(scope).capture(
                 CaptureSource(source_id="one", content="private", metadata={})
             )
             async with runtime.primary_database.transaction() as connection:
-                await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "owner")
                 await _topic_budget(connection, scope, started=True, finished=finished)
+                if claim != "released":
+                    await hold_claim(
+                        connection, scope, binding, "successor" if claim == "replaced" else "attempt-worker"
+                    )
+                if claim == "expired":
+                    await expire_claim(connection, scope, binding)
             result = await ProcessingStatusApplication(runtime).for_scope(scope).status("topic-memory")
-            assert (result.block is not None) is finished
-            assert result.state is (ProcessingStatusState.BLOCKED if finished else ProcessingStatusState.PENDING)
+            assert (result.block is not None) is blocked
+            assert result.state is (ProcessingStatusState.BLOCKED if blocked else ProcessingStatusState.PENDING)
 
     asyncio.run(scenario())
 
@@ -596,46 +626,6 @@ def test_public_inspection_does_not_flush_usage_or_trigger_work(tmp_path, monkey
                 for sql in statements
             )
             assert len(statements) < 25
-
-    asyncio.run(scenario())
-
-
-def test_snapshot_lease_uses_pre_snapshot_clock_not_later_time(tmp_path, monkeypatch):
-    async def scenario():
-        async with _runtime(tmp_path) as (runtime, scopes):
-            scope = scopes[0]
-            await runtime.sources.for_scope(scope).capture(
-                CaptureSource(source_id="one", content="private", metadata={})
-            )
-            base = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
-            async with runtime.primary_database.transaction() as connection:
-                await _topic_budget(connection, scope, started=True)
-                await connection.execute(
-                    insert(ARTIFACT_PROCESSING_LEASES_TABLE).values(
-                        supervisor_group="global",
-                        holder_id="owner",
-                        supervisor_generation=1,
-                        lease_expires_at=base + timedelta(seconds=10),
-                    )
-                )
-            calls = []
-
-            async def clock(connection):
-                calls.append(None)
-                return base if len(calls) == 1 else base + timedelta(seconds=20)
-
-            monkeypatch.setattr("powercontext.builtin.processing_status.database_utc_now", clock)
-            original = ScopeRepository.get
-
-            async def delayed_read(self, connection, selected, *args, **kwargs):
-                await clock(connection)
-                return await original(self, connection, selected, *args, **kwargs)
-
-            monkeypatch.setattr(ScopeRepository, "get", delayed_read)
-            result = await ProcessingStatusApplication(runtime).for_scope(scope).status("topic-memory")
-            assert len(calls) >= 2
-            assert result.state is ProcessingStatusState.PENDING
-            assert result.block is None
 
     asyncio.run(scenario())
 

@@ -46,7 +46,6 @@ serde_json = "1"
 subtle = "2.6"
 thiserror = "2"
 bytes = { version = "1", features = ["serde"] }
-base64 = "0.22.1"
 getrandom = "0.4.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -58,6 +57,8 @@ hyper-util = { version = "0.1", features = ["client", "client-legacy", "tokio", 
 http-body = "1"
 http-body-util = "0.1"
 futures-core = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 oauth2 = { version = "5", default-features = false, features = ["reqwest", "rustls-tls"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 fs2 = "0.4"

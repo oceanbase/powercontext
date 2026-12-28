@@ -30,10 +30,15 @@ from typing import Any
 
 import pytest
 
-from tests.git_worktree_support import ScopeBindings, check_worktree_fallback, make_git_layout
+from tests.git_worktree_support import (
+    ScopeBindings,
+    check_shared_workspace_precedence,
+    check_worktree_fallback,
+    make_git_layout,
+)
 
 _SCOPE_BODY = json.dumps({"scope_id": "scope-1"}).encode()
-_DRIP_INTERVAL_SECONDS = 0.05
+_DRIP_INTERVAL_SECONDS = 0.02
 _DRIP_WRITES = 60
 _DRIP_HEADER_LINES = 60
 _LARGE_PAYLOAD_BYTES = 1_000_000
@@ -42,7 +47,7 @@ _LARGE_PAYLOAD_BYTES = 1_000_000
 @contextmanager
 def _serve(handler: type[BaseHTTPRequestHandler]) -> Generator[str, None, None]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}"
@@ -89,7 +94,7 @@ def test_response_body_drip_aborts_at_the_request_timeout(
             scope_module.resolve_scope_id(
                 str(tmp_path),
                 session_id=None,
-                settings=_settings(scope_module, server_url, request_timeout_seconds=0.3),
+                settings=_settings(scope_module, server_url, request_timeout_seconds=0.15),
                 deadline=time.monotonic() + 2.0,
             )
         elapsed = time.monotonic() - started
@@ -130,7 +135,7 @@ def test_response_header_drip_aborts_at_the_request_timeout(
             scope_module.resolve_scope_id(
                 str(tmp_path),
                 session_id=None,
-                settings=_settings(scope_module, server_url, request_timeout_seconds=0.3),
+                settings=_settings(scope_module, server_url, request_timeout_seconds=0.15),
                 deadline=time.monotonic() + 2.0,
             )
         elapsed = time.monotonic() - started
@@ -226,7 +231,7 @@ def test_workspace_discovery_obeys_the_operation_deadline(
             text=True,
         )
 
-    git_worktree = sys.modules[scope_module.workspace_paths.__module__]
+    git_worktree = sys.modules[scope_module.workspace_locations.__module__]
     monkeypatch.setattr(git_worktree, "which", lambda _name: sys.executable)
     monkeypatch.setattr(git_worktree.subprocess, "run", slow_git)
     settings = _settings(scope_module, "http://127.0.0.1:1")
@@ -270,9 +275,21 @@ def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_ow
         bind=lambda cwd, scope_id: scope_module.bind_scope(str(cwd), scope_id, **options),
         clear=lambda cwd: scope_module.clear_scope_binding(str(cwd), **options),
     )
-    # The first workspace key is still the hash of the resolved Git top level, so existing bindings keep matching.
+    worktree_id = hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()
+    checkout_id = hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()
     keys = scope_module.binding_keys(str(layout.worktree_sub), session_id=None)
-    assert [key["external_id"] for key in keys] == [
-        hashlib.sha256(os.fsencode(layout.worktree)).hexdigest(),
-        hashlib.sha256(os.fsencode(layout.checkout)).hexdigest(),
+    assert keys == [
+        {"integration": "shared", "kind": "workspace", "external_id": worktree_id},
+        {"integration": "workbuddy", "kind": "workspace", "external_id": worktree_id},
+        {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
+        {"integration": "workbuddy", "kind": "workspace", "external_id": checkout_id},
     ]
+    bindings.scopes.clear()
+    check_shared_workspace_precedence(
+        bindings=bindings,
+        checkout=layout.checkout_sub,
+        legacy_key={"integration": "workbuddy", "kind": "workspace", "external_id": checkout_id},
+        resolve=lambda cwd: scope_module.resolve_scope_id(str(cwd), session_id=None, **options),
+        bind=lambda cwd, scope_id: scope_module.bind_scope(str(cwd), scope_id, **options),
+        clear=lambda cwd: scope_module.clear_scope_binding(str(cwd), **options),
+    )

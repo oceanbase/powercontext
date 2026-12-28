@@ -14,7 +14,7 @@
 import asyncio
 import os
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from threading import Event
 from typing import cast
 from uuid import uuid4
@@ -33,22 +33,23 @@ from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
-from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, FailureReport
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import SOURCE_CURSORS_TABLE
 from powercontext.builtin.runtime import RuntimeConfig
 from powercontext.builtin.runtime.application import BuiltinRuntime
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.scope_reads import ScopeReadSnapshot
 from powercontext.builtin.sources import SourceCursor
-from powercontext.builtin.statistics.models import ProcessingObservation
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
 from powercontext.server.dashboard.preferences import CATALOGS
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import AccessControlConfig, DashboardConfig, McpConfig, ServerSettings
 from powercontext.sources import SourceRef
+from tests.processing_claims import claim_intent
 from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_scope_selection import _grant, _revoke
@@ -219,42 +220,60 @@ def test_status_failure_preserves_readable_memory(dashboard, failure):
     assert "private" not in section
 
 
-@pytest.mark.parametrize(
-    "observation", ["running", "retry_wait", "stale", "other_binding", "unobserved", "failed", "external"]
-)
-def test_execution_requires_a_fresh_scope_and_binding_sample(dashboard, monkeypatch, observation):
+@pytest.mark.parametrize("observation", ["running", "retry_wait", "other_binding", "failed_sample", "external"])
+def test_execution_state_is_read_from_the_intent_row_of_the_scope_and_binding(dashboard, monkeypatch, observation):
     scope = create_scope(dashboard, "Local execution")["scope_id"]
     other = create_scope(dashboard, "Other execution")["scope_id"]
     runtime = _runtime(dashboard)
+    binding = FAMILY_BINDINGS["profile" if observation == "other_binding" else "memory"]
+
+    async def seed():
+        intents = ArtifactProcessingIntentRepository()
+        async with runtime.primary_database.transaction() as connection:
+            await intents.request(connection, scope, binding)
+            await claim_intent(connection, scope, binding, "worker")
+            if observation == "retry_wait":
+                await intents.release(
+                    connection,
+                    scope,
+                    binding,
+                    "worker",
+                    report=FailureReport(
+                        failures=2,
+                        failed_at=await database_utc_now(connection),
+                        request_generation=1,
+                        error_code="worker_timeout",
+                        stage="worker",
+                    ),
+                )
+
+    _call(dashboard, seed)
 
     class LocalScheduler:
         def observe_scope(self, selected):
-            if observation == "failed":
+            # This process's samples only add timing; without them the row still decides the state.
+            if observation == "failed_sample":
                 raise RuntimeError("private observer error")  # noqa: TRY003
-            if selected != scope:
-                return ()
-            return (
-                ProcessingObservation(
-                    binding=FAMILY_BINDINGS["profile" if observation == "other_binding" else "memory"],
-                    family="profile" if observation == "other_binding" else "memory",
-                    state="retry_wait" if observation == "retry_wait" else "running",
-                    observed_at=datetime.now(UTC) - timedelta(minutes=1 if observation == "stale" else 0),
-                    scheduler_observed=observation != "unobserved",
-                    reason="retry_backoff" if observation == "retry_wait" else "executing",
-                    retry_failures=2 if observation == "retry_wait" else None,
-                ),
-            )
+            return ()
 
     monkeypatch.setattr(
         runtime, "artifact_processing_supervisor", None if observation == "external" else LocalScheduler()
     )
     response = dashboard.get("/dashboard/notes", params={"scope": scope})
     section = _section(response.text)
-    expected = observation if observation in {"running", "retry_wait"} else "unavailable"
+    # A binding or a Scope without an intent row of its own is idle, whatever its neighbours are doing.
+    # A process without background processing reports no execution state at all.
+    expected = {
+        "running": "running",
+        "failed_sample": "running",
+        "retry_wait": "retry_wait",
+        "other_binding": "idle",
+        "external": "unavailable",
+    }[observation]
     assert f'data-execution-state="{expected}"' in section
     assert _fact(section, "source_cursor") == 0
     switched = _section(dashboard.get("/dashboard/notes", params={"scope": other}).text)
-    assert 'data-execution-state="unavailable"' in switched
+    assert f'data-execution-state="{"unavailable" if observation == "external" else "idle"}"' in switched
     monkeypatch.setattr(runtime, "artifact_processing_supervisor", None)
     restarted = _section(dashboard.get("/dashboard/notes", params={"scope": scope}).text)
     assert 'data-execution-state="unavailable"' in restarted
@@ -337,11 +356,12 @@ def test_exact_artifact_share_does_not_grant_scope_progress_and_revocation_appli
         assert "data-source-consumption" not in denied.text
 
 
-def test_refreshes_are_passive_and_do_not_read_dream_history(dashboard):
+def test_refreshes_keep_consumption_separate_from_bounded_dream_history(dashboard):
     scope = create_scope(dashboard, "Passive inspection")["scope_id"]
     _capture(dashboard, scope, 1)
     runtime = _runtime(dashboard)
     prohibited = []
+    dream_reads = []
 
     async def topic_flush():
         async with runtime.primary_database.transaction() as connection:
@@ -363,23 +383,30 @@ def test_refreshes_are_passive_and_do_not_read_dream_history(dashboard):
             "pc_artifacts",
             "pc_sources",
             "pc_profile_policies",
+            "pc_dream_runs",
         )
         if normalized.startswith(("INSERT", "UPDATE", "DELETE", "REPLACE")) and any(
             name in statement for name in tables
         ):
             prohibited.append(statement)
         if normalized.startswith("SELECT") and "pc_dream_runs" in statement:
-            prohibited.append(statement)
+            dream_reads.append(statement)
 
     engine = runtime.primary_database.engine.sync_engine
     event.listen(engine, "before_cursor_execute", record)
     try:
         for _ in range(2):
             for page in ("notes", "profile", "methods"):
+                before = len(dream_reads)
                 response = dashboard.get("/dashboard/" + page, params={"scope": scope}, headers={"HX-Request": "true"})
                 assert response.status_code == 200, response.text
                 assert "data-source-consumption" in response.text
                 assert CATALOGS["zh"]["source_consumption_not_applicable"] in _section(response.text)
+                assert "data-operation-outcomes" in response.text
+                # The separate outcome window may read one bounded page; it cannot walk history.
+                assert len(dream_reads) - before == 1
+                assert " LIMIT " in dream_reads[-1].upper()
+                assert "pc_dream_runs.operation =" in dream_reads[-1]
     finally:
         event.remove(engine, "before_cursor_execute", record)
     assert not prohibited
@@ -426,24 +453,13 @@ def test_runtime_restart_retains_progress_without_local_execution(tmp_path, monk
                     connection, scope, FAMILY_BINDINGS["memory"], SourceCursor(sequence=1), expected_generation=None
                 )
                 await ArtifactProcessingIntentRepository().request(connection, scope, FAMILY_BINDINGS["memory"])
+                await claim_intent(connection, scope, FAMILY_BINDINGS["memory"], "worker")
 
         _call(first, seed)
 
         class LocalScheduler:
             def observe_scope(self, selected):
-                return (
-                    (
-                        ProcessingObservation(
-                            binding=FAMILY_BINDINGS["memory"],
-                            family="memory",
-                            state="running",
-                            scheduler_observed=True,
-                            observed_at=datetime.now(UTC),
-                        ),
-                    )
-                    if selected == scope
-                    else ()
-                )
+                return ()
 
         with monkeypatch.context() as patch:
             patch.setattr(runtime, "artifact_processing_supervisor", LocalScheduler())

@@ -624,3 +624,365 @@ fn source_locators_reject_unknown_or_mismatched_tags() {
         );
     }
 }
+
+#[tokio::test]
+async fn replace_atomic_memory_sends_if_match_and_validates_incremented_revision() {
+    let mut updated = atomic_revision();
+    updated["revision"] = serde_json::json!(8);
+    updated["content"]["text"] = serde_json::json!("revised immutable text");
+    updated["content"]["description"] = serde_json::json!("Custom label");
+    let (api, request) = fixture(200, updated.to_string()).await;
+    let reference = atomic_reference();
+    let detail = api
+        .replace_atomic_memory(
+            "scope/中文?x",
+            &reference,
+            "note",
+            "revised immutable text",
+            Some("Custom label"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail.artifact.revision, 8);
+    assert_eq!(detail.text, "revised immutable text");
+    assert_eq!(detail.description.as_deref(), Some("Custom label"));
+    let raw = request.await.unwrap();
+    assert!(raw.starts_with(
+        "PUT /proxy/%E4%B8%AD%E6%96%87/v1/scopes/scope%2F%E4%B8%AD%E6%96%87%3Fx/artifacts/atomic-memory/atomic%2F%3Fx "
+    ));
+    assert!(
+        raw.lines()
+            .any(|line| line.eq_ignore_ascii_case("if-match: \"revision:7\"")),
+        "{raw}"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "content": {
+                "schema": "powercontext.atomic-memory.v1",
+                "kind": "note",
+                "text": "revised immutable text",
+                "description": "Custom label"
+            }
+        })
+    );
+
+    for (status, expected) in [
+        (412, SafeError::Conflict),
+        (409, SafeError::Conflict),
+        (403, SafeError::Forbidden),
+        (428, SafeError::InvalidInput),
+    ] {
+        let (api, request) = fixture(status, r#"{"detail":"private"}"#).await;
+        let error = api
+            .replace_atomic_memory("scope/中文?x", &reference, "note", "revised", None)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, expected, "{status}");
+        assert!(error.dispatched);
+        request.await.unwrap();
+    }
+
+    // Returning a non-incremented revision keeps dispatch uncertainty.
+    let (api, request) = fixture(200, atomic_revision().to_string()).await;
+    let error = api
+        .replace_atomic_memory("scope/中文?x", &reference, "note", "revised", None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::InvalidResponse);
+    assert!(error.dispatched);
+    request.await.unwrap();
+}
+
+#[tokio::test]
+async fn atomic_memory_state_and_forget_enforce_exact_contracts() {
+    let state_body = serde_json::json!({
+        "artifact": {"family": "atomic-memory", "artifact_id": "atomic/?x", "revision": 7},
+        "state": "active",
+        "state_version": 4,
+        "merged_into_id": null
+    });
+    let (api, request) = fixture(200, state_body.to_string()).await;
+    let state = api
+        .atomic_memory_state("scope/中文?x", "atomic/?x")
+        .await
+        .unwrap();
+    assert_eq!(state.state_version, 4);
+    assert_eq!(state.artifact.revision, 7);
+    assert!(request.await.unwrap().starts_with(
+        "GET /proxy/%E4%B8%AD%E6%96%87/v1/scopes/scope%2F%E4%B8%AD%E6%96%87%3Fx/artifacts/atomic-memory/atomic%2F%3Fx/state "
+    ));
+
+    let invalid_state = serde_json::json!({
+        "artifact": {"family": "atomic-memory", "artifact_id": "other", "revision": 7},
+        "state": "active",
+        "state_version": 4,
+        "merged_into_id": null
+    });
+    let (api, request) = fixture(200, invalid_state.to_string()).await;
+    assert_eq!(
+        api.atomic_memory_state("scope/中文?x", "atomic/?x")
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::InvalidResponse
+    );
+    request.await.unwrap();
+
+    let forget_body = serde_json::json!({
+        "changed": true,
+        "records": [{
+            "artifact": {"family": "atomic-memory", "artifact_id": "atomic/?x", "revision": 7},
+            "kind": "note",
+            "text": "exact immutable text",
+            "state": "forgotten",
+            "state_version": 5,
+            "merged_into_id": null
+        }]
+    });
+    let (api, request) = fixture(200, forget_body.to_string()).await;
+    let reference = atomic_reference();
+    let forgotten = api
+        .forget_atomic_memory("scope/中文?x", &reference, 4)
+        .await
+        .unwrap();
+    assert!(forgotten.changed);
+    assert_eq!(forgotten.records.len(), 1);
+    assert_eq!(forgotten.records[0].state_version, 5);
+    let raw = request.await.unwrap();
+    assert!(raw.starts_with("POST /proxy/%E4%B8%AD%E6%96%87/v1/atomic-memory/lifecycle "));
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "scope_id": "scope/中文?x",
+            "target": {
+                "artifact": {"family": "atomic-memory", "artifact_id": "atomic/?x", "revision": 7},
+                "state_version": 4
+            },
+            "state": "forgotten"
+        })
+    );
+
+    // Returning an active record for a forget mutation preserves dispatch uncertainty.
+    let wrong_state = serde_json::json!({
+        "changed": true,
+        "records": [{
+            "artifact": {"family": "atomic-memory", "artifact_id": "atomic/?x", "revision": 7},
+            "kind": "note",
+            "text": "exact immutable text",
+            "state": "active",
+            "state_version": 5,
+            "merged_into_id": null
+        }]
+    });
+    let (api, request) = fixture(200, wrong_state.to_string()).await;
+    let error = api
+        .forget_atomic_memory("scope/中文?x", &reference, 4)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::InvalidResponse);
+    assert!(error.dispatched);
+    request.await.unwrap();
+}
+
+#[tokio::test]
+async fn create_scope_sends_post_with_idempotency_key_and_accepts_201() {
+    let (api, request) = fixture(
+        201,
+        r#"{"scope_id":"space-new","title":"产品研发","summary":"核心记忆空间","parent_scope_id":"space-root","context_references":["ref-a"],"external_references":[],"version":1}"#,
+    )
+    .await;
+    let refs = vec!["ref-a".to_owned()];
+    let created = api
+        .create_scope(
+            "产品研发",
+            "核心记忆空间",
+            "idem-key-123",
+            Some("space-root"),
+            Some(&refs),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.scope_id, "space-new");
+    assert_eq!(created.title, "产品研发");
+    assert_eq!(created.version, 1);
+    let raw = request.await.unwrap();
+    assert!(raw.starts_with("POST /proxy/%E4%B8%AD%E6%96%87/v1/scopes "));
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "title": "产品研发",
+            "summary": "核心记忆空间",
+            "parent_scope_id": "space-root",
+            "context_references": ["ref-a"],
+            "idempotency_key": "idem-key-123"
+        })
+    );
+}
+
+#[tokio::test]
+async fn create_scope_validates_inputs_before_dispatch_and_maps_403_and_409() {
+    let endpoint = Endpoint::parse("http://127.0.0.1:1").unwrap();
+    let offline = ServerApi::new(endpoint, None, None).unwrap();
+    for bad in [
+        offline
+            .create_scope("   ", "valid", "idem-1", None, None)
+            .await,
+        offline
+            .create_scope("valid", "   ", "idem-1", None, None)
+            .await,
+        offline
+            .create_scope("valid", "valid", "   ", None, None)
+            .await,
+    ] {
+        let error = bad.err().unwrap();
+        assert_eq!(error.code, SafeError::InvalidInput);
+        assert!(!error.dispatched);
+    }
+
+    let (api, request) = fixture(403, r#"{"error":{"code":"forbidden"}}"#).await;
+    let error = api
+        .create_scope("Space", "Summary", "idem-403", None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::Forbidden);
+    assert!(error.dispatched);
+    request.await.unwrap();
+
+    let (api, request) = fixture(409, r#"{"error":{"code":"conflict"}}"#).await;
+    let error = api
+        .create_scope("Space", "Summary", "idem-409", None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::Conflict);
+    assert!(error.dispatched);
+    request.await.unwrap();
+}
+
+#[tokio::test]
+async fn update_scope_sends_put_with_expected_version_and_maps_409_and_403() {
+    use powercontext_desktop::transport::wire::ScopeExternalReference;
+    let (api, request) = fixture(
+        200,
+        r#"{"scope_id":"scope/中文","title":"Renamed","summary":"Updated summary","parent_scope_id":"parent-1","context_references":["ctx-1"],"external_references":[{"kind":"repo","value":"oceanbase/powercontext"}],"version":2}"#,
+    )
+    .await;
+    let refs = vec!["ctx-1".to_owned()];
+    let external = vec![ScopeExternalReference {
+        kind: "repo".into(),
+        value: "oceanbase/powercontext".into(),
+    }];
+    let updated = api
+        .update_scope(
+            "scope/中文",
+            1,
+            "Renamed",
+            "Updated summary",
+            Some("parent-1"),
+            Some(&refs),
+            Some(&external),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.scope_id, "scope/中文");
+    assert_eq!(updated.title, "Renamed");
+    assert_eq!(updated.version, 2);
+    let raw = request.await.unwrap();
+    assert!(raw.starts_with("PUT /proxy/%E4%B8%AD%E6%96%87/v1/scopes/scope%2F%E4%B8%AD%E6%96%87 "));
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "expected_version": 1,
+            "title": "Renamed",
+            "summary": "Updated summary",
+            "parent_scope_id": "parent-1",
+            "context_references": ["ctx-1"],
+            "external_references": [{"kind": "repo", "value": "oceanbase/powercontext"}]
+        })
+    );
+
+    let (api, request) = fixture(409, r#"{"error":{"code":"scope_version_conflict"}}"#).await;
+    let error = api
+        .update_scope("scope-1", 1, "Renamed", "Updated", None, None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::Conflict);
+    assert!(error.dispatched);
+    request.await.unwrap();
+
+    let (api, request) = fixture(403, r#"{"error":{"code":"forbidden"}}"#).await;
+    let error = api
+        .update_scope("scope-1", 1, "Renamed", "Updated", None, None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::Forbidden);
+    assert!(error.dispatched);
+    request.await.unwrap();
+
+    let bad = api
+        .update_scope("scope-1", 0, "Renamed", "Updated", None, None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(bad.code, SafeError::InvalidInput);
+    assert!(!bad.dispatched);
+}
+
+#[tokio::test]
+async fn scope_update_preserves_long_external_values_and_reports_unreadable_receipt() {
+    use powercontext_desktop::transport::wire::ScopeExternalReference;
+    let (api, request) = fixture(200, "incomplete response").await;
+    let mut reference = ScopeExternalReference {
+        kind: "document".into(),
+        value: "界".repeat(2001),
+    };
+    let rejected = api
+        .update_scope(
+            "s",
+            1,
+            "Renamed",
+            "Summary",
+            None,
+            None,
+            Some(std::slice::from_ref(&reference)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code, SafeError::InvalidInput);
+    assert!(!rejected.dispatched);
+    reference.value.pop();
+    let uncertain = api
+        .update_scope(
+            "s",
+            1,
+            "Renamed",
+            "Summary",
+            None,
+            None,
+            Some(std::slice::from_ref(&reference)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(uncertain.code, SafeError::InvalidResponse);
+    assert!(uncertain.dispatched);
+    let raw = request.await.unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["external_references"][0]["value"], reference.value);
+}

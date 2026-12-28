@@ -51,6 +51,7 @@ _PHYSICAL_VALUES = frozenset({
     "pctfree",
     "auto_increment",
     "fts_index_type",  # OceanBase 4.6 reflects its server-selected FULLTEXT storage type.
+    "table_mode",  # How eagerly the server compacts a table; the queue table asks for the most eager level.
 })
 
 
@@ -165,6 +166,7 @@ class MySQLSchema:
         manifest = json.loads((bundle.snapshot_directory / "manifest.json").read_text())
         self.optional_table_options = {}
         self.affected_objects = bundle.affected_objects
+        self.vector_tables: dict[str, str] = {}
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -248,14 +250,27 @@ class MySQLSchema:
         for revision in self.bundle.revisions:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
+            if self.bundle.gateway_state and "gateway_state" in entry:
+                for statement in entry["gateway_state"]:
+                    name, table = _parse_table(statement)
+                    statements.append(statement)
+                    changes.append({name: table})
+                    if name not in self.affected_objects:
+                        self.affected_objects = (*self.affected_objects, name)
             if (
-                not statements
+                (not statements and "gateway_state" not in entry)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):
                 raise MigrationError("invalid_bundle", "Each MySQL operation requires its exact schema transition.")
             prefixes = [_layout_snapshot(inventory)]
-            for change in changes:
+            selected = []
+            for statement, change in zip(statements, changes, strict=True):
+                if len(change) == 1 and (name := next(iter(change))) in entry.get("vector_tables", ()):
+                    if self.bundle.vector_profile is None:
+                        continue
+                    self.vector_tables[name] = statement
+                selected.append(statement)
                 for name, table in change.items():
                     if table is None:
                         if name not in inventory["tables"]:
@@ -270,7 +285,7 @@ class MySQLSchema:
                                 self._removed_columns.setdefault(name, set()).update(removed)
                         inventory["tables"][name] = table
                 prefixes.append(_layout_snapshot(inventory))
-            self._statements[revision] = tuple(statements)
+            self._statements[revision] = tuple(selected)
             self._prefixes[revision] = prefixes
             self._schemas[revision] = _layout_snapshot(inventory)
 
@@ -681,7 +696,10 @@ def _validate_physical_value(option: str, value: str) -> None:
         "organization": {"index", "heap"},
         # PHRASE_MATCH also supports the term matching used by the registered layouts.
         "fts_index_type": {"match", "phrase_match"},
+        "table_mode": {"normal", "queuing", "moderate", "super", "extreme"},
     }
+    if option == "table_mode" and value.startswith("'"):
+        value = _literal(value).lower()
     if option in supported and value not in supported[option]:
         raise MigrationError("incompatible_schema", "An unsupported table engine or index organization was discovered.")
 
