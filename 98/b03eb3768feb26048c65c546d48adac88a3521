@@ -1,0 +1,84 @@
+tests/builtin/persistence/test_startup_guard.py
+  s_0775e71aa8f89c::t_b94273703c56d8 266,268-269,271,297-301
+  s_0775e71aa8f89c::t_30bd2c98ba34ad 242-246,248,261-264,267,270,302
+tests/test_ops_database_admission.py
+  s_0775e71aa8f89c::t_70c393d151b1f4 31,42,47-51,70,176,179
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_57baa74ae0507f 6
+  s_0775e71aa8f89c::t_34d73aaa4a94b9 7
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_b94273703c56d8 831-834,837-838,841-843,884,915,922-923,933,949
+  s_0775e71aa8f89c::t_b8e434b98b6049 750-752,844-845,856-858,1187-1203
+  s_0775e71aa8f89c::t_94b77c28877387 835-836,839-840
+  s_0775e71aa8f89c::t_f2c26666bdd8b4 403,418,451-453,481-483,513,516,994
+tests/builtin/persistence/test_startup_ddl.py
+  s_0775e71aa8f89c::t_1fb6c7e89a79d5 23,33,69-100,102-108
+  s_0775e71aa8f89c::t_b94273703c56d8 152,173-175,204,233-235
+  s_0775e71aa8f89c::t_3002256af6426b 18,101,109-123
+src/powercontext/builtin/persistence/migrations/mysql_schema.py
+  s_0775e71aa8f89c::t_94b77c28877387 501-502,506
+  s_0775e71aa8f89c::t_b8e434b98b6049 559,570
+  s_0775e71aa8f89c::t_b94273703c56d8 75-77,91,108,136-140,142,149-151,165-166,170-175,499-500,503-505,507-521
+  s_0775e71aa8f89c::t_3482729d3f0514 141,522,621-624
+src/powercontext/builtin/persistence/migrations/sqlite.py
+  s_0775e71aa8f89c::t_1fb6c7e89a79d5 224-228,310-312,314,534,556-557,559,586-592
+  s_0775e71aa8f89c::t_c19f37210ef35a 200,593-598,915-916,921,940-941,949-954,957
+tests/e2e/test_managed_database_admission.py
+  s_0775e71aa8f89c::t_70c393d151b1f4 32,55,103-108,217,233,254
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_0775e71aa8f89c::t_57baa74ae0507f 130,132,146,151-161,181-206
+  s_0775e71aa8f89c::t_1fb6c7e89a79d5 147-149,163-172,382-383
+  s_0775e71aa8f89c::t_617ec52a791ed3 35,109,123-129,131,133-145,150,162,173-180,210-212,240,274-276,324,341-355,379-381,486-489
+src/powercontext/service/startup_progress.py
+  s_0775e71aa8f89c::t_2c4a7b26858581 1-44,47-67,72-102,104-105,107-110,112-116,118-126,128-129,131-196,199-204,214-222,224,227-243
+  s_0775e71aa8f89c::t_690451b4bc395e 45-46,68-71,103,106,111,117,127,130,197-198,205-213,223,225-226
+src/powercontext/builtin/persistence/migrations/startup_guard.py
+  s_0775e71aa8f89c::t_47b441fd313072 59-60
+src/powercontext/server/app.py
+  s_0775e71aa8f89c::t_2920e23ac945bf 1553,1850-1853
+src/powercontext/server/cli.py
+  s_0775e71aa8f89c::t_058467aca8d8ce 926-927,929-930
+src/powercontext/server/database_migration.py
+  s_0775e71aa8f89c::t_d8622d5f499d2f 29-30,82-95,98
+src/powercontext/service/cli.py
+  s_0775e71aa8f89c::t_5fb13ea79c6a14 164,175-177
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_076d11176680c9 65,368-370,375,377,390-392,397,399-400,420-422,451-454,558-560,564,990,999-1001,1004,1025-1037,1357-1362,1370-1371,1373,1377-1385,1388-1392,1394
+src/powercontext/service/launcher.py
+  s_0775e71aa8f89c::t_1ee304e8401b48 117-120
+tests/builtin/persistence/test_mysql_migration_runner.py
+  s_0775e71aa8f89c::t_b9535d53550ca7 842-868
+tests/builtin/persistence/test_mysql_migration_schema.py
+  s_0775e71aa8f89c::t_c46f164d1a9514 77,89-90,104-105,117-126
+tests/builtin/persistence/test_mysql_vector_admission.py
+  s_0775e71aa8f89c::t_0d275375d1822c 412-429
+tests/e2e/test_server_startup_validation.py
+  s_0775e71aa8f89c::t_82ac44f20cc074 318-411
+tests/test_database_migration_cli.py
+  s_0775e71aa8f89c::t_ea7c6e00a11b83 109-113
+tests/test_service_startup_progress.py
+  s_0775e71aa8f89c::t_3c0e3785515c82 1-226
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "98b03eb3768feb26048c65c546d48adac88a3521",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_1fb6c7e89a79d5": 1,
+    "t_2c4a7b26858581": 1,
+    "t_94b77c28877387": 1,
+    "t_b8e434b98b6049": 1,
+    "t_b94273703c56d8": 1
+  }
+}
