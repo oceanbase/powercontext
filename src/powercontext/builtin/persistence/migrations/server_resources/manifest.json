@@ -74,6 +74,9 @@
       "schemas/mysql-000.json"
     ]
   },
+  "sqlite_vector_upgrades": [
+    "schemas/sqlite-000.json"
+  ],
   "gateway_state": {
     "revision": "000",
     "sqlite_fingerprint": "6601b4c16ca1530d10ea7793869830e7259354936e7e8708c651d2ca531c089e"
@@ -254,7 +257,8 @@
     "pc_source_runners",
     "pc_source_collect_targets",
     "pc_memory_work_blocks",
-    "ix_pc_dream_operation_list"
+    "ix_pc_dream_operation_list",
+    "pc_vector_backfill_state"
   ],
   "readiness_scope": "server",
   "retained_objects": [
@@ -387,6 +391,29 @@
         "seekdb",
         "oceanbase"
       ]
+    },
+    {
+      "id": "vector_backfill",
+      "revision": "000",
+      "kind": "data",
+      "module": "vector_backfill_000.py",
+      "resources": [
+        "source_collection_readiness.py",
+        "server_domain.py",
+        "server_vector_domain.py",
+        "atomic_memory_readiness_1300.py",
+        "dream/upgrade.py",
+        "dream/schema.json",
+        "plugin_artifact_readiness.py"
+      ],
+      "depends_on": [
+        "source_collection"
+      ],
+      "backends": [
+        "sqlite",
+        "seekdb",
+        "oceanbase"
+      ]
     }
   ],
   "domain_readiness": {
@@ -457,7 +484,7 @@
       "atomic_memory_evidence_projection"
     ],
     "000": [
-      "source_collection",
+      "vector_backfill",
       "portable_storage",
       "atomic_memory_evidence_projection"
     ]

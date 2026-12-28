@@ -422,3 +422,11 @@ Topic 处理通过以下无内容诊断码标识可恢复的生成拒绝（不�
 Scope/binding 与精确 Source 区间标识阻塞工作。元数据检查不重复执行生成或准备。
 `atomic_memory.retry.wake_failed` 表示恢复回执与 intent 已提交，但尽力唤醒 Supervisor 失败；接受结果仍然有效。
 管理命令与权限见 [Atomic Memory 恢复](../../rfcs/2573-atomic-memory-budget-recovery.md)。
+
+`vector_backfill.failed` 表示历史向量补算已因失败停止，包含 `operation=vector_backfill`、
+`unit=stage`、`outcome=failure`、`family` 和脱敏的 `error_code`，不包含模型响应或数据库异常原文。
+可通过 `/v1/capabilities` 查看该 family 的状态；该事件不会主动发送告警，也不改变 `/health/ready`。
+
+`vector_backfill.started` 记录后台执行开始，`vector_backfill.retry` 记录重启后对失败任务的自动重试，
+`vector_backfill.completed` 记录完整性核验结果已提交。这些事件使用相同的 operation、unit 和 family 字段，
+`outcome=success`；开始或重试事件不代表该 family 已就绪。已完成的任务不会重复记录完成事件。

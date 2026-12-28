@@ -234,6 +234,7 @@ test.each([
     recovery: "succeeded",
   },
   { operation: "restart", selected: true, mayStart: true, recovery: "failed" },
+  { operation: "restart", selected: true, mayStart: true, recovery: "stale" },
   {
     operation: "restart",
     selected: true,
@@ -299,12 +300,14 @@ test.each([
       });
     }
     vi.mocked(desktopApi.state).mockResolvedValue(connected);
+    const restoredGeneration =
+      recovery === "stale" ? connected.generation - 1 : 3;
     vi.mocked(desktopApi.retryConnection).mockResolvedValue({
       ...connected,
-      generation: 3,
+      generation: restoredGeneration,
       active: {
         ...connected.active!,
-        generation: 3,
+        generation: restoredGeneration,
         scope: recovery === "scope-denied" ? null : connected.active!.scope,
       },
     });
@@ -515,7 +518,7 @@ test.each([
     }
     expect(
       !!screen.queryByText(/Could not reopen the previous memory space/),
-    ).toBe(recovery === "failed" || recovery === "scope-denied");
+    ).toBe(["failed", "stale", "scope-denied"].includes(recovery));
     await user.click(screen.getByRole("button", { name: "Close dialog" }));
     if (recovery === "succeeded") {
       await user.click(screen.getByRole("button", { name: "Home" }));

@@ -809,3 +809,13 @@ A minimum Source-window extraction rejection produces `artifact_processing.worke
 Metadata probes do not repeat generation or preparation. `atomic_memory.retry.wake_failed` means that the
 best-effort Supervisor wake failed after a recovery receipt and intent committed; the acceptance remains valid.
 See [Atomic Memory recovery](../../rfcs/2573-atomic-memory-budget-recovery.md) for management commands and permissions.
+
+`vector_backfill.failed` reports a stopped historical vector backfill with `operation=vector_backfill`,
+`unit=stage`, `outcome=failure`, `family` and a sanitized `error_code`. It includes no model response
+or database exception text. The family status is available through `/v1/capabilities`; this event does
+not send an alert or change `/health/ready`.
+
+`vector_backfill.started` records background execution beginning, `vector_backfill.retry` records an
+automatic retry of a failed task on restart, and `vector_backfill.completed` records committed completeness
+verification. They use the same operation, unit and family fields, with `outcome=success`; a start or retry
+event does not mean the family is ready. Already-completed tasks do not emit another completion event.

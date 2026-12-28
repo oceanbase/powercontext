@@ -1151,6 +1151,31 @@ class ReplacePluginArtifactRequest(BaseModel):
     content: dict[str, Any]
 
 
+class GetCapabilitiesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    include_vector_backfill: StrictBool = False
+
+
+class Status1(StrEnum):
+    ABSENT = "absent"
+    RUNNING = "running"
+    VERIFYING = "verifying"
+    FAILED = "failed"
+    READY = "ready"
+
+
+class FamilyVectorBackfill(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: Status1
+    last_error_code: Annotated[
+        StrictStr | None, Field(description="Sanitized failure category when status is failed, otherwise null.")
+    ]
+
+
 class Configuration(StrEnum):
     CONFIGURED = "configured"
     UNCONFIGURED = "unconfigured"
@@ -1205,7 +1230,7 @@ class ExtractionBackground(BaseModel):
     ] = None
 
 
-class Status1(StrEnum):
+class Status2(StrEnum):
     UNVERIFIED = "unverified"
     OBSERVED = "observed"
 
@@ -2867,7 +2892,7 @@ class AtomicMemoryProcessingStatus(BaseModel):
     block: Annotated[AtomicMemoryProcessingBlock | None, Field(...)]
 
 
-class Status2(StrEnum):
+class Status3(StrEnum):
     ACCEPTED = "accepted"
 
 
@@ -2875,7 +2900,7 @@ class RetryAtomicMemoryProcessingResponse(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    status: Status2
+    status: Status3
     block: AtomicMemoryProcessingBlock
 
 
@@ -3253,7 +3278,7 @@ class GitObjectFormat(StrEnum):
     SHA256 = "sha256"
 
 
-class Status3(StrEnum):
+class Status4(StrEnum):
     OK = "ok"
     PARTIAL = "partial"
 
@@ -3271,7 +3296,7 @@ class CodeQueryResult(BaseModel):
     dirty: StrictBool
     checked_at: StrictStr
     operation: StrictStr
-    status: Status3 = Status3.OK
+    status: Status4 = Status4.OK
     items: list[dict[str, Any]] | None = None
     coverage: dict[str, Any] | None = None
     limitations: list[StrictStr] | None = None
@@ -3281,7 +3306,7 @@ class Schema11(StrEnum):
     POWERCONTEXT_CODE_STATUS_V1 = "powercontext.code-status.v1"
 
 
-class Status4(StrEnum):
+class Status5(StrEnum):
     DISABLED = "disabled"
     MISSING = "missing"
     BUILDING = "building"
@@ -3302,7 +3327,7 @@ class CodeStatus(BaseModel):
     )
     schema_: Annotated[Schema11, Field(alias="schema")] = Schema11.POWERCONTEXT_CODE_STATUS_V1
     scope_id: StrictStr
-    status: Status4
+    status: Status5
     freshness: Freshness = Freshness.UNKNOWN
     fingerprint: Annotated[StrictStr | None, Field(pattern="^[0-9a-f]{64}$")] = None
     engine: StrictStr = "powercontext-native-v1"
@@ -4043,7 +4068,7 @@ class PromptDemonstration(BaseModel):
     expected_output: Annotated[Any, Field(description="Desired JSON output matching the registered Prompt Definition.")]
 
 
-class Status5(StrEnum):
+class Status6(StrEnum):
     SUPPORTED = "supported"
     DISABLED = "disabled"
     UNSUPPORTED = "unsupported"
@@ -4072,7 +4097,7 @@ class PromptCapability(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    status: Status5
+    status: Status6
     reason: Annotated[Reason1 | None, Field(...)]
     definition_version: StrictStr
     builtin_version: StrictStr
@@ -4125,7 +4150,7 @@ class PromptConfiguration(BaseModel):
     )
     scope_id: StrictStr
     prompt_key: PromptKey
-    status: Status5
+    status: Status6
     reason: Annotated[Reason2 | None, Field(...)]
     mode: Mode4
     system_prompt_id: Annotated[
@@ -5456,7 +5481,7 @@ class ExtractionObservation(BaseModel):
         extra="forbid",
     )
     status: Annotated[
-        Status1,
+        Status2,
         Field(
             description="Unverified means no execution outcome or control failure has been observed in this window. Observed means at least one success or failure is recorded; neither value is a health verdict."
         ),
@@ -6778,6 +6803,12 @@ class Capabilities(BaseModel):
         StrictBool, Field(description="Whether exact evidence can be generated into an inspectable Handoff Draft.")
     ]
     search_modes: list[MemorySearchMode]
+    vector_backfill: Annotated[
+        dict[str, FamilyVectorBackfill] | None,
+        Field(
+            description="In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness."
+        ),
+    ] = None
     context_versions: list[PreparedContextSchema]
     context_protection: ContextProtectionCapabilities | None = None
 
