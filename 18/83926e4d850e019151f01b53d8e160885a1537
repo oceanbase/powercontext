@@ -1,0 +1,57 @@
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_463a2c07ab016d 6-7
+src/powercontext/builtin/persistence/migrations/domains.py
+  s_0775e71aa8f89c::t_20650753dc5dc3 28,206-207
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_6cc88eca6d1473 26,45-48,58,451-467,469-474,482,489,508,518-567,823-824,964,982-999,1009-1014,1029,1058,1096,1101,1103-1106,1163-1169,1186
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_0775e71aa8f89c::t_04e979a2a7fe18 292-293
+src/powercontext/builtin/persistence/migrations/sqlite.py
+  s_0775e71aa8f89c::t_028da04090ed99 40,292-302,308,317-323,326-388,621-622,634-635,640-642,654,660-661,912-913
+src/powercontext/builtin/persistence/migrations/vector_enablement.py
+  s_0775e71aa8f89c::t_05727a526bda47 195-222,241-246
+src/powercontext/builtin/persistence/oceanbase/profile.py
+  s_0775e71aa8f89c::t_f7d43fd3ab462d 19-20,29,38,44,80-84,285-329
+src/powercontext/builtin/persistence/vector_backfill.py
+  s_0775e71aa8f89c::t_a840f57c4b7bc4 84-87,89
+src/powercontext/builtin/persistence/vector_backfill_admission.py
+  s_0775e71aa8f89c::t_99b4443452deaa 19,21,23-25,43,45,53-58,60-96
+src/powercontext/builtin/runtime/composition.py
+  s_0775e71aa8f89c::t_5f84a55a2bebd0 759
+src/powercontext/builtin/runtime/vector_backfill.py
+  s_0775e71aa8f89c::t_e0fbbc67b20cda 23,27,29,47,52,58,144,152,159-170,177-184,187,192-212,214-241,255-256,258-259,590-591
+src/powercontext/server/cli.py
+  s_0775e71aa8f89c::t_95d61414ea5ced 119
+src/powercontext/server/database_migration.py
+  s_0775e71aa8f89c::t_86e5d96b78e6df 88-106
+tests/builtin/persistence/test_mysql_vector_admission.py
+  s_0775e71aa8f89c::t_9d29dc77d36175 27,76,81-88,93-101,103,199-200,254,276-411
+tests/builtin/persistence/test_oceanbase_profile.py
+  s_0775e71aa8f89c::t_bae45c5cc971e4 22,30,47,213-243
+tests/builtin/persistence/test_vector_backfill_admission.py
+  s_0775e71aa8f89c::t_2d7208ef0846c1 1-109
+tests/builtin/runtime/test_vector_backfill_verification.py
+  s_0775e71aa8f89c::t_3d91467fb9f117 21,24,32-33,111-170
+tests/builtin/runtime/test_vector_online_backfill.py
+  s_0775e71aa8f89c::t_88f13868c75530 32,159-185,403
+tests/e2e/test_prepare_vectors.py
+  s_0775e71aa8f89c::t_75d21f28f741c9 1-154
+tests/e2e/test_server_startup_validation.py
+  s_0775e71aa8f89c::t_3d25be32768436 41,271-272
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "1883926e4d850e019151f01b53d8e160885a1537",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
