@@ -81,6 +81,35 @@ def test_dsh_probe_detects_plugin_catalog_drift(tmp_path: Path, change: str) -> 
     assert "mcp__powercontext__search_memory" in errors[0]
 
 
+@pytest.mark.parametrize(
+    ("toolset_id", "path", "removed"),
+    [
+        ("opencode-lifecycle", "integrations/opencode/plugins/powercontext/src/index.ts", removed)
+        for removed in ("await prepareTurn(", "await capturePrompt(", "await flushThrough(", "messages.transform'")
+    ]
+    + [
+        ("pydantic-ai-lifecycle", "integrations/pydantic-ai/src/powercontext_pydantic_ai/capability.py", removed)
+        for removed in ("await self._prepare_context(", 'self._capture_event(ctx, "user_prompt"', "(final=True)")
+    ],
+)
+def test_lifecycle_probe_detects_removed_automatic_behavior(
+    tmp_path: Path, toolset_id: str, path: str, removed: str
+) -> None:
+    source = (MANIFEST_PATH.parent.parent / path).read_text(encoding="utf-8")
+    assert removed in source
+    target = tmp_path / path
+    target.parent.mkdir(parents=True)
+    manifest = _manifest()
+    toolset = next(item for item in manifest.toolsets if item.id == toolset_id)
+    isolated = manifest.model_copy(update={"toolsets": (toolset,), "integrations": ()})
+    target.write_text(source, encoding="utf-8")
+    assert tool_surface_errors(isolated, tmp_path) == ()
+    target.write_text("\n".join(line for line in source.split("\n") if removed not in line), encoding="utf-8")
+    errors = tool_surface_errors(isolated, tmp_path)
+    assert len(errors) == 1
+    assert errors[0].startswith(f"{toolset_id}: missing")
+
+
 @pytest.mark.parametrize("change", ["missing", "operation"])
 def test_dify_probe_checks_provider_entries_and_their_operation_bindings(tmp_path: Path, change: str) -> None:
     source_root = MANIFEST_PATH.parent.parent

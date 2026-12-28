@@ -30,19 +30,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
-from xml.parsers.expat import ExpatError
 
 from powercontext.cli.authorization import (
     AuthorizationResolution,
     codex_headers_helper,
     inspect_authorization,
-    inspect_codex_header,
+    inspect_native_header,
 )
 from powercontext.cli.installation import codex_cache
-from powercontext.cli.minimax_config import endpoint_url, mcp_entry, private_enabled
+from powercontext.cli.minimax_config import endpoint_url, parse_mcp_entry, private_enabled
 from powercontext.ops.agent_files import Directory, mapping
 from powercontext.ops.protocol import decode
 from powercontext.transport import is_loopback_host
+from powercontext_integration_lifecycle.client_config import parse_boolean
 
 # Release pins. The contract test compares these to both source manifests and capabilities.toml.
 HOSTS = {
@@ -152,11 +152,14 @@ def codex(root: Directory, status: dict[str, Any]) -> tuple[bool, CodexCredentia
         _repair(status, "target_conflict")
         return False, None
     key = registered[0]
-    return _codex_plugin(root, status, key.partition("@")[2], mapping(plugins[key]))
+    plugins_enabled = mapping(config.get("features", {})).get("plugins", True)
+    if not isinstance(plugins_enabled, bool):
+        raise TypeError
+    return _codex_plugin(root, status, key.partition("@")[2], mapping(plugins[key]), plugins_enabled)
 
 
 def _codex_plugin(
-    root: Directory, status: dict[str, Any], market: str, registration: dict[str, Any]
+    root: Directory, status: dict[str, Any], market: str, registration: dict[str, Any], plugins_enabled: bool
 ) -> tuple[bool, CodexCredentials | None]:
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,95}", market):
         raise ValueError
@@ -170,7 +173,8 @@ def _codex_plugin(
     if not manifest or _plugin_version(status, manifest) != versions[0]:
         _repair(status, "plugin_damaged")
         return False, None
-    status["plugin_enabled"] = _enabled(registration)
+    status["plugin_enabled"] = plugins_enabled and _enabled(registration)
+    override = mapping(mapping(registration.get("mcp_servers", {})).get("powercontext", {}))
     mcp = mapping(root.json(plugin / ".mcp.json").get("mcpServers", {}))
     if "powercontext" not in mcp or manifest.get("mcpServers") != "./.mcp.json":
         _repair(status, "plugin_damaged")
@@ -183,13 +187,23 @@ def _codex_plugin(
     if not all(hooks.get(event) for event in ("SessionStart", "PreToolUse", "UserPromptSubmit")):
         _repair(status, "plugin_damaged")
         return False, None
-    status["capture_prompts"] = True
-    if not status["plugin_enabled"]:
+    status["capture_prompts"] = _codex_capture_setting() if status["plugin_enabled"] else False
+    if not status["plugin_enabled"] or not _enabled(override) or status["integration_status"] == "disabled":
         status["integration_status"] = "disabled"
+        return market == "powercontext", None
     if market != "powercontext":
         status["diagnostic_code"] = "external_ownership"
         return False, None
     return _codex_credentials(root, plugin, status, entry)
+
+
+def _codex_capture_setting() -> bool | None:
+    # Desktop clears the environment. Hook presence alone cannot prove capture is enabled.
+    value = os.environ.get("POWERCONTEXT_CODEX_CAPTURE_PROMPTS")
+    if value is not None:
+        with suppress(ValueError):
+            return parse_boolean(value)
+    return None
 
 
 def _authorization_header(headers: object) -> str | None:
@@ -203,7 +217,7 @@ def _codex_headers(root: Directory, config: Path, entry: dict[str, Any]) -> Auth
     def resolve(value: str | None, *, token_only: bool = False) -> AuthorizationResolution:
         if value is None:
             return AuthorizationResolution("not_configured", None)
-        state = inspect_codex_header(value, token_only=token_only)
+        state = inspect_native_header(value, token_only=token_only)
         header = f"Bearer {value}" if token_only else value
         return AuthorizationResolution(state, header if state == "configured" else None)
 
@@ -279,8 +293,12 @@ def _plugin_enabled(root: Directory) -> bool | None:
     database = root.optional(path)
     if database is None:
         return True
-    if root.size(path + "-wal") or not hasattr(sqlite3.Connection, "deserialize") or database[18:20] == b"\x02\x02":
+    if root.size(path + "-wal") or not hasattr(sqlite3.Connection, "deserialize"):
         return None
+    # A checkpointed WAL-mode database still advertises WAL. SQLite's in-memory
+    # deserializer requires rollback mode. Change only the private copy.
+    if database.startswith(b"SQLite format 3\0") and database[18:20] == b"\x02\x02":
+        database = database[:18] + b"\x01\x01" + database[20:]
     connection = sqlite3.connect(":memory:")
     try:
         connection.deserialize(database)
@@ -304,7 +322,7 @@ def _plugin_enabled(root: Directory) -> bool | None:
 
 
 def minimax(root: Directory, status: dict[str, Any], record: dict[str, Any]) -> bool:
-    private = mcp_entry(root.json("mcp.json"))
+    private = parse_mcp_entry(root.json("mcp.json"))
     plugin = Path("plugins/powercontext")
     manifest_path = plugin / ".minimax-plugin/plugin.json"
     bundle_path = plugin / "powercontext.mcp.json"
@@ -333,7 +351,7 @@ def minimax(root: Directory, status: dict[str, Any], record: dict[str, Any]) -> 
     ):
         raise ValueError
     _plugin_version(status, metadata)
-    bundled = mcp_entry(config, required=True)
+    bundled = parse_mcp_entry(config, required=True)
     if bundled is None:
         raise ValueError
     enabled = _plugin_enabled(root)
@@ -385,7 +403,8 @@ def _minimax_connection(
 
 
 def _headers(root: Directory, status: dict[str, Any], entry: dict[str, Any], path: str | Path) -> None:
-    if not any(key.lower() == "authorization" for key in entry.get("headers", {})):
+    header = _authorization_header(entry.get("headers", {}))
+    if header is None:
         status["credential_status"] = "not_configured"
         return
     try:
@@ -393,7 +412,7 @@ def _headers(root: Directory, status: dict[str, Any], entry: dict[str, Any], pat
     except PermissionError:
         status["credential_status"] = "unsafe_permissions"
     else:
-        status["credential_status"] = "configured"
+        status["credential_status"] = inspect_native_header(header)
 
 
 def _binary(prefix: Path, name: str) -> Path | None:
@@ -407,12 +426,38 @@ def _binary(prefix: Path, name: str) -> Path | None:
     return None
 
 
+def _standalone_codex(home: Directory) -> Path | None:
+    # The standalone installer links the user launcher to a version under
+    # .codex, outside the .local prefix. Accept only that exact current binary.
+    launcher = home.path / ".local/bin/codex"
+    if not launcher.is_symlink():
+        return None
+    with suppress(OSError, RuntimeError, ValueError), home.child(".codex/packages/standalone") as packages:
+        current = (packages.path / "current").resolve(strict=True)
+        relative = current.relative_to(packages.path)
+        with packages.child(relative / "bin") as directory:
+            binary = directory.path / "codex"
+            if launcher.resolve(strict=True) == binary and _trusted_binary(binary) and os.access(binary, os.X_OK):
+                return binary
+    return None
+
+
+def _node_runtime(preferred: Path, prefixes: tuple[Path, ...]) -> Path | None:
+    """Resolve npm's interpreter from known prefixes even with Desktop's restricted PATH."""
+    for prefix in dict.fromkeys((preferred, *prefixes)):
+        if node := _binary(prefix, "node"):
+            return node
+    return None
+
+
 def launcher(home: Directory, host: str, status: dict[str, Any]) -> tuple[Path | None, Path | None]:
     """Resolve the launcher and its optional interpreter without consulting shell PATH."""
     name, npm = ("codex", "@openai/codex") if host == "codex" else ("mcode", "@minimax-ai/code")
     prefixes = (home.path / ".local", home.path / ".npm-global", *_SYSTEM_PREFIXES)
     for prefix in prefixes:
         resolved = _binary(prefix, name)
+        if resolved is None and host == "codex" and prefix == home.path / ".local":
+            resolved = _standalone_codex(home)
         if resolved is None:
             continue
         status["install_state"] = "installed"
@@ -425,11 +470,8 @@ def launcher(home: Directory, host: str, status: dict[str, Any]) -> tuple[Path |
             elif resolved.parent.parent.parent == prefix / "Caskroom" / name:
                 status["host_version"] = version(resolved.parent.parent.name)
         if host == "codex" and resolved == package / "bin/codex.js":
-            # npm's env-based shebang cannot rely on Desktop's restricted PATH.
-            for runtime in dict.fromkeys((prefix, *prefixes)):
-                if node := _binary(runtime, "node"):
-                    return resolved, node
-            return None, None
+            node = _node_runtime(prefix, prefixes)
+            return (resolved, node) if node else (None, None)
         return resolved, None
     if sys.platform == "darwin" and host == "codex":
         return _codex_app(home, status), None
@@ -443,20 +485,31 @@ def _trusted_binary(path: Path) -> bool:
 
 def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
     for apps in (home.path / "Applications", Path("/Applications")):
-        contents = apps / "Codex.app/Contents"
-        if not contents.is_dir() or contents.resolve() != contents:
-            continue
-        status["install_state"] = "installed"
-        with suppress(ValueError, OSError, ExpatError, plistlib.InvalidFileException):
-            status["host_version"] = version(_metadata(contents / "Info.plist").get("CFBundleShortVersionString"))
-        candidate = contents / "Resources/codex"
-        if (
-            candidate.is_file()
-            and candidate.resolve() == candidate
-            and _trusted_binary(candidate)
-            and os.access(candidate, os.X_OK)
-        ):
-            return candidate
+        for app in ("Codex.app", "ChatGPT.app"):
+            contents = apps / app / "Contents"
+            if not contents.is_dir() or contents.resolve() != contents:
+                continue
+            metadata: dict[str, Any] = {}
+            with suppress(ValueError, OSError):
+                metadata = _metadata(contents / "Info.plist")
+            if app == "ChatGPT.app" and metadata.get("CFBundleIdentifier") != "com.openai.codex":
+                continue
+            with suppress(ValueError):
+                status["host_version"] = version(metadata.get("CFBundleShortVersionString"))
+            for name in ("codex-cli/bin/codex", "codex"):
+                candidate = contents / "Resources" / name
+                with suppress(OSError, RuntimeError):
+                    if (
+                        candidate.resolve(strict=True) == candidate
+                        and _trusted_binary(candidate)
+                        and os.access(candidate, os.X_OK)
+                    ):
+                        status["install_state"] = "installed"
+                        return candidate
+            # A configuration without a usable CLI gets config_only_cli_not_found.
+            if not (home.path / ".codex").exists():
+                status["install_state"] = "installed"
+            return None
     return None
 
 
@@ -472,4 +525,11 @@ def _metadata(path: Path) -> dict[str, Any]:
         data = stream.read(2 * 1024 * 1024 + 1)
     if len(data) > 2 * 1024 * 1024:
         raise ValueError
-    return mapping(plistlib.loads(data) if path.suffix == ".plist" else decode(data))
+    if path.suffix != ".plist":
+        return mapping(decode(data))
+    # plistlib does not normalize malformed dates, encodings, XML keys or
+    # binary values to InvalidFileException. This optional metadata is best effort.
+    try:
+        return mapping(plistlib.loads(data))
+    except Exception:
+        return {}

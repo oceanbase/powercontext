@@ -244,7 +244,7 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
                 owned, credentials = _inspect_default(home, root, status, notices)
                 if owned:
                     status["instance_ref"] = _reference(host, root)
-                    if executable:
+                    if executable and status["integration_status"] != "disabled":
                         status["supported_actions"] = ["verify"]
     except _FutureRecord:
         status.update(

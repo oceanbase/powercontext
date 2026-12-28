@@ -23,7 +23,8 @@ use powercontext_desktop::{
         profiles::{Authentication, CredentialState, ProfileInput, ProfileView},
         session::{
             ActiveView, AtomicMemoryEditOutcome, CheckReport, DesktopState, Fact, MemoryContext,
-            RuntimeCapabilities, RuntimeFact, WriteOutcome, WriteRecord, WriteStatus,
+            RuntimeCapabilities, RuntimeFact, ScopeMutationResult, WriteOutcome, WriteRecord,
+            WriteStatus,
         },
     },
     credentials::{CredentialWriteReceipt, CredentialWriteRequest, StorageChoice},
@@ -160,6 +161,7 @@ fn main() {
         WriteStatus::decl(&config),
         WriteRecord::decl(&config),
         WriteOutcome::decl(&config),
+        ScopeMutationResult::decl(&config),
         AtomicMemoryEditOutcome::decl(&config),
         DesktopState::decl(&config),
         ApiFailure::decl(&config),

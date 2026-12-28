@@ -16,6 +16,42 @@ Ops is not an HTTP API and does not add a daemon.
 Managed registrations carrying `isolated_runtime=true` require the bundled Ops or a matching-version service tool;
 an older CLI that does not support this definition field rejects it instead of managing the registration.
 
+## Offline Agent discovery (protocol v2)
+
+Run `python -m powercontext.ops --host-only` to inspect the current user's default Codex and MiniMax Code configurations without a Server, target file, catalog or state directory. Send one UTF-8 JSON line on stdin.
+
+```json
+{"protocol_version":2,"request_id":"discover-1","action":"agent_discover","hosts":["codex","minimax"],"refresh_host_versions":false}
+```
+
+Both optional fields are shown. Each host may appear once. Omitting `hosts` selects both on macOS and Linux (arm64 or x86_64) and none on other platforms. An explicitly requested host on another platform returns `unsupported_on_platform`. Discovery rereads static version metadata even on refresh. It never launches an Agent or contacts a Server.
+
+A successful `result` has `schema_version: 1`, `hosts` and `other_configurations`. Read each host separately.
+
+| Field | Meaning |
+| --- | --- |
+| `install_state` | `installed`, `config_only_cli_not_found`, `not_installed` or `unsupported_on_platform`. The search only covers known locations. |
+| `integration_status` | `not_installed`, `installed_not_configured`, `configured`, `disabled`, `needs_repair`, `unreadable_config` or `unsupported_on_platform`. Configuration alone cannot establish successful use. |
+| `credential_status` | `configured`, `not_configured`, `invalid`, `unsafe_permissions`, `url_mismatch` or `not_applicable`. A saved credential must be selected by the enabled native entry to count. |
+| `plugin_enabled` | Boolean or `null` if absent or unknown. A separate private MiniMax MCP connection can remain active while the plugin is disabled. |
+| `capture_prompts` | `false` when capture is unavailable or disabled. For an enabled Codex hook this reflects the explicit setting visible to Ops, or `null` when unknown. Desktop clears the helper environment. This field does not prove that a prompt was captured. |
+| `supported_actions` | Empty or `["verify"]` for an eligible target. Recheck the opaque `instance_ref` before acting. Discovery grants no permission to modify configuration. |
+
+Unknown versions remain `null`. A malformed file for one host does not prevent inspection of the other. A nonempty MiniMax WAL keeps enablement unknown. For a closed database without pending WAL data, Ops queries only a private in-memory copy.
+
+### Verify one Agent
+
+Only an explicit health check uses `agent_verify` in host-only mode. Supply the selected `host_id`,
+the discovered `instance_ref`, the SHA-256 digest of the exact UTF-8 service base as `endpoint_digest`,
+and `options` with both `probe_native_mcp` and `probe_server` set to `true`. Use `protocol_version: 2`
+and a fresh `request_id`. Verification rechecks the target, runs an isolated native probe and checks
+Server liveness. On `instance_changed`, refresh discovery before retrying. Check `verification_status`
+(`verified` or `failed`) and the individual `checks` even when the operation succeeded.
+
+On POSIX, the verifier handles SIGINT even when its launcher ignored or blocked it. Cancelling a check
+unwinds the probe and cleans up its process group. Server lifecycle commands retain their own cancellation
+protocol. A successful check provides no evidence of a memory save or lookup.
+
 ## Operator binding and invocation
 
 The trusted operator supplies `--target-file` and `--state-dir` when launching Ops. JSON requests cannot substitute
@@ -63,7 +99,7 @@ Never treat process exit alone as evidence that an operation had no side effects
 
 ## Requests and confirmation
 
-Every request supplies `protocol_version: 1`, a `request_id`, and an `action`.
+Every Server operation request supplies `protocol_version: 1`, a `request_id`, and an `action`.
 
 | Action | Additional input | Behavior |
 | --- | --- | --- |

@@ -167,7 +167,7 @@ def codex_headers_helper(project: Path, script: Path, credential_file: Path) -> 
     ]
 
 
-def inspect_codex_header(value: str, *, token_only: bool = False) -> AuthorizationStatus:
+def inspect_native_header(value: str, *, token_only: bool = False) -> AuthorizationStatus:
     """Native header mappings pass the value verbatim. Only bearer_token_env_var adds the scheme."""
     try:
         normalized = normalize_authorization(value)
@@ -198,7 +198,7 @@ def inspect_authorization(read_private: Callable[[], bytes], *, server_url: str)
     status = _resolve_authorization(payload, server_url).status
     if status == "configured":
         # Unlike setup inputs, the helper's stored value must already be a complete header.
-        return inspect_codex_header(payload["authorization"])
+        return inspect_native_header(payload["authorization"])
     return status
 
 

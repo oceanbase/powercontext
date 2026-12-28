@@ -53,7 +53,7 @@ pub struct AgentHostStatus {
     pub allow_insecure_http: bool,
     pub credential_status: AgentCredentialStatus,
     pub binding_scope_kind: AgentScopeKind,
-    pub capture_prompts: bool,
+    pub capture_prompts: Option<bool>,
     pub host_version: Option<String>,
     pub plugin_version: Option<String>,
     pub bundled_plugin_version: Option<String>,

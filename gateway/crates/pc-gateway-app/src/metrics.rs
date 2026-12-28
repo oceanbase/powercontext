@@ -549,21 +549,43 @@ impl Metrics {
 
     #[cfg(test)]
     pub(crate) fn render(&self) -> Result<String, fmt::Error> {
-        self.render_snapshot(Default::default())
+        self.render_snapshot(Default::default(), None)
     }
 
     pub(crate) fn render_snapshot(
         &self,
         stats: pc_gateway_core::CaptureStats,
+        epochs: Option<&pc_gateway_core::EpochClient>,
     ) -> Result<String, fmt::Error> {
         // A fresh, content-free snapshot avoids retaining the executor in a
         // registry collector and counts a queued capture only where it ran.
         let mut extra = Registry::with_prefix("powercontext_gateway");
         extra.register_collector(Box::new(CaptureEvents(stats)));
+        if let Some(client) = epochs {
+            extra.register_collector(Box::new(EpochCleanup(client.cleanup_attempts())));
+        }
         let mut text = String::new();
         encode_registry(&mut text, &self.registry)?;
         encode(&mut text, &extra)?;
         Ok(text)
+    }
+}
+
+#[derive(Debug)]
+struct EpochCleanup([(&'static str, u64); 3]);
+
+impl Collector for EpochCleanup {
+    fn encode(&self, mut encoder: DescriptorEncoder<'_>) -> Result<(), fmt::Error> {
+        let mut attempts = encoder.encode_descriptor(
+            "epoch_cleanup_attempts",
+            "Epoch ownership cleanup attempts including retries",
+            None,
+            ConstCounter::<u64>::new(0).metric_type(),
+        )?;
+        for (outcome, value) in self.0 {
+            encode_counter(&mut attempts, &[("outcome", outcome)], value)?;
+        }
+        Ok(())
     }
 }
 

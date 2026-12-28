@@ -1780,6 +1780,24 @@ fn discovery_fixture(endpoint: &str) -> Value {
 }
 
 #[test]
+fn discovery_requires_capture_prompts_and_preserves_unknown_in_ipc() {
+    let mut frame = discovery_fixture("https://service.example");
+    for capture in [json!(true), json!(false), Value::Null] {
+        frame["hosts"][0]["capture_prompts"] = capture.clone();
+        let reply = wire::agent_discovery(&frame, 0).unwrap();
+        assert_eq!(
+            json!(reply)["hosts"][0].get("capturePrompts"),
+            Some(&capture)
+        );
+    }
+    frame["hosts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("capture_prompts");
+    assert!(wire::agent_discovery(&frame, 0).is_err());
+}
+
+#[test]
 fn discovery_rejects_untrusted_or_incomplete_frames() {
     let valid = discovery_fixture("https://service.example/Team");
     let request = json!({"action":"agent_discover","protocol_version":2,"request_id":"req"});
@@ -1808,6 +1826,7 @@ fn discovery_rejects_untrusted_or_incomplete_frames() {
         ("extra", json!(false)),
         ("host_version", json!("/private/path")),
         ("plugin_enabled", json!("false")),
+        ("capture_prompts", json!("false")),
         ("diagnostic_code", json!("unexpected")),
     ] {
         let mut frame = valid.clone();
