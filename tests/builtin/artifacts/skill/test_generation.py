@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
@@ -27,18 +28,20 @@ from powercontext.builtin.artifacts.skill.package import build_instruction_skill
 from powercontext.builtin.inference.pydantic_ai import PydanticAIStructuredGenerator
 
 
-def test_invalid_generated_package_is_retried_before_any_write() -> None:
-    observed: list[str] = []
+@pytest.mark.parametrize("invalid", [{"name": "Invalid Package Name"}, {"allowed_tools": "Bash(git:*"}])
+def test_invalid_generated_package_is_retried_before_any_write(invalid: dict[str, str]) -> None:
+    attempts = 0
 
     async def respond(messages, info) -> ModelResponse:
-        name = "Invalid Package Name" if not observed else "port-preflight"
-        observed.append(name)
+        nonlocal attempts
+        attempts += 1
         return ModelResponse(
             parts=[
                 TextPart(
                     json.dumps({
                         "proposal": {
-                            "name": name,
+                            "name": "port-preflight",
+                            **(invalid if attempts == 1 else {}),
                             "description": "Check ports before a release.",
                             "instructions": "Identify the port owner and rerun the smoke tests.",
                             "validation": ["The smoke tests pass."],
