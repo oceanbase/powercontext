@@ -6371,6 +6371,9 @@ function object$5(value) {
 function invalid() {
 	throw new DeliveryError("payload_invalid");
 }
+function validScopeId(value) {
+	return typeof value === "string" && value.trim().length > 0 && [...value].length <= 256 && !/[\uD800-\uDFFF]/u.test(value);
+}
 function trimmed(value, max) {
 	return typeof value === "string" && value.length > 0 && value === value.trim() && [...value].length <= max && !/[\uD800-\uDFFF]/u.test(value);
 }
@@ -6755,7 +6758,7 @@ const checksumPattern = /^[0-9a-f]{64}$/;
 function verifiedBinding(value) {
 	if (!object$5(value)) invalid();
 	const { preflightId, revision, source: source$1, targetId, targetVersion, adapterVersion, effectiveCwd, serverIdentity, connectionRef, connectionGeneration, scopeId } = value;
-	if (value.deliveryMode !== void 0 && value.deliveryMode !== "manual" || !trimmed(preflightId, 256) || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 || !object$5(source$1) || !trimmed(targetId, 256) || !trimmed(targetVersion, 256) || !trimmed(adapterVersion, 256) || !trimmed(effectiveCwd, 4096) || effectiveCwd.includes("\0") || !trimmed(serverIdentity, 256) || !trimmed(connectionRef, 256) || typeof connectionGeneration !== "number" || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0 || !trimmed(scopeId, 256)) invalid();
+	if (value.deliveryMode !== void 0 && value.deliveryMode !== "manual" || !trimmed(preflightId, 256) || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 || !object$5(source$1) || !trimmed(targetId, 256) || !trimmed(targetVersion, 256) || !trimmed(adapterVersion, 256) || !trimmed(effectiveCwd, 4096) || effectiveCwd.includes("\0") || !trimmed(serverIdentity, 256) || !trimmed(connectionRef, 256) || !validScopeId(scopeId) || typeof connectionGeneration !== "number" || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0) invalid();
 	return Object.freeze({
 		preflightId,
 		revision,
@@ -9821,7 +9824,8 @@ async function scopeObservation(options, cwd, root, key$2, signal) {
 	], cwd, env, signal)));
 	const identity = object$4(result$1.identity);
 	const serverIdentity = text(identity.server_id);
-	const scopeId = text(result$1.scope);
+	const scopeId = result$1.scope;
+	if (!validScopeId(scopeId)) throw new Error("Invalid target Scope");
 	const auth = identity.authentication, access$1 = identity.access_mode;
 	const principal = identity.principal === null ? null : object$4(identity.principal);
 	if (auth !== "disabled" && auth !== "authenticated" || access$1 !== "disabled" && access$1 !== "enforced" || auth === "disabled" && principal !== null || access$1 === "enforced" && auth !== "authenticated" || auth === "authenticated" && (!principal || !["user", "service"].includes(String(principal.type)) || !text(principal.id))) throw new Error("Invalid target identity");
@@ -10776,7 +10780,7 @@ function createClaudeCodeCliReceiver(options) {
 				endpoint,
 				usesHelper ? "headers-helper" : "static-header"
 			], targetEnv, signal, cwd)));
-			if (!parsed || typeof parsed.serverIdentity !== "string" || !parsed.serverIdentity || typeof parsed.scopeId !== "string" || !parsed.scopeId) return void 0;
+			if (!parsed || typeof parsed.serverIdentity !== "string" || !parsed.serverIdentity || !validScopeId(parsed.scopeId)) return void 0;
 			const { generationKey, qualifiedPackageRoots } = options.packageStorage();
 			if (generationKey.length < 32) return void 0;
 			const roots = await Promise.all(qualifiedPackageRoots.map((root) => realpath(root)));
@@ -11771,7 +11775,7 @@ function object$1(value) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new HandoffError("integration_unavailable");
 	return value;
 }
-function identifier(value) {
+function serverId(value) {
 	if (typeof value !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(value)) throw new HandoffError("integration_unavailable");
 	return value;
 }
@@ -11792,7 +11796,8 @@ function sourceConnection(host, runtime, key$2) {
 		context.signal.throwIfAborted();
 		if (headerScope !== void 0 && originalScope !== scope) throw new HandoffError("binding_mismatch");
 		const connection = object$1(identity.value);
-		const serverIdentity = identifier(connection.server_id);
+		const serverIdentity = serverId(connection.server_id);
+		if (!validScopeId(scope)) throw new HandoffError("integration_unavailable");
 		const auth = connection.authentication;
 		const access$1 = connection.access_mode;
 		const principal = connection.principal === null ? null : object$1(connection.principal);
@@ -11812,7 +11817,7 @@ function sourceConnection(host, runtime, key$2) {
 		])).digest("hex");
 		return {
 			serverIdentity,
-			scopeId: identifier(scope),
+			scopeId: scope,
 			connectionRef,
 			accessMode: access$1,
 			connectionGeneration: Number.parseInt(generation.slice(0, 13), 16)

@@ -61,6 +61,12 @@ export function invalid(): never {
   throw new DeliveryError('payload_invalid')
 }
 
+// A resolved Scope is opaque. Whitespace counts toward the limit and is part of the identity.
+export function validScopeId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+    && [...value].length <= 256 && !/[\uD800-\uDFFF]/u.test(value)
+}
+
 export function trimmed(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length > 0 && value === value.trim()
     && [...value].length <= max && !/[\uD800-\uDFFF]/u.test(value)

@@ -21,6 +21,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PowerContextClient } from '../src/client.ts'
+import { resolveConfig } from '../src/config.ts'
+import { resolveScopeId } from '../src/scope.ts'
+import { createHostConnectionResolvers } from '../src/handoff/host.ts'
 import type { CallContext, PrepareDeliveryInput, SourceBoundary, VerifiedPreflight } from '../src/handoff/contracts.ts'
 import { LocalDeliveryService } from '../src/handoff/delivery.ts'
 import { createBoundaryReader } from '../src/handoff/boundary-reader.ts'
@@ -708,6 +711,60 @@ describe('local DSH handoff deliveries', () => {
       effectiveCwd: cwd, configurationGeneration: 'test', newSession: true, unsentPrefill: true, packageAccess: true }),
     canReadPackage: async () => true, launchIntent: () => ({ draft: 'Open saved package' }),
   }
+
+  it.each([
+    { mode: 'manual', scopeId: 'project space' },
+    { mode: 'native', scopeId: ' 项目/' + '😀'.repeat(251) + ' ' },
+  ])('preserves the exact resolved Scope through $mode preparation and receipt verification', async ({ mode, scopeId }) => {
+    const owner = caller()
+    const selected = { ...source, cwd: parent }
+    const config = resolveConfig({ baseUrl: 'http://127.0.0.1:9000' },
+      mode === 'manual' ? { POWERCONTEXT_DSH_SCOPE_ID: scopeId } : {})
+    const hostClient = new PowerContextClient({ ...config, fetch: async (url, init) => {
+      const path = new URL(url).pathname
+      if (path.startsWith('/v1/scopes/')) {
+        expect(path).toContain('/v1/scopes/' + encodeURIComponent(scopeId) + '/sources/content/dsh-ack%3A')
+        return response({}, 404)
+      }
+      switch (path) {
+        case '/v1/connection/identity':
+          return response({ server_id: 'local-server', authentication: 'disabled', access_mode: 'disabled', principal: null })
+        case '/health/ready': return response({ status: 'ready' })
+        case '/v1/capabilities': return response({ source_types: ['content'] })
+        case '/v1/scope-bindings/resolve': {
+          const body = JSON.parse(init.body as string)
+          if (mode === 'manual') expect(body.explicit_scope_id).toBe(scopeId)
+          else expect(body.binding_keys).toContainEqual(expect.objectContaining({ kind: 'workspace' }))
+          return response({ scope_id: scopeId })
+        }
+        default: return fetch(url, init)
+      }
+    } })
+    const { sourceConnection, resolveReceiptConnection } = createHostConnectionResolvers({ get: () => undefined }, {
+      client: hostClient, config, log() {}, resolveScope: (cwd, signal) => resolveScopeId(hostClient, cwd, config.scopeId, signal),
+    }, Buffer.alloc(32), () => {})
+    const target: TargetAdapter = { ...adapter,
+      ...(mode === 'manual' ? { detect: async () => ({ state: 'unqualified' as const, version: '1' }) } : {}),
+      resolveEnvironment: async (target, cwd, signal) => ({ ...await adapter.resolveEnvironment(target, cwd, signal), scopeId }),
+    }
+    const services = createHandoffServices({ root: parent, catalog: new TargetCatalog([target], 'darwin'),
+      client: hostClient, signal: owner.signal, resolveReceiptConnection,
+      authority: { requireLocal() {}, verifySource: async () => {}, sourceConnection } })
+    try {
+      const offer = await services.preflight.create(owner, { requestId: 'offer', source: selected, targetId: target.id })
+      const gate = mode === 'manual' ? await services.preflight.decide(owner, offer.preflightId, selected.sessionId,
+        { action: 'manual', expectedRevision: offer.revision }) : offer
+      expect(gate.binding?.scopeId).toBe(scopeId)
+      const saved = await services.delivery.prepare(owner, input({
+        source: selected, preflightId: gate.preflightId, expectedRevision: gate.revision,
+      }))
+      const exported = await services.delivery.exportPackage(owner, saved.deliveryId)
+      const pkg = JSON.parse(Buffer.from(exported.bytes).toString())
+      expect(pkg).toMatchObject({ binding: { scopeId }, carrier: { prepared: { scope_id: scopeId } } })
+      const bundle = await services.delivery.getForLaunch(owner, saved.deliveryId)
+      expect(await services.receipt?.read(owner, bundle)).toMatchObject({ state: 'awaiting', readState: 'not_found' })
+    } finally { await services.close() }
+  })
 
   function launchFixture(maxRecords?: number) {
     const verified = { adapter, target: { state: 'present' as const, version: '1', configurationKey: 'test' },

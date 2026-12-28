@@ -115,6 +115,20 @@ def test_receiver_resolves_exact_delivery_after_user_edits_the_draft(
     assert _context("普通会话。", cwd) is None
 
 
+@pytest.mark.parametrize("target", ["claude-code-cli", "claude-desktop", "codex-desktop"])
+def test_receiver_keeps_the_opaque_scope_and_rejects_a_trimmed_match(delivery, target: str) -> None:
+    path, cwd, package = delivery
+    scope = " 项目 space "
+    package["binding"].update(scopeId=scope, targetId=target)
+    package["carrier"]["prepared"]["scope_id"] = scope
+    _write_delivery(path, package)
+    prompt = json.dumps(str(path))
+    context = _context(prompt, cwd, scope, target)
+    assert context is not None
+    assert json.loads(context.splitlines()[-1])["scope_id"] == scope
+    assert "could not verify" in (_context(prompt, cwd, scope.strip(), target) or "")
+
+
 def test_receiver_preserves_exact_committed_revision(delivery) -> None:
     path, cwd, package = delivery
     ref = {"family": "handoff", "artifact_id": "artifact-one", "revision": 2}

@@ -23,6 +23,7 @@ import { isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { ClaudeCliReceiver } from './claude-code-cli.ts'
 import type { TargetEnvironment } from '../targets.ts'
+import { validScopeId } from '../wire.ts'
 
 const execute = promisify(execFile)
 const powercontextMcpServer = 'plugin:powercontext:powercontext'
@@ -368,7 +369,7 @@ export function createClaudeCodeCliReceiver(options: ClaudeCodeCliRuntimeOptions
       const parsed = object(JSON.parse(await command(options.pythonExecutable, ['-I', '-c', PROBE, pluginRoot, cwd, endpoint,
         usesHelper ? 'headers-helper' : 'static-header'], targetEnv, signal, cwd)))
       if (!parsed || typeof parsed.serverIdentity !== 'string' || !parsed.serverIdentity
-        || typeof parsed.scopeId !== 'string' || !parsed.scopeId) return undefined
+        || !validScopeId(parsed.scopeId)) return undefined
       const { generationKey, qualifiedPackageRoots } = options.packageStorage()
       if (generationKey.length < 32) return undefined
       const roots = await Promise.all(qualifiedPackageRoots.map(root => realpath(root)))

@@ -33,6 +33,7 @@ import { HandoffError } from './errors.ts'
 import { keyFor, privateDirectory } from './records.ts'
 import { createHandoffHandler } from './routes.ts'
 import { TargetCatalog, type TargetAdapter } from './targets.ts'
+import { validScopeId } from './wire.ts'
 
 const COLLECTIONS = ['/powercontext/targets', '/powercontext/preflights', '/powercontext/deliveries', '/powercontext/boundaries'] as const
 const MAX_SOURCE_EVENTS = 512
@@ -178,7 +179,7 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function identifier(value: unknown): string {
+function serverId(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,256}$/.test(value)) throw new HandoffError('integration_unavailable')
   return value
 }
@@ -206,7 +207,8 @@ function sourceConnection(host: Pick<Context, 'get'>, runtime: PluginRuntime, ke
     context.signal.throwIfAborted()
     if (headerScope !== undefined && originalScope !== scope) throw new HandoffError('binding_mismatch')
     const connection = object(identity.value)
-    const serverIdentity = identifier(connection.server_id)
+    const serverIdentity = serverId(connection.server_id)
+    if (!validScopeId(scope)) throw new HandoffError('integration_unavailable')
     const auth = connection.authentication
     const access = connection.access_mode
     const principal = connection.principal === null ? null : object(connection.principal)
@@ -223,7 +225,7 @@ function sourceConnection(host: Pick<Context, 'get'>, runtime: PluginRuntime, ke
       connectionRef, config.authorization, config.allowInsecureHttp, config.scopeId, serverIdentity,
       auth, access, principal?.type, principal?.id,
     ])).digest('hex')
-    return { serverIdentity, scopeId: identifier(scope), connectionRef, accessMode: access as 'disabled' | 'enforced',
+    return { serverIdentity, scopeId: scope, connectionRef, accessMode: access as 'disabled' | 'enforced',
       connectionGeneration: Number.parseInt(generation.slice(0, 13), 16) }
   }
 }

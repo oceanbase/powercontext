@@ -16,7 +16,7 @@
 
 import type { ReceiptAttempt, VerifiedPreflight } from './contracts.ts'
 import { boundary } from './materials.ts'
-import { invalid, object, trimmed } from './wire.ts'
+import { invalid, object, trimmed, validScopeId } from './wire.ts'
 
 export const deliveryIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 export const checksumPattern = /^[0-9a-f]{64}$/
@@ -29,7 +29,8 @@ export function verifiedBinding(value: unknown): VerifiedPreflight {
     || !trimmed(preflightId, 256) || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1
     || !object(source) || !trimmed(targetId, 256) || !trimmed(targetVersion, 256) || !trimmed(adapterVersion, 256)
     || !trimmed(effectiveCwd, 4096) || effectiveCwd.includes('\0') || !trimmed(serverIdentity, 256)
-    || !trimmed(connectionRef, 256) || (typeof connectionGeneration !== 'number' || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0) || !trimmed(scopeId, 256)) invalid()
+    || !trimmed(connectionRef, 256) || !validScopeId(scopeId)
+    || typeof connectionGeneration !== 'number' || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0) invalid()
   // Pick only the shared contract. Never spread credentials or other Host-private fields to disk.
   return Object.freeze({ preflightId, revision,
     source: Object.freeze(boundary(source as unknown as VerifiedPreflight['source'])),

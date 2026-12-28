@@ -150,7 +150,8 @@ _SELECTION_OPERATIONS = frozenset({"get_handoff_report", "get_stats"})
 
 def main(settings: CodexPluginSettings | None = None) -> int:
     try:
-        payload = json.load(sys.stdin)
+        stdin = sys.stdin
+        payload = json.loads(stdin.buffer.read().decode("utf-8")) if hasattr(stdin, "buffer") else json.load(stdin)
         if not isinstance(payload, dict):
             _deny()
             return 0

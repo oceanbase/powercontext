@@ -71,6 +71,13 @@ class _Response(Protocol):
     def read(self, amount: int = -1, /) -> bytes: ...
 
 
+def _response_scope_id(response: Mapping[str, object]) -> str | None:
+    scope_id = response.get("scope_id")
+    if not isinstance(scope_id, str) or not scope_id.strip() or len(scope_id) > 256:
+        return None
+    return scope_id
+
+
 def resolve_scope_id(
     host: HostProfile,
     cwd: str,
@@ -112,8 +119,8 @@ def resolve_scope_id(
             raise
         response = lookup()
 
-    scope_id = response.get("scope_id")
-    if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
+    scope_id = _response_scope_id(response)
+    if scope_id is None:
         raise ScopeBindingResponseError
     if persist_session and session_id is not None and settings.scope_id is None:
         _request_json(
@@ -213,8 +220,8 @@ def diagnose_scope_binding(
         settings=settings,
         deadline=deadline,
     )
-    scope_id = response.get("scope_id")
-    if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
+    scope_id = _response_scope_id(response)
+    if scope_id is None:
         raise ScopeBindingError
 
     probe_deadline = monotonic() + min(settings.request_timeout_seconds, _DIAGNOSE_KEY_PROBE_BUDGET_SECONDS)
@@ -233,8 +240,7 @@ def diagnose_scope_binding(
             return {"scope_id": scope_id, "source": "unknown"}
         except ScopeBindingError:
             return {"scope_id": scope_id, "source": "unknown"}
-        probed_scope = probe.get("scope_id")
-        if isinstance(probed_scope, str) and probed_scope.strip() and probed_scope == probed_scope.strip():
+        if _response_scope_id(probe) is not None:
             return {
                 "scope_id": scope_id,
                 "source": "binding",

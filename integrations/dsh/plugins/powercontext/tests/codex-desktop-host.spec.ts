@@ -177,6 +177,10 @@ it('reads persisted receipts without probing inference readiness while retaining
   const host = { get: () => undefined }
   const resolvers = createHostConnectionResolvers(host, runtime as never, Buffer.alloc(32, 7), () => {})
 
+  for (const invalid of ['', '   ', '😀'.repeat(257)]) {
+    runtime.resolveScope.mockResolvedValueOnce(invalid)
+    await expect(resolvers.sourceConnection(context, source)).rejects.toMatchObject({ code: 'integration_unavailable' })
+  }
   const live = await resolvers.sourceConnection(context, source)
   const binding: VerifiedPreflight = {
     preflightId: 'preflight-1',

@@ -24,6 +24,7 @@ import { promisify } from 'node:util'
 import type { LaunchBundle } from '../contracts.ts'
 import { HandoffError } from '../errors.ts'
 import type { InstallationResult, IntegrationCheck, PresentTarget, TargetEnvironment } from '../targets.ts'
+import { validScopeId } from '../wire.ts'
 import { createCodexDesktopAdapter, type CodexDesktopAdapterOptions, type CodexDesktopRuntime } from './codex-desktop.ts'
 
 const execFileAsync = promisify(execFile)
@@ -314,7 +315,8 @@ async function scopeObservation(options: RuntimeConfig, cwd: string, root: strin
   const result = object(JSON.parse(await command(python, ['-I', '-c', SCOPE_PROBE, root, cwd], cwd, env, signal)))
   const identity = object(result.identity)
   const serverIdentity = text(identity.server_id)
-  const scopeId = text(result.scope)
+  const scopeId = result.scope
+  if (!validScopeId(scopeId)) throw new Error('Invalid target Scope')
   const auth = identity.authentication, access = identity.access_mode
   const principal = identity.principal === null ? null : object(identity.principal)
   if ((auth !== 'disabled' && auth !== 'authenticated') || (access !== 'disabled' && access !== 'enforced')

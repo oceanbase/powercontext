@@ -38,6 +38,8 @@ interface ReceiverFixture {
   requireAuthentication: () => void
 }
 
+const receiverScope = ' 项目 space '
+
 async function withReceiver(use: (fixture: ReceiverFixture) => Promise<void>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-claude-live-probe-')))
   const config = join(root, 'profile')
@@ -55,7 +57,7 @@ async function withReceiver(use: (fixture: ReceiverFixture) => Promise<void>) {
     if (req.url === '/v1/connection/identity') res.end(JSON.stringify({ server_id: 'server-one',
       authentication: authenticated ? 'authenticated' : 'disabled', access_mode: authenticated ? 'enforced' : 'disabled',
       principal: authenticated ? { type: 'user', id: owner } : null }))
-    else if (req.url === '/v1/scope-bindings/resolve') res.end(JSON.stringify({ scope_id: 'scope-one' }))
+    else if (req.url === '/v1/scope-bindings/resolve') res.end(JSON.stringify({ scope_id: receiverScope }))
     else if (req.url === '/mcp/') {
       let body = ''
       req.on('data', chunk => { body += chunk })
@@ -114,7 +116,7 @@ test('qualifies saved authorization in both receiver surfaces and rejects a conf
     version: 1, server_url: endpoint, authorization: 'Bearer saved-fixture',
   }), { mode: 0o600 })
   expect(await receiver.environment(executable, workspace, signal)).toMatchObject({
-    serverIdentity: 'server-one', scopeId: 'scope-one', packageAccess: true,
+    serverIdentity: 'server-one', scopeId: receiverScope, packageAccess: true,
   })
   const conflicting = createReceiver(undefined, 'Bearer other-fixture')
   expect(await conflicting.environment(executable, workspace, signal)).toBeUndefined()
@@ -137,7 +139,7 @@ test('resolves the installed plugin against the Server and rejects routing and a
   const overridePreferences = join(config, '.claude.json')
   const terminal = (deepLinkTerminal: string) => JSON.stringify({ deepLinkTerminal })
   const observed = await receiver.environment(executable, workspace, signal)
-  expect(observed).toMatchObject({ effectiveCwd: workspace, serverIdentity: 'server-one', scopeId: 'scope-one',
+  expect(observed).toMatchObject({ effectiveCwd: workspace, serverIdentity: 'server-one', scopeId: receiverScope,
     newSession: true, unsentPrefill: true, packageAccess: true })
   expect(observed?.configurationGeneration).toMatch(/^[0-9a-f]{64}$/)
   const recreated = createClaudeCodeCliReceiver({ configDir: config, pythonExecutable: '/usr/bin/python3',
@@ -155,11 +157,11 @@ test('resolves the installed plugin against the Server and rejects routing and a
     environmentEvidence: { terminal: 'Terminal', evidence: 'fixture' },
     launchEnvironment: { HOME: root, PATH: '/usr/bin:/bin' },
     packageStorage: () => ({ generationKey: Buffer.alloc(32, 1), qualifiedPackageRoots: [packages] }) })
-  expect((await defaultReceiver.environment(executable, workspace, signal))?.scopeId).toBe('scope-one')
+  expect((await defaultReceiver.environment(executable, workspace, signal))?.scopeId).toBe(receiverScope)
   await writeFile(join(root, '.claude.json'), JSON.stringify({ deepLinkTerminal: 'Terminal',
     projects: { [workspace]: { disabledMcpServers: ['plugin:powercontext:powercontext'] } } }))
   expect(await defaultReceiver.environment(executable, workspace, signal)).toBeUndefined()
-  expect((await receiver.environment(executable, workspace, signal))?.scopeId).toBe('scope-one')
+  expect((await receiver.environment(executable, workspace, signal))?.scopeId).toBe(receiverScope)
   const wrongReceiver = createClaudeCodeCliReceiver({ configDir: config, pythonExecutable: '/usr/bin/python3',
     environmentEvidence: { terminal: 'Terminal', evidence: 'fixture' },
     launchEnvironment: { HOME: root, PATH: '/usr/bin:/bin' },
@@ -202,7 +204,7 @@ exit 128
 `, { mode: 0o755 })
   const receiver = createReceiver(`${bin}:/usr/bin:/bin`)
   expect(await receiver.environment(executable, workspace, signal)).toMatchObject({
-    effectiveCwd: workspace, scopeId: 'scope-one', packageAccess: true,
+    effectiveCwd: workspace, scopeId: receiverScope, packageAccess: true,
   })
   expect(await receiver.canReadPackage(executable, launch, signal)).toBe(true)
   await writeFile(join(config, '.claude.json'), JSON.stringify({ deepLinkTerminal: 'Terminal',

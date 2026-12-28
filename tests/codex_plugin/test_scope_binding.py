@@ -139,6 +139,18 @@ def test_pre_tool_hook_does_not_move_handoff_to_a_different_scope(bound_hook, op
     assert "updatedInput" not in result
 
 
+@pytest.mark.parametrize("operation", ["continue_handoff", "acknowledge_handoff"])
+def test_handoff_preserves_the_exact_resolved_scope(codex_server, bind_tools_module, operation):
+    scope_id = " 项目 space "
+    codex_server.routes[RESOLVE] = Reply(200, {"scope_id": scope_id})
+    payload = {"scope_id": scope_id, "selection": "prepared"}
+    result = _decision(bind_tools_module, operation, payload)
+    assert result["permissionDecision"] == "allow"
+    assert result["updatedInput"] == payload
+    changed = _decision(bind_tools_module, operation, dict(payload, scope_id=scope_id.strip()))
+    assert changed["permissionDecision"] == "deny"
+
+
 def test_pre_tool_hook_uses_current_session_for_control_and_resolution(bind_tools_module, tmp_path):
     foreign = {"integration": "other", "kind": "session", "external_id": "session-b"}
     control = _decision(bind_tools_module, "set_scope_binding", {"key": foreign, "scope_id": "target-scope"})
@@ -237,6 +249,8 @@ def test_failed_scope_lookup_denies_without_disclosing_server_content(
     [
         (Reply(200, b"not JSON"), "invalid response"),
         (Reply(200, {"scope_id": ""}), "invalid response"),
+        (Reply(200, {"scope_id": "　 "}), "invalid response"),
+        (Reply(200, {"scope_id": "😀" * 257}), "invalid response"),
         (Reply(403, b'{"error":', truncated="content-length"), "unavailable"),
     ],
 )
