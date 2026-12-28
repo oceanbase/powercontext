@@ -243,6 +243,9 @@ async def _seed(config: DatabaseConfig, extra=None, *, embedding_model: Embeddin
                 )
             )
             assert isinstance(internal_bytes, bytes)
+        if embedding_model is not None:
+            # Direct repository writes above bypass Experience vector publication.
+            await contexts.experience_publisher.restore_vectors(contexts.database, scope_id=SCOPE)
     return internal_bytes
 
 
