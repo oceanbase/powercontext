@@ -30,12 +30,11 @@ Profile should retain the contact preference and its evidence.
 
 ## 1. Enable attributes once
 
-For a general Profile, set `profile.attributes: true` at deployment time to read built-in fields such as
-`occupation` and `communication_preference`. Existing model and background scheduling settings continue to apply.
-An existing personal Scope can opt in through its Profile policy.
+For built-in fields such as `occupation` and `communication_preference`, set
+`POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES=true` in the Server's `.env`. No field definition file is required.
 
-The application below also needs a numeric budget and a fixed choice of contact channels. It replaces the
-built-in set with a field map. All subsequent examples use these three fields.
+This application also needs a numeric budget and a fixed choice of contact channels. Save the following as
+`profile.yaml` in the directory where you start the Server. These three fields replace the built-in set.
 
 ```yaml
 profile:
@@ -51,9 +50,20 @@ profile:
     visit_availability: "Times the customer explicitly says are convenient for home visits"
 ```
 
-A description alone defines a string attribute. Specify a type for numbers, booleans, or a fixed set of
-choices. Personal Scopes created by dual writes in the same deployment share this configuration. Applications can skip per-customer
-template creation, version selection, and separate identity confirmation.
+A description alone defines a string attribute. Specify a type for numbers, booleans or a fixed set of
+choices.
+
+Set the file path in `.env` in the same directory. If `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES`
+is already set, remove that variable to use the field map from the file.
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE=./profile.yaml
+```
+
+Run `powercontext server run` from that directory with the existing model and background scheduling settings.
+Personal Scopes created by subsequent dual writes share these three fields. Each customer has separate values
+and evidence. Applications can skip per-customer template creation and version selection.
+Existing personal Scopes can opt in through their Profile policies.
 
 ## 2. Collect sales and support conversations for one person
 
@@ -311,37 +321,62 @@ Repeating the same conversation request can create another Source pair.
 
 ## Field definitions and overrides
 
-### Deployment configuration
+### Deployment configuration and precedence
 
-`profile.attributes` is the logical path in the configuration example. The proposed Server setting
-`POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES` accepts `true`, `false` or a JSON field map.
-The default `false` retains text behavior. Select `true` for the built-in string fields
-`name`, `occupation`, `location`, `language`, `interests` and `communication_preference`.
-A nonempty field map replaces the built-in set. Deployment settings do not automatically rewrite historical Scopes.
+The Server resolves each environment variable using its existing [configuration rules](../docs/operate/configuration.md).
+For `powercontext server run`, a process environment variable takes precedence over the same name in
+the startup directory's `.env` or the environment file selected by `--env-file`.
+Set the YAML path in `POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE`.
 
-`profile.lock_on_set` is a deployment-wide boolean alongside `profile.attributes`. The proposed Server
-setting is `POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET`. The default `true` suits systems that maintain
-authoritative values. Applications that only seed values can choose `false`. For example, a deployment
-extracting only the contact channel and budget could use this configuration.
+The Server loads YAML only when a path is specified. Relative paths resolve against the Server's working
+directory at startup, even when the environment file is elsewhere. For example, running
+`powercontext server run --env-file /etc/powercontext/server.env` from `/srv/app` resolves
+`./profile.yaml` in that file to `/srv/app/profile.yaml`. For services or containers, prefer an absolute
+path readable by the process.
 
-```yaml
-profile:
-  lock_on_set: false
-  attributes:
-    contact_channel:
-      description: "Preferred contact channel"
-      type: enum
-      values: [sms, phone, email]
-    budget:
-      description: "Car budget in yuan"
-      type: integer
+Each setting follows the same precedence independently.
+**Direct environment variable > corresponding YAML setting > default**.
+An explicit `false` also overrides the file. Both settings can be supplied through environment variables alone.
+
+| Direct environment variable | YAML path | Default | Accepted values |
+| --- | --- | --- | --- |
+| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES` | `profile.attributes` | `false` | `false` defaults to text, `true` selects built-ins, a nonempty map selects custom fields |
+| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET` | `profile.lock_on_set` | `true` | Boolean controlling the default lock for an application's `set` |
+
+The built-in string fields are `name`, `occupation`, `location`, `language`, `interests` and `communication_preference`.
+Use JSON for a field map in an environment variable and a mapping in YAML. Select one complete map.
+Fields and their definitions never merge across sources.
+
+For example, to keep all three fields from the guide and leave new keys unlocked when first assigned by
+the application, put both lines in `.env`.
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE=./profile.yaml
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET=false
 ```
 
-The switch sets the default for future `set` operations in `PATCH`. With `false`, new keys start unlocked
-and existing keys keep their lock state. Changing it leaves existing locks intact and does not trigger
-generation. The switch has no override in a Scope's `profile-policy` or in individual field definitions.
-For example, with the default enabled, the next ordinary `set` locks a previously unlocked budget again.
+Adding the following line to the same `.env` leaves `budget` as the only analysis field and keeps
+`lock_on_set` at `false`. Remove this line and restart to use all three fields again.
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES='{"budget":{"description":"Car budget in yuan","type":"integer"}}'
+```
+
+`lock_on_set` applies only to future `set` operations in `PATCH`. With `false`, new keys start unlocked
+and existing keys keep their lock state. An explicit `lock` or `unlock` for the same key takes precedence.
+Neither a personal Scope's `profile-policy` nor a field definition can set this switch.
+With the default enabled, the next ordinary `set` locks a previously unlocked budget again.
 Include `unlock` with that assignment to keep the budget unlocked.
+
+### File loading and field validation
+
+The Server reads the specified UTF-8 YAML file once at startup. It must contain one document with a
+single top-level `profile` object. Its `attributes` and `lock_on_set` settings are independently optional.
+Validate the entire file even if an environment variable overrides a setting. A missing or unreadable file,
+invalid syntax, duplicate key, unknown setting or invalid field definition fails startup. Identify the file
+or offending configuration key. Restart after changing the file or environment variables.
+Separately deployed API and background processes should use the same effective configuration.
+Workers use the values resolved at startup.
 
 | Field | Required | Constraints and examples |
 | --- | --- | --- |
@@ -362,12 +397,18 @@ No implicit conversion applies. Both `"300000"` and `true` are invalid for an in
 Arrays and nested objects cannot be attribute values. Invalid deployment definitions fail startup validation.
 Invalid policy definitions return 422. Both identify the offending key.
 
-### Existing personal Scopes
+### Field selection for a personal Scope
 
-When creating a subject Scope, the server records the known subject key and whether to follow deployment
-settings in the dual-write transaction. Targeting an existing Scope leaves its policy intact.
-For an existing personal Scope, read the policy first. Assume `S_EXISTING` has policy version 5 and should
-retain human review.
+A dual write that creates a personal Scope records the subject key and field selection in the same
+transaction. Store `attributes: true` when the deployment enables structured Profiles and `attributes: false`
+otherwise. Targeting an existing Scope leaves its policy intact.
+
+An existing personal Scope’s policy takes precedence. A saved selection of `true` follows the deployment
+field map and uses built-ins in the absence of a custom map. For example, after changing the deployment’s
+`profile.attributes` to `false`, new personal Scopes default to text. Scopes with a saved selection of
+`true` use built-ins. To disable one, set `false` explicitly in its policy.
+
+An administrator reads the policy first. Assume `S_EXISTING` has policy version 5 and should retain human review.
 
 ```http
 PUT /v1/scopes/S_EXISTING/profile-policy
@@ -389,8 +430,27 @@ Content-Type: application/json
 | `attributes` | No | Omit to retain the selection. Use `true` for deployment fields (built-ins without a map), a map for a complete override, or `false` to disable. Reject `null` |
 
 The policy response includes the stored `attributes` selection alongside existing fields. The example returns
-`version=6` on success. A policy created automatically by a dual write already has a version and cannot be
-overwritten using `expected_version=0`. This version guards policy changes only. Use the Profile's `ETag` for conditional
+`version=6` on success. If the deployment defines only `budget`, the server extracts the budget for this user.
+
+Another user, `S_OTHER`, has policy version 2 and uses automatic publication. The following request
+replaces `budget` with home visit times for this user alone. Both users share the deployment's `lock_on_set`.
+
+```http
+PUT /v1/scopes/S_OTHER/profile-policy
+Content-Type: application/json
+
+{
+  "generation_enabled": true,
+  "activation_mode": "automatic",
+  "expected_version": 2,
+  "attributes": {
+    "visit_availability": "Times the customer explicitly says are convenient for home visits"
+  }
+}
+```
+
+A policy created automatically by a dual write already has a version and cannot be overwritten using
+`expected_version=0`. This version guards policy changes only. Use the Profile's `ETag` for conditional
 writes and the Candidate's own version for review.
 
 Reuse a unique subject route when enabling attributes. If several subject keys point to the same Scope,
@@ -763,7 +823,9 @@ original references in `evidence` from the admitted evidence of that Candidate o
 
 ## Configuration changes and historical data
 
-The server records a digest of the effective definitions and a fingerprint for each analysis key. Configuration
+The server computes the digest and each analysis key's fingerprint from the effective definitions for the
+personal Scope. Changing only the configuration source, file path, comments or field order with identical
+effective definitions leaves pending proposals valid and does not trigger extraction. Configuration
 changes leave published revisions intact. For unlocked analysis keys, the next generation keeps unchanged
 fields, removes retired ones and reassesses changed definitions, using `null` for insufficient evidence.
 Do not carry over an old summary when a field disappears or changes meaning or type. Direct assignments
@@ -772,7 +834,8 @@ and their sources. New definitions cannot coerce existing values. Validate later
 the current type and continue to allow `remove`. Changing only `lock_on_set` leaves definitions and pending
 proposals intact.
 
-With an existing v2 Profile, `attributes: false` pauses structured publication and retains the last revision.
+With an existing v2 Profile, setting `attributes: false` in the personal Scope policy pauses structured
+publication and retains the last revision.
 The `flush` result is `disabled` and new material stays unconsumed until reactivation. Scopes without a v2
 Profile use text mode when disabled. Published v1 history remains readable. Activation preserves the cursor.
 Old prose alone cannot serve as attribute evidence.
@@ -815,6 +878,9 @@ The design adds no label tables, separate configuration Artifacts or per-attribu
 
 1. Unselected Scopes retain text behavior. Built-in fields need no additional setup. Two users sharing one
    configuration see only their own material.
+   Test deployment without a file, YAML alone, single-setting overrides, whole-map replacement and personal
+   Scopes that follow or override the deployment. Check relative paths from different working directories,
+   startup failure for missing or invalid files, and matching API and background definitions after restart.
 2. Ingest the same user through sales and support. Inspect distinct original passages for each field.
    A target subject mismatch prevents both writes. Enabling attributes on a multi-subject Scope fails
    without altering the policy.
@@ -834,6 +900,8 @@ The design adds no label tables, separate configuration Artifacts or per-attribu
    the same conversation.
 7. Exercise first generation after prior consumption, configuration changes, old-client write protection,
    historical restoration and readback after upgrade and restart.
+   Move the same field map from an environment variable to YAML and verify unchanged revisions, field
+   evidence and pending proposals.
 8. Check attribution, values and evidence against labeled conversations. Reproduce the 300,000 yuan summary,
    400,000 yuan external budget and “add 50,000 yuan” case. Verify the external value and receipt stay out of
    model input, the budget is preserved and the contact channel updates. After withdrawal, consumers must

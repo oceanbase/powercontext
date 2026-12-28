@@ -26,11 +26,11 @@ description: "在现有 Profile 中增加可直接读取的属性，支持默认
 
 ## 1. 启用一次
 
-只需要通用画像时，部署时设置 `profile.attributes: true`，即可读取 `occupation`、`communication_preference` 等内置字段。
-沿用现有的模型和后台调度配置。已有个人 Scope 可通过画像策略单独启用。
+如果只需要 `occupation`、`communication_preference` 等内置字段，在 Server 的 `.env` 中设置
+`POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES=true` 即可。无需创建文件来定义字段。
 
-下面的业务还需要数字预算和固定的联系渠道选项，因此用一份字段表替换内置集合。
-后续示例均使用这三个字段。
+本例还需要数字预算和固定的联系渠道选项。将下面的内容保存为 Server 启动目录下的 `profile.yaml`。
+这三个字段整体替换内置集合。
 
 ```yaml
 profile:
@@ -46,8 +46,18 @@ profile:
     visit_availability: "客户明确说明的方便上门时段"
 ```
 
-每个字段只写描述就能得到字符串属性。需要数字、布尔值或固定选项时再声明类型。
-同一部署中通过双写新建的个人 Scope 共享这份配置。应用无需为每位客户创建模板、选择版本或再提交身份确认。
+只写描述就能定义字符串属性。需要数字、布尔值或固定选项时再声明类型。
+
+在同一目录的 `.env` 中指定文件路径。若已设置 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES`，
+请移除该变量，让文件中的字段表生效。
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE=./profile.yaml
+```
+
+在该目录运行 `powercontext server run`，沿用现有模型和后台调度配置。
+此后通过双写新建的个人 Scope 共享这三个字段，每位客户的取值和依据各自保存。
+应用无需为每位客户创建模板或选择版本。已有个人 Scope 可通过画像策略单独启用。
 
 ## 2. 将售前和售后对话写入同一个人的 Scope
 
@@ -285,35 +295,53 @@ Content-Type: application/json
 
 ## 配置字段与覆盖规则
 
-### 部署配置
+### 部署配置与优先级
 
-`profile.attributes` 是配置示意中的逻辑路径。Server 拟通过 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES` 接受
-`true`、`false` 或 JSON 字段表。默认 `false` 保持纯文本。`true` 采用内置字符串字段
-`name`、`occupation`、`location`、`language`、`interests`、`communication_preference`。
-非空字段表整体替换内置集合。部署配置不自动改写历史 Scope。
+Server 先按现有的[配置加载规则](../docs/operate/configuration.md)确定各环境变量的值。
+以 `powercontext server run` 为例，同名变量优先取进程环境，其次取启动目录的 `.env` 或
+`--env-file` 指定的环境文件。在环境变量 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE` 中指定 YAML 路径。
 
-`profile.lock_on_set` 是部署级布尔开关，与 `profile.attributes` 并列。Server 拟通过
-`POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET` 设置。默认 `true`，适合业务系统维护权威数据。
-只提供初始值的应用可以在同一份部署配置中选择 `false`。例如，只提取联系渠道和预算的部署可以这样配置。
+仅在指定路径时加载 YAML。相对路径从 Server 启动时的工作目录解析，即使环境文件在其他目录也一样。
+例如，在 `/srv/app` 下运行 `powercontext server run --env-file /etc/powercontext/server.env`，
+其中的 `./profile.yaml` 指向 `/srv/app/profile.yaml`。服务或容器部署建议使用进程可读的绝对路径。
 
-```yaml
-profile:
-  lock_on_set: false
-  attributes:
-    contact_channel:
-      description: "首选联系渠道"
-      type: enum
-      values: [sms, phone, email]
-    budget:
-      description: "购车预算，单位为元"
-      type: integer
+对下表的两项设置分别取值，优先级从高到低为 **直接环境变量 > YAML 同名设置 > 默认值**。
+显式的 `false` 也会覆盖文件值。两项都可以只用环境变量配置。
+
+| 直接环境变量 | YAML 路径 | 默认值 | 接受的值 |
+| --- | --- | --- | --- |
+| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES` | `profile.attributes` | `false` | `false` 默认使用纯文本，`true` 使用内置字段，非空字段表指定自定义字段 |
+| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET` | `profile.lock_on_set` | `true` | 布尔值，决定业务方 `set` 时是否默认锁定 |
+
+内置字段为 `name`、`occupation`、`location`、`language`、`interests` 和 `communication_preference`，均为字符串。
+环境变量中的字段表使用 JSON，YAML 中直接写映射。每次选择整张字段表，不跨来源合并字段或字段定义。
+
+如需保留使用指南中的三个字段，并让业务方新写入的键默认解锁，将以下两行写入 `.env`。
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE=./profile.yaml
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET=false
 ```
 
-开关只决定后续 `PATCH` 中 `set` 的默认行为。设为 `false` 时新键不锁定，已有键维持原锁定状态。
-切换开关不会改写现有的锁或触发画像生成。单个 Scope 的 `profile-policy` 和字段定义不提供此开关。
+如果再向同一份 `.env` 添加下面一行，生效的分析字段就只剩 `budget`，`lock_on_set` 仍为 `false`。
+移除这一行并重启后，三个字段重新生效。
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES='{"budget":{"description":"购车预算，单位为元","type":"integer"}}'
+```
+
+`lock_on_set` 只作用于后续 `PATCH` 的 `set`。设为 `false` 时，新键不锁定，已有键维持原锁定状态。
+同一键的显式 `lock` 或 `unlock` 优先。个人 Scope 的 `profile-policy` 和字段定义都不能设置此开关。
 例如，默认开启时，今天单独解锁的预算会在下次普通 `set` 时重新锁定。要保持解锁，可随赋值显式提交 `unlock`。
 
-| 字段 | 何时需要 | 约束与示例 |
+### 文件加载与字段校验
+
+Server 在启动时读取一次指定的 UTF-8 YAML 文件。文件只含一个文档，顶层为 `profile` 对象，
+其中 `attributes` 和 `lock_on_set` 均可省略。启动时校验整个文件，包括被环境变量覆盖的设置。
+文件不存在或不可读、语法错误、键重复、设置名未知或字段定义无效时，启动失败并指出文件或出错的配置键。
+修改文件或环境变量后重启生效。分开部署的 API 和后台进程应使用相同的生效配置，工作进程沿用启动时解析的值。
+
+| 字段 | 必填 | 约束与示例 |
 | --- | --- | --- |
 | 对象的键 | 必填 | 稳定的 ASCII 标识符，例如 `budget`。改名视作不同字段 |
 | `description` | 必填 | 非空字符串，说明含义、单位和提取条件。默认只采纳明确陈述，业务推断须给出规则 |
@@ -331,10 +359,16 @@ profile:
 没有隐式类型转换。例如 `"300000"` 和 `true` 都不能写入整数预算。数组和嵌套对象不作为属性值。
 部署配置有误时启动校验失败，策略定义有误时返回 422。两者都指出出错的键。
 
-### 已有个人 Scope
+### 个人 Scope 的字段选择
 
-新建主体 Scope 时，服务端在双写事务内记录已知主体键和是否跟随部署配置。指定已有 Scope 不会修改其策略。
-对已有个人 Scope，管理员先读取策略。下例假设 `S_EXISTING` 已有策略，版本为 5，并且希望保留人工审核。
+双写新建个人 Scope 时，在同一事务记录主体键和字段选择。部署启用结构化画像时保存 `attributes: true`，
+关闭时保存 `attributes: false`。指定已有 Scope 不改变其策略。
+
+已有个人 Scope 的策略优先。保存 `true` 表示跟随部署字段表，部署没有自定义表时使用内置字段。
+例如，将部署的 `profile.attributes` 改为 `false` 后，新建的个人 Scope 默认使用纯文本。
+已保存 `true` 的 Scope 会使用内置字段。要关闭它，需在该 Scope 的策略中显式设置 `false`。
+
+管理员先读取策略。下例假设 `S_EXISTING` 已有策略，版本为 5，并且希望保留人工审核。
 
 ```http
 PUT /v1/scopes/S_EXISTING/profile-policy
@@ -356,6 +390,25 @@ Content-Type: application/json
 | `attributes` | 否 | 省略保留选择，`true` 跟随部署字段（无字段表时用内置集合），字段表整组覆盖，`false` 关闭。拒绝 `null` |
 
 策略响应在现有字段旁返回 `attributes`，表示保存的选择。上例成功后返回 `version=6`。
+假设部署只配置了 `budget`，上例中的用户就跟随部署提取预算。
+
+另一位用户 `S_OTHER` 的策略版本为 2，使用自动发布。下面的请求只为这位用户提取上门时段，
+不再提取 `budget`。两位用户共享同一个部署级 `lock_on_set`。
+
+```http
+PUT /v1/scopes/S_OTHER/profile-policy
+Content-Type: application/json
+
+{
+  "generation_enabled": true,
+  "activation_mode": "automatic",
+  "expected_version": 2,
+  "attributes": {
+    "visit_availability": "客户明确说明的方便上门时段"
+  }
+}
+```
+
 双写自动创建的策略已有版本，不能用 `expected_version=0` 覆盖。
 这个版本只保护策略修改。写入画像时使用画像的 `ETag`，审批时使用候选自身的版本。
 
@@ -681,13 +734,14 @@ Content-Type: application/json
 
 ## 配置切换与历史数据
 
-服务端记录生效定义摘要和每个分析键的定义指纹。配置变化不会批量改写已发布版本。
+服务端按个人 Scope 最终使用的字段定义计算摘要和每个分析键的定义指纹。只改变配置来源、文件路径、
+注释或字段排列顺序，生效定义相同时，不触发重新提取，也不使待审提案失效。配置变化不会批量改写已发布版本。
 下次生成时，对未锁定的分析键保留未变化的字段，移除停用字段，按新定义重评变化的字段，依据不足则为 `null`。
 字段移除或含义、类型改变时，旧摘要不能直接沿用。直接赋值不重算分析字段。
 配置变更保留锁定的键和业务方写入的值、撤回记录及其来源。新定义不能追溯转换旧值。
 后续 `set` 按当前类型校验，仍可 `remove`。仅调整 `lock_on_set` 不改变字段定义或待审提案。
 
-已有 v2 时选择 `attributes: false` 暂停结构化发布，保留最后版本，`flush` 返回 `disabled` 且不消费新材料。
+已有 v2 时在个人 Scope 策略中选择 `attributes: false` 暂停结构化发布，保留最后版本，`flush` 返回 `disabled` 且不消费新材料。
 重新启用后从原位置继续。尚无 v2 的 Scope 关闭后继续使用纯文本模式。
 已发布的 v1 仍可读。启用时保留游标，旧文字不能直接转成属性证据。
 
@@ -722,6 +776,8 @@ OpenAPI、SDK、Dashboard 和历史读取同步支持两种格式。
 ## 验收场景
 
 1. 未启用的 Scope 保持文本行为。内置字段无需额外配置。两个用户共用一份业务配置，各自只读到自己的材料。
+   验证无文件、仅 YAML、直接变量单项覆盖与整表替换、个人 Scope 跟随或覆盖。检查不同启动目录下的相对路径、
+   指定文件缺失或无效时启动失败，以及重启后 API 和后台进程使用相同的字段定义。
 2. 从售前和售后写入同一用户，按字段查看不同原话。错误的目标主体拒绝整个双写。多主体 Scope 启用失败时保留原策略。
 3. 只改预算时，模型省略其余键。保留原证据和时间。覆盖未知、矛盾、撤回、仅证据变化及无变化。
 4. 错误类型、编造的引用和越权更新不能部分提交或推进游标。失去原文访问权后不能展开原文。
@@ -732,6 +788,7 @@ OpenAPI、SDK、Dashboard 和历史读取同步支持两种格式。
    覆盖解锁后重发、迟到补录与上游去重，验证按新记录的位置判断资格。待审时并发人工替换或仅改变锁，
    旧提案不能发布。重试能处理同一通话的其他字段。
 7. 验证已消费但未建档的首次生成、配置切换、旧客户端写入保护、历史恢复及升级后重启读回。
+   将相同字段表从环境变量迁至 YAML，验证历史版本、字段依据和待审提案均保持不变。
 8. 用带标注的真实对话核对主体归属、取值和依据。复现摘要三十万、外部预算四十万和“再加五万”的场景，
    验证外部值与回执未注入模型，预算保持原值，联系渠道正常更新。撤回后业务读取不得从摘要恢复预算。
    分别测量单字段更新与完整输出的 Token、重试次数及延迟。
