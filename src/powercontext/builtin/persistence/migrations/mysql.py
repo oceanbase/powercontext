@@ -23,6 +23,7 @@ import logging
 import os
 import socket
 from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -41,6 +42,10 @@ from sqlalchemy.util import await_only
 
 from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
+from powercontext.builtin.persistence.vector_backfill_admission import (
+    ensure_vector_backfill,
+    needs_vector_backfill_state,
+)
 
 from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
@@ -50,7 +55,7 @@ from .mysql_schema import MySQLRecovery, MySQLSchema, _quote, addition_target, m
 from .server_baselines import recognize_mysql_server_baseline
 from .sources import MigrationSources
 from .sqlite import verify_release_checksums
-from .vector_enablement import EmbeddingEnablement
+from .vector_enablement import EmbeddingEnablement, NativeVectorEnablement, publish_profile
 
 BackupPolicy = Literal["auto", "manual", "skip"]
 BackupFactory = Callable[[Connection, BackendIdentity, Path], BackupProvider]
@@ -443,8 +448,30 @@ class MySQLMigrationRunner:
             raise MigrationError("unsupported_option", "Inspect the full Server target before startup migration.")
         self.connections.run_startup(self._startup_locked, expected_identity=self._inspected_identity)
 
+    def prepare_vectors(self) -> None:
+        """Enable a configured profile explicitly on a current full-text Server database."""
+        target = self.sources.default
+        if not self.startup or target.readiness_scope != "server" or target.vector_profile is None:
+            raise MigrationError("embedding_profile_mismatch", "Configure a Server embedding profile first.")
+
+        def inspect(connection, identity, _guard):
+            plan = self._inspect(connection, identity, backup_policy="skip", prepare_vectors=True)
+            self._inspected_identity = identity
+            return plan.state != "ready"
+
+        self._assert_unchanged()
+        if self.connections.run(inspect):
+            self.connections.run_startup(
+                partial(self._startup_locked, prepare_vectors=True), expected_identity=self._inspected_identity
+            )
+
     def _startup_locked(
-        self, connection: Connection | None, identity: BackendIdentity, guard: Callable[[], None]
+        self,
+        connection: Connection | None,
+        identity: BackendIdentity,
+        guard: Callable[[], None],
+        *,
+        prepare_vectors: bool = False,
     ) -> None:
         if connection is None or identity != self._inspected_identity:
             raise MigrationError("target_identity_unavailable", "The inspected startup target changed.")
@@ -452,14 +479,14 @@ class MySQLMigrationRunner:
         self._assert_unchanged()
         journal = _Journal(self.evidence_directory, identity) if self.evidence_directory is not None else None
         evidence = journal.read() if journal else None
-        plan = self._inspect(connection, identity, backup_policy="skip")
+        plan = self._inspect(connection, identity, backup_policy="skip", prepare_vectors=prepare_vectors)
         if plan.state == "ready":
             return
         if plan.state == "recovery_required" or plan.compatibility_steps:
             raise MigrationError(
                 "recovery_required", "Complete the legacy conversion with its original release before startup."
             )
-        if self._vector_target is not None:
+        if self._vector_target is not None and not prepare_vectors:
             raise MigrationError("embedding_profile_mismatch", "Check the registered embedding configuration.")
         current = plan.source_revision
         config = self._config(connection)
@@ -478,6 +505,7 @@ class MySQLMigrationRunner:
             logging.getLogger(__name__).info("Applying Server revision %s", revision)
             self._upgrade(connection, config, current, revision, guard)
             current = revision
+        self._prepare_vector_state(connection, guard, plan, journal, evidence)
         guard()
         inventory = mysql_inventory(connection)
         if read_revision(connection, inventory, revisions=self.sources.revisions) != (True, self.bundle.head):
@@ -486,6 +514,56 @@ class MySQLMigrationRunner:
         guard()
         if journal and evidence and evidence.state == "active":
             self._complete_evidence(journal, evidence)
+
+    def _prepare_vector_state(self, connection, guard, plan, journal, evidence):
+        """Publish the profile and missing work together, after any nontransactional DDL."""
+        target = self._vector_target
+        vector = (target or self.bundle).vector_profile
+        # A revision upgrade registers its tasks in the version transaction.
+        if vector is None or plan.revisions:
+            return
+        profile = vector.profile
+        if target is not None:
+            if evidence is not None and evidence.embedding_enablement is None:
+                if journal.read() != evidence:
+                    raise MigrationError("recovery_required", "The maintenance record changed during preparation.")
+                evidence.state = "active"
+                evidence.embedding_enablement = {
+                    "target_profile": profile.model_dump(mode="json"),
+                    "source_release_checksums": evidence.release_checksums.copy(),
+                    "ddl_started": True,
+                    "completed": False,
+                }
+                journal.write(evidence)
+            NativeVectorEnablement(
+                target, embedded_code=self.configuration.get("embedded_code_enabled", False)
+            ).prepare_layout(connection, guard)
+            self._vector_target = None
+            self._load_bundle(target)
+        connection.commit()
+        guard()
+        connection.exec_driver_sql("START TRANSACTION")
+        if self.connections.config.kind == "oceanbase":
+            from .startup_guard import lock_revision
+
+            lock_revision(connection, self.bundle.head)
+            guard()
+        if (
+            target is not None
+            and not connection.exec_driver_sql("SELECT 1 FROM pc_server_storage_profile LIMIT 1").first()
+        ):
+            publish_profile(connection, profile)
+        ensure_vector_backfill(connection, profile)
+        if target is not None:
+            self.schema.validate_data(connection, self.bundle.head)
+            self.bundle.domains.validate(
+                connection,
+                self.bundle.head,
+                backend=self.connections.config.kind,
+                configuration=self._domain_configuration,
+            )
+        guard()
+        connection.commit()
 
     def apply(
         self,
@@ -647,8 +725,6 @@ class MySQLMigrationRunner:
             journal.write(evidence)
             current = target
         if self._vector_target is not None:
-            from .vector_enablement import NativeVectorEnablement
-
             transition = evidence.embedding_enablement
             if transition is None:
                 raise MigrationError("recovery_required", "Vector enablement has no recorded intent.")
@@ -744,6 +820,8 @@ class MySQLMigrationRunner:
             self._execute_statements(connection, source, recovery, guard, lock_write)
             self.schema.verify(mysql_inventory(connection), revision)
             lock_write()
+            if self.startup and revision == self.bundle.head and self.bundle.vector_profile is not None:
+                ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
             self.bundle.domains.apply(
                 connection,
                 revision,
@@ -883,6 +961,7 @@ class MySQLMigrationRunner:
         backup_policy: BackupPolicy,
         service: dict[str, Any] | None = None,
         shared_database: bool = False,
+        prepare_vectors: bool = False,
     ) -> MigrationPlan:
         if backup_policy not in {"auto", "manual", "skip"}:
             raise MigrationError("invalid_backup_policy", "Choose auto, manual or skip.")
@@ -900,6 +979,24 @@ class MySQLMigrationRunner:
             if connection is not None
             else (False, None)
         )
+        enablement_ddl = bool(
+            evidence
+            and evidence.embedding_enablement
+            and evidence.embedding_enablement.get("ddl_started")
+            and not evidence.embedding_enablement["completed"]
+        )
+        if prepare_vectors:
+            if connection is None or not initialized or current != self.sources.default.head:
+                raise MigrationError(
+                    "migration_required", "Upgrade the original Server configuration before enabling vectors."
+                )
+            if identity.product == "oceanbase":
+                from powercontext.builtin.persistence.oceanbase.profile import supports_online_vector_backfill
+
+                if not supports_online_vector_backfill(connection.exec_driver_sql("SELECT VERSION()").scalar_one()):
+                    raise MigrationError(
+                        "vector_backfill_unsupported", "This backend does not support online vector backfill."
+                    )
         if (
             self.startup
             and evidence
@@ -909,7 +1006,12 @@ class MySQLMigrationRunner:
                 or current is None
                 or not evidence.compatibility_complete
                 or evidence.adopting
-                or (evidence.embedding_enablement is not None and not evidence.embedding_enablement["completed"])
+                or (prepare_vectors and (not enablement_ddl or evidence.pending_revision is not None))
+                or (
+                    not prepare_vectors
+                    and evidence.embedding_enablement is not None
+                    and not evidence.embedding_enablement["completed"]
+                )
             )
         ):
             raise MigrationError(
@@ -924,12 +1026,7 @@ class MySQLMigrationRunner:
         )
         selected.assert_unchanged()
         self._vector_target = None
-        enablement_ddl = bool(
-            evidence
-            and evidence.embedding_enablement
-            and evidence.embedding_enablement.get("ddl_started")
-            and not evidence.embedding_enablement["completed"]
-        )
+        stored = None
         # An active revision can have committed the profile table's DDL without
         # its declaration row. Resume that registered revision unless the journal
         # records a separate enablement transition.
@@ -948,7 +1045,6 @@ class MySQLMigrationRunner:
             from .vector_profile import read_embedding_profile, require_matching_embedding_profile
 
             configured = None if selected.vector_profile is None else selected.vector_profile.profile
-            stored = None
             declaration = "pc_server_storage_profile" in inventory["tables"]
             # The vector baseline commits before the next revision seeds its
             # profile. _recognize_source validates the full DDL prefix below.
@@ -959,7 +1055,7 @@ class MySQLMigrationRunner:
                 and selected.vector_profile.mysql_tables().keys() <= inventory["tables"].keys()
             )
             if declaration and not (
-                (enablement_ddl or vector_baseline)
+                (enablement_ddl or vector_baseline or prepare_vectors)
                 and not connection.exec_driver_sql("SELECT 1 FROM pc_server_storage_profile LIMIT 1").first()
             ):
                 stored = read_embedding_profile(connection)
@@ -997,16 +1093,17 @@ class MySQLMigrationRunner:
                     "server_migration_unavailable",
                     f"The complete {source.release} Server schema is recognized, but its full upgrade is unavailable.",
                 )
-        if enablement_ddl:
-            from .vector_enablement import NativeVectorEnablement
-
+        if enablement_ddl or (prepare_vectors and self._vector_target is not None):
             if self._vector_target is None or current != self.bundle.head:
                 raise MigrationError(
                     "recovery_required", "Enablement DDL requires its original target and current schema."
                 )
-            NativeVectorEnablement(
+            layout = NativeVectorEnablement(
                 self._vector_target, embedded_code=self.configuration.get("embedded_code_enabled", False)
-            ).position(inventory)
+            )
+            layout.position(inventory)
+            if prepare_vectors and connection is not None and stored is None:
+                layout.require_unpopulated(connection, inventory)
             adopt = False
         elif evidence is not None and not evidence.compatibility_complete:
             from .mysql_compatibility import validate_resume
@@ -1063,6 +1160,13 @@ class MySQLMigrationRunner:
                 self.bundle.domains.validate(
                     connection, current, backend=identity.product, configuration=self._domain_configuration
                 )
+        missing_tasks = (
+            self.startup
+            and initialized
+            and current == self.bundle.head
+            and self.bundle.vector_profile is not None
+            and needs_vector_backfill_state(connection, self.bundle.vector_profile.profile)
+        )
         domain_steps = self.bundle.domains.pending(current, identity.product)
         # A recognized first-revision DDL prefix may not contain its seed data
         # yet. The revision executor checks each domain step after its registered
@@ -1079,7 +1183,7 @@ class MySQLMigrationRunner:
         fingerprint = self.schema.fingerprint(inventory)
         state = (
             "migration_required"
-            if self.bundle.pending(current) or adopt or self._vector_target is not None
+            if self.bundle.pending(current) or adopt or self._vector_target is not None or missing_tasks
             else "ready"
         )
         if not initialized and current is None:

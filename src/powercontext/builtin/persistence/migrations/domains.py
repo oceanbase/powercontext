@@ -25,6 +25,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Connection
 
+from ..vector_backfill import VectorBackfillError
 from .models import MigrationError, migration_storage_error
 
 Backend = Literal["sqlite", "seekdb", "oceanbase"]
@@ -202,6 +203,8 @@ class DomainRegistry:
             module[operation](connection, configuration=copy.deepcopy(dict(configuration)))
         except MigrationError:
             raise
+        except VectorBackfillError as error:
+            raise MigrationError(error.code, "Check the stored vector backfill profile.") from error
         except Exception as error:
             if (storage := migration_storage_error(error)) is not None:
                 raise storage from error

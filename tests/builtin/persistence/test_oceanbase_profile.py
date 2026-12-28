@@ -19,7 +19,7 @@ import os
 from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -27,6 +27,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import Column, MetaData, String, Table, select
 from sqlalchemy.dialects.mysql import dialect as mysql_dialect
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from powercontext.builtin.persistence.oceanbase import (
@@ -43,6 +44,7 @@ from powercontext.builtin.persistence.tables import (
     STATISTICS_TABLES,
     identity_string,
 )
+from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
 
 VALID_URL = "mysql+aoceanbase://root%40tenant:secret@127.0.0.1:2881/powercontext?charset=utf8mb4"
 
@@ -204,6 +206,37 @@ def test_oceanbase_profile_applies_pool_limits_and_hides_sql_parameters(monkeypa
         assert captured["pool_timeout"] == 0.25
         assert captured["connect_args"] == {"init_command": "SET autocommit = 0"}
         assert captured["hide_parameters"] is True
+
+    asyncio.run(scenario())
+
+
+def test_backfill_guard_distinguishes_contention_from_a_lost_transaction(monkeypatch):
+    config = OceanBaseConfig(url=SecretStr(VALID_URL))
+    session = AsyncMock()
+    session.invalidated = session.closed = False
+    engine = _Engine(connection=session)
+    monkeypatch.setattr(oceanbase_profile_module, "_create_engine", lambda *_: engine)
+    version = _Result((("5.7.25-OceanBase_CE-v4.3.5.6",),))
+    locked = MagicMock()
+    locked.scalars.return_value.all.return_value = [1]
+
+    async def scenario():
+        busy = OperationalError(None, None, RuntimeError(1205, "sensitive driver text"))
+        session.exec_driver_sql.side_effect = [version, None, busy]
+        with pytest.raises(VectorBackfillError, match=r"^vector_backfill_requires_single_server$"):
+            async with oceanbase_profile_module.vector_backfill_guard(config, engine.url):
+                pytest.fail("Another Server holds the profile lock")
+        lost = OperationalError(None, None, RuntimeError(1305, "sensitive driver text"))
+        session.exec_driver_sql.side_effect = [version, None, locked, None, None, lost]
+        async with oceanbase_profile_module.vector_backfill_guard(config, engine.url) as verify:
+            assert verify is not None
+            await verify()
+            # Once the transaction ends, a live connection must not re-acquire ownership.
+            for _ in range(2):
+                with pytest.raises(VectorBackfillError, match=r"^vector_backfill_lock_lost$"):
+                    await verify()
+        assert "FOR UPDATE NOWAIT" in session.exec_driver_sql.await_args_list[2].args[0]
+        session.exec_driver_sql.assert_awaited_with("ROLLBACK TO SAVEPOINT pc_vector_backfill")
 
     asyncio.run(scenario())
 

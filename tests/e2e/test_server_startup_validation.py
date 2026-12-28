@@ -26,7 +26,6 @@ from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from powercontext.builtin.artifacts.topic_memory import TopicMemoryCapabilityError
 from powercontext.builtin.persistence.migrations import server_readiness
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
@@ -39,6 +38,7 @@ from powercontext.builtin.persistence.oceanbase import profile as oceanbase_prof
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
 from powercontext.builtin.portability import BundleRecoveryRequiredError
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
 from powercontext.server.factory import create_server_app
@@ -268,7 +268,8 @@ def test_startup_validation_does_not_cover_another_runtime_vector_profile(tmp_pa
             ):
                 pytest.fail("Startup validation admitted another embedding space")
 
-    with pytest.raises(TopicMemoryCapabilityError, match="retrieval-shape"):
+    # The persisted task fingerprints now reject this before retrieval-shape checks.
+    with pytest.raises(VectorBackfillError, match="embedding_profile_mismatch"):
         asyncio.run(reopen())
 
 

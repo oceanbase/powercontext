@@ -192,9 +192,35 @@ class NativeVectorEnablement:
                 return position
         raise MigrationError("recovery_required", "Vector storage is not an ordered enablement DDL prefix.")
 
-    def apply(self, connection, guard):
+    def require_unpopulated(self, connection, inventory):
+        """A missing declaration never authorizes adopting existing vectors or task progress."""
+        from .mysql_schema import _quote
+
+        for name in (self.new_tables | {"pc_atomic_memory_current"}).intersection(inventory["tables"]):
+            table = inventory["tables"][name]
+            expected = self.prefixes[-1]["tables"][name]
+            if any(
+                column["type"][0] == "vector" and key not in expected["columns"]
+                for key, column in table["columns"].items()
+            ) or any(
+                index.get("kind") == "vector" and key not in expected["indexes"]
+                for key, index in table["indexes"].items()
+            ):
+                raise MigrationError("incompatible_schema", "Unregistered vector storage is present.")
+        if connection.exec_driver_sql(
+            "SELECT 1 FROM pc_topic_memory_retrieval_shape WHERE shape <> 'fts' OR profile_fingerprint IS NOT NULL LIMIT 1"
+        ).first():
+            raise MigrationError("embedding_profile_mismatch", "Topic vector storage has no profile declaration.")
+        if connection.exec_driver_sql(
+            "SELECT 1 FROM pc_atomic_memory_current WHERE embedding IS NOT NULL LIMIT 1"
+        ).first():
+            raise MigrationError("embedding_profile_mismatch", "Atomic vectors have no profile declaration.")
+        for name in self.new_tables.intersection(inventory["tables"]):
+            if connection.exec_driver_sql(f"SELECT 1 FROM {_quote(name)} LIMIT 1").first():  # noqa: S608
+                raise MigrationError("embedding_profile_mismatch", "Vector storage has no profile declaration.")
+
+    def prepare_layout(self, connection, guard):
         from .mysql_schema import mysql_inventory
-        from .vector_profile import read_embedding_profile
 
         position = self.position(mysql_inventory(connection))
         for expected_position in range(position, len(self.statements)):
@@ -212,6 +238,12 @@ class NativeVectorEnablement:
             guard()
             if self.position(mysql_inventory(connection)) != expected_position + 1:
                 raise MigrationError("verification_failed", "Vector enablement DDL postcondition differs.")
+
+    def apply(self, connection, guard):
+        from .mysql_schema import mysql_inventory
+        from .vector_profile import read_embedding_profile
+
+        self.prepare_layout(connection, guard)
         stored_rows = connection.exec_driver_sql("SELECT embedding_profile FROM pc_server_storage_profile").all()
         if not stored_rows:
             connection.commit()

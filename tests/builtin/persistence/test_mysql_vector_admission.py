@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 from alembic import command
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.persistence.migrations import mysql as migration
@@ -73,22 +73,34 @@ def modeled(tmp_path, monkeypatch):
     monkeypatch.setattr(migration, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
     monkeypatch.setattr(mysql_schema, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
 
-    def run(operation, *, writable=False, allow_missing_database=False):
-        # This fixture always has a database, so missing-database admission has no effect.
-        del allow_missing_database
-        assert not writable, "Admission must fail before requesting a write connection"
-        # This fixture always supplies an existing database, so the policy for
-        # missing databases does not change the connection passed to admission.
+    def execute(operation, *, writable):
         engine = create_engine(f"sqlite:///{database}")
         try:
             with engine.connect() as connection:
                 load_sqlite_vector_extension(connection)
-                connection.exec_driver_sql("PRAGMA query_only=ON")
+                if writable:
+
+                    @event.listens_for(connection, "before_cursor_execute", retval=True)
+                    def begin(_connection, _cursor, statement, parameters, _context, _many):
+                        return ("BEGIN" if statement == "START TRANSACTION" else statement), parameters
+
+                else:
+                    connection.exec_driver_sql("PRAGMA query_only=ON")
                 return operation(connection, identity, lambda: None)
         finally:
             engine.dispose()
 
+    def run(operation, *, writable=False, allow_missing_database=False):
+        del allow_missing_database
+        assert not writable, "Admission must fail before requesting a write connection"
+        return execute(operation, writable=False)
+
+    def run_startup(operation, *, expected_identity):
+        assert expected_identity == identity
+        return execute(operation, writable=True)
+
     monkeypatch.setattr(connections, "run", run)
+    monkeypatch.setattr(connections, "run_startup", run_startup)
     monkeypatch.setattr(connections, "coordination", lambda _identity: {})
     journal = migration._Journal(directory, identity)
     journal.write(
@@ -184,6 +196,8 @@ def test_startup_only_resumes_vector_initialization_on_a_vector_baseline(modeled
     plan = modeled.runner(startup=True).plan()
     assert plan.source_revision == "s1300" and plan.revisions[0] == "s1400"
     assert ("embedding_enablement" in plan.domain_steps) is not vector
+    with pytest.raises(MigrationError, match="migration_required"):
+        modeled.runner(startup=True).prepare_vectors()
 
 
 def _interrupt_at_profile_table(managed, schema, *, empty=True):
@@ -237,7 +251,7 @@ def test_embedded_startup_rechecks_committed_head_before_closing_legacy_journal(
     plan = runner.plan()
     assert plan.state == "migration_required" and plan.revisions == ()
     assert managed.journal.path.read_bytes() == before
-    runner.connections.run(runner._startup_locked)
+    runner.upgrade_at_startup()
     assert runner.verify().state == "ready"
     completed = managed.journal.read()
     assert completed is not None and completed.state == "complete"
@@ -259,3 +273,139 @@ def test_vector_recovery_allows_declaration_table_before_domain_seed(managed):
     assert plan.state == "recovery_required"
     assert plan.source_revision == "s1300" and plan.revisions[0] == "s1400"
     assert (managed.database.read_bytes(), managed.journal.path.read_bytes()) == before
+
+
+@pytest.fixture
+def full_text(modeled, monkeypatch):
+    source = server_bundle()
+    configuration = {**modeled.configuration, "embedding_enabled": False}
+    del configuration["embedding_profile"]
+    sqlite = SQLiteMigrationRunner(modeled.database, source, configuration=configuration)
+    sqlite.apply(plan_id=sqlite.plan().plan_id, accepted=True, maintenance_confirmed=True)
+    fixture = modeled.runner(source, configuration)
+    modeled.inventory.update(fixture.schema.required(source.head))
+    modeled.inventory["tables"][modeled.control[0]] = modeled.control[1]
+    evidence = modeled.journal.read()
+    evidence.release_checksums = fixture.checksums
+    modeled.journal.write(evidence)
+
+    def prepare_layout(layout, connection, guard):
+        guard()
+        if layout.position(modeled.inventory) == 0:
+            for revision in modeled.bundle.revisions:
+                modeled.bundle.vector_profile.sqlite_upgrade(connection, revision)
+            connection.commit()
+            modeled.inventory.update(layout.target_schema.required(modeled.bundle.head))
+            modeled.inventory["tables"][modeled.control[0]] = modeled.control[1]
+
+    monkeypatch.setattr(migration.NativeVectorEnablement, "prepare_layout", prepare_layout)
+    return modeled
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_prepare_vectors_retries_interrupted_publication_without_switching_on_startup(full_text, monkeypatch, legacy):
+    def runner():
+        instance = full_text.runner(startup=True)
+        if legacy:
+            instance.evidence_directory = full_text.journal.path.parent.parent
+        return instance
+
+    before = full_text.journal.read()
+    ordinary = runner()
+    assert "embedding_enablement" in ordinary.plan().domain_steps
+    with pytest.raises(MigrationError, match="embedding_profile_mismatch"):
+        ordinary.upgrade_at_startup()
+
+    def interrupt(connection, profile):
+        assert connection.exec_driver_sql("SELECT count(*) FROM pc_server_storage_profile").scalar_one() == 1
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "ensure_vector_backfill", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            runner().prepare_vectors()
+    with _seed(full_text.database) as connection:
+        assert not connection.exec_driver_sql("SELECT 1 FROM pc_server_storage_profile").first()
+        assert not connection.exec_driver_sql("SELECT 1 FROM pc_vector_backfill_state").first()
+    runner().prepare_vectors()
+    assert runner().verify().state == "ready"
+    runner().prepare_vectors()
+    with _seed(full_text.database) as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM pc_server_storage_profile").scalar_one() == 1
+        assert dict(connection.exec_driver_sql("SELECT family,status FROM pc_vector_backfill_state").all()) == {
+            "atomic-memory": "completed",
+            "topic-memory": "completed",
+        }
+    after = full_text.journal.read()
+    if legacy:
+        assert after.state == "complete" and after.embedding_enablement["completed"]
+        assert after.embedding_enablement["source_release_checksums"] == before.release_checksums
+    else:
+        assert after == before
+
+
+def test_current_native_startup_persists_missing_tasks_and_preserves_progress(managed):
+    runner = managed.runner(startup=True)
+    plan = runner.plan()
+    assert plan.state == "migration_required" and plan.revisions == ()
+    runner.upgrade_at_startup()
+    with _seed(managed.database) as connection:
+        connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state WHERE family='topic-memory'")
+        connection.exec_driver_sql("UPDATE pc_vector_backfill_state SET status='running',verified_at=NULL")
+    assert runner.plan().state == "migration_required"
+    runner.upgrade_at_startup()
+    assert runner.verify().state == "ready"
+    with _seed(managed.database) as connection:
+        assert dict(connection.exec_driver_sql("SELECT family,status FROM pc_vector_backfill_state").all()) == {
+            "atomic-memory": "running",
+            "topic-memory": "completed",
+        }
+        connection.exec_driver_sql("DELETE FROM pc_server_storage_profile")
+    with pytest.raises(MigrationError, match="embedding_profile_mismatch"):
+        runner.prepare_vectors()
+
+
+def test_prepare_vectors_rejects_unregistered_vector_objects(full_text):
+    table = full_text.inventory["tables"]["pc_atomic_memory_current"]
+    table["indexes"]["legacy_embedding"] = {"kind": "vector", "unique": False}
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        full_text.runner(startup=True).prepare_vectors()
+
+
+@pytest.mark.parametrize("version", ["5.7.25-OceanBase seekdb-v1.4.1.1", "5.7.25-OceanSeek-v4.6.3.0"])
+def test_prepare_vectors_rejects_unqualified_remote_backends(full_text, version, monkeypatch):
+    runner = full_text.runner(startup=True)
+
+    def remote(operation):
+        with _seed(full_text.database) as connection:
+            connection.connection.driver_connection.create_function("VERSION", 0, lambda: version)
+            return operation(connection, BackendIdentity("oceanbase", "remote", "test"), lambda: None)
+
+    monkeypatch.setattr(runner.connections, "run", remote)
+    with pytest.raises(MigrationError, match="vector_backfill_unsupported"):
+        runner.prepare_vectors()
+
+
+def test_startup_publishes_native_tasks_and_revision_together(managed, monkeypatch):
+    runner = managed.runner(startup=True)
+    predecessor = runner.bundle.revisions[-2]
+    # Nontransactional DDL survived, but the old revision is still current.
+    with _seed(managed.database) as connection:
+        connection.exec_driver_sql("UPDATE pc_schema_revision SET version_num=?", (predecessor,))
+    assert runner.plan().revisions == (runner.bundle.head,)
+
+    def interrupt(connection, profile):
+        ensure(connection, profile)
+        assert connection.exec_driver_sql("SELECT count(*) FROM pc_vector_backfill_state").scalar_one() == 2
+        raise RuntimeError("interrupted")
+
+    ensure = migration.ensure_vector_backfill
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "ensure_vector_backfill", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            runner.upgrade_at_startup()
+    with _seed(managed.database) as connection:
+        assert connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == predecessor
+        assert not connection.exec_driver_sql("SELECT 1 FROM pc_vector_backfill_state").first()
+    runner.upgrade_at_startup()
+    assert runner.verify().state == "ready"

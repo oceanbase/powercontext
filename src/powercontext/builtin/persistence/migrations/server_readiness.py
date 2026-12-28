@@ -289,8 +289,8 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
             raise MigrationError(
                 "embedding_profile_mismatch",
                 "Startup cannot enable vector storage on an existing database. Restore the previous embedding "
-                "configuration before retrying. For first enablement, stop all writers and follow the "
-                "supported vector preparation procedure for your release.",
+                "configuration before retrying. For first enablement on a current database, stop all writers "
+                "and run powercontext server prepare-vectors with the new embedding configuration.",
             )
         logging.getLogger(__name__).warning(
             "Preparing Server storage (%s -> %s). No automatic backup or restore. "

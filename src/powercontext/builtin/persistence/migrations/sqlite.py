@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import Connection, create_engine
 from sqlalchemy.exc import DatabaseError, OperationalError
 
+from ..vector_backfill_admission import ensure_vector_backfill, needs_vector_backfill_state
 from .backup import BackupContext, BackupProvider, BackupRef, SQLiteBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle, sqlite_inventory
 from .locking import local_migration_lock
@@ -288,12 +289,23 @@ class SQLiteMigrationRunner:
 
     def upgrade_at_startup(self) -> None:
         """Replan under the file lock. Each revision and its validated head commit together."""
+        self._startup_write(prepare_vectors=False)
+
+    def prepare_vectors(self) -> None:
+        """Explicit first enablement only. Never create a missing database or change models."""
+        if self.sources.default.vector_profile is None:
+            raise MigrationError("embedding_profile_mismatch", "Configure the embedding model, profile and dimension.")
+        if not self.database.exists():
+            raise MigrationError("uninitialized", "Start the Server to initialize storage first.")
+        self._startup_write(prepare_vectors=True)
+
+    def _startup_write(self, *, prepare_vectors: bool) -> None:
         if not self.startup or self.bundle.readiness_scope != "server":
             raise MigrationError("unsupported_option", "Startup requires the Server migration runner.")
         with local_migration_lock(self.database):
             self._check_domain_maintenance()
             # A file can be populated or replaced while the first reader waits.
-            inode = self._check_file() if self.database.exists() else None
+            inode = self._check_file() if prepare_vectors or self.database.exists() else None
             with self._connect(read_only=False) as connection:
                 opened = self._check_file()
                 if inode is not None and inode != opened:
@@ -302,32 +314,78 @@ class SQLiteMigrationRunner:
                 connection.commit()
                 self._begin(connection)
                 evidence = self._evidence()
-                plan = self._inspect(connection, backup_policy="skip", service=None, shared_database=False)
+                plan = self._inspect(
+                    connection,
+                    backup_policy="skip",
+                    service=None,
+                    shared_database=False,
+                    preparing_vectors=prepare_vectors,
+                )
                 if plan.state == "ready":
                     return
-                if self._vector_target is not None:
-                    raise MigrationError(
-                        "embedding_profile_mismatch",
-                        "Ordinary startup cannot enable a different storage profile. Check the configured model.",
-                    )
-                self._prepare_version_table(connection, plan)
-                connection.commit()
-                self._upgrade(connection)
-                if self._check_file() != opened:
-                    raise MigrationError("migration_lock_lost", "The SQLite database changed during migration.")
-                self._begin(connection)
-                if connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all() != [
-                    self.bundle.head
-                ]:
-                    raise MigrationError("verification_failed", "The committed Server revision is not the target.")
-                self._verify_schema(connection, self.bundle.head)
-                connection.commit()
-                # Only close an existing journal after the database has passed
-                # admission under the same file lock. Preserve its recovery point.
-                if evidence and evidence["state"] == "active":
-                    if self._evidence() != evidence:
-                        raise MigrationError("recovery_required", "The maintenance record changed during startup.")
-                    self._complete_evidence(connection, evidence)
+                if prepare_vectors:
+                    self._enable_vectors(connection, plan)
+                else:
+                    if self._vector_target is not None:
+                        raise MigrationError(
+                            "embedding_profile_mismatch",
+                            "Ordinary startup cannot enable a different storage profile. Check the configured model.",
+                        )
+                    self._prepare_version_table(connection, plan)
+                    connection.commit()
+                    self._upgrade(connection)
+                    self._begin(connection)
+                self._finish_startup(connection, opened, plan, evidence)
+
+    def _finish_startup(self, connection, opened, plan, evidence) -> None:
+        if self._check_file() != opened:
+            raise MigrationError("migration_lock_lost", "The SQLite database changed during migration.")
+        if connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all() != [
+            self.bundle.head
+        ]:
+            raise MigrationError("verification_failed", "The committed Server revision is not the target.")
+        if not plan.revisions and self.bundle.vector_profile is not None:
+            ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
+        self._verify_schema(connection, self.bundle.head)
+        if "embedding_enablement" in plan.domain_steps and evidence:
+            evidence = self._record_enablement(evidence)
+        connection.commit()
+        # Only close an existing journal after the database has passed
+        # admission under the same file lock. Preserve its recovery point.
+        if evidence and evidence["state"] == "active":
+            if self._evidence() != evidence:
+                raise MigrationError("recovery_required", "The maintenance record changed during startup.")
+            self._complete_evidence(connection, evidence)
+
+    def _enable_vectors(self, connection: Connection, plan: MigrationPlan) -> None:
+        from .vector_enablement import prepare_sqlite_vectors
+
+        if plan.adopt_baseline or plan.source_revision != self.bundle.head:
+            raise MigrationError("migration_required", "Start the Server with its previous configuration first.")
+        target = self._vector_target
+        if target is None:
+            return
+        prepare_sqlite_vectors(connection, target)
+        self.bundle, self._vector_target = target, None
+
+    def _record_enablement(self, evidence):
+        # Keep the old recovery point. Only mark the transition after all
+        # database checks pass, immediately before the SQLite commit.
+        if evidence.get("embedding_enablement"):
+            return evidence
+        if self._evidence() != evidence:
+            raise MigrationError("recovery_required", "The maintenance record changed during preparation.")
+        pending = dict(
+            evidence,
+            state="active",
+            embedding_enablement={
+                "target_profile": self.configuration["embedding_profile"],
+                "source_release_checksums": dict(evidence["release_checksums"]),
+                "completed": False,
+            },
+        )
+        self._write_evidence(pending)
+        return pending
 
     def apply(
         self,
@@ -560,6 +618,8 @@ class SQLiteMigrationRunner:
             self.bundle.domains.preflight(
                 connection, revision, backend="sqlite", configuration=self._domain_configuration
             )
+        if self.startup and initialized and revision == self.bundle.head and self.bundle.vector_profile is not None:
+            options["missing_tasks"] = needs_vector_backfill_state(connection, self.bundle.vector_profile.profile)
         return self._plan(revision, fingerprint, initialized=initialized, **options)
 
     def _plan(  # noqa: C901 -- Bind source, recovery and backup choices to one plan.
@@ -571,11 +631,15 @@ class SQLiteMigrationRunner:
         backup_policy: BackupPolicy,
         service: dict[str, Any] | None,
         shared_database: bool,
+        missing_tasks: bool = False,
+        preparing_vectors: bool = False,
     ) -> MigrationPlan:
         pending = self.bundle.pending(revision)
         domain_steps = self.bundle.domains.pending(revision, "sqlite")
         adopt = not initialized and revision is not None
-        state = "migration_required" if pending or adopt or self._vector_target is not None else "ready"
+        state = (
+            "migration_required" if pending or adopt or missing_tasks or self._vector_target is not None else "ready"
+        )
         if not initialized and revision is None:
             state = "uninitialized"
         evidence = self._evidence()
@@ -587,13 +651,14 @@ class SQLiteMigrationRunner:
             ) else verify_release_checksums(evidence["release_checksums"], self.bundle.checksums)
             if self.startup and evidence["state"] != "complete":
                 transition = evidence.get("embedding_enablement")
+                enabling = transition is not None and not transition["completed"]
                 if (
                     evidence["state"] != "active"
                     or not initialized
                     or revision is None
                     or evidence["source_revision"] in pending
-                    or evidence.get("compatibility_checksum")
-                    or (transition is not None and not transition["completed"])
+                    or (evidence.get("compatibility_checksum") and not preparing_vectors)
+                    or enabling != preparing_vectors
                 ):
                     raise MigrationError(
                         "recovery_required", "Check the original maintenance task and database before startup."
@@ -844,6 +909,8 @@ class SQLiteMigrationRunner:
                     command.upgrade(self._config(connection), revision)
             if self.bundle.vector_profile is not None:
                 self.bundle.vector_profile.sqlite_upgrade(connection, revision)
+            if self.startup and revision == self.bundle.head and self.bundle.vector_profile is not None:
+                ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
             self.bundle.domains.apply(connection, revision, backend="sqlite", configuration=self._domain_configuration)
             self._verify_schema(connection, revision)
             connection.commit()

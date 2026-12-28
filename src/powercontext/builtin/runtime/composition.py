@@ -756,7 +756,7 @@ async def open_builtin_runtime(  # noqa: C901
                 embedding_budget=config.inference.embedding_budget,
             )
             if _run_vector_backfill:
-                await resources.enter_async_context(backfill.running())
+                await resources.enter_async_context(backfill.running(config.database))
             else:
                 await backfill.prepare(read_only=True)
         contexts.experience_auto_approve_scopes = config.runtime.experience_auto_approve_scopes

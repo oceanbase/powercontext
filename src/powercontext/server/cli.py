@@ -116,6 +116,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(database_migration_app, name="db-migrate")
+app.command("prepare-vectors")(database_migration.prepare_vectors)
 
 
 @app.callback()

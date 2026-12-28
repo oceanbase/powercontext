@@ -85,6 +85,25 @@ app = typer.Typer(
 )
 
 
+def prepare_vectors(env_file: EnvFile = None) -> None:
+    """Prepare vector storage on a current database. Stop all writers first. No automatic backup."""
+    with _operator_errors(), server_settings_context(env_file=_environment_file(env_file)) as settings:
+        if settings.runtime.artifact_processing_role == "background":
+            raise MigrationError("unsupported_option", "Use the main Server configuration to prepare vector storage.")
+        runner = deployment_runner(settings, startup=True)
+        if not isinstance(runner, (SQLiteMigrationRunner, MySQLMigrationRunner)):
+            raise MigrationError("unsupported_backend", "Vector preparation requires a full Server adapter.")
+        typer.echo("Preparing vector storage. All writers must be stopped. No automatic backup or restore.", err=True)
+        runner.prepare_vectors()
+        typer.echo(
+            json.dumps({
+                "state": "prepared",
+                "revision": runner.bundle.head,
+                "next": "Start one Server to complete any pending vector backfill.",
+            })
+        )
+
+
 def _revision_status(settings: ServerSettings) -> tuple[str, str | None, str, tuple[str, ...]]:
     runner = deployment_runner(settings, startup=True)
     if not isinstance(runner, (SQLiteMigrationRunner, MySQLMigrationRunner)):

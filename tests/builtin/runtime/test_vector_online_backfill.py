@@ -29,6 +29,7 @@ from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
 from powercontext.builtin.runtime.composition import open_builtin_contexts, open_builtin_runtime
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
@@ -153,6 +154,33 @@ def test_standalone_runtime_does_not_start_backfill_during_export_or_maintenance
     assert not model.calls
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
+
+
+def assert_second_server_blocked(path):
+    second = BlockingEmbedding()
+    with (
+        pytest.raises(VectorBackfillError, match="vector_backfill_requires_single_server"),
+        TestClient(create_server_app(settings=settings(path), embedding_model=second)),
+    ):
+        pytest.fail("A second Server was admitted with unfinished backfill")
+    assert not second.started.is_set()
+
+
+def test_second_server_cannot_take_over_running_backfill(tmp_path, monkeypatch):
+    path = tmp_path / "shared.db"
+    seed_history(path)
+    migrate(path, PROFILE)
+    first, second = BlockingEmbedding(), BlockingEmbedding()
+    with TestClient(create_server_app(settings=settings(path), embedding_model=first)) as client:
+        assert first.started.wait(5)
+        assert_second_server_blocked(path)
+        first.release.set()
+        wait_ready(client)
+        # Both families completed. Joining a healthy Server needs no backfill lock.
+        monkeypatch.setattr("powercontext.builtin.runtime.vector_backfill.FileLock", lambda *_a, **_k: pytest.fail())
+        with TestClient(create_server_app(settings=settings(path), embedding_model=second)) as replica:
+            wait_ready(replica)
+        assert not second.started.is_set()
 
 
 def test_first_enable_at_current_head_serves_fts_then_publishes_ready(tmp_path):
@@ -372,6 +400,7 @@ def test_failed_model_preserves_service_and_retries_after_restart(tmp_path, capl
     migrate(path, PROFILE)
     with TestClient(create_server_app(settings=settings(path), embedding_model=FailingEmbedding())) as client:
         assert_backfill_failed(client, caplog, "inference_unavailable")
+        assert_second_server_blocked(path)
         health = client.get("/health/ready")
         assert health.status_code == 200, health.text
         assert health.json()["status"] == "ready"
