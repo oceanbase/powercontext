@@ -28,7 +28,8 @@ powercontext:
 ```
 
 Environment variables use the `POWERCONTEXT_BUB_` prefix and take precedence over file values. Values are parsed and
-validated by Pydantic before the plugin starts.
+validated by Pydantic before the plugin starts. `POWERCONTEXT_BUB_SERVER_URL` is an alias of
+`POWERCONTEXT_BUB_BASE_URL`, which wins when both are set.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -46,11 +47,17 @@ validated by Pydantic before the plugin starts.
 | `POWERCONTEXT_BUB_CAPTURE_LOG` | unset | Optional JSONL evidence path; records metadata but not event content |
 | `POWERCONTEXT_BUB_TRUST_TRANSPORT_SECURITY` | `false` | Vouch for a plaintext non-loopback `BASE_URL` on an operator-controlled network (for example a private Compose bridge); otherwise such URLs are refused |
 
-`PowerContextSettings(allow_insecure_http=True)` also permits non-loopback HTTP. Transport settings resolve from
-constructor values, host environment, common `POWERCONTEXT_CLIENT_SERVER_URL` /
-`POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP`, then the `bub` entry in `~/.config/powercontext/clients.json`
-(overridden by `POWERCONTEXT_CLIENT_CONFIG_FILE`). A host value of `false` overrides common `true`.
-Saved consent applies only to its saved Server URL and is not reused when the URL changes.
+`PowerContextSettings(allow_insecure_http=True)` also permits non-loopback HTTP. The Server URL and the HTTP consent
+resolve from constructor values, the `POWERCONTEXT_BUB_` variables, Bub's configuration file, the common
+`POWERCONTEXT_CLIENT_SERVER_URL` / `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP`, then the `bub` entry in
+`~/.config/powercontext/clients.json` (overridden by `POWERCONTEXT_CLIENT_CONFIG_FILE`). A `false` overrides a `true`
+from any later source.
+
+Consent in either file applies only to the Server URL in the same file, and so does `trust_transport_security` in
+Bub's configuration file. When a variable supplies a different non-loopback HTTP URL, also set
+`POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP=true` or `POWERCONTEXT_BUB_TRUST_TRANSPORT_SECURITY=true`. `api_token` is not
+tied to a URL: the token in Bub's configuration file is also sent to a URL from a variable, so set
+`POWERCONTEXT_BUB_API_TOKEN` as well when that URL is another Server.
 
 The plugin never derives a Scope ID from the current directory, Git metadata, or a workspace path. It asks the Server
 to resolve the configured explicit Scope first, then the cross-host `shared` workspace key of the checkout's Git root

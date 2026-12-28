@@ -302,6 +302,24 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> Res
     }
 }
 
+/// Whether a buffered streaming response reached its protocol terminal event.
+/// A Chat JSON fallback must also carry complete choices before ingress can synthesize [DONE].
+pub(crate) fn stream_protocol_complete(
+    body: &[u8],
+    content_type: &str,
+    list_key: &str,
+    expected: u64,
+) -> bool {
+    let mime = content_type.split(';').next().unwrap_or("").trim();
+    if mime.eq_ignore_ascii_case("text/event-stream") {
+        pc_gateway_transport::buffered_sse_ended(body, expected)
+    } else if list_key == "messages" {
+        response_state(body, list_key, expected).complete
+    } else {
+        serde_json::from_slice::<Value>(body).is_ok_and(|value| value.is_object())
+    }
+}
+
 /// 回合的记录：放得下时是一段，否则按顺序拆成几段；以及投影的覆盖声明。
 #[derive(Debug, PartialEq)]
 pub(crate) struct TurnProjection {
@@ -965,6 +983,54 @@ mod tests {
 
     const FINAL: &str = r#"{"choices":[{"message":{"role":"assistant","content":"done"}}]}"#;
     const RESPONSES_FINAL: &str = r#"{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}"#;
+
+    #[test]
+    fn buffered_streams_require_a_protocol_terminal_event() {
+        for delimiter in ["\n\n", "\r\n\r\n", "\r\r"] {
+            let complete = format!(
+                "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi\"}},\"finish_reason\":null}}]}}{delimiter}\
+                 data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}{delimiter}\
+                 data: [DONE]{delimiter}"
+            );
+            assert!(stream_protocol_complete(
+                complete.as_bytes(),
+                "text/event-stream",
+                "messages",
+                1
+            ));
+            let truncated = format!(
+                "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi\"}},\"finish_reason\":null}}]}}{delimiter}\
+                 data: [DONE]{delimiter}"
+            );
+            assert!(!stream_protocol_complete(
+                truncated.as_bytes(),
+                "text/event-stream",
+                "messages",
+                1
+            ));
+        }
+        // A complete provider error event ends the protocol with an error.
+        assert!(stream_protocol_complete(
+            b"data: {\"error\":{\"message\":\"slow down\"}}\n\ndata: [DONE]\n\n",
+            "text/event-stream",
+            "messages",
+            1
+        ));
+        let partial = br#"{"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#;
+        assert!(!stream_protocol_complete(
+            partial,
+            "application/json",
+            "messages",
+            1
+        ));
+        let incomplete = b"event: response.created\ndata: {\"type\":\"response.created\"}\n\n";
+        assert!(!stream_protocol_complete(
+            incomplete,
+            "text/event-stream",
+            "input",
+            1
+        ));
+    }
 
     fn single(projection: &TurnProjection) -> Value {
         assert_eq!(projection.parts.len(), 1);

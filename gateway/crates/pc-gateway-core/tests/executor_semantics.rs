@@ -278,6 +278,7 @@ fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> Conte
 fn call() -> ManagedCall {
     ManagedCall {
         live: None,
+        epoch: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: "project:test".into(),
         target_profile: "openai:test".into(),
@@ -4625,6 +4626,7 @@ async fn rendered_capacity_includes_prepared_context_and_replay() {
                 control,
                 ManagedCall {
                     live: None,
+                    epoch: None,
                     degrade_policy: pc_gateway_core::DegradePolicy::Pause,
                     inject_context: true,
                     conversation_id: Some("capacity-test".into()),

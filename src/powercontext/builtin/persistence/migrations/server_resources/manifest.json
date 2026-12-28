@@ -74,6 +74,10 @@
       "schemas/mysql-000.json"
     ]
   },
+  "gateway_state": {
+    "revision": "000",
+    "sqlite_fingerprint": "6601b4c16ca1530d10ea7793869830e7259354936e7e8708c651d2ca531c089e"
+  },
   "sqlite_baselines": {
     "11e8770068a5fe32dfb25681564dbbe586ba0fd0238ed01adf1b09dde8a49f22": "s1300"
   },

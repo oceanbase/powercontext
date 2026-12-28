@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Register the shared Dream history index and Atomic Memory input-budget recovery."""
+"""Register Dream history, Atomic Memory recovery and optional Gateway session state."""
 
 import json
 from pathlib import Path
 
-from alembic import op
+from alembic import context, op
 
 revision = "000"
 down_revision = "v1_6_4"
@@ -25,5 +25,9 @@ down_revision = "v1_6_4"
 
 def upgrade():
     resource = Path(__file__).parents[1] / "schemas/sqlite-000.json"
-    for statement in json.loads(resource.read_text(encoding="utf-8"))["statements"]:
+    payload = json.loads(resource.read_text(encoding="utf-8"))
+    for statement in payload["statements"]:
         op.get_bind().exec_driver_sql(statement)
+    if context.config.attributes.get("gateway_state"):
+        for statement in payload["gateway_state"]:
+            op.get_bind().exec_driver_sql(statement)
