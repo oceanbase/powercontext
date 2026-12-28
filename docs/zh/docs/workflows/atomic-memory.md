@@ -104,7 +104,7 @@ Atomic Memory 将每条事实、偏好或决策保存为独立 Artifact：正文
 
 检索模式与行为如下：
 
-- **模式与前提**：`mode` 支持 `text`、`vector`、`hybrid`（默认 `text`）；向量与混合模式要求已配置匹配的 Embedding profile。
+- **模式与前提**：`mode` 支持 `text`、`vector`、`hybrid`（默认 `text`）；向量与混合模式要求已配置匹配的 Embedding profile，否则返回 HTTP `422`，`error.code` 为 `artifact_search_not_supported`。
 - **结果范围**：仅返回 `active` 记忆。`hits[].memory` 包含正文、精确 Artifact 引用和状态版本，并附带 `score` 与 `matched_by`；引用结果时请保留 `memory.artifact`。
 - **分数含义**：`score` 是 RRF 排名分（单路最大 1/61，混合最大 2/61），不是相似度。每条命中还带有 `matched_by` 中各路的 `scores`：`scores.vector.similarity` 是余弦相似度，`scores.vector.distance` 是单位向量之间的欧氏距离，`scores.text.relevance` 是归一化到 0 到 1 的文本相关性。响应中的 `fusion` 固定为 `rrf`；`reranked` 为 `true` 表示启用了精排且最终顺序由重排模型决定，此时 `score` 仍是精排前的值。
 - **相似度下限**：`min_similarity` 只在 `mode` 为 `vector` 或 `hybrid` 时生效，取值为 0 到 1，省略或传 `null` 时使用默认值 0.3。默认的 `text` 模式会忽略该参数，混合检索的文本路也不受影响。OceanBase 和 seekdb 对 ANN 找到的候选应用阈值。
