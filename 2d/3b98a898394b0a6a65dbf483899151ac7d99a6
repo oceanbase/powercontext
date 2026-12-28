@@ -1,0 +1,48 @@
+src/powercontext/builtin/persistence/migrations/sqlite.py
+  s_0775e71aa8f89c::t_46368718812169 202,220-256,288,342,450,523-524,526,543
+tests/builtin/persistence/test_mysql_vector_admission.py
+  s_0775e71aa8f89c::t_aca711a56fbc2f 39,376-385,390-393,395-396
+tests/test_service_startup_progress.py
+  s_0775e71aa8f89c::t_21a0eb3a6ec8f4 200-224,226-236
+  s_0775e71aa8f89c::t_7b91eed4f117ff 225
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_dcffaaeb61854e 1023-1024
+src/powercontext/service/cli.py
+  s_0775e71aa8f89c::t_55e9c30930bc45 163
+tests/e2e/test_server_startup_validation.py
+  s_0775e71aa8f89c::t_ee1c4eaf13c764 20-21,30,47-48,62-101,106
+  s_0775e71aa8f89c::t_62bb8148163066 102-105,107-108
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_55e9c30930bc45 1432-1433,1435
+  s_0775e71aa8f89c::t_fae5a2d3d3a8e0 77,345-346,350,355-361,430,450-452,460-487,754-763,783-784,786,1227-1230
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_4608e9d668745f 6-7
+tests/test_service_maintenance.py
+  s_0775e71aa8f89c::t_c794949a79a420 124-180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "2d3b98a898394b0a6a65dbf483899151ac7d99a6",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_21a0eb3a6ec8f4": 2,
+    "t_38835212d4cc78": 2,
+    "t_46368718812169": 2,
+    "t_55e9c30930bc45": 2,
+    "t_7b91eed4f117ff": 2,
+    "t_aca711a56fbc2f": 2,
+    "t_dcffaaeb61854e": 2,
+    "t_ee1c4eaf13c764": 2
+  }
+}
