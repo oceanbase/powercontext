@@ -46,6 +46,7 @@ from powercontext.builtin.processing_diagnostics import (
     safe_classify_processing_error,
     safe_log_fields,
 )
+from powercontext.builtin.runtime.vector_readiness import VectorNotReadyError, VectorReadiness
 
 logger = logging.getLogger(__name__)
 
@@ -69,12 +70,14 @@ class TopicMemorySearcher:
         embedding_model: EmbeddingModel | None = None,
         observer: Callable[[str, bool], None] | None = None,
         capabilities: TopicMemoryCapabilities | None = None,
+        vector_readiness: VectorReadiness | None = None,
     ) -> None:
         self._search = search
         self._prepare_search = prepare_search or search
         self._embedding = embedding_model
         self._observer = observer
         self._capabilities = capabilities
+        self._vector_readiness = vector_readiness
 
     async def search(
         self,
@@ -104,6 +107,10 @@ class TopicMemorySearcher:
             raise topic_search_error(
                 ("query",), f"text search accepts at most {MAX_TOPIC_MEMORY_QUERY_TERMS} analyzed terms"
             )
+        if self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending:
+            if plan.mode != "fts" and not plan.fallback_allowed:
+                raise VectorNotReadyError("topic-memory")
+            embedding = None
         result, fallback = await self._execute(
             scope_id,
             request.query,
@@ -133,6 +140,10 @@ class TopicMemorySearcher:
         for_prepare: bool = False,
         execution_context: ArtifactSearchExecutionContext | None = None,
     ) -> TopicMemorySearchResult:
+        embedding = self._embedding
+        if self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending:
+            embedding = None
+            query_embedding = None
         result, fallback = await self._execute(
             scope_id,
             query,
@@ -142,7 +153,7 @@ class TopicMemorySearcher:
             embedding_timeout_seconds=embedding_timeout_seconds,
             allow_embedding=allow_embedding,
             for_prepare=for_prepare,
-            embedding_model=self._embedding,
+            embedding_model=embedding,
             execution_context=execution_context,
         )
         self._observe(result, fallback is not None)
