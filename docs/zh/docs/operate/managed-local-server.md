@@ -5,6 +5,8 @@ description: 安装或修复固定版本的个人 Server 运行环境，并保�
 
 # 受管本地 Server 安装
 
+已有部署请先核对[升级流程](upgrade.md)和[分存储备份恢复指南](database-backup-recovery.md)。
+
 独立 Ops 工具负责在本地准备固定版本的 Server 运行环境，并管理当前用户的系统服务。由于 Ops 使用独立自带的解释器和依赖，即使目标 Server 解释器已损坏或缺失，Ops 仍可正常启动并完成环境修复。Desktop 集成即通过该入口完成本地安装与修复，无需预先建立 HTTP 连接。
 
 ## 安装与修复流程

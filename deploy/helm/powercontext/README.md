@@ -61,6 +61,14 @@ outstanding cursors.
 
 ## Initialize the database and install
 
+**Select the target release workflow first.** The explicit migration steps below apply to images
+that still expose the general `plan` and `apply` commands. For a release supporting
+[startup migration](../../../docs/en/docs/operate/upgrade.md), stop all old writers and automatic
+restarts, take any required [recovery copy](../../../docs/en/docs/operate/database-backup-recovery.md),
+then start one upgraded Server with the existing storage configuration. Skip the manual migration job.
+Wait for readiness before restoring the remaining replicas, workers and traffic. Do not perform a rolling
+upgrade across a schema change. Reverting the image alone will not revert the database.
+
 OceanBase Server startup validates managed storage; it does not initialize an empty
 database or repair an old schema. Run the target application's `server db-migrate`
 commands before the first Helm install. Stop every writer before maintaining an existing

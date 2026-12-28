@@ -123,6 +123,8 @@ Agent 通过 Hooks、MCP 或 SDK 接入 Server；也可以让模型请求经过�
 
 ## 快速开始
 
+已有部署请先核对[升级流程](docs/zh/docs/operate/upgrade.md)和[分存储备份恢复指南](docs/zh/docs/operate/database-backup-recovery.md)。
+
 ### 让 Agent 帮你安装
 
 把下面这段话发给你的 Coding Agent，例如 Codex、OpenCode 或 Claude Code。它会先检测环境、问你几个问题，再完成安装和验收：个人使用时，Codex 和 OpenCode 默认通过网关接入；团队管理员也可以用它完成部署。

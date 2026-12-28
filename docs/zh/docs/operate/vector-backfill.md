@@ -5,6 +5,8 @@ description: 在单个受管 Server 中补齐历史 Atomic Memory 和 Topic Memo
 
 # 在线向量补算
 
+> **先确认目标版本。** 下文的计划、执行和备份参数只适用于提供这些命令的版本。支持启动时升级的版本请使用[升级指南](upgrade.md)，需要回退时请先阅读[备份与恢复](database-backup-recovery.md)。
+
 单个受管 Server 可以在继续提供读取、全文检索和正常写入的同时，计算缺失的历史 Atomic Memory 和 Topic Memory embedding。正常新增和修订仍同步计算 embedding，并与正文一起提交。本流程支持使用 sqlite-vec 的 SQLite、嵌入式 seekDB 和 OceanBase。
 
 ## 首次配置 embedding

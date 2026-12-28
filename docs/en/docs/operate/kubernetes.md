@@ -5,6 +5,8 @@ description: Deploy API and background roles with Helm and external OceanBase.
 
 # Deploy on Kubernetes
 
+> **Check the target release first.** The plan, apply and backup options below apply only to releases that provide them. For a release with startup migrations, follow the [upgrade guide](upgrade.md). Review [backup and recovery](database-backup-recovery.md) before starting if you need rollback.
+
 The [Helm chart](https://github.com/oceanbase/powercontext/tree/master/deploy/helm/powercontext) packages the current
 `api` / `background` roles with an external OceanBase database. It includes Secret references,
 API health probes, a ClusterIP Service, optional Ingress and configurable resources.

@@ -254,6 +254,14 @@ Both images must exist under the new prefix and version before the stack restart
 
 ### Upgrade and roll back
 
+**Select the target release workflow first.** The explicit migration steps below apply to images
+that still expose the general `plan` and `apply` commands. For a release supporting
+[startup migration](../docs/en/docs/operate/upgrade.md), stop all old writers and automatic
+restarts, take any required [recovery copy](../docs/en/docs/operate/database-backup-recovery.md),
+then start one upgraded Server with the existing storage configuration. Skip the manual migration job.
+Wait for readiness before restoring the remaining replicas, workers and traffic. Do not perform a rolling
+upgrade across a schema change. Reverting the image alone will not revert the database.
+
 Core and Gateway upgrade together through `PC_VERSION`. A new Server refuses to start on a database that needs
 migration, so a skipped migration makes Core exit and restart repeatedly while the Gateway waits; it does not modify
 data. Embedded seekdb admits one process at a time, so the maintenance commands below run only after `docker compose

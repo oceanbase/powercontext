@@ -5,6 +5,8 @@ description: Install the latest stable PowerContext release and run the local Se
 
 # Install and run
 
+> **Check the target release first.** The plan, apply and backup options below apply only to releases that provide them. For a release with startup migrations, follow the [upgrade guide](../operate/upgrade.md). Review [backup and recovery](../operate/database-backup-recovery.md) before starting if you need rollback.
+
 Use this guide to install PowerContext and run a personal Server. For your first Agent session, follow the [Quick Start](quickstart.md). To connect to an existing Server, use the [remote connection guide](../operate/connect-remote-server.md).
 
 ## Platform support

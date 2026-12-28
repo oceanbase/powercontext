@@ -5,6 +5,8 @@ description: Diagnose PowerContext installation, Server, database, and host inte
 
 # Troubleshooting and recovery
 
+For existing deployments check the [upgrade workflow](upgrade.md) and [backup and recovery by storage backend](database-backup-recovery.md) first.
+
 Start with:
 
 ```bash

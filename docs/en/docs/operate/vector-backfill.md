@@ -5,6 +5,8 @@ description: Enable historical Atomic Memory and Topic Memory vectors on one man
 
 # Online vector backfill
 
+> **Check the target release first.** The plan, apply and backup options below apply only to releases that provide them. For a release with startup migrations, follow the [upgrade guide](upgrade.md). Review [backup and recovery](database-backup-recovery.md) before starting if you need rollback.
+
 A single managed Server can compute missing historical Atomic Memory and Topic Memory embeddings while continuing reads, full-text search and normal writes. Normal writes and revisions still compute embeddings synchronously and commit them with their content. This workflow supports SQLite with sqlite-vec, embedded seekDB and OceanBase.
 
 ## First embedding configuration

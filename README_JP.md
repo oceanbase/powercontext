@@ -122,6 +122,8 @@ Agent は Hooks、MCP、SDK で Server に接続します。モデルへのリ�
 
 ## クイックスタート
 
+既存環境では、対象バージョンの[アップグレード手順](docs/en/docs/operate/upgrade.md)と[バックアップ・復元手順](docs/en/docs/operate/database-backup-recovery.md)を先に確認してください。
+
 ### Agent にインストールを任せる
 
 次の文章を Codex、OpenCode、Claude Code などのコーディング Agent に送ってください。Agent が環境を確認し、いくつか質問したうえで、インストールと動作確認まで進めます。個人利用では Codex と OpenCode は既定で Gateway 経由で接続し、チームの管理者はデプロイにも使えます。

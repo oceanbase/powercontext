@@ -5,6 +5,8 @@ description: 使用 Helm 和外部 OceanBase 部署 API 与后台进程。
 
 # 在 Kubernetes 上部署
 
+> **先确认目标版本。** 下文的计划、执行和备份参数只适用于提供这些命令的版本。支持启动时升级的版本请使用[升级指南](upgrade.md)，需要回退时请先阅读[备份与恢复](database-backup-recovery.md)。
+
 本文面向平台工程师，说明如何通过 [Helm Chart](https://github.com/oceanbase/powercontext/tree/master/deploy/helm/powercontext) 部署 `api` 与 `background` 角色并连接外部 OceanBase。
 
 - **内置能力**：提供已有 Secret 引用、API 健康探针、ClusterIP Service、可选 Ingress 与资源配置。

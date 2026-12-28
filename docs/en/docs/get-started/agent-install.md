@@ -5,6 +5,8 @@ description: Execution instructions for a Coding Agent to detect the environment
 
 # Agent installation guide
 
+> **Check the target release first.** The plan, apply and backup options below apply only to releases that provide them. For a release with startup migrations, follow the [upgrade guide](../operate/upgrade.md). Review [backup and recovery](../operate/database-backup-recovery.md) before starting if you need rollback.
+
 Execute this guide when the user asks you to install PowerContext. Detect the target environment, ask for decisions that cannot be inferred, then install, configure, and verify the selected path. Ask the user to handle secrets and interactive steps in their own terminal or editor. Use the platform-specific commands for the target environment.
 
 ## Rules

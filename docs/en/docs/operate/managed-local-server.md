@@ -5,6 +5,8 @@ description: Install or repair a fixed personal Server runtime while preserving 
 
 # Managed local Server installation
 
+For existing deployments check the [upgrade workflow](upgrade.md) and [backup and recovery by storage backend](database-backup-recovery.md) first.
+
 The independent Ops tool prepares a fixed Server runtime and manages its current-user service. Ops has its own
 interpreter and dependencies, so repairing a missing Server interpreter does not require the damaged environment to
 run. Desktop integration uses this boundary; a running HTTP connection is not required for installation or repair.

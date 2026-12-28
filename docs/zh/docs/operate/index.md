@@ -5,6 +5,8 @@ description: 持续运行 Server，查找部署、监控与恢复步骤。
 
 # 部署与运维
 
+已有部署请先核对[升级流程](upgrade.md)和[分存储备份恢复指南](database-backup-recovery.md)。
+
 本组文档面向 SRE、平台工程师与自托管运维人员，覆盖 PowerContext Server 与 Gateway 的部署、配置、数据库迁移、可观测性及故障恢复。
 
 按当前运维任务选择入口：

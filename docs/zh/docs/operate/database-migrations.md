@@ -5,6 +5,8 @@ description: 了解数据库迁移命令、备份策略、服务启停及当前�
 
 # 数据库迁移
 
+> **先确认目标版本。** 下文的计划、执行和备份参数只适用于提供这些命令的版本。支持启动时升级的版本请使用[升级指南](upgrade.md)，需要回退时请先阅读[备份与恢复](database-backup-recovery.md)。
+
 本指南面向 PowerContext 运维与部署人员，介绍如何通过统一迁移命令安全升级 SQLite、嵌入式 seekDB 与 OceanBase（MySQL 模式）数据库。
 
 PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新增一张控制表 `pc_schema_revision(version_num)`。程序升级与数据库迁移分离执行，所有表结构变更均通过随包发布、不可改写的 revision 显式完成。

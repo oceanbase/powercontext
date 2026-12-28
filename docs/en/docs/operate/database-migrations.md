@@ -5,6 +5,8 @@ description: Understand migration commands, backup choices, service lifecycle, a
 
 # Database migrations
 
+> **Check the target release first.** The plan, apply and backup options below apply only to releases that provide them. For a release with startup migrations, follow the [upgrade guide](upgrade.md). Review [backup and recovery](database-backup-recovery.md) before starting if you need rollback.
+
 Unified migration uses Alembic and adds only `pc_schema_revision(version_num)` as its control table. Installing software
 and migrating a database are separate operations. Managed schema changes ship as immutable revisions executed explicitly.
 The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/1771) and

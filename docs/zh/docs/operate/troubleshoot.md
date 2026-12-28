@@ -5,6 +5,8 @@ description: 诊断 PowerContext 安装、Server、数据库和宿主集成问�
 
 # 诊断与恢复
 
+已有部署请先核对[升级流程](upgrade.md)和[分存储备份恢复指南](database-backup-recovery.md)。
+
 排查环境与连接异常时，首先运行诊断命令：
 
 ```bash

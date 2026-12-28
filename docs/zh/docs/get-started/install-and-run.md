@@ -5,6 +5,8 @@ description: 安装最新稳定版 PowerContext，并运行本地 Server。
 
 # 安装和运行
 
+> **先确认目标版本。** 下文的计划、执行和备份参数只适用于提供这些命令的版本。支持启动时升级的版本请使用[升级指南](../operate/upgrade.md)，需要回退时请先阅读[备份与恢复](../operate/database-backup-recovery.md)。
+
 本页说明如何安装 PowerContext 并运行本地或个人 Server。首次连接 Agent 时，按[快速开始](quickstart.md)操作；连接已有远程 Server 时，见[远程连接指南](../operate/connect-remote-server.md)。
 
 ## 平台支持

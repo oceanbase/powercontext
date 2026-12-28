@@ -35,18 +35,18 @@ These assertions establish deterministic execution and space preservation, not e
 Code cases preserve immutable cache files and original fingerprint/symbol identities. Embedded seekDB additionally
 preserves the exact graph-table row digests through maintenance; its frozen extension creates the same schema for fresh storage.
 The CI suite starts the installed 1.3.0 Server, writes data through HTTP,
-stops it, seeds a pending processing intent using the installed SDK, and runs the target wheel's public
-`server db-migrate status/plan/apply/verify` commands. Reviewed adapters select the source Candidate API and table
+stops it, seeds a pending processing intent using the installed SDK, and checks the target wheel with
+`server db-migrate status`, starts the upgraded Server and runs `server db-migrate verify`. Reviewed adapters select the source Candidate API and table
 names. The retained, unselected 1.4.0 adapter creates a pending intent with `consecutive_dream_attempts=1`; target readback must preserve
 every field supplied by the source SDK before idempotent acknowledgment. The 1.3.0 fixture retains its original
-pending-intent contract. Verification must report `state=ready` and `server_ready=true`.
+pending-intent contract. Verification must report `state=ready` and `readiness_scope=server`.
 The target Server must then start, preserve data and permissions, accept new writes, and support retrieval.
 Partial migration success, missing framework/baseline support, and startup rejection all fail. SQLite profiles use
-automatic backup and restore that recovery point into a separate database. The suite compares the complete
+an independent SQLite backup and restore that recovery point into a separate database. The suite compares the complete
 restored source schema and row digests, reads historical Memory, Candidates, grants and cursors with the installed
 source release, upgrades the restored database again, then verifies target reads, FTS and new writes. Code-enabled
 SQLite also preserves its separate immutable cache files. The original backup checksum must remain unchanged.
-seekDB and OceanBase fixtures explicitly accept no backup; these cases do not establish backup restoration.
+seekDB and OceanBase fixtures have no backup step. These cases do not establish backup restoration.
 This is not a production upgrade procedure.
 
 `cases` remains available for additional exact source versions/configurations. Each case needs `source_version`,
@@ -120,9 +120,9 @@ Provide these behavioral tests (additional tests are allowed):
 | Test | Required behavior |
 | --- | --- |
 | `test_source_release_database` | Start the actual source Server to create its complete database. Populate representative Memory history, references, permissions, Candidates, tasks and cursors through that version's public interfaces; verify the data before shutdown. Do not create a minimal schema by hand. |
-| `test_legacy_startup_is_rejected` | Target startup on the old database must fail without changing schema or row digests. |
-| `test_repeated_migration` | A second plan/apply/verify returns unchanged and preserves every table row digest. |
-| `test_public_migration_commands` | Stop writers, run the target artifact's public maintenance commands, and validate full readiness. SQLite additionally restores the actual automatic recovery point, reads it with the source Server, upgrades it and verifies target use. A limited bundle verification does not pass. |
+| `test_legacy_migration_commands_are_rejected` | Retired plan and apply commands must fail without changing schema or row digests. |
+| `test_repeated_migration` | A second Server startup and verification preserve every table row digest. |
+| `test_public_migration_commands` | Stop writers, inspect the revision, start the target Server and verify the database. SQLite additionally restores the operator-managed recovery point, reads it with the source Server, upgrades it and verifies target use. A limited bundle verification does not pass. |
 | `test_target_startup` | Start the target Server against the migrated database and verify readiness. |
 | `test_read_write_and_retrieval` | Read the old records, write new ones, and retrieve both through public interfaces. |
 | `test_authorization` | Preserve the old viewer grant; verify allowed reads, denied cross-scope reads, denied writes and unchanged data after rejection using both installed releases. Invalid credentials must still fail. |
@@ -236,7 +236,7 @@ The Linux matrix does not establish macOS embedded-engine, desktop-daemon or in-
 Source and target dependency resolution does not freeze the dependencies of a historical installation, so recorded
 engine/driver versions must be considered when interpreting compatibility evidence.
 
-The positive path exercises the public `db-migrate` commands, not the historical `atomic-memory-migrate` procedure.
-SQLite tests automatic backup restoration; seekDB and OceanBase explicitly skip backups in this suite and do not
+The positive path exercises startup migration and the public read-only diagnostics.
+SQLite tests an operator-managed recovery point. The seekDB and OceanBase cases do not
 establish backup/rollback acceptance. Both embedded seekDB Code configurations require successful evidence
 as part of the complete automatic matrix.
