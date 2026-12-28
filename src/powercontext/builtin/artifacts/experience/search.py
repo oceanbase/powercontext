@@ -67,8 +67,6 @@ class ExperienceSearchRequest(ArtifactSearchQuery):
         return EXPERIENCE_VECTOR_RANKINGS.copy()
 
     def fusion_parameters(self) -> RrfParameters:
-        if self.fusion is not None and self.fusion.method != "rrf":
-            raise _search_error(("fusion", "method"), "Experience supports only rrf fusion")
         try:
             return RrfParameters() if self.fusion is None else parse_fusion_parameters(self.fusion)
         except ValidationError as error:
@@ -83,6 +81,8 @@ class ExperienceSearchRequest(ArtifactSearchQuery):
                     item["ctx"] = detail["ctx"]
                 errors.append(item)
             raise ValidationError.from_exception_data("ExperienceSearchRequest", errors) from None
+        except ValueError:
+            raise _search_error(("fusion", "method"), "unsupported fusion method") from None
 
     @model_validator(mode="after")
     def validate_controls(self) -> ExperienceSearchRequest:

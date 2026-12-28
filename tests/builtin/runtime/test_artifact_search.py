@@ -183,12 +183,14 @@ def test_experience_hybrid_ranks_both_channels(tmp_path, backend) -> None:
             assert all(set(match.channel_scores or {}) == {"trigger_vector"} for match in vector.matches)
             assert vector.matches[0].retrieval_score == pytest.approx(0.5)
             weighted = await application.search(
-                "experience", {**request, "fusion": {"method": "rrf", "params": {"weights": {"text": 0}}}}
+                "experience",
+                {**request, "fusion": {"method": "rrf", "params": {"rank_constant": 1, "weights": {"text": 0}}}},
             )
             assert {match.artifact_ref.artifact_id for match in weighted.matches} == {
                 both.artifact_id,
                 semantic.artifact_id,
             }
+            assert [match.retrieval_score for match in weighted.matches] == pytest.approx([0.5, 1 / 3])
             assert (await application.search("experience", {**request, "min_score": 0.7})).matches == result.matches[:1]
             assert len(embedding.documents) == 6
 

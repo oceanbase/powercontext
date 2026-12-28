@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext._logging import log_safely
 from powercontext.artifacts import ArtifactRef
-from powercontext.artifacts.fusion import FusionCandidate, FusionChannel, RrfParameters, fuse_rrf
+from powercontext.artifacts.fusion import FusionCandidate, FusionChannel, FusionSelection, fuse
 from powercontext.artifacts.search import (
     ArtifactSearchContractError,
     ArtifactSearchExecutionContext,
@@ -133,13 +133,11 @@ class ExperienceArtifactSearcher:
         self._vector_readiness = vector_readiness
         self.recall_channel_weights = recall_channel_weights
 
-    def _default_fusion(self, mode: str) -> RrfParameters:
-        if mode == "hybrid":
-            share = self.recall_channel_weights.vector / len(EXPERIENCE_VECTOR_RANKINGS)
-            return RrfParameters(
-                weights={"text": self.recall_channel_weights.fts, **dict.fromkeys(EXPERIENCE_VECTOR_RANKINGS, share)}
-            )
-        return RrfParameters()
+    def _default_weights(self, mode: str) -> dict[str, float]:
+        if mode != "hybrid":
+            return {}
+        share = self.recall_channel_weights.vector / len(EXPERIENCE_VECTOR_RANKINGS)
+        return {"text": self.recall_channel_weights.fts, **dict.fromkeys(EXPERIENCE_VECTOR_RANKINGS, share)}
 
     @property
     def hybrid_available(self) -> bool:
@@ -368,11 +366,12 @@ class ExperienceArtifactSearcher:
         recovery_admission: AdmissionFloor | None = None,
     ) -> ExperienceSearchOutcome:
         mode = "hybrid" if request is None else request.mode
-        fusion = (
-            request.fusion_parameters()
-            if request is not None and request.fusion is not None
-            else self._default_fusion(mode)
-        )
+        if request is not None and request.fusion is not None:
+            fusion = request.fusion
+            weights = request.fusion_parameters().weights
+        else:
+            fusion = FusionSelection(method="rrf")
+            weights = self._default_weights(mode)
         try:
             async with self._read(scope, context) as connection:
                 return await self._rank_hybrid(
@@ -385,6 +384,7 @@ class ExperienceArtifactSearcher:
                     None if request is None else request.min_score,
                     mode=mode,
                     fusion=fusion,
+                    weights=weights,
                     recovery_admission=recovery_admission,
                 )
         except RepositoryNotFoundError as error:
@@ -401,7 +401,8 @@ class ExperienceArtifactSearcher:
         min_score: float | None,
         *,
         mode: str,
-        fusion: RrfParameters,
+        fusion: FusionSelection,
+        weights: dict[str, float],
         recovery_admission: AdmissionFloor | None,
     ) -> ExperienceSearchOutcome:
         candidate_limit = max(32, limit * 4)
@@ -424,12 +425,12 @@ class ExperienceArtifactSearcher:
             text_ranking = tuple(
                 FusionCandidate(_identity(hit.artifact_ref), rank) for rank, hit in enumerate(lexical.hits, 1)
             )
-            rankings.append(FusionChannel("text", fusion.weights.get("text", 1.0), text_ranking))
+            rankings.append(FusionChannel("text", weights.get("text", 1.0), text_ranking))
         # Gaining a second channel can lift an already admitted revision above the fused cutoff.
         recoverable = False
         if (
             recovery_admission is not None
-            and fusion.weights.get("text", 1.0) > 0
+            and weights.get("text", 1.0) > 0
             and lexical.admission is not None
             and lexical.admission.may_recover
         ):
@@ -438,7 +439,7 @@ class ExperienceArtifactSearcher:
         semantic: dict[_Identity, float] = {}
         if self._vector_index is not None and query_vector is not None:
             for name, channel in EXPERIENCE_VECTOR_RANKINGS.items():
-                weight = fusion.weights.get(name, 1.0)
+                weight = weights.get(name, 1.0)
                 ranking = []
                 distances = await self._vector_index.search(
                     connection, scope, query_vector, candidate_limit, channel=channel
@@ -460,7 +461,7 @@ class ExperienceArtifactSearcher:
                     if weight > 0:
                         semantic[key] = max(semantic.get(key, -1.0), similarity)
                 rankings.append(FusionChannel(name, weight, tuple(ranking)))
-        fused = fuse_rrf(rankings, fusion, tie_break=lambda key: key)
+        fused = fuse(rankings, fusion, tie_break=lambda key: key)
         selected = tuple(hit for hit in fused if min_score is None or hit.score >= min_score)[:limit]
         matches = tuple(
             ArtifactSearchMatch(

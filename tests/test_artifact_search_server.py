@@ -310,6 +310,7 @@ def test_artifact_search_http_reports_family_validation_paths_and_nonfinite_nest
         ({"mode": "text", "admission": {"min_semantic_similarity": 0.3}}, ["admission", "min_semantic_similarity"]),
         ({"mode": "vector", "admission": {"lexical_coverage": 0.5}}, ["admission", "lexical_coverage"]),
         ({"mode": "vector", "admission": {"lexical_min_matched_terms": 2}}, ["admission", "lexical_min_matched_terms"]),
+        ({"fusion": {"method": "unknown"}}, ["fusion", "method"]),
         (
             {"mode": "vector", "fusion": {"method": "rrf", "params": {"weights": {"vector": 1}}}},
             ["fusion", "params", "weights", "vector"],
