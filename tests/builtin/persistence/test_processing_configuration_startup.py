@@ -643,6 +643,34 @@ def test_a_queue_without_its_extra_is_refused_before_a_widening_is_adopted(tmp_p
     )
 
 
+@pytest.mark.parametrize(
+    ("url", "refusal"),
+    [
+        pytest.param("http://queue.test", "Redis URL must specify one of the following schemes", id="scheme"),
+        pytest.param("redis://queue.test:port", "Port could not be cast to integer value", id="port"),
+    ],
+)
+def test_a_queue_with_a_refused_url_is_refused_before_a_widening_is_adopted(tmp_path, url, refusal):
+    model_free = ServerSettings(database=_storage(tmp_path), mcp=McpConfig(enabled=False))
+
+    # A Redis queue parses its URL when a Supervisor opens it, which is when scheduled processing starts. Together
+    # with the first Generation model, the URL was recorded before the open refused it. The check reads the runtime
+    # configuration alone, so it holds for embedded seekDB in the same way.
+    _assert_refusal_records_nothing(
+        model_free,
+        ServerSettings(
+            database=model_free.database,
+            mcp=McpConfig(enabled=False),
+            inference=GENERATION,
+            runtime=RuntimeConfig(
+                artifact_processing_queue="redis", artifact_processing_queue_redis_url=SecretStr(url)
+            ),
+        ),
+        ValueError,
+        refusal,
+    )
+
+
 def test_inspecting_a_widening_names_the_start_that_records_it(tmp_path):
     database = _storage(tmp_path)
     prepare_server_storage(ServerSettings(database=database))

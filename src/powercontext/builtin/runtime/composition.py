@@ -1302,7 +1302,9 @@ def _redis_queue_class() -> Callable[[str], ArtifactProcessingQueue]:
     return RedisArtifactProcessingQueue
 
 
-def _redis_processing_queue(runtime: RuntimeConfig, _database: AsyncDatabase) -> ArtifactProcessingQueue:
+def _redis_queue(runtime: RuntimeConfig) -> ArtifactProcessingQueue:
+    """The Redis queue of the optional extra, on the configured URL; it connects to nothing until it is used."""
+
     return _redis_queue_class()(cast(SecretStr, runtime.artifact_processing_queue_redis_url).get_secret_value())
 
 
@@ -1310,7 +1312,7 @@ def _redis_processing_queue(runtime: RuntimeConfig, _database: AsyncDatabase) ->
 _PROCESSING_QUEUES: dict[str, Callable[[RuntimeConfig, AsyncDatabase], ArtifactProcessingQueue]] = {
     "memory": lambda _runtime, _database: InMemoryArtifactProcessingQueue(),
     "database": lambda _runtime, database: DatabaseArtifactProcessingQueue(database),
-    "redis": _redis_processing_queue,
+    "redis": lambda runtime, _database: _redis_queue(runtime),
 }
 
 
@@ -2516,18 +2518,20 @@ def _composed_model_settings(
     return settings or None
 
 
-def _validate_processing_queue(config: BuiltinConfig, bindings: Sequence[ArtifactProcessingBinding]) -> None:
+async def _validate_processing_queue(config: BuiltinConfig, bindings: Sequence[ArtifactProcessingBinding]) -> None:
     """Refuse a queue that a Supervisor of this configuration could not open. Nothing here needs storage.
 
     A queue opens with a built-in or plugin Supervisor. A dedicated Server with neither opens none, so it cannot
-    learn that the Redis extra is missing before the first Generation model declares the Families that schedule.
+    learn that the Redis extra is missing or that its URL is refused before the first Generation model declares the
+    Families that schedule. The queue is built as that open builds it and closed at once: building it parses the
+    URL, and a Redis queue connects to nothing until it is used.
     """
 
     runtime = config.runtime
     if runtime.artifact_processing_queue != "redis" or runtime.artifact_processing_role == "api":
         return
     if bindings or processing_capabilities(config) or runtime.artifact_processing_supervisor_mode == "global":
-        _redis_queue_class()
+        await _redis_queue(runtime).close()
 
 
 async def preflight_builtin_runtime(
@@ -2615,7 +2619,7 @@ async def preflight_builtin_runtime(
             injected_memory_write_gate=memory_write_gate,
             source_registry=source_registry or BUILTIN_SOURCE_REGISTRY,
         )
-        _validate_processing_queue(config, artifact_processing_bindings)
+        await _validate_processing_queue(config, artifact_processing_bindings)
 
 
 def _validate_generation_endpoint(
