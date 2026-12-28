@@ -96,7 +96,13 @@ def fuse_regions(native, facts, geometry, size):  # noqa: C901
         if group:
             groups.append(group)
         if not any(matched):
-            raise ValueError("Overlapping sources have no reliable model alignment")  # noqa: TRY003
+            # Detector padding can reach the next word even when the aligned text is separate.
+            envelope = raster_envelope(fact.characters)
+            x1, y1, x2, y2 = _bounds(geometry.from_raster(envelope, size.width, size.height))
+            if any(x1 < b[2] and x2 > b[0] and y1 < b[3] and y2 > b[1] for b in boxes):
+                raise ValueError("Overlapping sources have no reliable model alignment")  # noqa: TRY003
+            remaining.append(replace(fact, polygon=envelope))
+            continue
         for region, characters in zip(regions, matched, strict=True):
             if characters:
                 values, starts, ends = zip(*characters, strict=True)

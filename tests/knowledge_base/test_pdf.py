@@ -92,7 +92,7 @@ def test_aligned_native_lines_preserve_a_narrow_column_gutter(right_x):
     assert document.coverage.covered == 1
 
 
-@pytest.mark.parametrize("offset", [1000, 1500])
+@pytest.mark.parametrize("offset", [556, 834, 835, 1000, 1500])
 def test_native_columns_keep_tj_offsets_after_trailing_spaces(offset):
     commands = (
         f"BT /F1 12 Tf 20 TL 30 370 Td [(Left item 1 ) -{offset} (Right item 1)] TJ "
@@ -104,12 +104,22 @@ def test_native_columns_keep_tj_offsets_after_trailing_spaces(offset):
     assert document.pages[0].method == "native" and document.coverage.covered == 1
 
 
-@pytest.mark.parametrize("padding", ["   ", "    "])
+@pytest.mark.parametrize("padding", ["   ", "    ", "     "])
 def test_aligned_spaces_within_native_lines_keep_labels_with_their_values(padding):
     commands = text(f"Status:{padding}Ready", 30, 370) + text(f"Status:{padding}Complete", 30, 350)
     document = parse_pdf(pdf_bytes([commands]))
 
     assert [block.text for block in document.blocks] == ["Status: Ready\nStatus: Complete"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [("Stop writes now.", "Take backup first."), ("Stop writes.", "Take backup.")]
+)
+def test_expanded_word_spacing_does_not_create_columns(first, second):
+    commands = f"BT /F1 12 Tf 7 Tw 20 TL 30 370 Td ({first}) Tj T* ({second}) Tj ET"
+    document = parse_pdf(pdf_bytes([commands]))
+
+    assert [block.text for block in document.blocks] == [f"{first}\n{second}"]
 
 
 @pytest.mark.parametrize("body_x", [None, 46, 50])
@@ -193,18 +203,35 @@ def test_readable_digit_runs_preserve_their_order(x, y, expected):
 
 
 @pytest.mark.parametrize(
-    "commands",
+    ("commands", "expected"),
     [
-        "BT /F1 12 Tf 30 370 Td [(Hello) -278 (world)] TJ ET",
-        "BT /F1 12 Tf 30 370 Td [(Hel) -50 (lo) -278 (world)] TJ ET",
-        text("Hello", 30, 370) + text("world", 60.672, 370),
+        ("BT /F1 12 Tf 30 370 Td [(Hello) -278 (world)] TJ ET", "Hello world"),
+        ("BT /F1 12 Tf 30 370 Td [(Hel) -50 (lo) -278 (world)] TJ ET", "Hello world"),
+        ("BT /F1 12 Tf 30 370 Td [(Keep) -278 (a) -278 (copy)] TJ ET", "Keep a copy"),
+        ("BT /F1 12 Tf 30 370 Td [(S) -150 (Q) -150 (L) -278 (query)] TJ ET", "SQL query"),
+        (text("Hello", 30, 370) + text("world", 60.672, 370), "Hello world"),
     ],
 )
-def test_positioned_native_words_keep_their_separator(commands):
+def test_positioned_native_words_keep_their_separator(commands, expected):
     document = parse_pdf(pdf_bytes([commands]))
 
-    assert [block.text for block in document.blocks] == ["Hello world"]
+    assert [block.text for block in document.blocks] == [expected]
     assert document.pages[0].method == "native" and document.coverage.covered == 1
+
+
+@pytest.mark.parametrize("value", ["123.45", "BACKUP", "Keep a copy", "20 mg"])
+def test_uniform_character_spacing_preserves_words_and_numbers(value):
+    # The tracked Helvetica space includes 150 units on each side of its 278-unit advance.
+    tracked = " -578 ".join(" -150 ".join(f"({char})" for char in word) for word in value.split())
+    document = parse_pdf(
+        pdf_bytes([
+            f"BT /F1 12 Tf 30 370 Td [{tracked}] TJ ET",
+            f"BT /F1 12 Tf 30 370 Td 1.8 Tc ({value}) Tj ET",
+        ])
+    )
+
+    assert [block.text for block in document.blocks] == [value, value]
+    assert all(page.method == "native" for page in document.pages)
 
 
 def test_native_run_can_fill_a_gap_in_another_text_object():
@@ -990,6 +1017,14 @@ def test_same_line_mixed_sources_preserve_scan_suffix_and_multiple_native_fragme
     assert document.coverage.covered == 1 and document.pages[0].method == "mixed"
 
 
+def test_ocr_detector_padding_can_overlap_native_text_beside_the_scan():
+    source = mixed_pdf(text("Hello world", 28.8, 210), scan_text="1234", scan_xy=(297, 96))
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == ["Hello world 1234"]
+    assert document.coverage.covered == 1 and document.pages[0].method == "mixed"
+
+
 @pytest.mark.parametrize("right_x", [265, 300])
 def test_aligned_native_and_scanned_columns_preserve_a_narrow_gutter(right_x):
     commands = text("Left item 1", 28.8, 210) + text("Left item 2", 28.8, 184)
@@ -1082,6 +1117,20 @@ def test_partial_ocr_overlap_rejects_a_missing_final_character(monkeypatch):
     source = mixed_pdf(text("A", 28.8, 210), scan_text="BC", scan_xy=(110, 84))
     characters = (("A", box(80, 102)), ("B", box(110, 133)))
     fact = OcrRegion("ABC", 0.99, box(80, 156), "recognized", characters)
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: (fact,))
+
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(source)
+
+    assert caught.value.report is not None and caught.value.report.code == "pdf_fusion_ambiguous"
+
+
+def test_unmatched_ocr_character_straddling_native_text_is_ambiguous(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import OcrRegion, PdfOcr
+
+    source = mixed_pdf(text("Hello world", 28.8, 210), scan_text="1", scan_xy=(251, 84))
+    box = ((239, 86), (274, 86), (274, 124), (239, 124))
+    fact = OcrRegion("1", 0.99, box, "recognized", (("1", box),))
     monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: (fact,))
 
     with pytest.raises(ContentError) as caught:

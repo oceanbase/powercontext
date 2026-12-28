@@ -559,6 +559,35 @@ def _check_native_line(textpage, bounds, chars, line):
             raise ValueError("Overlapping text characters")  # noqa: TRY003
 
 
+def _positioned_word_breaks(line, chars, word_breaks):
+    """PDFium can generate spaces for every TJ offset in a tracked word."""
+    breaks = set()
+    joined = set()
+    offsets = defaultdict(list)
+    for left, right in pairwise(line):
+        generated = (left, right) in word_breaks
+        if generated:
+            breaks.add(right)
+        a, b = chars[left], chars[right]
+        if a.text_object_id != b.text_object_id or a.text.isspace() or b.text.isspace():
+            continue
+        if generated:
+            offsets[a.text_object_id].append((b.box[0] - a.box[2], left, right))
+        else:
+            joined.update((left, right))
+    # Only individually positioned glyphs provide evidence of tracking.
+    # This keeps both spaces around a one-letter word such as "a" in "Keep a copy".
+    for pairs in offsets.values():
+        isolated = [(gap, right) for gap, left, right in pairs if left not in joined and right not in joined]
+        if len(isolated) < 2:
+            continue
+        tracking = min(gap for gap, _ in isolated)
+        tracked = [index for gap, index in isolated if math.isclose(gap, tracking, rel_tol=0.01, abs_tol=1e-4)]
+        if len(tracked) > 1:
+            breaks.difference_update(tracked)
+    return breaks
+
+
 def _group_native_lines(textpage, bounds, chars, word_breaks):
     # Keep PDFium indices until each candidate baseline has been checked.
     lines = []
@@ -576,9 +605,8 @@ def _group_native_lines(textpage, bounds, chars, word_breaks):
         line.sort(key=lambda i: chars[i].box[0])
         _check_native_line(textpage, bounds, chars, line)
         if word_breaks:
-            for previous, current in pairwise(line):
-                if (previous, current) in word_breaks:
-                    chars[current] = replace(chars[current], space_before=True)
+            for current in _positioned_word_breaks(line, chars, word_breaks):
+                chars[current] = replace(chars[current], space_before=True)
         result.append([chars[i] for i in line])
     return result
 
@@ -736,30 +764,36 @@ def _is_step_marker(value):
     return value.endswith((".", ")")) and value[:-1].isdecimal()
 
 
+def _word_spacing(line):
+    """Estimate extra word spacing from other spaces in the same native text object."""
+    gaps = defaultdict(list)
+    for left, right in pairwise(line):
+        if left.text.isspace() and left.text_object_id == right.text_object_id:
+            gaps[left.text_object_id].append(right.box[0] - left.box[2])
+    return {obj: max(0, min(values)) for obj, values in gaps.items() if len(values) > 1}
+
+
 def _column_starts(lines, *, aspect_ratio=1.0):
     """Find narrow gutters shared across baselines, excluding word and list spacing.
 
-    PDFium keeps one glyph for consecutive spaces. Allow up to four spaces of inline padding
-    when the remaining gap matches whole space advances.
     Gaps on one line are disjoint, so any interval overlapping more than itself has support on another line.
     """
     gaps = []
     for line in lines:
+        spacing = _word_spacing(line)
         run_start = 0
         for index, (previous, region) in enumerate(pairwise(line), 1):
             word_space = (region.box[3] - region.box[1]) / (3 * aspect_ratio)
             start = previous.box[2] + word_space
+            same_object = previous.text_object_id is not None and previous.text_object_id == region.text_object_id
+            if same_object and previous.text.isspace():
+                # With just one space, allow up to a line height of inline padding.
+                start += spacing.get(previous.text_object_id, 2 * word_space)
             if start >= region.box[0]:
                 continue
-            if previous.text_object_id == region.text_object_id and (previous.text.isspace() or region.text.isspace()):
-                space = previous if previous.text.isspace() else region
-                advance = space.box[2] - space.box[0]
-                gap = region.box[0] - previous.box[2]
-                if any(math.isclose(gap, count * advance, abs_tol=1e-4) for count in (1, 2, 3)):
-                    continue
             prefix = "".join(part.text for part in line[run_start:index]).strip()
             run_start = index
-            if _is_step_marker(prefix):
+            if _is_step_marker(prefix) or (same_object and prefix.endswith((":", "："))):  # noqa: RUF001
                 continue
             gaps.append((start, region.box[0], region.box))
     starts = sorted(start for start, _, _ in gaps)
