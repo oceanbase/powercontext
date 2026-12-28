@@ -198,9 +198,13 @@ Portable archive restoration imports the original records first, then rebuilds s
 model configuration. Only then can it mark the restored projections ready. Restoration cannot defer this work to startup
 or skip its own checks by relying on later backfill.
 
-Each pair takes two inputs. Normal writes and archive restores use `inference.embedding_batch_size`. Both inputs may
-share one model request. A limit of `1` requires two calls. Usage is recorded by Scope under `experience_indexing`
-for document vectors and `experience_recall` for query vectors. Reusing a query vector incurs no new call.
+Normal writes and archive restores batch inputs according to `inference.embedding_batch_size` and any configured
+token limits. When the problem and solution texts fit in one batch, a single request can produce both vectors.
+With a batch size of `1`, each request carries one text. For an oversized input, PowerContext embeds the pieces
+separately and combines their vectors into one for that channel. Splitting and retries can increase the request count.
+
+Usage is recorded by Scope under `experience_indexing` for document vectors and `experience_recall` for query vectors.
+Reusing a query vector incurs no new call.
 
 ## Online backfill for existing Experiences
 
