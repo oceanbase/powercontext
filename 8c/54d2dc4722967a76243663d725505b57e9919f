@@ -1,0 +1,37 @@
+docs/en/rfcs/3558-server-startup-migrations.md
+  s_0775e71aa8f89c::t_1faaab21449ec4 2,8
+  s_e35e48f4e4a7e8::t_27b13b9c12d3c7 19-31,49-65,112-124,127-134,141-156,161-170,210-211,213-234,236,238,240,247-254,256-274,276-302,304,311-318,326-328
+  s_e35e48f4e4a7e8::t_340ca6ca533fd0 255,275,303
+  s_e35e48f4e4a7e8::t_dd2a06a8a0cd28 212
+  s_e35e48f4e4a7e8::t_c9adb4dee825bb 235,237,239
+docs/zh/rfcs/3558-server-startup-migrations.md
+  s_0775e71aa8f89c::t_8beeed1231c3eb 2,8
+  s_e35e48f4e4a7e8::t_27b13b9c12d3c7 19-31,49-65,112-124,127-134,141-156,161-170,210-211,213-234,236,238,240,247-254,256-302,304,311-318,326-328
+  s_e35e48f4e4a7e8::t_340ca6ca533fd0 255,303
+  s_e35e48f4e4a7e8::t_c9adb4dee825bb 235,237,239
+  s_e35e48f4e4a7e8::t_dd2a06a8a0cd28 212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "8c54d2dc4722967a76243663d725505b57e9919f",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_e35e48f4e4a7e8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26df5-c44c-7e03-a430-40fdbc3eae0d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
