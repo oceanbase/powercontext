@@ -111,7 +111,7 @@ powercontext candidate approve --scope-id "$SCOPE_ID" "$CANDIDATE_ID" --expected
 - **双基准与独立证据**：Atomic Memory 与其他制品统一使用 `ArtifactTagTarget(family="atomic-memory", ...)` 与精确 `basis_ref`；目标仅作比较上下文，须提供独立证据。生成后 `candidate.kind="tag"`，经统一 `/v1/candidates/*` 路由审核；批准时同时校验 `ETag` 与正文版本，原子替换标签且不新建 Artifact Revision。
 - **修订边界**：修订须提交完整 proposal，不可篡改原始 `target`、`expected_etag`、正文基准或 `before_tags` 绕过冲突；省略证据集合沿用原证据，显式数组则整体替换。支持制品引用的读权限会在批准时重新校验。
 - **上限超限处理**：Dream 生成超限提案时运行以 `invalid_generation_output` 失败且不建候选。修订或批准 `after_tags` 超出生效上限的存量候选返回 `422 invalid_request`（`details.field="after_tags"`、`details.reason="tag_limit_exceeded"` 及 `details.limit`；嵌入式 `catalog_changes.propose` 抛出 `InvalidCandidateError`），目标保持不变。
-- **收件箱冲突**：统一收件箱按稳定排序与游标混排制品和标签候选。遇到候选版本过期、目标变化、证据撤销或 `ETag` 变更时，候选保持 `pending` 并返回冲突；`no_change` 与 `needs_evidence` 不创建候选。
+- **收件箱冲突**：统一收件箱按稳定排序与游标混排制品和标签候选。遇到候选版本过期、目标变化、证据撤销或 `ETag` 变更时，待审核候选保持 `pending` 并返回冲突；授权检查通过后，批准已被拒绝的标签候选会直接返回终态错误，不再校验证据、正文基准或 `ETag`；对已批准的标签候选使用相同版本重复批准会返回已保存的结果，版本不匹配则返回版本冲突。`no_change` 与 `needs_evidence` 不创建候选。
 
 ## 修订一条 Atomic Memory
 
