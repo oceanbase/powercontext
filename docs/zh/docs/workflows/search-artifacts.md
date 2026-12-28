@@ -90,6 +90,9 @@ Content-Type: application/json
 每路候选的余弦相似度须达到 `admission.min_semantic_similarity`（默认 `0.3`，范围 `[-1, 1]`）。
 混合模式再加入 `text`。任一正权重通道命中即可入选，多路命中时各路的 [RRF 得分](search-fusion.md) 相加，同一条经验只返回一次。
 
+在 `vector` 和 `hybrid` 模式下，每个通道最多取 `min(100, max(32, 4 × limit))` 条候选参与融合。
+即使请求 `limit=200`，只有一路命中时也最多返回 100 条。多路命中不同经验时，合并去重后可以返回超过 100 条。
+
 默认情况下，向量模式两路等权。混合模式将 `recall_fts_weight` 分配给文本，将 `recall_vector_weight` 平分给两路向量。
 只想按问题排名时，可将解决办法的权重设为零。
 

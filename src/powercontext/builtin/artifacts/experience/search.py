@@ -168,6 +168,7 @@ def experience_searchable_text(content: ExperienceContent, /) -> str:
     return analyze_text(experience_search_text(content))
 
 
+MAX_EXPERIENCE_CHANNEL_CANDIDATES = 100
 EXPERIENCE_VECTOR_CHANNELS: tuple[str, str] = ("trigger", "resolution")
 EXPERIENCE_VECTOR_RANKINGS: dict[str, str] = {f"{channel}_vector": channel for channel in EXPERIENCE_VECTOR_CHANNELS}
 EXPERIENCE_VECTOR_RECIPE = "experience.vector.trigger-resolution.v1"
@@ -203,6 +204,7 @@ __all__ = [
     "EXPERIENCE_VECTOR_CHANNELS",
     "EXPERIENCE_VECTOR_RANKINGS",
     "EXPERIENCE_VECTOR_RECIPE",
+    "MAX_EXPERIENCE_CHANNEL_CANDIDATES",
     "ExperienceSearchHit",
     "ExperienceSearchOutcome",
     "ExperienceSearchRequest",

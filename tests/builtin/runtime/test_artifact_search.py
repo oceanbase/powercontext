@@ -203,14 +203,23 @@ def test_sqlite_experience_equal_distances_keep_the_same_top_results() -> None:
         async with open_builtin_runtime(config, embedding_model=_ExperienceEmbedding()) as runtime:
             scope = await _scope(runtime)
             records = runtime.records.for_scope(scope)
-            ids = []
-            for i in range(64):
-                write = ArtifactWrite(content=_content("experience", f"compatible {i}").model_dump())
-                ids.append((await records.create_artifact("experience", write)).artifact_id)
             search = runtime.artifacts.for_scope(scope)
-            for limit in (8, 16):
+            ids = []
+            # Ties can cross the cutoff, fit entirely inside it or span the 100-candidate cap.
+            for total, limit, expected in ((64, 8, 8), (64, 16, 16), (101, 200, 100)):
+                for i in range(len(ids), total):
+                    write = ArtifactWrite(content=_content("experience", f"compatible {i}").model_dump())
+                    ids.append((await records.create_artifact("experience", write)).artifact_id)
                 result = await search.search("experience", {"query": "rollback", "mode": "vector", "limit": limit})
-                assert [match.artifact_ref.artifact_id for match in result.matches] == sorted(ids)[:limit]
+                assert [match.artifact_ref.artifact_id for match in result.matches] == sorted(ids)[:expected]
+
+            # The cap applies to each ranking, so a text-only hit can still extend the fused result.
+            write = ArtifactWrite(content=_content("experience", "rollback").model_dump())
+            await records.create_artifact("experience", write)
+            hybrid = await search.search("experience", {"query": "rollback", "mode": "hybrid", "limit": 200})
+            assert len(hybrid.matches) == 101
+            text = await search.search("experience", {"query": "compatible", "mode": "text", "limit": 200})
+            assert len(text.matches) == 101
 
     asyncio.run(scenario())
 

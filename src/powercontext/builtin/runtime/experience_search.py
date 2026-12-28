@@ -40,7 +40,10 @@ from powercontext.builtin.artifacts.experience import (
     ExperienceSearchOutcome,
     ExperienceSearchRequest,
 )
-from powercontext.builtin.artifacts.experience.search import EXPERIENCE_VECTOR_RANKINGS
+from powercontext.builtin.artifacts.experience.search import (
+    EXPERIENCE_VECTOR_RANKINGS,
+    MAX_EXPERIENCE_CHANNEL_CANDIDATES,
+)
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.memory.models import EmbeddingProfile, MemoryQueryEmbedding
 from powercontext.builtin.artifacts.search import (
@@ -365,6 +368,8 @@ class ExperienceArtifactSearcher:
         fusion: RrfParameters,
     ) -> ExperienceSearchOutcome:
         candidate_limit = max(32, limit * 4)
+        if mode != "text":
+            candidate_limit = min(MAX_EXPERIENCE_CHANNEL_CANDIDATES, candidate_limit)
         rows = (
             await self._index.search(connection, scope, "experience", query, candidate_limit, admission=admission)
             if mode != "vector"

@@ -111,6 +111,10 @@ Each channel admits matches with cosine similarity at least `admission.min_seman
 range `[-1, 1]`). Hybrid mode adds `text`. A match in any positive-weight channel can qualify. Matching multiple
 channels adds their [RRF contributions](search-fusion.md) to one result.
 
+In `vector` and `hybrid` modes, each channel contributes up to `min(100, max(32, 4 × limit))` candidates to fusion.
+Even with `limit=200`, a single matching channel can return at most 100 results. If channels match different
+Experiences, the combined results can exceed 100 after deduplication.
+
 By default, vector mode weights both rankings equally. Hybrid mode assigns `recall_fts_weight` to text and half
 of `recall_vector_weight` to each vector ranking. To rank only by the problem, set the solution weight to zero.
 
