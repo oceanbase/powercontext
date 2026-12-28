@@ -1563,6 +1563,22 @@ async def test_personal_service_grants_can_be_retired_after_rotation(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_read_token_follows_observer_grant_for_capabilities(tmp_path: Path):
+    async with running_server(tmp_path, public_cli=True) as client:
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        admin, _ = await _bootstrap_admin(client, operator)
+        reader = await _personal_token(client, admin, "read")
+        extended = "/v1/capabilities?include_vector_backfill=true"
+        assert (await client.get(extended, headers=reader)).status_code == 403
+
+        await _grant_server_role(client, operator, admin, "server.observer", "powercontext")
+        default = await client.get("/v1/capabilities", headers=reader)
+        assert default.status_code == 200 and "vector_backfill" not in default.json()
+        details = await client.get(extended, headers=reader)
+        assert details.status_code == 200 and "vector_backfill" in details.json()
+
+
+@pytest.mark.anyio
 async def test_selected_project_token_constrains_an_admin_with_both_project_grants(tmp_path: Path):
     async with running_server(tmp_path, public_cli=True) as client:
         operator = _headers(ADMIN_AUTHORIZATION_VALUE)

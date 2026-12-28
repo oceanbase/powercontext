@@ -74,6 +74,13 @@
       "schemas/mysql-000.json"
     ]
   },
+  "sqlite_vector_upgrades": [
+    "schemas/sqlite-000.json"
+  ],
+  "gateway_state": {
+    "revision": "000",
+    "sqlite_fingerprint": "7c8fa85adfb184654aefcd09b064b7112d493f91d04c064a316fb92453cc0ffc"
+  },
   "sqlite_baselines": {
     "11e8770068a5fe32dfb25681564dbbe586ba0fd0238ed01adf1b09dde8a49f22": "s1300"
   },
@@ -127,7 +134,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "1be2beb39e599b08468b986f43d327f493235787a4120fb26472a0b437a2e073"
+      "2e890fe89520a688d8c4af63742a242d2f454ad342f6ad47a6279505eb7b5dc5"
     ]
   },
   "affected_objects": [
@@ -249,6 +256,8 @@
     "pc_topic_memory_work_budgets",
     "pc_source_runners",
     "pc_source_collect_targets",
+    "ix_pc_dream_operation_list",
+    "pc_vector_backfill_state",
     "ix_pc_invitation_codes_member",
     "ix_pc_org_members_account",
     "ix_pc_org_members_email",
@@ -404,6 +413,29 @@
         "seekdb",
         "oceanbase"
       ]
+    },
+    {
+      "id": "vector_backfill",
+      "revision": "000",
+      "kind": "data",
+      "module": "vector_backfill_000.py",
+      "resources": [
+        "source_collection_readiness.py",
+        "server_domain.py",
+        "server_vector_domain.py",
+        "atomic_memory_readiness_1300.py",
+        "dream/upgrade.py",
+        "dream/schema.json",
+        "plugin_artifact_readiness.py"
+      ],
+      "depends_on": [
+        "source_collection"
+      ],
+      "backends": [
+        "sqlite",
+        "seekdb",
+        "oceanbase"
+      ]
     }
   ],
   "domain_readiness": {
@@ -474,7 +506,7 @@
       "atomic_memory_evidence_projection"
     ],
     "000": [
-      "source_collection",
+      "vector_backfill",
       "portable_storage",
       "atomic_memory_evidence_projection"
     ]

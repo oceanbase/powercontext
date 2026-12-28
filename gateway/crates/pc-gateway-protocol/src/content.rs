@@ -84,7 +84,9 @@ fn fields(raw: Option<&RawValue>) -> Fields<'_> {
 }
 
 fn array(raw: Option<&RawValue>) -> Vec<&RawValue> {
-    raw.and_then(|r| serde_json::from_str(r.get()).ok())
+    // RawValue is validated JSON. Avoid decoding a text response just to reject it as an array.
+    raw.filter(|r| r.get().starts_with('['))
+        .and_then(|r| serde_json::from_str(r.get()).ok())
         .unwrap_or_default()
 }
 

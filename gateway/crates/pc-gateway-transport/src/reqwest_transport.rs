@@ -240,6 +240,7 @@ impl Drop for BufferedBody<'_> {
     fn drop(&mut self) {
         if self.project_sse {
             self.observation.stream_complete = Some(false);
+            self.observation.stream_ended = Some(false);
             self.observation.stream_usage = EventStream::interrupted_usage(&mut self.bytes);
         }
     }
@@ -351,6 +352,7 @@ impl Transport for ReqwestTransport {
                     .projection
                     .expect_chat_choices(observation.requested_chat_choices.unwrap_or(1));
                 observation.stream_complete = Some(false);
+                observation.stream_ended = Some(false);
                 while let Some(chunk) = next_chunk(&mut stream, &progress, self.timeout).await {
                     let chunk = match chunk {
                         Ok(chunk) if chunk.is_empty() => continue,
@@ -415,10 +417,12 @@ impl Transport for ReqwestTransport {
                 }
                 let complete_ms = start.elapsed().as_millis() as u64;
                 observation.response_complete_ms = Some(complete_ms);
+                events.finish();
                 observation.stream_complete = Some(events.projection.completed());
+                let ended = events.projection.ended();
+                observation.stream_ended = Some(ended);
                 observation.stream_terminal = events.projection.terminal();
                 observation.stream_tools = events.projection.replay_tools();
-                let ended = events.projection.ended();
                 if !ended {
                     progress.fail(TransportFailure::MissingTerminal);
                 }
@@ -623,11 +627,14 @@ impl Transport for ReqwestTransport {
                     .projection
                     .expect_chat_choices(observation.requested_chat_choices.unwrap_or(1));
                 events.push(&body);
+                events.finish();
                 observation.stream_complete = Some(events.projection.completed());
+                let ended = events.projection.ended();
+                observation.stream_ended = Some(ended);
                 observation.stream_terminal = events.projection.terminal();
                 observation.stream_tools = events.projection.replay_tools();
                 observation.stream_usage = events.projection.usage().cloned();
-                if !events.projection.ended() {
+                if !ended {
                     progress.fail(TransportFailure::MissingTerminal);
                 }
                 if events.projection.completed() {
