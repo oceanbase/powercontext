@@ -1,0 +1,23 @@
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_490f7ce45ee264 6
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_0775e71aa8f89c::t_fe184fa0680fc2 291-293
+tests/builtin/runtime/test_vector_online_backfill.py
+  s_0775e71aa8f89c::t_2f935b5b6b0888 434,438
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "ed6e194a7b9f4334652867b847f3e459326034f5",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
