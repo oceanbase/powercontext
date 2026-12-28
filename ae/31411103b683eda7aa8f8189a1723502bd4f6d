@@ -1,0 +1,47 @@
+src/powercontext/builtin/persistence/migrations/connections.py
+  s_0775e71aa8f89c::t_bf2e2936379df9 49,130,133-134
+src/powercontext/builtin/persistence/migrations/locking.py
+  s_0775e71aa8f89c::t_6e11c73825fcb2 70,75-76,82,84-86,95,99,104-109
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_dd31acb12ad047 418-419,452-453,635,646-657,804-818,841-846,959,963,989,1099-1104
+src/powercontext/builtin/persistence/migrations/sqlite.py
+  s_0775e71aa8f89c::t_72046555508a19 304,325-330,383,499-502,588-604,678-688
+src/powercontext/builtin/persistence/migrations/startup_guard.py
+  s_0775e71aa8f89c::t_1108dbc289b8cc 26,76-91,160
+src/powercontext/builtin/persistence/seekdb/profile.py
+  s_0775e71aa8f89c::t_ead01189df9b29 21,198,205-207
+src/powercontext/server/database_migration.py
+  s_0775e71aa8f89c::t_792b5d1a157aca 34-38,94,98-103,112-113
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_cdf0a9278eb62e 75-80,172,370-425,427-442,549,725,974,976,980-982,1391,1422
+tests/builtin/persistence/test_database_migration_connections.py
+  s_0775e71aa8f89c::t_873a3817436e3c 181,184,187,197
+tests/builtin/persistence/test_full_server_migrations.py
+  s_0775e71aa8f89c::t_c096a06f1af66e 104-169
+tests/builtin/persistence/test_mysql_vector_admission.py
+  s_0775e71aa8f89c::t_1dda31fffa35f9 216-246
+tests/builtin/persistence/test_seekdb_profile.py
+  s_0775e71aa8f89c::t_894cf7fe595dbe 18,23,34-35,175-196
+tests/builtin/persistence/test_startup_guard.py
+  s_0775e71aa8f89c::t_c3796efd2ca2cb 24,27,91-116
+tests/test_database_migration_cli.py
+  s_0775e71aa8f89c::t_cc80df2bdd217e 138-168
+tests/test_service_maintenance.py
+  s_0775e71aa8f89c::t_0b03f21b95f492 22,25,114-123,199,201-206,214-307,312,359,678,705,807
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "ae31411103b683eda7aa8f8189a1723502bd4f6d",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
