@@ -1554,7 +1554,7 @@ def test_setup_claude_code_upgrades_and_preserves_disablement_and_capture_prefer
     config_dir.mkdir()
     settings: dict[str, Any] = {
         "enabledPlugins": {"powercontext@powercontext": False},
-        "pluginConfigs": {"powercontext@powercontext": {"options": {"capture_prompts": False}}},
+        "pluginConfigs": {"powercontext@powercontext": {"options": {"capture_prompts": False, "prompt_recall": False}}},
     }
     (config_dir / "settings.json").write_text(json.dumps(settings))
     installed = [{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.1", "enabled": False}]
@@ -1598,6 +1598,7 @@ def test_setup_claude_code_upgrades_and_preserves_disablement_and_capture_prefer
     assert "0.2.0" in persisted["statusLine"]["command"]
     assert persisted["enabledPlugins"]["powercontext@powercontext"] is False
     assert persisted["pluginConfigs"]["powercontext@powercontext"]["options"]["capture_prompts"] is False
+    assert persisted["pluginConfigs"]["powercontext@powercontext"]["options"]["prompt_recall"] is False
 
 
 def test_setup_claude_code_ignores_a_project_scoped_plugin_when_updating_user_scope(

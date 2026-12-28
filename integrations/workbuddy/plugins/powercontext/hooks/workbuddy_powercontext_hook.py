@@ -113,9 +113,10 @@ def main(settings: WorkBuddyPluginSettings | None = None) -> int:
         prompt = _prompt(payload)
         cwd = payload.get("cwd")
         context = None
-        if prompt is not None and prompt.strip() and isinstance(cwd, str):
+        enabled = settings.prompt_recall or settings.capture_prompts
+        if enabled and prompt is not None and prompt.strip() and isinstance(cwd, str):
             safe_prompt = scrub_secrets(prompt, settings.authorization)
-            query = _recall_query(safe_prompt)
+            query = _recall_query(safe_prompt) if settings.prompt_recall else ""
             http_deadline = monotonic() + settings.http_budget_seconds
             scope_id = _resolve_scope(
                 cwd,

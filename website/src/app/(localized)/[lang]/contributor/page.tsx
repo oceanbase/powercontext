@@ -18,8 +18,12 @@ import { notFound } from 'next/navigation';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
 import { SiteFooter } from '@/components/site-footer';
 import { Directory } from '@/components/contributors/directory';
+import { FestiveBackdrop, FestiveScript } from '@/components/contributors/festive/festive-backdrop';
+import { FestiveToggle } from '@/components/contributors/festive/festive-toggle';
 import styles from '@/components/contributors/contributors.module.css';
-import { contributors } from '@/lib/contributors';
+import { annualKeyword } from '@/lib/contributor-annual';
+import { contributors, getContributor } from '@/lib/contributors';
+import { FESTIVE_CHRISTMAS_ENABLED } from '@/lib/festive';
 import { isLanguage } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
 import { baseOptions } from '@/lib/site';
@@ -40,14 +44,21 @@ export async function generateMetadata({ params }: Props) {
     translations: { en: '/en/contributor/', zh: '/zh/contributor/' },
   });
 }
+const people = contributors.map((person) => ({
+  ...person,
+  annual: FESTIVE_CHRISTMAS_ENABLED ? annualKeyword(person, getContributor(person.login)!.history) : undefined,
+}));
 export default async function Page({ params }: Props) {
   const { lang } = await params;
   if (!isLanguage(lang)) notFound();
   const maintainers = contributors.filter((p) => p.role === 'Maintainer').length;
   return (
-    <HomeLayout {...baseOptions(lang)}>
+    <HomeLayout {...baseOptions(lang, FESTIVE_CHRISTMAS_ENABLED && <FestiveToggle lang={lang} />)}>
+      <FestiveScript />
+      <FestiveBackdrop />
       <main className={styles.main}>
-        <p className={styles.eyebrow}>
+        {FESTIVE_CHRISTMAS_ENABLED && <FestiveToggle lang={lang} floating />}
+        <p className={FESTIVE_CHRISTMAS_ENABLED ? `${styles.eyebrow} ${styles.besideSwitch}` : styles.eyebrow}>
           <span>IRIS / 2026</span>
           <span>
             {contributors.length} {copy[lang].people}
@@ -58,7 +69,7 @@ export default async function Page({ params }: Props) {
         </p>
         <h1>{copy[lang].title}</h1>
         <p className={styles.lead}>{copy[lang].lead}</p>
-        <Directory lang={lang} people={contributors} />
+        <Directory lang={lang} people={people} />
       </main>
       <SiteFooter lang={lang} />
     </HomeLayout>

@@ -1375,6 +1375,7 @@ DREAM_RUNS_TABLE = Table(
     UniqueConstraint("scope_id", "principal_key", "idempotency_key", name="uq_pc_dream_idempotency"),
     Index("ix_pc_dream_dispatch", "scope_id", "operation", "status", "request_generation"),
     Index("ix_pc_dream_list", "scope_id", "accepted_at", "run_id"),
+    Index("ix_pc_dream_operation_list", "scope_id", "operation", "accepted_at", "run_id"),
     CheckConstraint("generation >= 0", name="ck_pc_dream_generation"),
     Index("ix_pc_dream_runs_proposal_fingerprint", "scope_id", "principal_key", "proposal_fingerprint"),
 )
@@ -1542,6 +1543,29 @@ LEXICAL_PROJECTION_VERSIONS_TABLE = Table(
     SHARED_METADATA,
     Column("projection", String(128), primary_key=True),
     Column("analyzer_version", String(64), nullable=False),
+)
+
+VECTOR_BACKFILL_STATE_TABLE = Table(
+    "pc_vector_backfill_state",
+    SHARED_METADATA,
+    Column("family", identity_string(MAX_ARTIFACT_FAMILY_LENGTH), primary_key=True),
+    Column("profile_fingerprint", identity_string(64), nullable=False),
+    Column("status", identity_string(16), nullable=False),
+    Column("cursor_json", Text),
+    Column("progress_json", Text, nullable=False),
+    Column("last_error_code", identity_string(64)),
+    Column("verified_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql")),
+    Column("updated_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
+    CheckConstraint("family IN ('atomic-memory', 'topic-memory')", name="ck_pc_vector_backfill_family"),
+    CheckConstraint("status IN ('running', 'verifying', 'failed', 'completed')", name="ck_pc_vector_backfill_status"),
+    CheckConstraint(
+        "(status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)",
+        name="ck_pc_vector_backfill_verified",
+    ),
+    CheckConstraint(
+        "(status = 'failed' AND last_error_code IS NOT NULL) OR (status <> 'failed' AND last_error_code IS NULL)",
+        name="ck_pc_vector_backfill_error",
+    ),
 )
 
 BUILTIN_TABLES = (
