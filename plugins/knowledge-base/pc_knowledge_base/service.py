@@ -22,27 +22,30 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from functools import cache, partial
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, TypedDict
 
 import jieba
 
+from pc_knowledge_base.checkpoints import ProcessingCheckpointStore, valid_vector
 from pc_knowledge_base.content import (
+    PARSERS,
     ContentError,
     Snapshots,
     assign_section_keys,
     build_doc_index,
     build_index_text,
+    check_magic,
+    check_size,
     chunk_document,
     extract_high_confidence_identifiers,
     extract_identifiers,
     extract_markdown_links,
     identifier_token,
     index_text_hash,
-    parser_for,
-    parser_profile,
     project_legacy_chunk_locator,
     reconcile_markdown_edit,
     reconcile_slice_removals,
@@ -52,7 +55,14 @@ from pc_knowledge_base.content import (
 )
 from pc_knowledge_base.embedding import Embedding
 from pc_knowledge_base.models import ChunkEdit, Chunking, Retrieve, canonical, identity
-from pc_knowledge_base.parser_contract import can_reuse_parse, context_locator, parse_locator
+from pc_knowledge_base.parse_cache import ParseCache
+from pc_knowledge_base.parser_contract import (
+    ParserAdapter,
+    can_reuse_parse,
+    context_locator,
+    parse_locator,
+    parsed_result_id,
+)
 from pc_knowledge_base.sources import FileEvidence, ProcessEvidence
 from pc_knowledge_base.store import Store, defaults, resources, spaces
 from powercontext.plugins import (
@@ -64,6 +74,48 @@ from powercontext.plugins import (
     SearchHit,
     SearchResult,
 )
+
+MAX_PROCESSING_ATTEMPTS = 3
+EMBEDDING_BATCH_SIZE = 64
+
+
+def _classify_content_error(error: Exception) -> str:
+    message = str(error).lower()
+    if "unable to verify" in message or "renderer" in message:
+        return "renderer_unavailable"
+    if "encrypt" in message or "password" in message:
+        return "encrypted_unsupported"
+    # The image adapter reports decode errors and decompression bombs with the same message.
+    if "invalid" in message and isinstance(error.__cause__, OSError):
+        return "corrupt_input"
+    if "exceed" in message or "limit" in message:
+        return "preflight_limit_exceeded"
+    if any(word in message for word in ("changed", "forgotten", "profile", "manual edits", "revision")):
+        return "conflict"
+    if any(
+        word in message
+        for word in (
+            "corrupt",
+            "invalid",
+            "decode",
+            "utf-8",
+            "no extractable",
+            "no recognized",
+            "empty",
+            "checksum",
+            "extraction failed",
+            "mapping failed",
+            "malformed",
+            "no text",
+        )
+    ):
+        return "corrupt_input"
+    return "processing_error"
+
+
+def _check_budget(deadline):
+    if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+        raise TimeoutError("Document processing budget expired")  # noqa: TRY003
 
 
 class RetrievalHit(TypedDict):
@@ -167,7 +219,31 @@ def integer(value, name, minimum, maximum):
 
 
 class KnowledgeBase:
-    def __init__(self, ctx, store, snapshots, embedding):
+    def __init__(
+        self,
+        ctx,
+        store,
+        snapshots,
+        embedding,
+        *,
+        parsers: Mapping[str, ParserAdapter] | None = None,
+        parse_cache=None,
+        max_processing_attempts: int = MAX_PROCESSING_ATTEMPTS,
+        soft_time_budget_seconds: float = 480.0,
+        embedding_batch_size: int = EMBEDDING_BATCH_SIZE,
+    ):
+        self._max_processing_attempts = max_processing_attempts
+        self._soft_time_budget_seconds = soft_time_budget_seconds
+        self._embedding_batch_size = embedding_batch_size
+        self.checkpoints = (
+            ProcessingCheckpointStore(snapshots.root.parent / "processing-checkpoints")
+            if hasattr(snapshots, "root")
+            else None
+        )
+        self.parse_cache = parse_cache
+        if parse_cache is None and hasattr(snapshots, "root"):
+            self.parse_cache = ParseCache(snapshots.root.parent / "parse-cache")
+        self.parsers = PARSERS if parsers is None else parsers
         self.ctx, self.store, self.snapshots, self.embedding = ctx, store, snapshots, embedding
         self._index_gaps: dict[str, tuple[str, str, bool]] = {}
 
@@ -325,6 +401,10 @@ class KnowledgeBase:
             fail("Settings changed; refresh before retrying")
         return await self.settings(request.scope_id)
 
+    def _adapter(self, path):
+        relative_path(path, allowed_extensions=self.parsers)
+        return self.parsers[Path(path).suffix.lower()]
+
     async def accept(
         self,
         scope,
@@ -341,7 +421,7 @@ class KnowledgeBase:
         base_revision=None,
     ):
         config = await self.settings(scope)
-        path = relative_path(path)
+        adapter = self._adapter(path)
         document = identity("document-v1", scope, collection, path)
         current = await self.ctx.reads(scope).get(document)
         if base_revision is None:
@@ -352,7 +432,31 @@ class KnowledgeBase:
             # Source contribution cannot authorize replacing another caller's document.
             # Replaying an accepted request retains its original authorization and fixed base.
             await self.ctx.require("artifact.write", scope, artifact_id=document)
-        snapshot, digest = await asyncio.to_thread(self.snapshots.save, data)
+        if existing is None and current is not None and current.lifecycle_state != "active":
+            fail("Document was forgotten and cannot be imported again")
+        maximum = adapter.capability.limits.input_bytes
+        if isinstance(data, str):
+            snapshot, digest, size, _, original_path, actual_collection = await asyncio.to_thread(
+                self.snapshots.local_to_snapshot,
+                data,
+                path,
+                max_bytes=maximum,
+                allowed_extensions=self.parsers,
+                source_format=adapter.capability.format,
+            )
+            if actual_collection != collection:
+                fail("Import directory changed during processing")
+        elif isinstance(data, Path):
+            snapshot, digest, size, _ = await asyncio.to_thread(
+                self.snapshots.save_file, data, max_bytes=maximum, source_format=adapter.capability.format
+            )
+        elif isinstance(data, bytes):
+            check_magic(data[:64], adapter.capability.format)
+            snapshot, digest = await asyncio.to_thread(self.snapshots.save, data, max_bytes=maximum)
+            size = len(data)
+        else:
+            snapshot, digest, size = data
+            check_size(size, maximum)
         original = {
             "document_id": document,
             "snapshot": snapshot,
@@ -364,6 +468,7 @@ class KnowledgeBase:
         }
         pinned = {
             **original,
+            "content_bytes": size,
             "chunking": config["value"]["chunking"],
             "embedding_profile": self.embedding.profile,
             "base_revision": base_revision,
@@ -371,13 +476,11 @@ class KnowledgeBase:
             "force_reprocess": force,
         }
         if existing is None:
-            pinned["parser_profile"] = parser_profile(path).model_dump(mode="json")
+            pinned["parser_profile"] = adapter.profile().model_dump(mode="json")
         # Implicit settings are pinned on first acceptance; a retry keeps them after configuration changes.
         digest_request = (
             identity(command) if command is not None else identity(original, pinned["manual_edits_policy"], force)
         )
-        if existing is None and current is not None and current.lifecycle_state != "active":
-            fail("Document was forgotten and cannot be imported again")
         row = await self.store.add_resource(
             scope,
             "request",
@@ -440,15 +543,15 @@ class KnowledgeBase:
         items = []
         for path in body.paths:
             try:
-                data, original_path, collection = await asyncio.to_thread(self.snapshots.local, body.root, path)
+                # Resolve the collection for authorization before durably copying a local file.
+                base, collection = await asyncio.to_thread(self.snapshots.local_identity, body.root)
                 item = await self.accept(
                     request.scope_id,
                     identity(body.idempotency_key, path),
-                    data,
+                    str(base),
                     path,
                     collection,
                     "server_directory",
-                    original_path,
                 )
                 items.append({"path": path, **item})
             except AccessDenied:
@@ -468,7 +571,12 @@ class KnowledgeBase:
             fail("relative_path and idempotency_key are required", 422)
         try:
             return await self.accept(
-                request.scope_id, key, request.body, path, identity("browser-upload-v1"), "browser_upload"
+                request.scope_id,
+                key,
+                request.body_file or request.body,
+                path,
+                identity("browser-upload-v1"),
+                "browser_upload",
             )
         except ContentError as error:
             fail(str(error), 422)
@@ -494,11 +602,11 @@ class KnowledgeBase:
         if request.body.expected_revision is not None and snapshot.ref.revision != request.body.expected_revision:
             fail("Document revision changed; refresh before reprocessing")
         content = snapshot.content
-        data = await asyncio.to_thread(self.snapshots.read, content["snapshot"], content["content_digest"])
+        size = await asyncio.to_thread(self.snapshots.verify, content["snapshot"], content["content_digest"])
         return await self.accept(
             request.scope_id,
             request.body.idempotency_key,
-            data,
+            (content["snapshot"], content["content_digest"], size),
             content["relative_path"],
             content["collection_id"],
             content["origin_kind"],
@@ -515,11 +623,11 @@ class KnowledgeBase:
         if row is None:
             fail("Request not found", 404)
         content = row["value"]["pinned"]
-        data = await asyncio.to_thread(self.snapshots.read, content["snapshot"], content["content_digest"])
+        size = await asyncio.to_thread(self.snapshots.verify, content["snapshot"], content["content_digest"])
         return await self.accept(
             request.scope_id,
             request.body.idempotency_key,
-            data,
+            (content["snapshot"], content["content_digest"], size),
             content["relative_path"],
             content["collection_id"],
             content["origin_kind"],
@@ -557,6 +665,14 @@ class KnowledgeBase:
             "document_id": document,
             "relative_path": state["pinned"]["relative_path"],
             "published_revision": expected if completed else None,
+            "error_category": None if completed else "conflict" if conflicted else state.get("error_category"),
+            "stage": "published" if completed else "failed" if conflicted else state.get("stage"),
+            "preflight": state.get("preflight"),
+            "parse_coverage": state.get("parse_coverage"),
+            "warnings": (state.get("parse_coverage") or {}).get("warnings", []),
+            "attempt_count": state.get("attempt_count", 0),
+            "embedded_chunks": state.get("embedded_chunks"),
+            "total_chunks": state.get("total_chunks"),
             "state": "completed" if completed else "failed" if conflicted else state["state"],
             "error": None if completed else "Document changed during processing" if conflicted else state.get("error"),
         }
@@ -588,13 +704,141 @@ class KnowledgeBase:
             "requests": [await self.request_status(request.scope_id, row) for row in requests],
         }
 
-    async def generate(self, request, writer):  # noqa: C901
-        if await self.store.resource(request.scope_id, "scope", "settings") is None:
-            async with writer.transaction():
-                pass
-            return
-        await self.settings(request.scope_id)
-        prepared = []
+    async def _load_cached_parse(self, digest, source_format, profile):
+        if self.parse_cache is None:
+            return None, None
+        result_id = parsed_result_id(digest, source_format, profile)
+        get_entry = getattr(self.parse_cache, "get_entry", None)
+        if get_entry is not None:
+            entry = await asyncio.to_thread(
+                get_entry,
+                result_id,
+                expected_source_digest=digest,
+                expected_format=source_format,
+                expected_profile=profile,
+            )
+            return (None, None) if entry is None else (entry.document, entry.preflight)
+        cached = await asyncio.to_thread(
+            self.parse_cache.get,
+            result_id,
+            expected_source_digest=digest,
+            expected_format=source_format,
+            expected_profile=profile,
+        )
+        return cached, None
+
+    async def _preflight_cached(self, scope, key, pinned, adapter, cached, counts):
+        if counts is None and adapter.count is not None:
+            data = await asyncio.to_thread(self.snapshots.read, pinned["snapshot"], pinned["content_digest"])
+            try:
+                counts = await asyncio.to_thread(adapter.preflight, data)
+            except ContentError:
+                await self.store.observation(scope, key, preflight={"status": "failed", "input_bytes": len(data)})
+                raise
+            if hasattr(self.parse_cache, "get_entry"):
+                await asyncio.to_thread(self.parse_cache.put, cached, preflight=counts)
+        elif counts is not None:
+            try:
+                counts.check(adapter.capability)
+            except ContentError:
+                await self.store.observation(
+                    scope, key, preflight={"status": "failed", "input_bytes": pinned.get("content_bytes")}
+                )
+                raise
+        report = {
+            "status": "passed",
+            "input_bytes": pinned.get("content_bytes"),
+            **({} if counts is None else counts.model_dump(exclude_none=True)),
+        }
+        if counts is None and cached.coverage.unit in {"page", "slide"}:
+            report[cached.coverage.unit + "s"] = cached.coverage.total
+        await self.store.observation(scope, key, stage="preflighted", preflight=report)
+
+    async def _parse(self, scope, key, state, adapter, profile):
+        pinned = state["pinned"]
+        digest = pinned["content_digest"]
+        cached, cached_counts = await self._load_cached_parse(digest, adapter.capability.format, profile)
+        if cached is not None:
+            # Resuming the same request must retain source counts independent of parse coverage.
+            if state.get("preflight", {}).get("status") != "passed":
+                await self._preflight_cached(scope, key, pinned, adapter, cached, cached_counts)
+            return cached
+        data = await asyncio.to_thread(self.snapshots.read, pinned["snapshot"], digest)
+        try:
+            counts = await asyncio.to_thread(adapter.preflight, data)
+        except ContentError:
+            await self.store.observation(scope, key, preflight={"status": "failed", "input_bytes": len(data)})
+            raise
+        report = {"status": "passed", "input_bytes": len(data), **counts.model_dump(exclude_none=True)}
+        await self.store.observation(scope, key, stage="preflighted", preflight=report)
+        # parse_document revalidates limits and coverage. Supply the already verified count for these exact bytes.
+        if adapter.count is not None:
+            adapter = replace(adapter, count=lambda _data, _limits: counts)
+        parsed = await asyncio.to_thread(adapter.parse_document, data, profile=profile)
+        if self.parse_cache is not None:
+            put_kwargs = {"preflight": counts} if hasattr(self.parse_cache, "get_entry") else {}
+            await asyncio.to_thread(self.parse_cache.put, parsed, **put_kwargs)
+        return parsed
+
+    def _validate_request(self, pinned, current):
+        if (0 if current is None else current.ref.revision) != pinned["base_revision"]:
+            raise ContentError("Document changed; submit a new processing request")  # noqa: TRY003
+        if current is not None and current.lifecycle_state != "active":
+            raise ContentError("Document was forgotten")  # noqa: TRY003
+        if pinned["embedding_profile"] != self.embedding.profile:
+            raise ContentError("Processing request uses a different embedding profile")  # noqa: TRY003
+        adapter = self._adapter(pinned["relative_path"])
+        profile = adapter.profile()
+        profile_json = profile.model_dump(mode="json")
+        if pinned.get("parser_profile", profile_json) != profile_json:
+            raise ContentError("Processing request uses a different parser profile")  # noqa: TRY003
+        if (
+            current is not None
+            and not pinned.get("force_reprocess")
+            and current.content["content_digest"] == pinned["content_digest"]
+        ):
+            recorded_profile = current.content.get("parser_profile")
+            if recorded_profile is not None and recorded_profile != profile_json:
+                raise ContentError("Parser profile changed; explicitly reprocess the document")  # noqa: TRY003
+            # Keep exact repeats of pre-profile revisions without assigning them today's parser identity.
+            legacy_revision = "parser_profile" not in current.content and "parsed_result_id" not in current.content
+            if current.content["chunking"] == pinned["chunking"] and (
+                legacy_revision
+                or can_reuse_parse(
+                    current.content.get("parsed_result_id"),
+                    pinned["content_digest"],
+                    adapter.capability.format,
+                    profile,
+                )
+            ):
+                return adapter, profile, True
+        if (
+            current is not None
+            and current.content.get("manually_modified")
+            and pinned["manual_edits_policy"] != "replace"
+        ):
+            raise ContentError("Reprocessing would replace manual edits; explicitly choose replace")  # noqa: TRY003
+        return adapter, profile, False
+
+    async def _finish(self, scope, key, *, error=None, category=None, **fields):
+        if error is not None:
+            fields.update(stage="failed", error_category=category or _classify_content_error(error))
+        elif "unchanged_revision" not in fields:
+            fields.update(stage="published")
+        try:
+            await self.store.observation(
+                scope,
+                key,
+                state="completed" if error is None else "failed",
+                error=None if error is None else str(error),
+                **fields,
+            )
+        finally:
+            if self.checkpoints is not None:
+                await asyncio.to_thread(self.checkpoints.discard, key)
+
+    async def _window(self, request):
+        items = []
         for source in request.sources:
             key = source.projection["key"]
             row = await self.store.resource(request.scope_id, "request", key)
@@ -602,112 +846,181 @@ class KnowledgeBase:
                 row is None
                 or source.projection["payload"].get("request_key") != key
                 or source.projection["payload"].get("original_source") != row["value"].get("original_source")
+                or row["value"].get("state") in {"completed", "failed"}
             ):
                 continue
             pinned = row["value"]["pinned"]
+            size = pinned.get("content_bytes")
+            if size is None and hasattr(self.snapshots, "size"):
+                try:
+                    size = await asyncio.to_thread(self.snapshots.size, pinned["snapshot"], pinned["content_digest"])
+                except (ContentError, OSError):
+                    size = None
+            items.append((size if size is not None else float("inf"), source, row["value"]))
+        return sorted(items, key=lambda item: item[0])
+
+    async def _process_document(self, scope, key, state, current, deadline):
+        pinned = state["pinned"]
+        document = pinned["document_id"]
+        adapter, profile, unchanged = self._validate_request(pinned, current)
+        if unchanged:
+            await self._finish(scope, key, unchanged_revision=current.ref.revision)
+            return None
+        # A previous invocation may have prepared this document before another one failed.
+        # Reuse the committed projection even if interrupted just before recording "prepared".
+        base = {
+            **pinned,
+            "parser_profile": profile.model_dump(mode="json"),
+            "original_source": state["original_source"],
+            "applied_request_id": key,
+            "manually_modified": False,
+        }
+        result = state.get("result_id")
+        if result and await self.store._result_exists(scope, document, result, state["total_chunks"]):
+            return {
+                **base,
+                "parsed_result_id": state["parsed_result_id"],
+                "parse_coverage": state["parse_coverage"],
+                "result_id": result,
+                "chunk_count": state["total_chunks"],
+                "title": Path(pinned["relative_path"]).name,
+            }
+        attempts = state.get("attempt_count", 0)
+        if attempts >= self._max_processing_attempts:
+            await self._exhausted(scope, key)
+            return None
+        _check_budget(deadline)
+        attempts += 1
+        await self.store.observation(scope, key, state="processing", error=None, attempt_count=attempts)
+        try:
+            parsed = await self._parse(scope, key, state, adapter, profile)
+            coverage = parsed.coverage.model_dump(mode="json")
+            await self.store.observation(
+                scope,
+                key,
+                stage="parsed",
+                parsed_result_id=parsed.result_id,
+                parse_coverage=coverage,
+                warnings=coverage["warnings"],
+            )
+            blocks = await asyncio.to_thread(chunk_document, parsed, pinned["chunking"], structured=False)
+            manifest = await self.prepare(
+                scope,
+                document,
+                {**base, "parsed_result_id": parsed.result_id, "parse_coverage": coverage},
+                blocks,
+                prior_result_id=(
+                    current.content.get("result_id")
+                    if current and current.content.get("embedding_profile") == self.embedding.profile
+                    else None
+                ),
+                request_key=key,
+                deadline=deadline,
+            )
+            await self.store.observation(scope, key, stage="prepared", embedded_chunks=len(blocks))
+        except ContentError:
+            raise
+        except Exception as error:
+            if attempts >= self._max_processing_attempts:
+                await self._exhausted(scope, key)
+                return None
+            await self.store.observation(scope, key, last_error=type(error).__name__)
+            raise
+        return manifest
+
+    async def _exhausted(self, scope, key):
+        await self._finish(
+            scope,
+            key,
+            error=ContentError("Document exceeded maximum processing attempts"),
+            category="poison_pill_exhausted",
+        )
+
+    async def generate(self, request, writer):
+        scope = request.scope_id
+        deadline = asyncio.get_running_loop().time() + self._soft_time_budget_seconds
+        if await self.store.resource(scope, "scope", "settings") is None:
+            async with writer.transaction():
+                pass
+            return
+        await self.settings(scope)
+        prepared = []
+        for _, source, state in await self._window(request):
+            key = source.projection["key"]
+            pinned = state["pinned"]
             document = pinned["document_id"]
             published = await writer.get(document, revision=pinned["base_revision"] + 1)
             if published is not None and published.content.get("applied_request_id") == key:
-                await self.store.observation(request.scope_id, key, state="completed", error=None)
+                await self._finish(scope, key)
                 continue
             current = await writer.get(document)
             try:
-                if (0 if current is None else current.ref.revision) != pinned["base_revision"]:
-                    raise ContentError("Document changed; submit a new processing request")  # noqa: TRY003, TRY301
-                if current is not None and current.lifecycle_state != "active":
-                    raise ContentError("Document was forgotten")  # noqa: TRY003, TRY301
-                if pinned["embedding_profile"] != self.embedding.profile:
-                    raise ContentError("Processing request uses a different embedding profile")  # noqa: TRY003, TRY301
-                adapter = parser_for(pinned["relative_path"])
-                profile = adapter.profile()
-                profile_json = profile.model_dump(mode="json")
-                if pinned.get("parser_profile", profile_json) != profile_json:
-                    raise ContentError("Processing request uses a different parser profile")  # noqa: TRY003, TRY301
-                if (
-                    current is not None
-                    and not pinned.get("force_reprocess")
-                    and current.content["content_digest"] == pinned["content_digest"]
-                ):
-                    recorded_profile = current.content.get("parser_profile")
-                    if recorded_profile is not None and recorded_profile != profile_json:
-                        raise ContentError("Parser profile changed; explicitly reprocess the document")  # noqa: TRY003, TRY301
-                    # Keep exact repeats of pre-profile revisions without assigning them today's parser identity.
-                    legacy_revision = (
-                        "parser_profile" not in current.content and "parsed_result_id" not in current.content
-                    )
-                    if current.content["chunking"] == pinned["chunking"] and (
-                        legacy_revision
-                        or can_reuse_parse(
-                            current.content.get("parsed_result_id"),
-                            pinned["content_digest"],
-                            adapter.capability.format,
-                            profile,
-                        )
-                    ):
-                        await self.store.observation(
-                            request.scope_id,
-                            key,
-                            state="completed",
-                            error=None,
-                            unchanged_revision=current.ref.revision,
-                        )
-                        continue
-                if (
-                    current is not None
-                    and current.content.get("manually_modified")
-                    and pinned["manual_edits_policy"] != "replace"
-                ):
-                    raise ContentError("Reprocessing would replace manual edits; explicitly choose replace")  # noqa: TRY003, TRY301
-                await self.store.observation(request.scope_id, key, state="processing", error=None)
-                data = await asyncio.to_thread(self.snapshots.read, pinned["snapshot"], pinned["content_digest"])
-                parsed = await asyncio.to_thread(adapter.parse_document, data, profile=profile)
-                blocks = await asyncio.to_thread(chunk_document, parsed, pinned["chunking"], structured=False)
-                manifest = await self.prepare(
-                    request.scope_id,
-                    document,
-                    {
-                        **pinned,
-                        "parser_profile": profile_json,
-                        "parsed_result_id": parsed.result_id,
-                        "parse_coverage": parsed.coverage.model_dump(mode="json"),
-                        "original_source": source.projection["payload"]["original_source"],
-                        "applied_request_id": key,
-                        "manually_modified": False,
-                    },
-                    blocks,
-                    prior_result_id=(
-                        current.content.get("result_id")
-                        if current and current.content.get("embedding_profile") == self.embedding.profile
-                        else None
-                    ),
-                )
-                prepared.append((source, manifest, pinned))
+                manifest = await self._process_document(scope, key, state, current, deadline)
             except ContentError as error:
-                await self.store.observation(request.scope_id, key, state="failed", error=str(error))
+                await self._finish(scope, key, error=error)
+                continue
+            if manifest is not None:
+                prepared.append((source, manifest))
         # No remote/model/index work holds a core transaction. The writer commits together with the cursor.
-        skipped = []
+        skipped = set()
         async with writer.transaction() as tx:
-            for source, manifest, pinned in prepared:
-                current = await tx.get(pinned["document_id"])
-                if (0 if current is None else current.ref.revision) != pinned["base_revision"] or (
+            for source, manifest in prepared:
+                current = await tx.get(manifest["document_id"])
+                if (0 if current is None else current.ref.revision) != manifest["base_revision"] or (
                     current is not None and current.lifecycle_state != "active"
                 ):
-                    # A synchronous edit/forget won the race. Its version remains authoritative.
-                    skipped.append(source.projection["key"])
+                    skipped.add(source.projection["key"])
                     continue
                 await tx.put(
-                    pinned["document_id"],
+                    manifest["document_id"],
                     content=manifest,
                     source_refs=[source.ref],
-                    expected_revision=pinned["base_revision"],
+                    expected_revision=manifest["base_revision"],
                 )
-        for key in skipped:
-            await self.store.observation(
-                request.scope_id, key, state="failed", error="Document changed during processing"
-            )
-        # Status reads reconcile committed publication/conflicts if observation updates are interrupted.
+        for source, _ in prepared:
+            key = source.projection["key"]
+            error = ContentError("Document changed during processing") if key in skipped else None
+            await self._finish(scope, key, error=error)
 
-    async def prepare(self, scope, document, manifest, blocks, *, prior_result_id=None):
+    async def _embed_chunks(self, scope, key, result, blocks, texts, cached, deadline):
+        profile = self.embedding.profile
+        dimension = getattr(self.embedding, "dimension", None)
+        checkpoints = self.checkpoints if key is not None else None
+        if key is not None:
+            await self.store.observation(scope, key, stage="chunked", result_id=result, total_chunks=len(blocks))
+        resumed, head = (
+            await asyncio.to_thread(checkpoints.load, key, profile, result, dimension)
+            if checkpoints is not None
+            else ({}, None)
+        )
+        hashes = [block["index_text_hash"] for block in blocks]
+        vectors = [cached[h][0] if h in cached else resumed.get(h) for h in hashes]
+        missing = [i for i, vector in enumerate(vectors) if vector is None]
+        for offset in range(0, len(missing), self._embedding_batch_size):
+            _check_budget(deadline)
+            batch = missing[offset : offset + self._embedding_batch_size]
+            inputs = [texts[i] for i in batch]
+            passages = getattr(self.embedding, "embed_passages", None)
+            if passages is not None:
+                computed = await passages(inputs, [blocks[i]["text"] for i in batch])
+            else:
+                computed = await self.embedding.embed(inputs)
+            for i, vector in zip(batch, computed, strict=True):
+                if dimension is not None and not valid_vector(vector, dimension):
+                    raise RuntimeError("Invalid embedding vector")  # noqa: TRY003
+                vectors[i] = vector
+            if checkpoints is not None:
+                batch_vectors = {hashes[i]: vectors[i] for i in batch}
+                head = await asyncio.to_thread(checkpoints.save, key, profile, result, batch_vectors, head)
+                await self.store.observation(
+                    scope, key, stage="embedding", embedded_chunks=len(blocks) - len(missing) + offset + len(batch)
+                )
+            _check_budget(deadline)
+        return vectors
+
+    async def prepare(
+        self, scope, document, manifest, blocks, *, prior_result_id=None, request_key=None, deadline=None
+    ):
         doc_path = manifest["relative_path"]
         collection_id = manifest.get("collection_id") or ""
         doc_index_payload = build_doc_index(doc_path, blocks)
@@ -726,31 +1039,6 @@ class KnowledgeBase:
             enriched_blocks.append(enriched)
             index_texts.append(idx_text)
 
-        cached = (
-            await self.store.cached_vectors(scope, document, prior_result_id, embedding_profile=self.embedding.profile)
-            if prior_result_id and hasattr(self.store, "cached_vectors")
-            else {}
-        )
-        vectors: list[list[float] | None] = [None] * len(enriched_blocks)
-        missing_indices: list[int] = []
-        missing_texts: list[str] = []
-        for idx, (block, idx_text) in enumerate(zip(enriched_blocks, index_texts, strict=True)):
-            hit_vec = cached.get(block["index_text_hash"])
-            if hit_vec is not None:
-                vectors[idx] = hit_vec
-            else:
-                missing_indices.append(idx)
-                missing_texts.append(idx_text)
-        if missing_texts:
-            embed_passages = getattr(self.embedding, "embed_passages", None)
-            if embed_passages is not None:
-                bodies = [enriched_blocks[idx]["text"] for idx in missing_indices]
-                computed = await embed_passages(missing_texts, bodies)
-            else:
-                computed = await self.embedding.embed(missing_texts)
-            for idx, vec in zip(missing_indices, computed, strict=True):
-                vectors[idx] = vec
-
         link_entries = [
             {**entry, "collection_id": collection_id} for entry in extract_markdown_links(enriched_blocks, doc_path)
         ]
@@ -758,6 +1046,14 @@ class KnowledgeBase:
         # and embedding hashes. Only those projections need a new identity.
         at_limit = len(doc_title) == 512 or any(len(link["anchor_text"]) > 256 for link in link_entries)
         result = identity("result-v2" if at_limit else "result-v1", document, self.embedding.profile, enriched_blocks)
+        cached = (
+            await self.store.cached_chunk_artifacts(
+                scope, document, prior_result_id, embedding_profile=self.embedding.profile
+            )
+            if prior_result_id and isinstance(self.store, Store)
+            else {}
+        )
+        vectors = await self._embed_chunks(scope, request_key, result, enriched_blocks, index_texts, cached, deadline)
         if isinstance(self.store, Store):
             await self.store.prepare(
                 scope,
@@ -768,6 +1064,7 @@ class KnowledgeBase:
                 index_texts=index_texts,
                 doc_index_entry=doc_index_entry,
                 link_entries=link_entries,
+                cached=cached,
             )
         else:
             await self.store.prepare(scope, document, result, enriched_blocks, vectors)
@@ -1871,4 +2168,14 @@ async def setup(ctx):
     await store.initialize()
     roots = os.environ.get("POWERCONTEXT_KB_IMPORT_ROOTS", "").split(os.pathsep)
     snapshots = await asyncio.to_thread(Snapshots, Path(root) / "snapshots", [p for p in roots if p])
-    return KnowledgeBase(ctx, store, snapshots, embedding)
+    kb = KnowledgeBase(ctx, store, snapshots, embedding)
+    await asyncio.to_thread(snapshots.cleanup_orphan_temporaries)
+    if kb.parse_cache is not None:
+        await asyncio.to_thread(kb.parse_cache.cleanup_orphan_temporaries)
+    if kb.checkpoints is not None:
+        keys = await asyncio.to_thread(kb.checkpoints.pending_keys)
+        if keys:
+            active = await store.active_requests(keys)
+            for key in set(keys) - active:
+                await asyncio.to_thread(kb.checkpoints.discard, key)
+    return kb

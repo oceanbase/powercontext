@@ -24,7 +24,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, nullcontext, suppress
 from copy import deepcopy
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -238,6 +238,7 @@ from powercontext.builtin.persistence.errors import (
 )
 from powercontext.builtin.persistence.skill_publications import SkillPublication
 from powercontext.builtin.persistence.source_collection import SourceCollectionError
+from powercontext.builtin.plugins.host_protocol import SpoolBodyRef
 from powercontext.builtin.processing_status import ProcessingStatusApplication
 from powercontext.builtin.publication import (
     ArtifactPublicationApplication,
@@ -986,6 +987,7 @@ from powercontext.server.dream_compatibility import (
     DreamContractMiddleware,
     require_extended_dream,
 )
+from powercontext.server.http_limits import declared_too_large
 from powercontext.server.metrics import HttpMetricsMiddleware, HttpResponseMetricsMiddleware, http_operations
 from powercontext.server.ownership import (
     ArtifactOwnershipGap,
@@ -998,7 +1000,9 @@ from powercontext.server.processing_status import ProcessingStatusCacheControl, 
 from powercontext.server.request_id import REQUEST_ID_HEADER, HttpRequestIdMiddleware
 from powercontext.server.retrieval_observation import observe_retrieval
 from powercontext.server.routing import EncodedPathAPIRoute
+from powercontext.server.settings import DEFAULT_PLUGIN_API_MAX_BODY_BYTES
 from powercontext.server.tracing import request_id_from_span
+from powercontext.server.upload_spool import SpoolCapacityExceeded, UploadSpoolManager
 from powercontext.sources import ConnectorBinding as RuntimeConnectorBinding
 from powercontext.sources import SourceDefinitionManifest as RuntimeSourceDefinitionManifest
 from powercontext.sources import SourceRef
@@ -1532,6 +1536,14 @@ def create_app(
 ) -> FastAPI:
     """Build the HTTP adapter around an optional Runtime application binding."""
 
+    @asynccontextmanager
+    async def upload_lifespan(app: FastAPI) -> AsyncIterator[Any]:
+        try:
+            async with lifespan(app) if lifespan is not None else nullcontext() as state:
+                yield state
+        finally:
+            app.state.upload_spool.close()
+
     app = _ServerApp(
         title=API_TITLE,
         version=API_VERSION,
@@ -1539,12 +1551,13 @@ def create_app(
         openapi_url=None if infrastructure_only else "/openapi.json",
         docs_url=None,
         redoc_url=None,
-        lifespan=lifespan,
+        lifespan=upload_lifespan,
         middleware=list(middleware),
     )
     app.openapi_version = OPENAPI_VERSION
     app.state.plugin_manager = None
-    app.state.plugin_api_max_body_bytes = 32 * 1024 * 1024
+    app.state.plugin_api_max_body_bytes = DEFAULT_PLUGIN_API_MAX_BODY_BYTES
+    app.state.upload_spool = UploadSpoolManager()
     app.state.source_content_max_chars = MAX_SOURCE_CONTENT_CHARS
     app.state.tag_limits = tag_limits or TagLimits()
     app.state.application = application
@@ -3933,8 +3946,32 @@ async def _create_plugin_artifact(
     return _artifact_created_response(created)
 
 
-async def call_plugin_api(name: str, path: str, http_request: Request) -> Response:  # noqa: C901 - one route from match to response
-    """Mount every plugin route under ``/v1/plugins/{name}/api``; the host authorizes and handles it."""
+async def call_plugin_api(name: str, path: str, http_request: Request) -> Response:
+    """Keep the upload reserved until the selected host finishes, including on cancellation."""
+
+    with ExitStack() as resources:
+        try:
+            return await _dispatch_plugin_api(name, path, http_request, resources)
+        except SpoolCapacityExceeded:
+            return _error_response(
+                503, code="server_overloaded", message="The Server is at upload capacity.", headers={"Retry-After": "1"}
+            )
+
+
+async def _bounded_chunks(request: Request, limit: int, buffered: bytearray | None) -> AsyncIterator[bytes]:
+    if buffered is not None:
+        yield bytes(buffered)
+        return
+    received = 0
+    async for chunk in request.stream():
+        received += len(chunk)
+        if received > limit:
+            raise PluginCallError(413, "request_too_large", "The request body is too large.")
+        yield chunk
+
+
+async def _dispatch_plugin_api(name: str, path: str, http_request: Request, resources: ExitStack) -> Response:  # noqa: C901
+    from pathlib import Path as FilePath
 
     from starlette.routing import compile_path
 
@@ -3942,6 +3979,9 @@ async def call_plugin_api(name: str, path: str, http_request: Request) -> Respon
     target = "/" + path
     ceiling = http_request.app.state.plugin_api_max_body_bytes
     runner_version = http_request.headers.get("x-powercontext-plugin-version")
+    uploads = getattr(http_request.app.state, "upload_spool", None)
+    raw: bytearray | None = None
+    ref: SpoolBodyRef | None = None
     while True:
         # One plugin version serves the whole request: its route decides how the body is read, and
         # its host receives the call. A reload while the body arrives starts over with the new version.
@@ -3964,16 +4004,28 @@ async def call_plugin_api(name: str, path: str, http_request: Request) -> Respon
                 break
         else:
             raise BaseValueNotFoundError("plugin_route", f"{http_request.method} {target}")
-        raw = b""
         if route.body != "none":
             default = PLUGIN_API_JSON_BODY_BYTES if route.body == "json" else ceiling
             limit = min(route.max_body_bytes or default, ceiling)
-            declared = http_request.headers.get("content-length", "")
-            if declared.isdecimal() and int(declared) > limit:
+            if uploads is None:
+                # Direct callers without the Server lifespan use their own replayable body.
+                raw = bytearray(await http_request.body())
+            size = ref.size if ref is not None else len(raw or b"")
+            if size > limit:
                 raise PluginCallError(413, "request_too_large", "The request body is too large.")
-            raw = await http_request.body()
-            if len(raw) > limit:
-                raise PluginCallError(413, "request_too_large", "The request body is too large.")
+            if uploads is not None:
+                if declared_too_large(http_request.scope, limit):
+                    raise PluginCallError(413, "request_too_large", "The request body is too large.")
+                if route.body == "binary" and ref is None:
+                    spool = resources.enter_context(uploads.reserve())
+                    ref = await spool.write(_bounded_chunks(http_request, limit, raw))
+                elif route.body == "json" and raw is None:
+                    if ref is not None:
+                        raw = bytearray(await asyncio.to_thread(FilePath(ref.path).read_bytes))
+                    else:
+                        raw = bytearray()
+                        async for chunk in _bounded_chunks(http_request, limit, None):
+                            raw.extend(chunk)
         if manager.loaded_manifest(name) is manifest:
             break
     body: Any = None
@@ -3983,7 +4035,7 @@ async def call_plugin_api(name: str, path: str, http_request: Request) -> Respon
         except ValueError:
             raise PluginCallError(422, "invalid_json", "The request body is not JSON.") from None
     elif route.body == "binary":
-        body = raw
+        body = ref if ref is not None else bytes(raw or b"")
     result = await _call_plugin_host(
         http_request,
         host,

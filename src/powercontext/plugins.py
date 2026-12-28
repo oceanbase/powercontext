@@ -145,6 +145,7 @@ class RouteSpec(BaseModel):
     access: Literal["authenticated", "scope.read", "scope.contribute"]
     scope_param: str | None = None
     body: Literal["none", "json", "binary"] = "none"
+    stream_body: bool = False
     # The route's own body limit; defaults to 1 MiB for JSON and to the deployment's ceiling for binary
     # bodies. The deployment's POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES always caps it.
     max_body_bytes: int | None = Field(default=None, ge=1)
@@ -162,6 +163,8 @@ class RouteSpec(BaseModel):
                 raise ValueError("authenticated routes do not take scope_param")  # noqa: TRY003
         elif self.scope_param not in parameters:
             raise ValueError("Scope routes must name a path parameter as scope_param")  # noqa: TRY003
+        if self.stream_body and self.body != "binary":
+            raise ValueError("stream_body requires a binary body")  # noqa: TRY003
         if self.max_body_bytes is not None and self.body == "none":
             raise ValueError("max_body_bytes needs a JSON or binary body")  # noqa: TRY003
         if self.mcp and (self.body == "binary" or not self.description):
@@ -754,6 +757,8 @@ class ApiRequest(BaseModel):
     path_params: dict[str, str]
     query: dict[str, list[str]]
     body: Any = None
+    # Read-only for the lifetime of the handler. The Server owns cleanup.
+    body_file: Path | None = None
     caller: Caller
 
 

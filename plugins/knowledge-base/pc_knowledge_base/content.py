@@ -22,9 +22,11 @@ import json
 import os
 import posixpath
 import re
+import time
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
@@ -37,6 +39,7 @@ from typing import Annotated, NotRequired, TypedDict
 from urllib.parse import unquote
 from uuid import uuid4
 
+from filelock import FileLock, Timeout
 from lxml import etree
 from lxml.etree import XMLSyntaxError
 from markdown_it import MarkdownIt
@@ -69,6 +72,9 @@ from pc_knowledge_base.parser_contract import (
     serialize_context_locator,
 )
 
+MAX_SNAPSHOT_BYTES = 50_000_000
+SNAPSHOT_IO_CHUNK_BYTES = 64 * 1024
+_IMAGE_SIGNATURE_BYTES = 12  # WebP needs both the RIFF marker and the WEBP tag.
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_HTML_BYTES = 4 * MAX_FILE_BYTES
 MAX_IMAGE_PIXELS = 25_000_000
@@ -105,17 +111,62 @@ def extract_config_snapshot():
     return snapshot
 
 
-def relative_path(value):
+def relative_path(value, *, allowed_extensions: Collection[str] | None = None):
     if "\x00" in value:
         raise ContentError("File paths must not contain null characters")  # noqa: TRY003
     path = PurePosixPath(value)
     if not value or "\\" in value or path.is_absolute() or any(p in {"", ".", ".."} for p in value.split("/")):
         raise ContentError("Use a nonempty normalized relative path")  # noqa: TRY003
-    if path.suffix.lower() not in EXTENSIONS:
+    if path.suffix.lower() not in (EXTENSIONS if allowed_extensions is None else allowed_extensions):
         raise ContentError("Only Markdown, HTML and standalone PNG, JPEG and WebP images are supported")  # noqa: TRY003
     if len(value) > 1024:
         raise ContentError("Relative path is too long")  # noqa: TRY003
     return str(path)
+
+
+def check_magic(head: bytes, source_format: str | None) -> None:
+    if (
+        (source_format == "png" and not head.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (source_format == "jpeg" and not head.startswith(b"\xff\xd8\xff"))
+        or (source_format == "webp" and not (head[:4] == b"RIFF" and head[8:12] == b"WEBP"))
+    ):
+        raise ContentError("Invalid image signature")  # noqa: TRY003
+
+
+def check_size(size: int, maximum: int) -> None:
+    limit = min(maximum, MAX_SNAPSHOT_BYTES)
+    if size > limit:
+        message = "File exceeds 16 MiB" if limit == MAX_FILE_BYTES else f"File exceeds {limit} bytes"
+        raise ContentError(message)
+
+
+@contextmanager
+def temporary_file(directory: Path, suffix: str) -> Iterator[Path]:
+    """Worker setup may reclaim abandoned writes while another process is still streaming."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{uuid4().hex}{suffix}"
+    lock = directory / f"{path.name}.lock"
+    try:
+        with FileLock(lock):
+            try:
+                yield path
+            finally:
+                path.unlink(missing_ok=True)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def cleanup_temporaries(directory: Path, min_age_seconds: float = 0.0) -> None:
+    cutoff = time.time() - min_age_seconds
+    for entry in directory.glob("*"):
+        with suppress(FileNotFoundError, Timeout):
+            if not entry.is_file() or entry.stat().st_mtime > cutoff:
+                continue
+            path = entry.with_suffix("") if entry.suffix == ".lock" else entry
+            lock = directory / f"{path.name}.lock"
+            with FileLock(lock, timeout=0):
+                path.unlink(missing_ok=True)
+            lock.unlink(missing_ok=True)
 
 
 class Snapshots:
@@ -127,13 +178,18 @@ class Snapshots:
         self.operator = opendal.Operator("fs", root=str(self.root))
         self.allowed_roots = tuple(Path(p).expanduser().resolve() for p in allowed_roots)
 
-    def local(self, root, path):
+    def local_identity(self, root):
         if "\x00" in root:
             raise ContentError("Import roots must not contain null characters")  # noqa: TRY003
         base = Path(root).expanduser().resolve(strict=True)
         if not any(base == allowed or base.is_relative_to(allowed) for allowed in self.allowed_roots):
             raise ContentError("Directory is outside the configured import roots")  # noqa: TRY003
-        path = relative_path(path)
+        return base, identity("local", str(base))
+
+    @contextmanager
+    def _open_local(self, root, path, allowed_extensions=None):
+        base, collection = self.local_identity(root)
+        path = relative_path(path, allowed_extensions=allowed_extensions)
         # Anchor at the filesystem root, then open every directory without following links.
         # Opening `base` as one pathname would resolve it again after the containment check.
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -150,28 +206,90 @@ class Snapshots:
                 fd = next_fd
             file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
             with os.fdopen(file_fd, "rb") as stream:
-                data = stream.read(MAX_FILE_BYTES + 1)
+                yield stream, str(base / path), collection
         finally:
             os.close(fd)
-        if len(data) > MAX_FILE_BYTES:
-            raise ContentError("File exceeds 16 MiB")  # noqa: TRY003
-        return data, str(base / path), identity("local", str(base))
 
-    def save(self, data):
-        if len(data) > MAX_FILE_BYTES:
-            raise ContentError("File exceeds 16 MiB")  # noqa: TRY003
-        digest = hashlib.sha256(data).hexdigest()
-        key = f"sha256/{digest[:2]}/{digest}"
-        # The operator's atomic-write directory prevents readers observing partial snapshots.
-        temporary = f"temporary/{uuid4().hex}"
-        self.operator.write(temporary, data)
-        self.operator.create_dir(f"sha256/{digest[:2]}/")
-        self.operator.rename(temporary, key)
+    def local(self, root, path):
+        with self._open_local(root, path) as (stream, original, collection):
+            data = stream.read(MAX_FILE_BYTES + 1)
+            check_size(len(data), MAX_FILE_BYTES)
+            return data, original, collection
+
+    def local_to_snapshot(
+        self,
+        root: str,
+        path: str,
+        *,
+        max_bytes: int = MAX_FILE_BYTES,
+        allowed_extensions: Collection[str] | None = None,
+        source_format: str | None = None,
+    ):
+        with self._open_local(root, path, allowed_extensions) as (stream, original, collection):
+            return (*self._save(stream, max_bytes, source_format), original, collection)
+
+    def save(self, data: bytes, *, max_bytes: int = MAX_FILE_BYTES):
+        check_size(len(data), max_bytes)
+        key, digest, _, _ = self._save(io.BytesIO(data), max_bytes, None)
         return key, digest
 
-    def read(self, key, digest):
-        if key != f"sha256/{digest[:2]}/{digest}":
+    def save_file(self, source_path: Path, *, max_bytes: int = MAX_FILE_BYTES, source_format: str | None = None):
+        with source_path.open("rb") as stream:
+            return self._save(stream, max_bytes, source_format)
+
+    def _save(self, stream, max_bytes, source_format):
+        checksum = hashlib.sha256()
+        size = 0
+        head = b""
+        with temporary_file(self.root / "temporary", ".part") as temporary:
+            with temporary.open("xb") as output:
+                while chunk := stream.read(SNAPSHOT_IO_CHUNK_BYTES):
+                    size += len(chunk)
+                    check_size(size, max_bytes)
+                    if len(head) < 64:
+                        previous = len(head)
+                        head += chunk[: 64 - previous]
+                        if previous < _IMAGE_SIGNATURE_BYTES <= len(head):
+                            check_magic(head, source_format)
+                    checksum.update(chunk)
+                    output.write(chunk)
+                if len(head) < _IMAGE_SIGNATURE_BYTES:
+                    check_magic(head, source_format)
+                output.flush()
+                os.fsync(output.fileno())
+            digest = checksum.hexdigest()
+            key = f"sha256/{digest[:2]}/{digest}"
+            target = self.root / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                os.replace(temporary, target)
+        return key, digest, size, head
+
+    def cleanup_orphan_temporaries(self, *, min_age_seconds: float = 0.0):
+        cleanup_temporaries(self.root / "temporary", min_age_seconds)
+
+    def _path(self, key, digest):
+        if not re.fullmatch("[0-9a-f]{64}", digest) or key != f"sha256/{digest[:2]}/{digest}":
             raise ContentError("Invalid snapshot reference")  # noqa: TRY003
+        return self.root / key
+
+    def size(self, key, digest):
+        return self._path(key, digest).stat().st_size
+
+    def verify(self, key, digest):
+        """Revalidate an original for a new command without materializing it in the host."""
+        with self._path(key, digest).open("rb") as stream:
+            checksum = hashlib.sha256()
+            size = 0
+            while chunk := stream.read(SNAPSHOT_IO_CHUNK_BYTES):
+                checksum.update(chunk)
+                size += len(chunk)
+        if checksum.hexdigest() != digest:
+            raise ContentError("Snapshot checksum mismatch")  # noqa: TRY003
+        return size
+
+    def read(self, key, digest):
+        self._path(key, digest)
         data = self.operator.read(key)
         if hashlib.sha256(data).hexdigest() != digest:
             raise ContentError("Snapshot checksum mismatch")  # noqa: TRY003

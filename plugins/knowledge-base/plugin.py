@@ -42,7 +42,8 @@ def route(method, path, handler, model=None, *, write=False, binary=False):
         scope_param="scope_id" if scoped else None,
         body="binary" if binary else "json" if model else "none",
         request_model=model,
-        max_body_bytes=16 * 1024 * 1024 if binary else None,
+        stream_body=binary,
+        max_body_bytes=50_000_000 if binary else None,
         timeout_seconds=180,
     )
 

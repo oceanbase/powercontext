@@ -382,7 +382,7 @@ GATED_SNAPSHOT_READ = """
 import os, time
 from pathlib import Path
 from pc_knowledge_base.content import Snapshots
-_original_read = Snapshots.read
+_original_read = Snapshots.verify
 def _gated_read(self, key, digest):
     gate = Path(os.environ['KNOWLEDGE_BASE_TEST_GATE'])
     if (gate / 'pause-read').exists():
@@ -394,7 +394,7 @@ def _gated_read(self, key, digest):
                 raise RuntimeError('snapshot read gate timed out')
             time.sleep(0.02)
     return _original_read(self, key, digest)
-Snapshots.read = _gated_read
+Snapshots.verify = _gated_read
 """
 
 

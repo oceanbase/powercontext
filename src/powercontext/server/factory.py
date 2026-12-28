@@ -124,6 +124,7 @@ from powercontext.server.processing_security import build_host_security, build_w
 from powercontext.server.request_id import HttpRequestIdMiddleware
 from powercontext.server.settings import MissingAuthenticationProviderError, ServerSettings
 from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
+from powercontext.server.upload_spool import UploadSpoolManager
 from powercontext.server.worker_tracing import WorkerTracing
 
 logger = logging.getLogger(__name__)
@@ -423,6 +424,8 @@ def create_server_app(  # noqa: C901
                 await _remove_legacy_topic_owners(active_access_control)
             readiness_probe.bind(runtime)
             app.state.plugin_api_max_body_bytes = resolved.plugin_api_max_body_bytes
+            app.state.upload_spool = UploadSpoolManager(powercontext_data_dir() / "plugin-upload-spool")
+            app.state.upload_spool.open()
             app.state.application = runtime
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control
