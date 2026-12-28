@@ -156,8 +156,9 @@ Check `vector_backfill.experience.status` in `GET /v1/capabilities?include_vecto
 While the status is `running`, `verifying` or
 `failed`, explicit vector and hybrid searches return HTTP 503 (`vector_not_ready`). Prepare uses text without
 requesting a query vector for Experience. Once the database reaches `ready`, Prepare switches to hybrid automatically.
-It can still use text if its shared embedding wait budget expires or the model is temporarily unavailable.
-Search defaults to text regardless of readiness.
+Prepare falls back to text if the shared wait budget expires, the model is temporarily unavailable, or the query
+exceeds a local or provider embedding limit. For an overlong query, the receipt reports `inference_unavailable`.
+Explicit `vector` and `hybrid` searches return the error. Search defaults to text regardless of readiness.
 
 Managed databases reject invalid channels, incompatible profiles and schema mismatches. Both final backfill verification
 and subsequent managed database checks reject vectors that have no matching active revision. SQLite also checks vector

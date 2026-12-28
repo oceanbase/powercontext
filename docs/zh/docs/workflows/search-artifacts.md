@@ -128,7 +128,8 @@ Prepare 使用部署权重，暂不支持按请求指定 `fusion`。
 同时继续提供文本检索和写入。可通过 `GET /v1/capabilities?include_vector_backfill=true` 查看 `vector_backfill.experience.status`。
 状态为 `running`、`verifying` 或 `failed` 时，显式向量和混合检索返回 HTTP 503（`vector_not_ready`）。
 Prepare 直接使用文本，不为 Experience 请求查询向量。全库状态变为 `ready` 后，Prepare 自动切换为混合召回。
-共享等待预算耗尽或模型暂时不可用时，Prepare 仍会回退到文本。搜索接口始终默认查文本。
+共享等待预算耗尽、模型暂时不可用，或查询超过本地或模型服务的输入上限时，Prepare 会回退到文本。
+查询过长时，回执记录 `inference_unavailable`。显式 `vector` 和 `hybrid` 检索直接返回错误。搜索接口始终默认查文本。
 
 托管库校验会拒绝未知通道、不匹配的模型配置和向量表结构。在线补算完成前的校验和就绪后的托管库校验都会拒绝
 无法对应当前有效版本的向量。SQLite 还会检查向量字节长度和辅助索引内容。

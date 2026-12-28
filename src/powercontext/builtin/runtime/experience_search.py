@@ -15,6 +15,7 @@
 """Text, vector and hybrid recall over approved Experience heads."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
@@ -25,6 +26,7 @@ from typing import Literal, cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext._logging import log_safely
 from powercontext.artifacts import ArtifactRef
 from powercontext.artifacts.fusion import FusionCandidate, FusionChannel, RrfParameters, fuse_rrf
 from powercontext.artifacts.search import (
@@ -60,6 +62,7 @@ from powercontext.builtin.authz import AccessDeniedError
 from powercontext.builtin.inference import (
     EmbeddingModel,
     EmbeddingResult,
+    InferenceError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     InvalidInferenceOutputError,
@@ -71,8 +74,15 @@ from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.experience_index import ExperienceIndex, experience_search_hits
 from powercontext.builtin.persistence.experience_vectors import ExperienceVectorIndex
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE
+from powercontext.builtin.processing_diagnostics import (
+    is_context_overflow,
+    safe_classify_processing_error,
+    safe_log_fields,
+)
 from powercontext.builtin.runtime.vector_readiness import VectorNotReadyError, VectorReadiness
 from powercontext.builtin.sources import validate_scope_id
+
+logger = logging.getLogger(__name__)
 
 _Identity = tuple[str, int]
 
@@ -206,8 +216,23 @@ class ExperienceArtifactSearcher:
             vector = await self._query_vector(query, attempt, execution_context, allow_embedding=allow_embedding)
         except VectorNotReadyError:
             vector = None
-        except (TimeoutError, InferenceUnavailableError) as error:
+        except (InferenceError, TimeoutError) as error:
+            if not isinstance(error, (InferenceUnavailableError, TimeoutError)) and not is_context_overflow(error):
+                raise
             fallback = "inference_timeout" if isinstance(error, TimeoutError) else "inference_unavailable"
+            log_safely(
+                logger,
+                logging.WARNING,
+                "Experience search fell back to FTS",
+                extra={
+                    "event": "experience.search.embedding_fallback",
+                    "outcome": "fallback",
+                    "mode": "fts",
+                    "error_code": fallback,
+                    "unit": "experience",
+                    **safe_log_fields(safe_classify_processing_error(error)),
+                },
+            )
             vector = None
         if vector is None:
             outcome = await self._text(scope_id, query, limit, admission, execution_context)

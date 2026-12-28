@@ -85,6 +85,10 @@ including code stages. Code-specific diagnostic fields are included only for `co
 | `provider`, `model_capability` | Bounded SDK provider system and `generation`/`embedding` protocol capability on provider events; OpenAI-compatible routes can use `openai` regardless of the upstream company |
 | `provider_retry`, `provider_error_code` | SDK HTTP attempt marker (`initial`, `retry`, `unknown`) and an actual MiniMax numeric business code in the nonnegative signed-32-bit range; neither carries response messages |
 
+`experience.search.embedding_fallback` is a `WARNING` with `unit=experience` when Prepare falls back to full-text
+search after an embedding failure. Its `error_code` matches the receipt's `fallback_reason`. A query over the local
+or provider input limit has `error_code=inference_unavailable` and `failure_reason=context_overflow`.
+
 `reason` is a bounded cause for a retained-evidence downgrade. The `atomic_memory.evidence.neutral` event reports that
 accepted evidence could not be attested and therefore resolved to `untrusted` / `unknown`; it never carries material,
 declaration bodies, or requested content. Its `unit` is the retained fact (`source`, `declaration`, `manifest`, or
