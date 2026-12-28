@@ -183,8 +183,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | 每 Runtime 排队用量记录上限（不含在写批次） |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | 单批次用量写入总预算秒数 |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | 统计读取与显式 flush 等待本进程用量的上限秒数 |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_QUEUE_CAPACITY` | `256` | 每 Runtime 排队召回 token 任务上限（不含处理中任务；超限丢弃并记诊断日志） |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_WRITE_TIMEOUT_SECONDS` | `1` | 单次召回 token 任务写入总预算（证据读取有同长独立预算；仅确认未应用时可在剩余预算内重试） |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_QUEUE_CAPACITY` | `256` | 每 Runtime 排队召回 token 任务上限（不含处理中的一批，每批最多 128 个；超限丢弃并记诊断日志） |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_WRITE_TIMEOUT_SECONDS` | `1` | 每批召回 token 任务的写入预算（证据读取有同长独立预算；预算用尽时最多丢弃一个任务，其余任务重新计时；提交可能已生效的写入不再重试） |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_FLUSH_TIMEOUT_SECONDS` | `0.5` | 统计读取等待本进程已收召回 token 任务的有界时长（普通请求不等待） |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL` | 未设置 | 抽取、生成、Handoff 与 rerank 共用的 Pydantic AI 模型 |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` | provider 默认值 | 自定义 generation provider base URL |
@@ -214,7 +214,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` | `unit` | 向量归一化：`unit` 或 `none` |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | 单次 embedding 请求超时秒数 |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | 单次 embedding 最多发送文本条数 |
-| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | 未设置 | 单条文本的估算 token 上限（超限在发出任何请求前拒绝） |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | 未设置 | 单条文本的估算 token 上限（超限在发出任何请求前拒绝）。查询超限时，上下文准备和默认检索改用文本检索 |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | 未设置 | 单次 embedding 请求整批文本的估算 token 上限（adapter 按该上限切分连续输入，单条超限在发出任何请求前拒绝） |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | embedding 预算使用的估算器身份（未知身份在启动期拒绝） |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL` | generation model | LLM rerank 可选独立模型 |
@@ -419,7 +419,7 @@ export POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_CANDIDATE_LIMIT=30
 ```
 
 - **自定义 `JevMemoryReranker`**：Python 部署可通过 `open_builtin_runtime(memory_reranker=...)` 传入 `JevRerankConfig`（如 `jev-1.13.0`）与自定义 HTTPX client，默认关闭召回扩展（除非显式开启 `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ALLOW_WITH_RERANK`）。
-- **Experience 孵化与 Skill 生成**：同一 generation 模型也驱动显式 Experience/Skill 生成与语义演进（External Skill 精确导入与完整包上传不调用模型）。Experience 定时孵化仅向模型发送 `metadata` 含 `"kind": "task-outcome"` 的 Content Source，默认在 Review Inbox 创建待审核 Candidate，可按 Scope 开启[自动审批](#按-scope-自动审批)。Memory 和 Experience 各自使用独立的调度周期、Worker 额度和 Cursor；关闭调度间隔会停止新任务准入，已接受的任务继续处理。详见[创建并审核 Experience](../workflows/create-and-review-experience.md)。
+- **Experience 孵化与 Skill 生成**：同一 generation 模型也驱动显式 Experience/Skill 生成与语义演进（External Skill 精确导入与完整包上传不调用模型）。Experience 定时孵化仅向模型发送 `metadata` 含 `"kind": "task-outcome"` 的 Content Source，每次最多检查 `100` 条 Source；待处理的 Task Outcome 一次请求放不下时，先处理放得下的前几条，其余留到下一次。孵化默认在 Review Inbox 创建待审核 Candidate，可按 Scope 开启[自动审批](#按-scope-自动审批)。Memory 和 Experience 各自使用独立的调度周期、Worker 额度和 Cursor；关闭调度间隔会停止新任务准入，已接受的任务继续处理。详见[创建并审核 Experience](../workflows/create-and-review-experience.md)。
 
 ### 按 Scope 自动审批
 
