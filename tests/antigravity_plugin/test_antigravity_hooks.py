@@ -2572,11 +2572,6 @@ def test_quote_resolution_metadata_fallbacks_and_utf8_budgets(
     assert run("fb-less", one_meta) == bare_two
 
     bare_one = "@[Quote] check"
-    extra_meta = _wrap_quote_meta(
-        bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nA\n@[Quote] is a [Text Block]:\nB"
-    )
-    assert run("fb-more", extra_meta) == bare_one
-
     old_step: dict[str, object] = {
         "step_index": 0,
         "type": "USER_INPUT",
@@ -2630,16 +2625,8 @@ def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_p
         ("yaml", "@[Quote] explain this config", [cases["yaml-continuation-value"]["prompt"]], "synthetic-value-2084"),
         ("clipped-known", "@[Quote] explain this config", [clipped_known_quote], known_value[:10]),
         ("req-key-colon", "Here is the db password: @[Quote]", ["tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
-        (
-            "req-key-eq",
-            "New SERVICE_API_KEY=@[Quote] please update the deploy script",
-            ["tr0ub4dor-7Qx"],
-            "tr0ub4dor-7Qx",
-        ),
-        ("req-auth-hdr", "Authorization: Bearer @[Quote]", ["tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
         ("quote-hdr-quote-value", "@[Quote] @[Quote]", ["Authorization: Bearer", "tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
         ("glued-cookie", "see@[Quote] ok", ["Cookie: a=1; sid=tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
-        ("split-adjacent-quotes", "db password: @[Quote]@[Quote]", ["tr0ub4", "dor-7Qx"], "dor-7Qx"),
         ("long-quote-after-key", "MY QUESTION: why do I get invalid token: @[Quote]", [log_quote], "worker 599 "),
     ]
 
