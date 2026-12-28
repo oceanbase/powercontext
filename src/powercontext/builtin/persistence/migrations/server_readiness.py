@@ -288,7 +288,9 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
         if "embedding_enablement" in plan.domain_steps:
             raise MigrationError(
                 "embedding_profile_mismatch",
-                "Startup cannot change a registered storage profile. Check the configured embedding model.",
+                "Startup cannot enable vector storage on an existing database. Restore the previous embedding "
+                "configuration before retrying. For first enablement, stop all writers and follow the "
+                "supported vector preparation procedure for your release.",
             )
         logging.getLogger(__name__).warning(
             "Preparing Server storage (%s -> %s). No automatic backup or restore. "

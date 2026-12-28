@@ -431,10 +431,11 @@ def test_sqlite_enablement_recovers_after_commit_before_journal_completion(tmp_p
     path = tmp_path / "enablement-recovery.db"
     seed_history(path)
     with (
-        pytest.raises(MigrationError, match=r"migration_required.*Stop writers.*db-migrate apply"),
+        pytest.raises(MigrationError, match=r"embedding_profile_mismatch.*stop all writers") as refusal,
         TestClient(create_server_app(settings=settings(path), embedding_model=BlockingEmbedding())),
     ):
         pytest.fail("An existing database must prepare vector storage explicitly")
+    assert "db-migrate apply" not in str(refusal.value)
     original = SQLiteMigrationRunner._write_evidence
 
     def interrupt(runner, evidence):
