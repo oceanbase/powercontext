@@ -229,14 +229,16 @@ def validate_catalog(
 
 def validate_provision(root: Path, target: str, assets: dict[str, Asset]) -> None:
     spec = read_json(root / assets["ops_provision"].name)
+    expected = {
+        "format_version": 1,
+        "binding_mode": "managed_catalog",
+        "catalog_sha256": assets["server_catalog"].sha256,
+        "bundle_manifest_sha256": assets["ops_bundle_manifest"].sha256,
+    }
+    if target.startswith("windows-"):
+        expected["bundle_archive_sha256"] = assets["ops_archive"].sha256
     require(
-        spec
-        == {
-            "format_version": 1,
-            "binding_mode": "managed_catalog",
-            "catalog_sha256": assets["server_catalog"].sha256,
-            "bundle_manifest_sha256": assets["ops_bundle_manifest"].sha256,
-        },
+        spec == expected,
         f"{target}: Ops provision descriptor does not pin the final catalog and helper",
     )
 

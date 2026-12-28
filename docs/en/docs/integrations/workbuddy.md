@@ -216,6 +216,20 @@ export POWERCONTEXT_WORKBUDDY_FLUSH_ON_CAPTURE=true
 This adds inference latency to each prompt and is not the normal interactive
 setting.
 
+## Control prompt-time recall
+
+Before each turn, the hook prepares context for the submitted prompt and adds it
+to the turn. To stop this and keep prompt capture, set the following before
+restarting WorkBuddy:
+
+```bash
+export POWERCONTEXT_WORKBUDDY_PROMPT_RECALL=false
+```
+
+The hook then sends no preparation request and adds no context. The MCP tools
+still work, so the model can search Memory when it needs to. With prompt capture
+off as well, the hook sends no request.
+
 ## Configuration
 
 Environment variables override the hook defaults; restart WorkBuddy after
@@ -227,6 +241,7 @@ changing them.
 | `POWERCONTEXT_WORKBUDDY_ALLOW_INSECURE_HTTP` | Explicitly permit non-loopback plaintext HTTP for hooks (default `false`) |
 | `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` | Complete authorization header, e.g. `Bearer <token>` |
 | `POWERCONTEXT_WORKBUDDY_SCOPE_ID` | Explicit server-owned Scope ID |
+| `POWERCONTEXT_WORKBUDDY_PROMPT_RECALL` | Prepare and inject context for each prompt (default `true`) |
 | `POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS` | Capture user prompts as Sources (default `true`) |
 | `POWERCONTEXT_WORKBUDDY_FLUSH_ON_CAPTURE` | Flush until the captured Source is processed (testing only, default `false`) |
 | `POWERCONTEXT_WORKBUDDY_REQUEST_TIMEOUT_SECONDS` | Per-request HTTP timeout (default `3.0`) |

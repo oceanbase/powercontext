@@ -42,8 +42,15 @@ pub(crate) fn is_model_route(path: &str) -> bool {
     )
 }
 
-/// Managed routes and prefix extraction start with the existing 180-second
-/// deadline. Independent model routes switch to progress limits before intake.
+/// Default absolute deadline for managed model routes and prefix extraction.
+pub(crate) const DEFAULT_REQUEST_TIMEOUT_SECONDS: u64 = 180;
+#[cfg(test)]
+pub(crate) const DEFAULT_REQUEST_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(DEFAULT_REQUEST_TIMEOUT_SECONDS);
+
+/// Managed routes and prefix extraction start with the configured absolute
+/// deadline (180 seconds by default). Independent model routes switch to progress
+/// limits before intake.
 fn has_model_deadline(path: &str) -> bool {
     is_model_route(path) || path == "/gateway/v1/extract"
 }
@@ -368,8 +375,20 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for WriteProgress<I> {
     }
 }
 
-pub(crate) async fn drive<I>(io: I, app: Router, mut shutdown: watch::Receiver<Option<Deadlines>>)
+#[cfg(test)]
+pub(crate) async fn drive<I>(io: I, app: Router, shutdown: watch::Receiver<Option<Deadlines>>)
 where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    drive_with_request_timeout(io, app, shutdown, DEFAULT_REQUEST_TIMEOUT).await;
+}
+
+pub(crate) async fn drive_with_request_timeout<I>(
+    io: I,
+    app: Router,
+    mut shutdown: watch::Receiver<Option<Deadlines>>,
+    request_timeout: std::time::Duration,
+) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let owner = ModelConnection::default();
@@ -387,7 +406,7 @@ where
                 let id = crate::middleware::request_id::resolve(request.headers());
                 request.extensions_mut().insert(id.clone());
                 model.begin(RequestControl::new(
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(180),
+                    tokio::time::Instant::now() + request_timeout,
                     Some(id),
                 ));
                 if service_shutdown.borrow().is_some() {
@@ -505,10 +524,20 @@ where
     drop(owner);
 }
 
+#[cfg(test)]
 pub(crate) async fn serve(
     listener: TcpListener,
     app: Router,
     shutdown: impl Future<Output = Deadlines>,
+) -> std::io::Result<()> {
+    serve_with_request_timeout(listener, app, shutdown, DEFAULT_REQUEST_TIMEOUT).await
+}
+
+pub(crate) async fn serve_with_request_timeout(
+    listener: TcpListener,
+    app: Router,
+    shutdown: impl Future<Output = Deadlines>,
+    request_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
     let (signal, receiver) = watch::channel(None);
     let mut connections = JoinSet::new();
@@ -529,7 +558,12 @@ pub(crate) async fn serve(
             } => {
                 match accepted {
                     Ok((stream, _)) => {
-                        connections.spawn(drive(stream, app.clone(), receiver.clone()));
+                        connections.spawn(drive_with_request_timeout(
+                            stream,
+                            app.clone(),
+                            receiver.clone(),
+                            request_timeout,
+                        ));
                     }
                     Err(error) => {
                         // Preserve Axum's accept recovery: connection errors retry

@@ -47,7 +47,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::prelude::*;
 
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(2);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_QUEUED_EVENTS: u16 = 128;
 const CALL_SPAN: &str = "gateway.model_call";
 const SERVICE_NAME: &str = "powercontext-gateway";
@@ -183,14 +183,17 @@ impl Exporter {
         self.queue.metrics.clone()
     }
 
+    #[cfg(test)]
     pub(crate) async fn shutdown(&self) {
+        self.shutdown_with_timeout(SHUTDOWN_TIMEOUT).await;
+    }
+
+    pub(crate) async fn shutdown_with_timeout(&self, timeout: Duration) {
         self.queue.close();
         let provider = self.provider.clone();
         // SDK shutdown flushes the queue. Wait off the async worker and within the
         // process watchdog's remaining budget after model connections have drained.
-        let _ =
-            tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(SHUTDOWN_TIMEOUT))
-                .await;
+        let _ = tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(timeout)).await;
     }
 
     pub(crate) fn finish(
@@ -317,12 +320,15 @@ impl LogExporter {
         self.queue.metrics.clone()
     }
 
+    #[cfg(test)]
     pub(crate) async fn shutdown(&self) {
+        self.shutdown_with_timeout(SHUTDOWN_TIMEOUT).await;
+    }
+
+    pub(crate) async fn shutdown_with_timeout(&self, timeout: Duration) {
         self.queue.close();
         let provider = self.provider.clone();
-        let _ =
-            tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(SHUTDOWN_TIMEOUT))
-                .await;
+        let _ = tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(timeout)).await;
     }
 }
 
