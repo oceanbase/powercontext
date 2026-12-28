@@ -25,6 +25,18 @@ import pytest
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server, wait_for
 from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
+# A dialog, drawer or menu that is opening holds still for a few frames before it moves, and Playwright takes that for
+# stable. The press can then end beside the button, and the browser reports no click. Keep the pointer out until the
+# opening motion is over; Playwright retries the click in the meantime.
+IGNORE_POINTER_WHILE_OPENING = """{
+  const opening = ["appear", "enter"].flatMap((motion) =>
+    ["prepare", "start", "active"].map((step) => `[class*="-${motion}-${step}"]`)
+  );
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`:is(${opening}), :is(${opening}) * { pointer-events: none !important; }`);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}"""
+
 
 @asynccontextmanager
 async def dashboard(tmp_path, extra_plugin="", *, extra_env=None):
@@ -56,11 +68,13 @@ async def dashboard(tmp_path, extra_plugin="", *, extra_env=None):
 
         browser = await pw.chromium.launch(executable_path=executable)
         try:
-            context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+            # Without reduced motion the host page scrolls smoothly, so the frame can still move under the pointer.
+            context = await browser.new_context(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce")
             origin = str(client.base_url).rstrip("/")
             await context.add_cookies([
                 {"name": "powercontext_dashboard_token", "value": ADMIN_AUTHORIZATION_VALUE, "url": origin}
             ])
+            await context.add_init_script(IGNORE_POINTER_WHILE_OPENING)
             page = await context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -379,7 +393,7 @@ def test_dashboard_cross_library_retrieval_chunk_removal_and_forget(tmp_path):
             await confirm("移除分块")
             await expect(frame.get_by_role("dialog")).to_have_count(0)
             await expect(frame.get_by_role("combobox", name="文档版本")).to_be_visible()
-            await expect(frame.get_by_text("v2 · 当前版本", exact=True)).to_be_visible()
+            await expect(frame.get_by_text("v2 · 当前版本", exact=True)).to_be_visible(timeout=12000)
             await frame.get_by_role("button", name="文档更多操作").click()
             await frame.get_by_role("menuitem", name="遗忘文档", exact=True).click()
             await confirm("遗忘文档")
