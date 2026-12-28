@@ -298,7 +298,7 @@ def _refused(error: MigrationError, settings: ServerSettings) -> NoReturn:
 def _start_refusal(settings: ServerSettings) -> str | None:
     """Why a Server start with these settings is refused before it records a widening; None where it records it."""
 
-    from powercontext.server.factory import check_configured_start
+    from powercontext.server.startup_check import check_configured_start
 
     try:
         asyncio.run(check_configured_start(settings))

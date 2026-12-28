@@ -70,32 +70,42 @@ def _check_cli(root: Path, extras: set[str]) -> None:
     if "server" in extras:
         commands.extend([("server",), ("service",)])
     for command in commands:
-        result = subprocess.run(  # noqa: S603 - installed console script, fixed help commands
-            [executable, *command, "--help"],
-            cwd=root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
+        result = _run_cli(executable, *command, "--help", root=root, environment=environment)
         if result.returncode != 0:
             raise RuntimeError(f"CLI help failed for {command}: {result.stdout}{result.stderr}")  # noqa: TRY003
     unavailable = [] if "server" in extras else ["server", "service"]
     if not extras & {"builtin", "server"}:
         unavailable.append("code")
     for command in unavailable:
-        result = subprocess.run(  # noqa: S603 - installed console script, fixed help commands
-            [executable, command, "--help"],
-            cwd=root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
+        result = _run_cli(executable, command, "--help", root=root, environment=environment)
         if result.returncode != 2 or f"No such command '{command}'" not in result.stdout + result.stderr:
             raise RuntimeError(f"CLI did not cleanly omit the unavailable {command} role: {result}")  # noqa: TRY003
+    # Unlike --help, validate loads the built-in runtime. powercontext[cli] installs no Server, so a check that
+    # reaches for the web stack fails here, on a valid configuration and on an invalid one.
+    for name, content, code in (
+        ("valid.env", "POWERCONTEXT_SERVER_HTTP_HOST=127.0.0.1\n", 0),
+        ("invalid.env", "POWERCONTEXT_SERVER_DATABASE_KIND=unsupported\n", 2),
+    ):
+        path = root / name
+        path.write_text(content, encoding="utf-8")
+        result = _run_cli(executable, "config", "validate", "--env-file", str(path), root=root, environment=environment)
+        output = result.stdout + result.stderr
+        if result.returncode != code or "Traceback" in output or (code == 2 and not output.startswith("Error: ")):
+            raise RuntimeError(f"config validate failed for {name}: {output}")  # noqa: TRY003
+
+
+def _run_cli(
+    executable: Path, *arguments: str, root: Path, environment: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - installed console script, fixed commands
+        [executable, *arguments],
+        cwd=root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
 
 
 def main() -> None:

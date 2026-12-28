@@ -675,12 +675,13 @@ def _validate_operational_configuration(
 
 
 def _validate_builtin_runtime(values: Mapping[str, str]) -> None:
-    from powercontext.server.factory import check_configured_start
+    from powercontext.server.startup_check import check_configured_start
 
     server_environment = {name for name in os.environ if name.startswith("POWERCONTEXT_SERVER_")}
     with _temporary_environment(values, clear=server_environment):
         try:
-            # The checks a Server start runs before it records a capability widening; none of them needs storage.
+            # The checks a Server start runs before it records a capability widening; none of them needs storage
+            # or the web stack, which the client installation does not have.
             asyncio.run(check_configured_start(_server_settings_from_environment()))
         except ConfigError:
             raise

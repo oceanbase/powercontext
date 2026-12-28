@@ -20,7 +20,7 @@ import asyncio
 import hmac
 import logging
 import warnings
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
@@ -69,7 +69,6 @@ from powercontext.builtin.runtime.composition import (
     artifact_processing_queue_options,
     open_artifact_processing_queue,
     open_builtin_runtime,
-    preflight_builtin_runtime,
 )
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.context_bindings import BindingCodec
@@ -80,7 +79,6 @@ from powercontext.builtin.runtime.context_check import (
     SEND_VALIDITY,
 )
 from powercontext.builtin.runtime.context_reuse import MAX_REUSE_DEPENDENCIES
-from powercontext.builtin.runtime.processing_registry import processing_capabilities
 from powercontext.builtin.sources import CONTENT_SOURCE_NAME
 from powercontext.http import (
     ArtifactDreamingOperationCapability,
@@ -125,6 +123,13 @@ from powercontext.server.plugins import PluginManager
 from powercontext.server.processing_security import build_host_security, build_worker_security
 from powercontext.server.request_id import HttpRequestIdMiddleware
 from powercontext.server.settings import MissingAuthenticationProviderError, ServerSettings
+from powercontext.server.startup_check import (
+    check_configured_start,
+    legacy_static_admin,
+    runtime_config,
+    scheduled_worker_identity,
+    static_bearer_principal,
+)
 from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
 from powercontext.server.worker_tracing import WorkerTracing
 
@@ -209,7 +214,7 @@ def create_server_app(  # noqa: C901
             authentication_provider=authentication_provider,
         )
     )
-    config = _runtime_config(resolved)
+    config = runtime_config(resolved)
     metrics = (
         ServerMetrics(
             role=resolved.runtime.artifact_processing_role,
@@ -251,7 +256,7 @@ def create_server_app(  # noqa: C901
             # Server builds its Workers. Only the Access service differs, the application's own here and the one in
             # use there.
             worker_identity = partial(
-                _scheduled_worker_identity,
+                scheduled_worker_identity,
                 resolved,
                 config,
                 legacy_static_principal=static_principal if legacy_static_admin else None,
@@ -260,11 +265,13 @@ def create_server_app(  # noqa: C901
             async with server_startup_storage(
                 resolved,
                 embedding_profile=None if embedding_model is None else embedding_model.profile,
+                # The checks with what this application injects. A host that passes none of them composes the
+                # configured runtime alone.
                 before_adoption=partial(
-                    _check_adoption,
-                    config=config,
+                    check_configured_start,
+                    resolved,
                     access=configured_access_control,
-                    worker_identity=worker_identity,
+                    authentication_provider=configured_authentication,
                     **injected,
                 ),
             ):
@@ -608,87 +615,6 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
     return server_id
 
 
-def _runtime_config(settings: ServerSettings) -> BuiltinConfig:
-    """The runtime a Server start composes from these settings."""
-
-    return BuiltinConfig(
-        code=settings.code,
-        runtime=settings.runtime,
-        database=settings.database,
-        handoff_report=settings.handoff_report,
-        inference=settings.inference,
-        external_skills=settings.external_skills,
-        system_prompts=settings.system_prompts,
-    )
-
-
-def _static_bearer_principal() -> PrincipalRef:
-    """The identity of the static Bearer token, which was the Server's only authentication before Access Mode."""
-
-    return PrincipalRef(
-        type="service",
-        id="server-token",
-        description="PowerContext static bearer",
-    )
-
-
-def _legacy_static_admin(settings: ServerSettings, authentication_provider: AuthenticationProvider | None) -> bool:
-    """Whether the static Bearer token is the Server's only authentication, so it still acts as an administrator."""
-
-    return (
-        settings.access.mode != "disabled"
-        and authentication_provider is None
-        and settings.auth.identities_file is None
-        and settings.auth.token is not None
-    )
-
-
-def _scheduled_worker_identity(
-    settings: ServerSettings,
-    config: BuiltinConfig,
-    access: AccessControlService | None,
-    *,
-    legacy_static_principal: PrincipalRef | None,
-    injected: bool = False,
-) -> dict[str, Any] | None:
-    """The Worker identity of a Server start with these settings; refuse what that start refuses.
-
-    Only a configuration that declares a Family with a Worker needs one. The Families are read from the runtime
-    this start composes, database included: only OceanBase splits the roles, so a runtime left with the default
-    SQLite database refuses the ``api`` and ``background`` roles before any Worker could be disabled.
-    """
-
-    capabilities = processing_capabilities(config)
-    return build_worker_security(
-        settings,
-        access,
-        legacy_static_principal=legacy_static_principal,
-        enabled=settings.runtime.artifact_processing_role != "api" and bool(capabilities),
-        injected=injected,
-    )
-
-
-async def check_configured_start(settings: ServerSettings) -> None:
-    """Refuse settings that a Server start refuses before storage records a capability widening.
-
-    Neither check needs storage: the runtime is composed without opening it, and the Worker identity follows from
-    the settings, as it does for a start with the built-in Access service. Commands that speak of that start run
-    it, so they promise the start only for settings it accepts.
-    """
-
-    config = _runtime_config(settings)
-    await _check_adoption(
-        config,
-        access=None,
-        worker_identity=partial(
-            _scheduled_worker_identity,
-            settings,
-            config,
-            legacy_static_principal=_static_bearer_principal() if _legacy_static_admin(settings, None) else None,
-        ),
-    )
-
-
 async def _initialize_gateway_epoch_state(
     app: FastAPI,
     runtime: BuiltinRuntime,
@@ -711,7 +637,7 @@ def _resolve_security_providers(
     access_control: AccessControlService | None,
     authentication_provider: AuthenticationProvider | None,
 ) -> tuple[PrincipalRef, AuthenticationProvider | None, AccessControlService | None, bool]:
-    static_principal = _static_bearer_principal()
+    static_principal = static_bearer_principal()
     if settings.access.mode == "disabled":
         if access_control is not None or authentication_provider is not None:
             raise ValueError("disabled Access Mode cannot load security Providers")  # noqa: TRY003
@@ -727,24 +653,7 @@ def _resolve_security_providers(
         settings.auth.token.get_secret_value(),
         static_principal,
     )
-    return static_principal, authentication, access_control, _legacy_static_admin(settings, authentication_provider)
-
-
-async def _check_adoption(
-    config: BuiltinConfig,
-    *,
-    access: AccessControlService | None,
-    worker_identity: Callable[[AccessControlService | None], dict[str, Any] | None],
-    **resources: Any,
-) -> None:
-    """Refuse a capability widening this Server could not start with, before storage records it.
-
-    Neither check needs storage: the runtime is composed without opening it, and the Worker identity follows from
-    the settings and from the Access service an application injected. ``resources`` are what the application
-    injects into the runtime, so the composition refuses what the open would refuse.
-    """
-    await preflight_builtin_runtime(config, **resources)
-    worker_identity(access)
+    return static_principal, authentication, access_control, legacy_static_admin(settings, authentication_provider)
 
 
 async def _remove_legacy_topic_owners(access: AccessControlService) -> None:
