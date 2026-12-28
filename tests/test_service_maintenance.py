@@ -121,6 +121,63 @@ def test_recovery_start_refreshes_only_the_version_before_launch(managed_upgrade
     assert runner.verify().state == "ready"
 
 
+@pytest.mark.parametrize(("phase", "operation"), [("stopping", "start"), ("stopping", "restart"), ("stopped", "start")])
+def test_legacy_managed_stop_resumes_through_server_startup(managed_upgrade, monkeypatch, phase, operation):
+    controller, adapter, runner, environment = managed_upgrade
+    with monkeypatch.context() as old_package:
+        old_package.setattr(controller, "_target", replace(controller._server_target(), package_version="1.4.0"))
+        summary = controller.maintenance_summary()
+        if phase == "stopped":
+            with controller.maintenance(expected_fingerprint=summary.fingerprint):
+                pass  # Previous CLI exited before completing the migration.
+        else:
+            controller._write_maintenance_record({"phase": phase, "summary": summary.as_dict()})
+            if operation == "start":
+                controller.stop()
+
+    if operation == "restart":
+        with pytest.raises(ServiceError, match="service stop"):
+            controller.start()
+        assert adapter.manager is ManagerState.ACTIVE
+    else:
+        assert "service start" in controller.status().recovery_action
+    assert runner.plan().state == "migration_required"
+    assert getattr(controller, operation)().ok
+    assert runner.verify().state == "ready"
+    assert adapter.loaded_definition == controller.preview_definition(environment)
+    assert not controller.maintenance_path.exists()
+
+
+@pytest.mark.parametrize("change", ["missing_summary", "fingerprint", "registration", "newer_target", "environment"])
+def test_legacy_managed_stop_keeps_unverified_guard(managed_upgrade, change):
+    controller, adapter, runner, environment = managed_upgrade
+    summary = controller.maintenance_summary()
+    with controller.maintenance(expected_fingerprint=summary.fingerprint):
+        pass
+    if change == "missing_summary":
+        controller._write_maintenance_record({"phase": "stopped"})
+    elif change == "fingerprint":
+        controller._write_maintenance_record({
+            "phase": "stopped",
+            "summary": {**summary.as_dict(), "fingerprint": "bad"},
+        })
+    elif change == "registration":
+        adapter.content += b" "
+    elif change == "environment":
+        environment.write_text(environment.read_text().replace("server.db", "other.db"))
+    else:
+        newer = replace(summary, target_definition=replace(summary.target_definition, package_version="999.0"))
+        controller._write_maintenance_record({"phase": "stopped", "summary": newer.as_dict()})
+
+    guard = controller.maintenance_path.read_bytes()
+    events = list(adapter.events)
+    with pytest.raises(ServiceError):
+        controller.start()
+    assert controller.maintenance_path.read_bytes() == guard
+    assert adapter.events == events
+    assert runner.plan().state == "migration_required"
+
+
 def test_failed_startup_migration_keeps_service_stopped_and_can_resume(managed_upgrade, monkeypatch):
     controller, adapter, runner, _environment = managed_upgrade
     controller.stop()

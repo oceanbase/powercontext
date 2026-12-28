@@ -17,6 +17,8 @@
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing, nullcontext
 from types import SimpleNamespace
 
@@ -25,6 +27,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
+from typer.testing import CliRunner
 
 from powercontext.builtin.persistence.migrations import server_readiness
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
@@ -41,6 +44,8 @@ from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
 from powercontext.builtin.portability import BundleRecoveryRequiredError
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
+from powercontext.cli.app import create_cli
+from powercontext.server.cli import app as server_cli
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding, profile
@@ -52,6 +57,53 @@ def _damage_artifact_fts(path) -> None:
             "INSERT INTO pc_artifact_fts (scope_id,family,artifact_id,revision,searchable_text) "
             "VALUES ('scope','skill','stale',1,'text')"
         )
+
+
+def test_only_server_startup_recovers_sqlite_hot_journal(tmp_path):
+    path = tmp_path / "managed.db"
+    database = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}")
+    settings = ServerSettings(database=database)
+    prepare_server_storage(settings)
+
+    # Spill dirty pages to disk, then exit without closing or rolling back.
+    writer = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA journal_mode=DELETE")
+db.execute("PRAGMA cache_size=5")
+db.execute("BEGIN IMMEDIATE")
+db.execute("UPDATE pc_schema_revision SET version_num='unfinished'")
+db.execute("CREATE TABLE unfinished AS SELECT zeroblob(1048576)")
+os._exit(9)
+"""
+    assert subprocess.run([sys.executable, "-c", writer, str(path)], check=False, timeout=30).returncode == 9
+    journal = path.with_name(path.name + "-journal")
+    before = path.read_bytes(), journal.read_bytes()
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader,
+        pytest.raises(sqlite3.Error) as error,
+    ):
+        reader.execute("SELECT * FROM pc_schema_revision")
+    assert error.value.sqlite_errorcode == sqlite3.SQLITE_READONLY_ROLLBACK
+
+    environment = tmp_path / "deployment.env"
+    environment.write_text(
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL={database.url}\n"
+    )
+    cli = create_cli([server_cli])
+    for command in ("status", "verify"):
+        result = CliRunner().invoke(cli, ["server", "db-migrate", command, "--env-file", str(environment)])
+        assert result.exit_code == 1 and json.loads(result.stdout)["state"] == "blocked", result.output
+    with local_migration_lock(path), pytest.raises(MigrationError, match="migration_locked"):
+        prepare_server_storage(settings)
+    assert (path.read_bytes(), journal.read_bytes()) == before
+
+    prepare_server_storage(settings)
+    assert not journal.exists()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader:
+        assert reader.execute("SELECT version_num FROM pc_schema_revision").fetchone() == (server_bundle().head,)
+        assert not reader.execute("SELECT name FROM sqlite_schema WHERE name='unfinished'").fetchone()
+    prepare_server_storage(settings)
 
 
 @pytest.mark.parametrize("entry", ["server", "sdk"])

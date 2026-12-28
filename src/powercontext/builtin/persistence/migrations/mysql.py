@@ -1020,7 +1020,8 @@ class MySQLMigrationRunner:
                 raise MigrationError(
                     "migration_required", "Upgrade the original Server configuration before enabling vectors."
                 )
-            if identity.product == "oceanbase":
+            # Standalone seekDB shares the embedded product name but uses the remote backfill guard.
+            if self.connections.config.kind == "oceanbase":
                 from powercontext.builtin.persistence.oceanbase.profile import supports_online_vector_backfill
 
                 if not supports_online_vector_backfill(connection.exec_driver_sql("SELECT VERSION()").scalar_one()):

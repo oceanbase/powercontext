@@ -197,6 +197,43 @@ def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path,
         assert clock >= 60
 
 
+@pytest.mark.parametrize("outcome", ["ready", "exited", "cancelled"])
+def test_start_keeps_observing_the_original_job_when_manager_state_is_unknown(tmp_path, monkeypatch, outcome):
+    _, adapter = _installed(tmp_path, running=False, current=True)
+    clock = 0.0
+
+    def sleep(delay):
+        nonlocal clock
+        clock += delay
+        assert clock < 210, "the controller did not recheck the manager"
+        if clock < 190:
+            # The manager is unreachable for longer than the install grace period.
+            adapter.manager = ManagerState.UNKNOWN
+        elif outcome == "cancelled":
+            raise KeyboardInterrupt
+        else:
+            adapter.manager = ManagerState.ACTIVE if outcome == "ready" else ManagerState.INACTIVE
+
+    def probe(endpoint):
+        state = ProbeState.LIVE if clock >= 195 and outcome == "ready" else ProbeState.UNREACHABLE
+        return ProbeResult(state, endpoint)
+
+    controller = ServiceController(adapter, probe=probe, readiness_probe=probe, sleep=sleep, monotonic=lambda: clock)
+    monkeypatch.setattr(cli, "ServiceController", lambda: controller)
+    result = CliRunner().invoke(cli.app, ["start"])
+
+    assert 190 <= clock < 210
+    assert result.output.count("manager logs") == 1
+    assert "still running" not in result.output
+    assert adapter.events.count("start:False") == 1
+    if outcome == "ready":
+        assert result.exit_code == 0
+        assert "stop" not in adapter.events and not controller.maintenance_path.exists()
+    else:
+        assert result.exit_code != 0
+        assert "stop" in adapter.events and adapter.suspended and controller.maintenance_path.exists()
+
+
 def test_failure_checks_manager_without_waiting_for_listener_timeout(tmp_path):
     adapter = FakeAdapter(tmp_path)
     adapter.manager = ManagerState.FAILED

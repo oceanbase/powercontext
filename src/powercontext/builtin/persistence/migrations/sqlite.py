@@ -199,7 +199,7 @@ class SQLiteMigrationRunner:
         shared_database: bool = False,
         admission_only: bool = False,
     ) -> MigrationPlan:
-        """Inspect without creating a database, parent, lock or external evidence."""
+        """Inspect read-only. Only Server admission may let SQLite roll back a hot journal."""
         self.inspected_inode = None
         self.bundle.assert_unchanged()
         self._check_domain_maintenance()
@@ -217,19 +217,43 @@ class SQLiteMigrationRunner:
                 shared_database=shared_database,
             )
         inode = self._check_file()
-        with self._connect(read_only=True) as connection:
-            # Only expose an identity observed across the open and the audit.
-            opened = self._check_file()
-            plan = self._inspect(
-                connection,
-                backup_policy=backup_policy,
-                service=service,
-                shared_database=shared_database,
-                admission_only=admission_only,
-            )
-            if plan.state == "ready" and inode == opened == self._check_file():
-                self.inspected_inode = inode
-            return plan
+
+        def inspect_file(mode: Literal["ro", "rw"]) -> MigrationPlan:
+            with self._connect(mode=mode) as connection:
+                opened = self._check_file()
+                if mode == "rw" and opened != inode:
+                    raise MigrationError("migration_lock_lost", "The SQLite database was replaced during startup.")
+                plan = self._inspect(
+                    connection,
+                    backup_policy=backup_policy,
+                    service=service,
+                    shared_database=shared_database,
+                    admission_only=admission_only,
+                )
+                if plan.state == "ready" and inode == opened == self._check_file():
+                    self.inspected_inode = inode
+                return plan
+
+        try:
+            return inspect_file("ro")
+        except MigrationError as error:
+            cause = error.__cause__
+            if not (
+                self.startup
+                and admission_only
+                and self.bundle.readiness_scope == "server"
+                and isinstance(cause, DatabaseError)
+                and getattr(cause.orig, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY_ROLLBACK
+            ):
+                raise
+        # SQLite needs a writable handle for crash recovery on the first read.
+        # Keep SQL query-only and never create a missing target on this retry.
+        with local_migration_lock(self.database):
+            self._check_domain_maintenance()
+            self._evidence()
+            if self._check_file() != inode:
+                raise MigrationError("migration_lock_lost", "The SQLite database was replaced during startup.")
+            return inspect_file("rw")
 
     def verify(self) -> MigrationResult:
         evidence = self._evidence()
@@ -261,7 +285,7 @@ class SQLiteMigrationRunner:
         require_completed_domain_maintenance(
             self.evidence_path.parent, BackendIdentity("sqlite", self._database_id(), self.database.name)
         )
-        with self._connect(read_only=True, snapshot=snapshot) as connection:
+        with self._connect(mode="ro", snapshot=snapshot) as connection:
             profile = self.bundle.vector_profile.profile if self.bundle.vector_profile is not None else None
             stored = read_embedding_profile(connection)
             require_matching_embedding_profile(stored, profile)
@@ -315,7 +339,7 @@ class SQLiteMigrationRunner:
             self._check_domain_maintenance()
             # A file can be populated or replaced while the first reader waits.
             inode = self._check_file() if prepare_vectors or self.database.exists() else None
-            with self._connect(read_only=False) as connection:
+            with self._connect(mode="rwc") as connection:
                 opened = self._check_file()
                 if inode is not None and inode != opened:
                     raise MigrationError("migration_lock_lost", "The SQLite database was replaced during startup.")
@@ -423,7 +447,7 @@ class SQLiteMigrationRunner:
         with local_migration_lock(self.database):
             if self.plan(**options) != initial:
                 raise MigrationError("plan_changed", "State changed while acquiring the migration lock.")
-            with self._connect(read_only=False) as connection:
+            with self._connect(mode="rwc") as connection:
                 connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
                 connection.commit()
                 self._begin(connection)
@@ -496,10 +520,10 @@ class SQLiteMigrationRunner:
         return info.st_dev, info.st_ino
 
     @contextmanager
-    def _connect(self, *, read_only: bool, snapshot: Path | None = None) -> Iterator[Connection]:
-        if snapshot is not None and not read_only:
+    def _connect(self, *, mode: Literal["ro", "rw", "rwc"], snapshot: Path | None = None) -> Iterator[Connection]:
+        if snapshot is not None and mode != "ro":
             raise MigrationError("unsupported_target", "A snapshot is only available for read-only admission.")
-        uri = (snapshot or self.database).as_uri() + ("?mode=ro" if read_only else "?mode=rwc")
+        uri = (snapshot or self.database).as_uri() + f"?mode={mode}"
 
         def connect() -> sqlite3.Connection:
             driver = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=0)
@@ -516,7 +540,7 @@ class SQLiteMigrationRunner:
         engine = create_engine("sqlite://", creator=connect)
         try:
             with engine.connect() as connection:
-                if read_only:
+                if mode != "rwc":
                     connection.exec_driver_sql("PRAGMA query_only=ON")
                     connection.exec_driver_sql("BEGIN")
                 yield connection

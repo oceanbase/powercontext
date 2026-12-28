@@ -36,6 +36,7 @@ from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.mysql_schema import _parse_table
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.migrations.vector_profile import load_sqlite_vector_extension
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
@@ -372,16 +373,27 @@ def test_prepare_vectors_rejects_unregistered_vector_objects(full_text):
         full_text.runner(startup=True).prepare_vectors()
 
 
-@pytest.mark.parametrize("version", ["5.7.25-OceanBase seekdb-v1.4.1.1", "5.7.25-OceanSeek-v4.6.3.0"])
-def test_prepare_vectors_rejects_unqualified_remote_backends(full_text, version, monkeypatch):
-    runner = full_text.runner(startup=True)
+@pytest.mark.parametrize(
+    ("product", "version"),
+    [("seekdb", "5.7.25-OceanBase seekdb-v1.4.1.1"), ("oceanbase", "5.7.25-OceanSeek-v4.6.3.0")],
+)
+def test_prepare_vectors_rejects_unqualified_remote_backends_before_writes(full_text, product, version, monkeypatch):
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    connections = MaintenanceConnections(config)
+    runner = migration.MySQLMigrationRunner(
+        connections, full_text.bundle, startup=True, evidence_directory=None, configuration=full_text.configuration
+    )
 
     def remote(operation):
         with _seed(full_text.database) as connection:
             connection.connection.driver_connection.create_function("VERSION", 0, lambda: version)
-            return operation(connection, BackendIdentity("oceanbase", "remote", "test"), lambda: None)
+            return operation(connection, BackendIdentity(product, "remote", "test"), lambda: None)
 
-    monkeypatch.setattr(runner.connections, "run", remote)
+    def reject_write(*args, **kwargs):
+        pytest.fail("Unsupported backends must be rejected before taking the startup lock or executing DDL")
+
+    monkeypatch.setattr(connections, "run", remote)
+    monkeypatch.setattr(connections, "run_startup", reject_write)
     with pytest.raises(MigrationError, match="vector_backfill_unsupported"):
         runner.prepare_vectors()
 

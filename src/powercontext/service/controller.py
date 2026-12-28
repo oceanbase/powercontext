@@ -74,6 +74,7 @@ _START_TIMEOUT_SECONDS = 60.0
 _START_GRACE_SECONDS = 120.0
 _MANAGER_RECHECK_SECONDS = 5.0
 _STARTABLE_PHASES = {"manual_stopped", "database_ready", "start_failed"}
+_LEGACY_MIGRATION_STOPS = {"stopping", "stopped"}
 
 
 class _ServiceBusy(ServiceError):
@@ -341,20 +342,23 @@ class ServiceController:
         except (OSError, ValueError) as error:
             raise ServiceError("the registration removal evidence cannot be verified") from error  # noqa: TRY003
 
+    @staticmethod
+    def _reject_downgrade(current: str, target: str) -> None:
+        from packaging.version import InvalidVersion, Version
+
+        try:
+            downgrade = Version(target) < Version(current)
+        except InvalidVersion as exc:
+            raise ServiceError("cannot verify the registered version; explicitly install the service") from exc  # noqa: TRY003
+        if downgrade:
+            raise ServiceError("refusing to start an older package against an upgraded service")  # noqa: TRY003
+
     def _refresh_stopped_version(self, definition: ServiceDefinition) -> ServiceDefinition:
         """Adopt only an in-place package upgrade. Preserve the protected registration."""
         target = self._server_target()
         if target.package_version == definition.package_version:
             return definition
-
-        from packaging.version import InvalidVersion, Version
-
-        try:
-            downgrade = Version(target.package_version) < Version(definition.package_version)
-        except InvalidVersion as exc:
-            raise ServiceError("cannot verify the registered version; explicitly install the service") from exc  # noqa: TRY003
-        if downgrade:
-            raise ServiceError("refusing to start an older package against an upgraded service")  # noqa: TRY003
+        self._reject_downgrade(definition.package_version, target.package_version)
         candidate = self.preview_definition(
             Path(definition.env_file.path) if definition.env_file else None,
             start_on_login=definition.start_on_login,
@@ -423,12 +427,7 @@ class ServiceController:
         self._recover_definition_switch()
         registration, running = self._owned_registration()
         record = self._maintenance_record()
-        if record is not None and record.get("phase") == "runtime_repair":
-            raise ServiceError("resume the owning Ops runtime repair before starting the service")  # noqa: TRY003
-        if record is not None and record.get("phase") not in _STARTABLE_PHASES:
-            raise ServiceError(  # noqa: TRY003
-                "the database migration has not been verified; complete it before starting the service"
-            )
+        self._check_start_guard(record, registration, running=running, restart=restart)
         definition = registration.definition
         expected = self._require_start_target(definition)
         if restart:
@@ -448,12 +447,43 @@ class ServiceController:
             self._write_maintenance_record({"phase": "manual_stopped"})
         if definition is not None and not running:
             definition = self._refresh_stopped_version(definition)
+        if record is not None and record.get("phase") in _LEGACY_MIGRATION_STOPS:
+            # Keep native activation guarded while the Server rechecks the actual database.
+            self._write_maintenance_record({"phase": "manual_stopped"})
         progress = StartupProgress.observe(self._adapter, expected, launch=not running, emit=on_progress)
         self._start_registered(
             definition, wait_for_startup=True, on_wait=on_wait, already_running=running, progress=progress
         )
         self.maintenance_path.unlink(missing_ok=True)
         return self.status()
+
+    def _check_start_guard(
+        self, record: dict[str, object] | None, registration: NativeRegistration, *, running: bool, restart: bool
+    ) -> None:
+        if record is None or record.get("phase") in _STARTABLE_PHASES:
+            return
+        if record.get("phase") == "runtime_repair":
+            raise ServiceError("resume the owning Ops runtime repair before starting the service")  # noqa: TRY003
+        if record.get("phase") not in _LEGACY_MIGRATION_STOPS:
+            raise ServiceError(  # noqa: TRY003
+                "the database migration has not been verified; complete it before starting the service"
+            )
+        if running and not restart:
+            raise ServiceError("run `powercontext service stop` before resuming the interrupted migration")  # noqa: TRY003
+
+        # Only the former full-Server --manage-service flow wrote stopping/stopped.
+        summary = self._maintenance_summary(registration, running, record)
+        previous = record.get("summary")
+        target = previous.get("target_definition") if isinstance(previous, dict) else None
+        planned_version = target.get("package_version") if isinstance(target, dict) else None
+        if not isinstance(planned_version, str):
+            raise ServiceError("the interrupted service maintenance target is invalid")  # noqa: TRY003
+        # The old CLI may have targeted an earlier package. Verify its original
+        # fingerprint against the current registration, allowing only an in-place upgrade.
+        planned = replace(summary.definition, package_version=planned_version)
+        if previous != replace(summary, target_definition=planned).as_dict():
+            raise ServiceError("the interrupted migration has not been verified against the service registration")  # noqa: TRY003
+        self._reject_downgrade(planned_version, summary.target_definition.package_version)
 
     def verify_running(self) -> ServiceStatus:
         """Explicitly verify readiness of an already running owned service.
@@ -721,6 +751,16 @@ class ServiceController:
 
     def maintenance_summary(self, *, env_file: Path | None = None) -> ServiceMaintenanceSummary:
         registration, running = self._owned_registration()
+        return self._maintenance_summary(registration, running, self._maintenance_record(), env_file=env_file)
+
+    def _maintenance_summary(
+        self,
+        registration: NativeRegistration,
+        running: bool,
+        record: dict[str, object] | None,
+        *,
+        env_file: Path | None = None,
+    ) -> ServiceMaintenanceSummary:
         definition = registration.definition
         if definition is None:
             raise ServiceError("the installed service has no definition")  # noqa: TRY003
@@ -736,14 +776,14 @@ class ServiceController:
                 load_protected_environment_file(Path(definition.env_file.path), expected=definition.env_file)
         except ProtectedEnvironmentFileError as error:
             raise ServiceError(f"the registered environment file is not usable: {error}", exit_code=2) from error  # noqa: TRY003
-        record = self._maintenance_record()
         if record is not None and record.get("phase") not in _STARTABLE_PHASES:
             previous = record.get("summary")
             if not isinstance(previous, dict) or previous.get("definition") != definition.as_dict():
                 raise ServiceError("the interrupted service maintenance record does not match the registration")  # noqa: TRY003
-            running = previous.get("originally_running")
-            if not isinstance(running, bool):
+            originally_running = previous.get("originally_running")
+            if not isinstance(originally_running, bool):
                 raise ServiceError("the interrupted service maintenance record is invalid")  # noqa: TRY003
+            running = originally_running
         target = replace(
             definition,
             definition_version=DEFINITION_VERSION,
@@ -1184,8 +1224,10 @@ class ServiceController:
                 recovery = "use the owning Ops caller to inspect and resume the interrupted runtime repair"
             elif record.get("phase") == "manual_switching":
                 recovery = "run `powercontext service install` to finish the interrupted stopped-registration update"
-            elif record.get("phase") == "manual_stopped" and registration.definition is DefinitionState.CURRENT:
-                recovery = "run `powercontext service start` when ready to resume the manually stopped service"
+            elif record.get("phase") in _LEGACY_MIGRATION_STOPS or (
+                record.get("phase") == "manual_stopped" and registration.definition is DefinitionState.CURRENT
+            ):
+                recovery = "run `powercontext service start` to check the registration and resume if compatible"
         details = [detail for detail in (loaded.detail, probe.detail) if detail]
         return replace(
             registration,
@@ -1387,8 +1429,10 @@ class ServiceController:
                 break
             if now >= check_manager_at and (phase == "failed" or now >= wait_notice_at):
                 manager = self._adapter.manager_state()
+                # Losing contact with the manager during a migration does not
+                # prove the job exited. Keep polling before triggering cleanup.
                 if manager in {ManagerState.INACTIVE, ManagerState.FAILED} or (
-                    now >= wait_notice_at and manager is ManagerState.UNKNOWN
+                    not wait_for_startup and now >= wait_notice_at and manager is ManagerState.UNKNOWN
                 ):
                     break
                 if on_wait is not None and now >= wait_notice_at:
