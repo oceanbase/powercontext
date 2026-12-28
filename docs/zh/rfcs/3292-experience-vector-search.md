@@ -61,7 +61,7 @@ Prepare 对 Experience 和 Topic Memory 都使用部署级融合权重。
 
 ## 何时可以使用向量
 
-在托管 Server 上，查看 `GET /v1/capabilities` 返回的 `vector_backfill.experience.status`。
+在托管 Server 上，调用 `GET /v1/capabilities?include_vector_backfill=true`，查看返回的 `vector_backfill.experience.status`。
 同一数据库的所有 Scope 共用这个状态。例如，A 的经验都已补齐，B 还缺一个向量，两边的 Prepare 都先查文本。
 验证通过后，两边自动启用混合召回。查询始终只读取获授权的 Scope，其他类型的记录独立判断是否就绪。
 

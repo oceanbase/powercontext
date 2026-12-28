@@ -69,7 +69,7 @@ Prepare uses deployment-level fusion weights for both Experience and Topic Memor
 
 ## When vector retrieval is available
 
-On a managed Server, check `vector_backfill.experience.status` in `GET /v1/capabilities`.
+On a managed Server, call `GET /v1/capabilities?include_vector_backfill=true` and check `vector_backfill.experience.status` in the response.
 All Scopes in a database share this status. If Scope A is complete but Scope B still lacks one vector, Prepare uses
 text for both until verification succeeds. Both then switch to hybrid recall automatically. Queries stay within
 the authorized Scope. Other Artifact families have their own readiness states.
