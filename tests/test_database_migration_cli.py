@@ -135,6 +135,37 @@ def test_read_only_server_inspection_of_empty_database(tmp_path, monkeypatch, ba
         assert set(tmp_path.iterdir()) == {env}
 
 
+@pytest.mark.parametrize("action", ["status", "verify"])
+def test_seekdb_diagnostics_leave_a_running_engine_alone(tmp_path, monkeypatch, action):
+    _configure(tmp_path, monkeypatch)
+    path = tmp_path / "seekdb"
+    path.mkdir()
+    (path / "data").touch()
+    env = tmp_path / "deployment.env"
+    env.write_text(f"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\nPOWERCONTEXT_SERVER_DATABASE_PATH={path}\n")
+    cli = create_cli([app])
+    args = ["server", "db-migrate", action, "--env-file", str(env)]
+    lock = path.with_name("seekdb.pc-migration.lock")
+    lock.write_text("preserve")
+    monkeypatch.setattr(connections.seekdb_profile, "has_native_storage", lambda _path: True)
+    load = Mock(side_effect=connections.seekdb_profile.SeekDBUnavailableError)
+    monkeypatch.setattr(connections.seekdb_profile, "_load_binding", load)
+
+    with connections.read_migration_lock(path):
+        result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["state"] == "blocked" and payload["error"] == "migration_locked"
+    assert "service status" in payload["message"]
+    assert lock.read_text() == "preserve"
+    load.assert_not_called()
+
+    # A stale lock file must not prevent inspection after shutdown.
+    result = CliRunner().invoke(cli, args)
+    assert json.loads(result.stdout)["error"] == "backend_unavailable"
+    load.assert_called_once()
+
+
 @pytest.mark.parametrize("revisions", [("v1_6_0", "v1_6_3"), ("unknown_release",)])
 def test_status_rejects_multiple_or_unknown_heads_without_modifying_them(tmp_path, monkeypatch, revisions):
     target, _ = _configure(tmp_path, monkeypatch)

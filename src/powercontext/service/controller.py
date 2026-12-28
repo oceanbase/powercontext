@@ -72,6 +72,12 @@ _PERSISTED_ENVIRONMENT_PREFIX = "POWERCONTEXT_SERVER_"
 _START_TIMEOUT_SECONDS = 60.0
 _START_GRACE_SECONDS = 120.0
 _MANAGER_RECHECK_SECONDS = 5.0
+_STARTABLE_PHASES = {"manual_stopped", "database_ready", "start_failed"}
+
+
+class _ServiceBusy(ServiceError):
+    def __init__(self) -> None:
+        super().__init__("another PowerContext service operation is still running")
 
 
 class ServiceRollbackError(ServiceError):
@@ -163,7 +169,7 @@ class ServiceController:
         must acquire the instance lock before inspecting its nesting depth.
         """
         if not self._mutation_lock.acquire(timeout=timeout):
-            raise ServiceError("another PowerContext service operation is still running")  # noqa: TRY003
+            raise _ServiceBusy
         try:
             lock = (
                 _service_lock(self._adapter.lock_path, timeout=timeout) if self._mutation_depth == 0 else nullcontext()
@@ -339,9 +345,6 @@ class ServiceController:
         target = self._server_target()
         if target.package_version == definition.package_version:
             return definition
-        if target.python_executable != definition.python_executable:
-            # Starting another registered environment is not an in-place upgrade.
-            return definition
 
         from packaging.version import InvalidVersion, Version
 
@@ -364,31 +367,79 @@ class ServiceController:
     def start(self, *, on_wait: Callable[[], None] | None = None) -> ServiceStatus:
         """Start the registered service, refreshing an in-place upgrade after a stop."""
 
-        with self.mutation():
-            self._recover_definition_switch()
-            registration, running = self._owned_registration()
+        try:
+            with self.mutation(timeout=0):
+                return self._start_locked(restart=False, on_wait=on_wait)
+        except _ServiceBusy:
+            return self._wait_for_start(on_wait)
+
+    def _require_start_target(self, definition: ServiceDefinition | None) -> ServiceDefinition:
+        if definition is None:
+            raise ServiceError("the installed service has no definition")  # noqa: TRY003
+        target = self._server_target()
+        if os.path.abspath(definition.python_executable) != os.path.abspath(target.python_executable):
+            raise ServiceError(  # noqa: TRY003
+                "the registered Python interpreter differs from this installation. "
+                "Use the original environment or explicitly run `powercontext service install` to change it."
+            )
+        return replace(definition, package_version=target.package_version)
+
+    def _wait_for_start(self, on_wait: Callable[[], None] | None) -> ServiceStatus:
+        """Observe only. Timing out here must never cancel the original job."""
+        registration, running = self._owned_registration()
+        expected = self._require_start_target(registration.definition)
+        deadline = self._monotonic() + _START_GRACE_SECONDS
+        while True:
+            if running and on_wait is not None:
+                on_wait()
+                on_wait = None
+            try:
+                with self.mutation():
+                    self._require_running_definition(expected)
+                    return self.verify_running()
+            except _ServiceBusy:
+                # Extend the wait only for a live job covered by the startup guard.
+                record = self._maintenance_record()
+                if record is None or record.get("phase") not in _STARTABLE_PHASES:
+                    raise
+                self._require_running_definition(expected)
+                if self._monotonic() >= deadline:
+                    raise ServiceError(  # noqa: TRY003
+                        "still waiting for the original operation. Check `powercontext service status` before retrying."
+                    ) from None
+                running = True
+
+    def _start_locked(self, *, restart: bool, on_wait: Callable[[], None] | None) -> ServiceStatus:
+        self._recover_definition_switch()
+        registration, running = self._owned_registration()
+        record = self._maintenance_record()
+        if record is not None and record.get("phase") == "runtime_repair":
+            raise ServiceError("resume the owning Ops runtime repair before starting the service")  # noqa: TRY003
+        if record is not None and record.get("phase") not in _STARTABLE_PHASES:
+            raise ServiceError(  # noqa: TRY003
+                "the database migration has not been verified; complete it before starting the service"
+            )
+        definition = registration.definition
+        expected = self._require_start_target(definition)
+        if restart:
+            self.stop()
             record = self._maintenance_record()
-            if record is not None and record.get("phase") == "runtime_repair":
-                raise ServiceError("resume the owning Ops runtime repair before starting the service")  # noqa: TRY003
-            if record is not None and record.get("phase") not in {"manual_stopped", "database_ready", "start_failed"}:
-                raise ServiceError(  # noqa: TRY003
-                    "the database migration has not been verified; complete it before starting the service"
-                )
-            if running and record is None:
-                definition = registration.definition
-                if definition is None or self._readiness_probe(definition.endpoint).state is not ProbeState.LIVE:
-                    raise ServiceError("the running service is not ready; inspect its diagnostics")  # noqa: TRY003
-                self._require_running_definition(definition)
-                return self.status()
-            if record is None:
-                # A failed start must also leave a durable activation guard;
-                # systemd's condition alone is ineffective without this file.
-                self._write_maintenance_record({"phase": "manual_stopped"})
-            definition = registration.definition
-            if definition is not None and not running and (record is None or record.get("phase") == "manual_stopped"):
-                definition = self._refresh_stopped_version(definition)
-            self._start_registered(definition, wait_for_startup=True, on_wait=on_wait)
-            self.maintenance_path.unlink(missing_ok=True)
+            running = False
+        if running and definition != expected:
+            raise ServiceError("the running service version changed. Stop it before starting the upgrade.")  # noqa: TRY003
+        if running and record is None:
+            if self._readiness_probe(expected.endpoint).state is not ProbeState.LIVE:
+                raise ServiceError("the running service is not ready; inspect its diagnostics")  # noqa: TRY003
+            self._require_running_definition(expected)
+            return self.status()
+        if record is None:
+            # A failed start must also leave a durable activation guard;
+            # systemd's condition alone is ineffective without this file.
+            self._write_maintenance_record({"phase": "manual_stopped"})
+        if definition is not None and not running:
+            definition = self._refresh_stopped_version(definition)
+        self._start_registered(definition, wait_for_startup=True, on_wait=on_wait, already_running=running)
+        self.maintenance_path.unlink(missing_ok=True)
         return self.status()
 
     def verify_running(self) -> ServiceStatus:
@@ -495,8 +546,7 @@ class ServiceController:
         """Stop then start the registered executable, including any pending upgrade."""
 
         with self.mutation():
-            self.stop()
-            return self.start(on_wait=on_wait)
+            return self._start_locked(restart=True, on_wait=on_wait)
 
     def operation_snapshot(self) -> dict[str, object]:
         """Read exact native ownership and recovery evidence without a readiness probe.
@@ -672,7 +722,7 @@ class ServiceController:
         except ProtectedEnvironmentFileError as error:
             raise ServiceError(f"the registered environment file is not usable: {error}", exit_code=2) from error  # noqa: TRY003
         record = self._maintenance_record()
-        if record is not None and record.get("phase") not in {"manual_stopped", "database_ready", "start_failed"}:
+        if record is not None and record.get("phase") not in _STARTABLE_PHASES:
             previous = record.get("summary")
             if not isinstance(previous, dict) or previous.get("definition") != definition.as_dict():
                 raise ServiceError("the interrupted service maintenance record does not match the registration")  # noqa: TRY003
@@ -921,14 +971,15 @@ class ServiceController:
         *,
         wait_for_startup: bool = False,
         on_wait: Callable[[], None] | None = None,
+        already_running: bool = False,
     ) -> None:
-        if definition is None:
-            raise ServiceError("the installed service has no definition")  # noqa: TRY003
-        if not Path(definition.python_executable).is_file():
+        if definition is None or not Path(definition.python_executable).is_file():
             raise ServiceError("the registered service executable is unavailable")  # noqa: TRY003
         try:
             self._adapter.resume()
-            self._adapter.start(reload_definition=False)
+            # The previous controller can exit while its guarded job is still starting.
+            if not already_running:
+                self._adapter.start(reload_definition=False)
             result = self._wait_until_live(definition.endpoint, wait_for_startup=wait_for_startup, on_wait=on_wait)
             if result.state is not ProbeState.LIVE:
                 raise ServiceError("the registered service did not become live")  # noqa: TRY003, TRY301
@@ -1337,9 +1388,7 @@ def _service_lock(path: Path, *, timeout: float = 5.0) -> Generator[None, None, 
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise ServiceError(  # noqa: TRY003
-                        "another PowerContext service operation is still running"
-                    ) from None
+                    raise _ServiceBusy from None
                 time.sleep(0.05)
         yield
     finally:
@@ -1370,9 +1419,7 @@ def _windows_service_lock(path: Path, *, timeout: float) -> Generator[None, None
                 break
             except OSError:
                 if time.monotonic() >= deadline:
-                    raise ServiceError(  # noqa: TRY003
-                        "another PowerContext service operation is still running"
-                    ) from None
+                    raise _ServiceBusy from None
                 time.sleep(0.05)
         yield
     finally:

@@ -21,8 +21,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from pymysql.err import OperationalError as MySQLError
 from sqlalchemy import Connection, create_engine, event
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 
 from powercontext.builtin.persistence.migrations import mysql
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
@@ -84,6 +86,32 @@ def test_committing_revisions_preserves_guard_and_rejects_a_stale_predecessor(se
     assert guard.exec_driver_sql("SELECT singleton FROM pc_maintenance_state").scalars().all() == [1]
     assert work.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == "third"
     assert guarded_startup(guard, work, lambda verify: verify()) is None
+
+
+@pytest.mark.parametrize(
+    ("blocked", "code", "expected"),
+    [
+        ("INSERT INTO pc_maintenance_state (singleton) VALUES (1)", 1213, "maintenance_busy"),
+        ("SELECT singleton FROM pc_maintenance_state WHERE singleton = 1", 1205, "maintenance_busy"),
+        ("SELECT version_num FROM pc_schema_revision", 1205, "storage_lock_contention"),
+        ("UPDATE pc_schema_revision", 1213, "storage_lock_contention"),
+    ],
+)
+def test_only_startup_mutex_contention_reports_maintenance_busy(sessions, blocked, code, expected):
+    guard, work = sessions
+
+    @event.listens_for(guard.engine, "before_cursor_execute")
+    def conflict(_conn, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith(blocked):
+            raise OperationalError(statement, None, MySQLError(code, "private lock details"))
+
+    with pytest.raises(MigrationError) as caught:
+        guarded_startup(
+            guard, work, lambda _verify: work.exec_driver_sql("UPDATE pc_schema_revision SET version_num='next'")
+        )
+    assert caught.value.code == expected
+    assert "private lock details" not in str(caught.value)
+    assert not guard.in_transaction() and not work.in_transaction()
 
 
 @pytest.mark.parametrize("stage", ["dispatch", "commit"])

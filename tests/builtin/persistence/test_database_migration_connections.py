@@ -178,13 +178,13 @@ def test_empty_seekdb_inspection_holds_existing_lock_through_callback(tmp_path: 
 def test_seekdb_inspection_guards_target_populated_between_checks(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "database"
     path.mkdir()
-    read_lock = connections.read_existing_migration_lock
+    read_lock = connections.read_migration_lock
 
     @contextmanager
-    def initialize_before_lock(target: Path):
+    def initialize_before_lock(target: Path, **options):
         with local_migration_lock(target):
             (target / "unknown-data").touch()
-        with read_lock(target):
+        with read_lock(target, **options):
             yield
 
     def check_storage(target: Path) -> bool:
@@ -194,7 +194,7 @@ def test_seekdb_inspection_guards_target_populated_between_checks(tmp_path: Path
         assert blocked.value.code == "migration_locked"
         return False
 
-    monkeypatch.setattr(connections, "read_existing_migration_lock", initialize_before_lock)
+    monkeypatch.setattr(connections, "read_migration_lock", initialize_before_lock)
     monkeypatch.setattr(connections.seekdb_profile, "has_native_storage", check_storage)
     inspect = Mock()
     with pytest.raises(MigrationError) as error:

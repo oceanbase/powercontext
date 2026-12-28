@@ -31,7 +31,11 @@ from powercontext.builtin.persistence.migrations import MigrationError, Migratio
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.deployment import MigrationRunner, deployment_runner
 from powercontext.builtin.persistence.migrations.models import migration_storage_error
-from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner, require_completed_domain_maintenance
+from powercontext.builtin.persistence.migrations.mysql import (
+    MySQLMigrationRunner,
+    _Journal,
+    require_completed_domain_maintenance,
+)
 from powercontext.builtin.persistence.migrations.revision_names import describe_revision
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner, read_maintenance_evidence
 from powercontext.server.configuration import (
@@ -87,12 +91,16 @@ def _revision_status(settings: ServerSettings) -> tuple[str, str | None, str, tu
         raise MigrationError("unsupported_backend", "Server diagnostics require a full Server adapter.")
 
     def committed(connection: Connection | None, identity: BackendIdentity, _guard) -> str | None:
+        unfinished = False
         if isinstance(runner, SQLiteMigrationRunner):
             require_completed_domain_maintenance(runner.evidence_path.parent, identity)
             evidence = read_maintenance_evidence(runner.evidence_path, identity.database_id)
-            if evidence and evidence["state"] != "complete":
-                raise MigrationError("recovery_required", "Resolve unfinished legacy maintenance before startup.")
-        if connection is None or not inspect(connection).has_table("pc_schema_revision"):
+            unfinished = evidence is not None and evidence["state"] != "complete"
+        elif runner.evidence_directory is not None:
+            require_completed_domain_maintenance(runner.evidence_directory, identity)
+            legacy = _Journal(runner.evidence_directory, identity).read()
+            unfinished = legacy is not None and legacy.state != "complete"
+        if unfinished or connection is None or not inspect(connection).has_table("pc_schema_revision"):
             return None
         rows = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision LIMIT 2").scalars().all()
         if len(rows) > 1:
@@ -101,8 +109,8 @@ def _revision_status(settings: ServerSettings) -> tuple[str, str | None, str, tu
 
     revision = MaintenanceConnections(settings.database).run(committed)
     if revision is None:
-        # A pre-Alembic database has no revision to display. Use the existing
-        # baseline recognizer so an unknown layout can never appear empty.
+        # The read-only planner distinguishes a known baseline from an
+        # unknown layout and checks whether old maintenance can resume.
         if isinstance(runner, MySQLMigrationRunner):
             inspection = runner.plan(backup_policy="skip", require_existing_database=True)
         else:

@@ -23,6 +23,7 @@ from sqlalchemy import Connection, event
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from powercontext.builtin.persistence.bootstrap import mysql_error_code
+from powercontext.builtin.persistence.database import is_transaction_contention
 
 from .models import MigrationError, migration_storage_error
 from .mysql_schema import MAINTENANCE_DDL, MAINTENANCE_TABLE, _parse_table, validate_maintenance_table
@@ -72,14 +73,22 @@ def _acquire(guard: Connection, work: Connection) -> Callable[[], None]:
         session.exec_driver_sql("SELECT @@autocommit").scalar_one() != 0 for session in (guard, work)
     ):
         raise MigrationError("migration_lock_unsupported", "Startup requires two independent transactional sessions.")
-    _prepare(guard)
-    guard.exec_driver_sql("START TRANSACTION")
-    rows = (
-        guard
-        .exec_driver_sql("SELECT singleton FROM pc_maintenance_state WHERE singleton = 1 FOR UPDATE")
-        .scalars()
-        .all()
-    )
+    try:
+        _prepare(guard)
+        guard.exec_driver_sql("START TRANSACTION")
+        rows = (
+            guard
+            .exec_driver_sql("SELECT singleton FROM pc_maintenance_state WHERE singleton = 1 FOR UPDATE")
+            .scalars()
+            .all()
+        )
+    except DBAPIError as error:
+        if not is_transaction_contention(error):
+            raise
+        raise MigrationError(
+            "maintenance_busy",
+            "Cannot acquire the database startup lock. Check powercontext server db-migrate status before retrying.",
+        ) from error
     if rows != [1]:
         raise MigrationError("migration_lock_unsupported", "Cannot lock the startup control row.")
     # A live socket alone does not establish transaction ownership. This
@@ -148,12 +157,7 @@ def guarded_startup(guard: Connection, work: Connection, operation: Callable[[Ca
             event.remove(work, "before_cursor_execute", before_statement)
             event.remove(work, "commit", before_commit)
     except SQLAlchemyError as error:
-        storage = migration_storage_error(error)
-        if storage and storage.code == "storage_lock_contention":
-            raise MigrationError(
-                "maintenance_busy", "Database startup lock timed out. Check migration status."
-            ) from error
-        if storage:
+        if storage := migration_storage_error(error):
             raise storage from error
         raise MigrationError("recovery_required", "Cannot confirm the startup transaction or its result.") from error
     finally:

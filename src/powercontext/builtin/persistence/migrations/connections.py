@@ -46,7 +46,7 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 
-from .locking import local_migration_lock, read_existing_migration_lock
+from .locking import local_migration_lock, read_migration_lock
 from .models import MigrationError, digest, migration_storage_error
 from .oceanbase import oceanbase_migration_lock, pending_run
 
@@ -127,10 +127,11 @@ class MaintenanceConnections:
             if not writable and _seekdb_target_is_empty(path):
                 # Keep the final observation under any existing migration lock.
                 # An absent lock gives only a point-in-time diagnostic.
-                with read_existing_migration_lock(path):
+                with read_migration_lock(path, exclusive=True):
                     if _seekdb_target_is_empty(path):
                         return operation(None, identity, lambda: None)
-            with local_migration_lock(path):
+            lock = local_migration_lock(path) if writable else read_migration_lock(path, create=True, exclusive=True)
+            with lock:
                 if path.exists() and not path.is_dir():
                     raise MigrationError("unsupported_target", "The configured seekdb target must be a directory.")
                 nonempty = path.exists() and any(path.iterdir())

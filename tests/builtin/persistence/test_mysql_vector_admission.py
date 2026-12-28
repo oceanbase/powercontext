@@ -213,6 +213,37 @@ def test_startup_checks_existing_declaration_before_resuming_vector_baseline(man
     assert error.value.code == "embedding_profile_mismatch"
 
 
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_embedded_startup_rechecks_committed_head_before_closing_legacy_journal(managed, ambiguous):
+    runner = managed.runner(startup=True)
+    runner.evidence_directory = managed.journal.path.parent.parent
+    evidence = managed.journal.read()
+    assert evidence is not None
+    evidence.state = "active"
+    evidence.last_revision = runner.bundle.revisions[-2]
+    evidence.pending_revision = runner.bundle.head
+    if ambiguous:
+        evidence.compatibility_complete = False
+        evidence.compatibility_steps = ("rebuild",)
+        evidence.compatibility_checksum = "old"
+        evidence.compatibility_fingerprint = "unknown"
+    managed.journal.write(evidence)
+    before = managed.journal.path.read_bytes()
+    if ambiguous:
+        with pytest.raises(MigrationError, match="recovery_required"):
+            runner.plan()
+        assert managed.journal.path.read_bytes() == before
+        return
+    plan = runner.plan()
+    assert plan.state == "migration_required" and plan.revisions == ()
+    assert managed.journal.path.read_bytes() == before
+    runner.connections.run(runner._startup_locked)
+    assert runner.verify().state == "ready"
+    completed = managed.journal.read()
+    assert completed is not None and completed.state == "complete"
+    assert completed.last_revision == runner.bundle.head and completed.pending_revision is None
+
+
 def test_vector_recovery_allows_declaration_table_before_domain_seed(managed):
     original = managed.runner()
     _interrupt_at_profile_table(managed, original.schema)

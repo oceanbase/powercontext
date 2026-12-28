@@ -101,6 +101,72 @@ def test_server_startup_retries_only_uncommitted_revisions_without_a_backup(sour
     assert source.database.read_bytes() == before
 
 
+@pytest.mark.parametrize("stop", ["v1_6_3", "after_commit", "old_release"])
+def test_startup_reconciles_legacy_maintenance_only_after_validation(source, monkeypatch, stop):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.database_migration import _revision_status
+    from powercontext.server.settings import ServerSettings
+
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
+    legacy = source
+    if stop == "old_release":
+        from tests.builtin.persistence.test_portable_storage_migration import previous_bundle
+
+        old = previous_bundle(source.database.parent / "previous", None, through="v1_6_0")
+        legacy = SQLiteMigrationRunner(source.database, old, configuration=source.configuration)
+    verify = legacy._verify_schema
+    write = legacy._write_evidence
+
+    def interrupt_revision(connection, revision):
+        verify(connection, revision)
+        if revision == stop:
+            raise InterruptedError
+
+    def interrupt_journal(evidence):
+        if stop != "v1_6_3" and evidence["state"] == "complete":
+            raise InterruptedError
+        write(evidence)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(legacy, "_verify_schema", interrupt_revision)
+        patch.setattr(legacy, "_write_evidence", interrupt_journal)
+        with pytest.raises(InterruptedError):
+            apply(legacy)
+    before = source.evidence_path.read_bytes()
+    evidence = json.loads(before)
+    assert evidence["state"] == "active"
+    committed = "v1_6_0" if stop == "v1_6_3" else legacy.bundle.head
+    assert _revision_status(settings)[:2] == ("migration_required", committed)
+    assert source.evidence_path.read_bytes() == before
+
+    prepare_server_storage(settings)
+    completed = json.loads(source.evidence_path.read_bytes())
+    assert completed["state"] == "complete"
+    assert completed["backup"] == evidence["backup"]
+    assert source.verify().state == "ready"
+    assert _revision_status(settings)[:2] == ("ready", source.bundle.head)
+    with closing(sqlite3.connect(source.database)) as db:
+        assert db.execute("SELECT content FROM pc_artifacts WHERE artifact_id='historical'").fetchall() == [
+            (b'{"history":"unchanged"}',)
+        ]
+
+
+def test_legacy_backup_reference_cannot_authorize_missing_database(source):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.settings import ServerSettings
+
+    apply(source)
+    evidence = json.loads(source.evidence_path.read_bytes())
+    evidence["state"] = "active"
+    source.evidence_path.write_text(json.dumps(evidence))
+    source.database.rename(source.database.with_suffix(".original"))
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
+    with pytest.raises(MigrationError, match="recovery_required"):
+        prepare_server_storage(settings)
+    assert not source.database.exists()
+    assert json.loads(source.evidence_path.read_bytes()) == evidence
+
+
 def test_complete_upgrade_preserves_history_backup_and_repeated_apply(source):
     before = dump(source.database)
     plan = source.plan()

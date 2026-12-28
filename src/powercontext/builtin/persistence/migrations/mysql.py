@@ -415,6 +415,8 @@ class MySQLMigrationRunner:
             raise MigrationError("target_identity_unavailable", "The inspected startup target changed.")
         guard()
         self._assert_unchanged()
+        journal = _Journal(self.evidence_directory, identity) if self.evidence_directory is not None else None
+        evidence = journal.read() if journal else None
         plan = self._inspect(connection, identity, backup_policy="skip")
         if plan.state == "ready":
             return
@@ -447,6 +449,8 @@ class MySQLMigrationRunner:
             raise MigrationError("verification_failed", "The committed Server revision is not the target.")
         self.schema.verify(inventory, self.bundle.head)
         guard()
+        if journal and evidence and evidence.state == "active":
+            self._complete_evidence(journal, evidence)
 
     def apply(
         self,
@@ -628,14 +632,7 @@ class MySQLMigrationRunner:
             connection, self.bundle.head, backend=identity.product, configuration=self._domain_configuration
         )
         guard()
-        evidence.state = "complete"
-        evidence.last_revision = self.bundle.head
-        evidence.pending_revision = None
-        evidence.adopting = False
-        evidence.release_checksums = self.checksums.copy()
-        if evidence.embedding_enablement is not None:
-            evidence.embedding_enablement["completed"] = True
-        journal.write(evidence)
+        self._complete_evidence(journal, evidence)
         if evidence.backup_state == "pending":
             raise MigrationError("backup_required", "The backup decision has not completed.")
         return MigrationResult(
@@ -645,6 +642,18 @@ class MySQLMigrationRunner:
             backup_state=evidence.backup_state,
             backup_ref=evidence.backup.location if evidence.backup else evidence.manual_ref,
         )
+
+    def _complete_evidence(self, journal: _Journal, evidence: _Evidence) -> None:
+        if self.startup and journal.read() != evidence:
+            raise MigrationError("recovery_required", "The maintenance record changed during startup.")
+        evidence.state = "complete"
+        evidence.last_revision = self.bundle.head
+        evidence.pending_revision = None
+        evidence.adopting = False
+        evidence.release_checksums = self.checksums.copy()
+        if evidence.embedding_enablement is not None:
+            evidence.embedding_enablement["completed"] = True
+        journal.write(evidence)
 
     def _adopt(
         self,
@@ -782,8 +791,6 @@ class MySQLMigrationRunner:
             require_completed_domain_maintenance(self.evidence_directory, identity)
         journal = _Journal(self.evidence_directory, identity) if self.evidence_directory is not None else None
         evidence = journal.read() if journal else None
-        if self.startup and evidence and evidence.state != "complete":
-            raise MigrationError("recovery_required", "Resolve unfinished legacy maintenance before startup.")
         compatibility_steps: tuple[str, ...] = ()
         self._compatibility_objects = ()
         inventory = (
@@ -794,6 +801,21 @@ class MySQLMigrationRunner:
             if connection is not None
             else (False, None)
         )
+        if (
+            self.startup
+            and evidence
+            and evidence.state != "complete"
+            and (
+                evidence.state != "active"
+                or current is None
+                or not evidence.compatibility_complete
+                or evidence.adopting
+                or (evidence.embedding_enablement is not None and not evidence.embedding_enablement["completed"])
+            )
+        ):
+            raise MigrationError(
+                "recovery_required", "Check the original maintenance task and table mappings before startup."
+            )
         selected = self.sources.select(
             evidence=evidence.model_dump() if evidence is not None else None,
             revision=current,
@@ -816,7 +838,12 @@ class MySQLMigrationRunner:
             initialized
             and connection is not None
             and selected.readiness_scope == "server"
-            and (evidence is None or evidence.state == "complete" or evidence.embedding_enablement is not None)
+            and (
+                self.startup
+                or evidence is None
+                or evidence.state == "complete"
+                or evidence.embedding_enablement is not None
+            )
         ):
             from .vector_enablement import full_text_bundle
             from .vector_profile import read_embedding_profile, require_matching_embedding_profile
@@ -828,7 +855,6 @@ class MySQLMigrationRunner:
             # profile. _recognize_source validates the full DDL prefix below.
             vector_baseline = (
                 self.startup
-                and evidence is None
                 and selected.vector_profile is not None
                 and current == selected.vector_profile.source_revision
                 and selected.vector_profile.mysql_tables().keys() <= inventory["tables"].keys()
@@ -930,11 +956,11 @@ class MySQLMigrationRunner:
             raise MigrationError("recovery_required", "The original external maintenance evidence is missing.")
         if not self.startup:
             self._validate_position(evidence, current)
-        elif evidence and evidence.last_revision and evidence.last_revision in self.bundle.pending(current):
+        elif evidence and {evidence.source_revision, evidence.last_revision}.intersection(self.bundle.pending(current)):
             raise MigrationError("recovery_required", "The database predates its recorded migration.")
         if connection is not None and current is not None and not compatibility_steps and not enablement_ddl:
             self.schema.validate_data(connection, current)
-            if evidence is None or evidence.pending_revision is None:
+            if self.startup or evidence is None or evidence.pending_revision is None:
                 self.bundle.domains.validate(
                     connection, current, backend=identity.product, configuration=self._domain_configuration
                 )
@@ -960,7 +986,7 @@ class MySQLMigrationRunner:
         if not initialized and current is None:
             state = "uninitialized"
         if evidence and evidence.state != "complete":
-            state = "recovery_required"
+            state = "migration_required" if self.startup else "recovery_required"
             if (
                 evidence.backup_policy != backup_policy
                 and backup_policy == "auto"
@@ -1070,8 +1096,12 @@ class MySQLMigrationRunner:
             if not evidence.compatibility_steps or evidence.compatibility_checksum != checksum():
                 raise MigrationError("recovery_required", "Keep the original historical conversion definitions.")
         self._validate_release_history(evidence)
-        if evidence.state != "complete" and (
-            evidence.bundle_checksum != self.checksum or evidence.configuration_digest != self.configuration_digest
+        if (
+            not self.startup
+            and evidence.state != "complete"
+            and (
+                evidence.bundle_checksum != self.checksum or evidence.configuration_digest != self.configuration_digest
+            )
         ):
             raise MigrationError("recovery_required", "Keep the original migration resources and configuration.")
         for revision in (evidence.source_revision, evidence.last_revision, evidence.pending_revision):

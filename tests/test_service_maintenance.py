@@ -19,8 +19,10 @@ import json
 import os
 import subprocess
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 from alembic import command
@@ -109,6 +111,16 @@ def test_managed_start_upgrades_in_place_after_stop(managed_upgrade):
     assert not runner.database.with_name(runner.database.name + ".pc-migration-backups").exists()
 
 
+@pytest.mark.parametrize("phase", ["start_failed", "database_ready"])
+def test_recovery_start_refreshes_only_the_version_before_launch(managed_upgrade, phase):
+    controller, adapter, runner, environment = managed_upgrade
+    controller.stop()
+    controller._write_maintenance_record({"phase": phase})
+    assert controller.start().ok
+    assert adapter.loaded_definition == controller.preview_definition(environment)
+    assert runner.verify().state == "ready"
+
+
 def test_failed_startup_migration_keeps_service_stopped_and_can_resume(managed_upgrade, monkeypatch):
     controller, adapter, runner, _environment = managed_upgrade
     controller.stop()
@@ -184,11 +196,14 @@ def test_managed_migration_rejects_a_different_database_before_stopping_service(
     assert runner.plan().state == "migration_required"
 
 
-def _installed(tmp_path: Path, *, running: bool = True) -> tuple[ServiceController, FakeAdapter]:
+def _installed(tmp_path: Path, *, running: bool = True, current: bool = False) -> tuple[ServiceController, FakeAdapter]:
     adapter = FakeAdapter(tmp_path)
-    old_python = tmp_path / "old-python"
-    old_python.touch()
-    adapter.definition = _definition(tmp_path, python_executable=str(old_python), package_version="old")
+    if current:
+        adapter.definition = _definition(tmp_path, python_executable=service_python_executable())
+    else:
+        old_python = tmp_path / "old-python"
+        old_python.touch()
+        adapter.definition = _definition(tmp_path, python_executable=str(old_python), package_version="old")
     adapter.content = adapter.render(adapter.definition)
     adapter.loaded_definition = adapter.definition
     adapter.manager = ManagerState.ACTIVE if running else ManagerState.INACTIVE
@@ -196,11 +211,105 @@ def _installed(tmp_path: Path, *, running: bool = True) -> tuple[ServiceControll
     return ServiceController(adapter, probe=probe, readiness_probe=probe), adapter
 
 
+@pytest.mark.parametrize("operation", ["start", "restart"])
+@pytest.mark.parametrize("running", [False, True])
+def test_service_start_rejects_another_interpreter_even_at_the_same_version(tmp_path, monkeypatch, operation, running):
+    controller, adapter = _installed(tmp_path, running=running)
+    assert adapter.definition is not None
+    adapter.definition = replace(adapter.definition, package_version=_definition(tmp_path).package_version)
+    adapter.loaded_definition = adapter.definition
+    adapter.content = adapter.render(adapter.definition)
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
+    result = CliRunner().invoke(service_cli.app, [operation])
+    assert result.exit_code != 0
+    assert "interpreter" in result.output and "powercontext service install" in result.output
+    assert "completed" not in result.output
+    assert not adapter.events and not controller.maintenance_path.exists()
+
+
+@pytest.mark.parametrize("success", [False, True])
+def test_concurrent_start_waits_for_same_job_and_never_relaunches_it(tmp_path, monkeypatch, success):
+    _, adapter = _installed(tmp_path, running=False, current=True)
+    entered, waiting, release = Event(), Event(), Event()
+    probe = _manager_probe(adapter)
+
+    def readiness(endpoint):
+        entered.set()
+        assert release.wait(5)
+        return probe(endpoint) if success else ProbeResult(ProbeState.CONFLICT, "startup failed")
+
+    owner = ServiceController(adapter, probe=probe, readiness_probe=readiness)
+    waiter = ServiceController(adapter, probe=probe, readiness_probe=probe)
+    # Force one full OS lock timeout without sleeping for the production ten seconds.
+    retried = Event()
+    mutation = waiter.mutation
+    attempts = 0
+
+    def short_lock(*, timeout=0.01):
+        nonlocal attempts
+        if timeout:
+            attempts += 1
+            if attempts > 1:
+                retried.set()
+        return mutation(timeout=timeout)
+
+    monkeypatch.setattr(waiter, "mutation", short_lock)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(owner.start)
+        assert entered.wait(5)
+        second = pool.submit(waiter.start, on_wait=waiting.set)
+        try:
+            assert waiting.wait(2) and retried.wait(2)
+            assert not second.done()
+        finally:
+            release.set()
+        for attempt in (first, second):
+            if success:
+                assert attempt.result(timeout=5).ok
+            else:
+                with pytest.raises(ServiceError):
+                    attempt.result(timeout=5)
+    assert adapter.events.count("start:False") == 1
+    assert owner.maintenance_path.exists() == (not success)
+
+
+@pytest.mark.parametrize(
+    ("operation", "starting", "message"),
+    [
+        ("restart", False, "another PowerContext service operation"),
+        ("restart", True, "another PowerContext service operation"),
+        ("start", True, "powercontext service status"),
+    ],
+)
+def test_concurrent_operation_timeout_never_stops_or_replaces_the_owner(
+    tmp_path, monkeypatch, operation, starting, message
+):
+    owner, adapter = _installed(tmp_path, current=True)
+    if starting:
+        owner._write_maintenance_record({"phase": "manual_stopped"})
+    probe = _manager_probe(adapter)
+    other = ServiceController(adapter, probe=probe, readiness_probe=probe)
+    mutation = other.mutation
+    monkeypatch.setattr(other, "mutation", lambda *, timeout=0.01: mutation(timeout=timeout))
+    monkeypatch.setattr("powercontext.service.controller._START_GRACE_SECONDS", 0)
+    with owner.mutation(), pytest.raises(ServiceError, match=message):
+        getattr(other, operation)()
+    assert not adapter.events and owner.maintenance_path.exists() == starting
+
+
+def test_start_finishes_an_interrupted_controller_without_dispatching_again(tmp_path):
+    controller, adapter = _installed(tmp_path, current=True)
+    controller._write_maintenance_record({"phase": "manual_stopped"})
+    assert controller.start().ok
+    assert not any(action.startswith("start:") for action in adapter.events)
+    assert not controller.maintenance_path.exists()
+
+
 @pytest.mark.parametrize("outcome", ["ready", "exited", "unready"])
 def test_start_waits_for_the_original_job_before_readiness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     controller.stop()
     clock = 0.0
 
@@ -247,7 +356,7 @@ def test_start_waits_for_the_original_job_before_readiness(
 def test_service_lifecycle_commands_preserve_registration_and_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     definition = adapter.definition
     monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
     runner = CliRunner()
@@ -566,7 +675,7 @@ def test_start_rejects_an_external_listener_after_the_managed_launcher_exits(
 def test_start_stops_the_service_when_restoring_automatic_activation_protection_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     controller.stop()
 
     def fail_suspend(_marker: Path) -> None:
@@ -593,7 +702,7 @@ def test_start_stops_the_service_when_restoring_automatic_activation_protection_
 
 
 def test_interrupted_start_reports_both_cleanup_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     controller.stop()
     interruption = KeyboardInterrupt()
 
@@ -695,7 +804,7 @@ def test_cancelled_maintenance_startup_stays_stopped_until_explicit_recovery(
 
 
 def test_cancelled_public_start_restores_stopped_service_and_allows_explicit_retry(tmp_path: Path) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     controller.stop()
     original = adapter.definition
     manager_probe = _manager_probe(adapter)

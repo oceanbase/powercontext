@@ -301,6 +301,7 @@ class SQLiteMigrationRunner:
                 connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
                 connection.commit()
                 self._begin(connection)
+                evidence = self._evidence()
                 plan = self._inspect(connection, backup_policy="skip", service=None, shared_database=False)
                 if plan.state == "ready":
                     return
@@ -321,6 +322,12 @@ class SQLiteMigrationRunner:
                     raise MigrationError("verification_failed", "The committed Server revision is not the target.")
                 self._verify_schema(connection, self.bundle.head)
                 connection.commit()
+                # Only close an existing journal after the database has passed
+                # admission under the same file lock. Preserve its recovery point.
+                if evidence and evidence["state"] == "active":
+                    if self._evidence() != evidence:
+                        raise MigrationError("recovery_required", "The maintenance record changed during startup.")
+                    self._complete_evidence(connection, evidence)
 
     def apply(
         self,
@@ -373,15 +380,7 @@ class SQLiteMigrationRunner:
                 self._begin(connection)
                 self._verify_schema(connection, self.bundle.head)
                 connection.commit()
-                evidence["state"] = "complete"
-                evidence["release_checksums"] = self.bundle.checksums
-                if evidence.get("embedding_enablement") is not None:
-                    evidence["embedding_enablement"]["completed"] = True
-                inventory = sqlite_inventory(connection)
-                evidence["retained_objects"] = [
-                    name for name in self.bundle.retained_objects if any(row[1] == name for row in inventory)
-                ]
-                self._write_evidence(evidence)
+                self._complete_evidence(connection, evidence)
         ref = evidence.get("backup")
         return MigrationResult(
             revision=self.bundle.head,
@@ -497,7 +496,10 @@ class SQLiteMigrationRunner:
             initialized
             and self.bundle.readiness_scope == "server"
             and (
-                evidence is None or evidence["state"] == "complete" or evidence.get("embedding_enablement") is not None
+                self.startup
+                or evidence is None
+                or evidence["state"] == "complete"
+                or evidence.get("embedding_enablement") is not None
             )
         ):
             from .vector_enablement import full_text_bundle
@@ -578,14 +580,28 @@ class SQLiteMigrationRunner:
             state = "uninitialized"
         evidence = self._evidence()
         if evidence:
-            if self.startup and evidence["state"] != "complete":
-                raise MigrationError("recovery_required", "Resolve unfinished legacy maintenance before startup.")
             from .vector_enablement import verify_enablement_history
 
             verify_enablement_history(evidence, self._vector_target or self.bundle) if evidence.get(
                 "embedding_enablement"
             ) else verify_release_checksums(evidence["release_checksums"], self.bundle.checksums)
-            if evidence["state"] != "complete":
+            if self.startup and evidence["state"] != "complete":
+                transition = evidence.get("embedding_enablement")
+                if (
+                    evidence["state"] != "active"
+                    or not initialized
+                    or revision is None
+                    or evidence["source_revision"] in pending
+                    or evidence.get("compatibility_checksum")
+                    or (transition is not None and not transition["completed"])
+                ):
+                    raise MigrationError(
+                        "recovery_required", "Check the original maintenance task and database before startup."
+                    )
+                # Even if the final revision committed, close the old window
+                # only after a second inspection under the migration lock.
+                state = "migration_required"
+            elif evidence["state"] != "complete":
                 if evidence.get("compatibility_checksum"):
                     from .historical import checksum
 
@@ -658,6 +674,17 @@ class SQLiteMigrationRunner:
             objects=self.bundle.affected_objects,
             writers_stopped=True,
         )
+
+    def _complete_evidence(self, connection: Connection, evidence: dict[str, Any]) -> None:
+        evidence["state"] = "complete"
+        evidence["release_checksums"] = self.bundle.checksums
+        if evidence.get("embedding_enablement") is not None:
+            evidence["embedding_enablement"]["completed"] = True
+        inventory = sqlite_inventory(connection)
+        evidence["retained_objects"] = [
+            name for name in self.bundle.retained_objects if any(row[1] == name for row in inventory)
+        ]
+        self._write_evidence(evidence)
 
     def _prepare_evidence(self, plan: MigrationPlan, manual_ref: str | None) -> dict[str, Any]:
         previous = self._evidence()
