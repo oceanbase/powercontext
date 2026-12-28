@@ -104,6 +104,11 @@ Embedding 不支持 `extra_body.input` 覆盖，包括 null 或空值。配置�
 相同领域事实。`details` 包含 operation、stage、dimension、估算值、上限、单位、预留、margin、估算器和 phase，
 不包含证据、Prompt、凭据或 provider 原始异常。SDK 包装本地错误后仍恢复该类型，不把它当作临时连接故障重试。
 
+对于 Atomic Memory，多 Source 窗口的输入预算拒绝还会缩小窗口。本次 flush 返回 422 和上述预算详情；后续 flush
+处理更小的窗口。尝试过前缀提取网关后仍保持这一行为。若单个 Source 被拒绝，且此前没有任何可能已发送的模型请求，
+则创建持久 block，返回 409 / `atomic_memory_processing_blocked` 和 `block_id`。检查 block、提高预算并显式 retry；
+单纯再次 flush 不会解除 block。网关发送结果不确定或已经完成时，不会记录未发送 block。
+
 HTTP/MCP 的 `inference.budget.rejected` 日志通过 allowlist 输出到 JSON、console 和 Server-owned Worker 通道。
 `unit=inference`，计量单位使用 `budget_unit`。后台失败码保留 `inference_budget_exceeded`；日志不是持久预算账本。
 

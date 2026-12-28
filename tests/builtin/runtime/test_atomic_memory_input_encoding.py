@@ -32,11 +32,10 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryExtractionInput,
     project_atomic_memory_evidence,
 )
-from powercontext.builtin.artifacts.atomic_memory.processing import AtomicMemoryInputBudgetError
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.artifacts.prompt.service import PromptService
-from powercontext.builtin.inference.errors import InferencePrivacyError
+from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferencePrivacyError
 from powercontext.builtin.inference.input_encoding import decode_input
 from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyPolicy, UpstreamProfile
@@ -197,7 +196,7 @@ def test_stage_budget_uses_the_exact_input_sent_and_rejects_uncompressed_overflo
 
                 with collect_input_encodings() as reports:
                     if mode == "off":
-                        with pytest.raises(AtomicMemoryInputBudgetError) as rejected:
+                        with pytest.raises(InferenceBudgetExceededError) as rejected:
                             await context.triggers.flush(limit=3)
                         diagnostics = diagnostics_of(rejected.value)
                         assert diagnostics is not None
@@ -476,7 +475,7 @@ def test_operation_budget_shrinks_the_window_without_skipping_sources(monkeypatc
                 scope = await contexts.get("bounded-operation")
                 for index in range(3):
                     await scope.sources.capture(ContentCapture(source_id=f"s-{index}", content="Fact " + "X" * 8000))
-                with pytest.raises(AtomicMemoryInputBudgetError):
+                with pytest.raises(InferenceBudgetExceededError):
                     await scope.triggers.flush(limit=3)
                 assert (await scope.triggers.cursor()).sequence == 0
                 first = await scope.triggers.flush(limit=3)

@@ -19,6 +19,7 @@ import json
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from hashlib import sha256
+from typing import cast
 
 import httpx
 import pytest
@@ -29,7 +30,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.processing import AtomicMemoryInputBudgetError
 from powercontext.builtin.inference import InferenceBudgetExceededError, TokenEstimator
-from powercontext.builtin.inference.budget import AdmissionDecision
+from powercontext.builtin.inference.budget import AdmissionDecision, EffectiveRequestBudget
 from powercontext.builtin.inference.models import ConversationReply, GenerationResult
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, RuntimeConfig, composition, open_builtin_runtime
@@ -41,6 +42,7 @@ from powercontext.builtin.runtime.config import (
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingBlockedError
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
+from powercontext.server.app import ServerApplication, create_app
 from tests.builtin.inference.test_request_accounting import _budget, _Provider
 
 
@@ -201,7 +203,7 @@ def test_serialized_request_reduces_multi_source_windows_without_skipping(tmp_pa
                     assert runtime.atomic_memory is not None
                     scope = await _capture(runtime, count=3)
                     memory = runtime.atomic_memory.for_scope(scope)
-                    with pytest.raises(AtomicMemoryInputBudgetError):
+                    with pytest.raises(InferenceBudgetExceededError):
                         await memory.flush(limit=3)
                     assert (await memory.processing_status()).block is None
                     assert (await memory.cursor()).sequence == 0
@@ -305,7 +307,7 @@ def test_one_pass_fallback_after_a_sent_reply_is_not_an_unsent_source_block(tmp_
                     memory = runtime.atomic_memory.for_scope(scope)
                     with pytest.raises(InferenceBudgetExceededError) as rejected:
                         await memory.flush(limit=1)
-                    assert rejected.value.requests_sent == 1
+                    assert rejected.value.requests_sent == 0
                     assert len(provider.calls) == 1
                     assert (await memory.processing_status()).block is None
                     assert (await memory.cursor()).sequence == 0
@@ -360,14 +362,21 @@ def _prefixed_transcript() -> str:
     })
 
 
-async def _capture_prefixed(runtime, metadata):
+async def _capture_prefixed(runtime, metadata, *, parts=1, content=None):
     assert runtime.scopes is not None
     scope = (
         await runtime.scopes.create(ScopeDraft(title="Evidence", summary="Evidence", idempotency_key="evidence"))
     ).scope_id
-    await runtime.sources.for_scope(scope).capture(
-        CaptureSource(source_id="turn-1", content=_prefixed_transcript(), metadata=metadata)
-    )
+    for index in range(parts):
+        part_metadata = dict(metadata)
+        if parts > 1:
+            part_metadata["turn"] = {"source_id": "turn", "part": index + 1, "parts": parts}
+            if index != parts - 1:
+                for key in ("prefix_handle", "prefix_input_tokens", "prefix_output_tokens"):
+                    part_metadata.pop(key)
+        await runtime.sources.for_scope(scope).capture(
+            CaptureSource(source_id=f"turn-{index}", content=content or _prefixed_transcript(), metadata=part_metadata)
+        )
     return scope
 
 
@@ -414,7 +423,7 @@ def test_prefixed_fallback_budget_rejection_blocks_only_when_nothing_was_sent(tm
                         memory = runtime.atomic_memory.for_scope(scope)
                         with pytest.raises(InferenceBudgetExceededError) as rejected:
                             await memory.flush(limit=1)
-                        assert rejected.value.requests_sent == 1
+                        assert rejected.value.requests_sent == 0
                         assert len(requests) == 1
                         assert (await memory.processing_status()).block is None
                         assert (await memory.cursor()).sequence == 0
@@ -503,7 +512,7 @@ def test_prefixed_extraction_fallback_after_a_sent_request_is_not_a_durable_unse
                         memory = runtime.atomic_memory.for_scope(scope)
                         with pytest.raises(InferenceBudgetExceededError) as rejected:
                             await memory.flush(limit=1)
-                        assert rejected.value.requests_sent == 1
+                        assert rejected.value.requests_sent == 0
                         assert len(requests) == 1
                         assert (await memory.processing_status()).block is None
                         assert (await memory.cursor()).sequence == 0
@@ -529,7 +538,7 @@ def test_prefixed_one_pass_fallback_after_a_sent_reply_is_not_a_durable_unsent_s
                         "usage": {"input_tokens": 1000, "output_tokens": 20},
                     },
                 )
-            return httpx.Response(502, json={"decision": "sent", "attempts": 1})
+            return httpx.Response(502, json={"decision": "not_sent", "attempts": 1})
 
         try:
             async with AsyncExitStack() as resources:
@@ -552,10 +561,291 @@ def test_prefixed_one_pass_fallback_after_a_sent_reply_is_not_a_durable_unsent_s
                         memory = runtime.atomic_memory.for_scope(scope)
                         with pytest.raises(InferenceBudgetExceededError) as rejected:
                             await memory.flush(limit=1)
-                        assert rejected.value.requests_sent == 2
+                        assert rejected.value.requests_sent == 0
                         assert len(requests) == 2
                         assert (await memory.processing_status()).block is None
                         assert (await memory.cursor()).sequence == 0
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def _gateway_fallback_response(request, outcome):
+    if outcome == "connect_error":
+        raise httpx.ConnectError("refused", request=request)
+    if outcome == "timeout":
+        raise httpx.ReadTimeout("timeout", request=request)
+    responses = {
+        "prefix_unavailable": (404, {"error": "prefix_unavailable"}),
+        "prefix_disabled": (404, {"error": "prefix_extraction_disabled"}),
+        "target_mismatch": (409, {"error": "target_mismatch"}),
+        "credentials_unavailable": (502, {"error": "subscription_auth_failed"}),
+        "concurrency_limit": (503, {"error": "concurrency_limit"}),
+        "body_too_large": (413, {"error": "request_body_too_large"}),
+        "invalid_gateway_key": (401, {"error": "invalid_gateway_key"}),
+        "lifecycle_not_sent": (503, {"decision": "gateway_shutdown", "model_send": "no_send"}),
+        "lifecycle_possibly_sent": (503, {"decision": "gateway_shutdown", "model_send": "possibly_sent"}),
+        "release_withheld": (400, {"decision": "withhold", "reason_codes": ["response_buffer_limit_exceeded"]}),
+        "not_sent": (502, {"decision": "not_sent"}),
+        "indeterminate": (502, {"decision": "send_indeterminate"}),
+        "unknown_429": (429, {"error": {"type": "rate_limit"}}),
+    }
+    status, payload = responses.get(outcome, (200, {"text": "not-json"}))
+    return httpx.Response(status, json=payload)
+
+
+@pytest.mark.parametrize("mode", ["per_candidate", "one_pass"])
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "prefix_unavailable",
+        "not_sent",
+        "connect_error",
+        "indeterminate",
+        "timeout",
+        "invalid_output",
+        "unknown_429",
+        "prefix_disabled",
+        "target_mismatch",
+        "credentials_unavailable",
+        "concurrency_limit",
+        "body_too_large",
+        "invalid_gateway_key",
+        "lifecycle_not_sent",
+        "lifecycle_possibly_sent",
+        "release_withheld",
+    ],
+)
+@pytest.mark.parametrize("parts", [1, 2])
+def test_gateway_fallback_preserves_window_reduction_and_unsent_blocks(tmp_path, monkeypatch, mode, outcome, parts):
+    async def scenario():
+        provider = _Provider(
+            ['{"candidates":[]}'] * parts if mode == "per_candidate" else ['{"items":[]}', '{"operations":[]}'] * parts
+        )
+        requests = []
+
+        def gateway(request):
+            requests.append(request)
+            return _gateway_fallback_response(request, outcome)
+
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 100_000)
+                client = await resources.enter_async_context(
+                    httpx.AsyncClient(base_url="http://gateway.local", transport=httpx.MockTransport(gateway))
+                )
+                # Use real budget admission for the fallback, including its full SDK serialization.
+                # Both parts fit separately, but the complete turn exceeds the request allowance.
+                content = _prefixed_transcript().replace("\\n", " ")
+                limit = pipeline.estimator.estimate(content) * parts + (
+                    (2600 if parts == 1 else 2800) if mode == "one_pass" else 1500 + 100 * parts
+                )
+                pipeline = await _pipeline(provider, resources, monkeypatch, limit)
+                estimates = []
+                estimator = pipeline.estimator
+
+                def count(text):
+                    result = estimator.estimate(text)
+                    estimates.append(result)
+                    return result
+
+                pipeline = replace(pipeline, estimator=TokenEstimator(estimator.profile, count))
+                if mode == "one_pass":
+                    pipeline = replace(
+                        pipeline,
+                        prefixed_conversation=GatewayPrefixedConversation(client=client, estimator=pipeline.estimator),
+                    )
+                else:
+                    pipeline = replace(
+                        pipeline,
+                        prefixed=GatewayPrefixedExtractor(
+                            client=client, instructions="Extract memories.", estimator=pipeline.estimator
+                        ),
+                    )
+                async with open_builtin_runtime(_config(tmp_path, mode), candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture_prefixed(
+                        runtime, _prefixed_metadata(prefix_tokens=(30_000, 50)), parts=parts, content=content
+                    )
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    unsent = outcome in {
+                        "prefix_unavailable",
+                        "not_sent",
+                        "connect_error",
+                        "prefix_disabled",
+                        "target_mismatch",
+                        "credentials_unavailable",
+                        "concurrency_limit",
+                        "body_too_large",
+                        "invalid_gateway_key",
+                        "lifecycle_not_sent",
+                    }
+                    error_type = (
+                        ArtifactProcessingBlockedError if parts == 1 and unsent else InferenceBudgetExceededError
+                    )
+                    with pytest.raises(error_type):
+                        await memory.flush(limit=parts)
+                    assert requests
+                    assert estimates[0] <= limit  # The Source preview passed before the gateway was called.
+                    prefix_attempts = len(requests)
+                    assert provider.calls == []
+                    assert (await memory.cursor()).sequence == 0
+                    block = (await memory.processing_status()).block
+                    if parts == 1:
+                        assert (block is not None) == unsent
+                        if block is not None:
+                            with pytest.raises(AtomicMemoryInputBudgetError):
+                                await memory.retry(block.block_id)
+                            assert (await memory.processing_status()).block == block
+                    else:
+                        assert block is None
+                        for sequence in range(1, parts + 1):
+                            assert (await memory.flush(limit=parts)).current_cursor == sequence
+                        assert len(requests) == prefix_attempts
+                        assert len(provider.calls) == parts * (2 if mode == "one_pass" else 1)
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("runtime_limit,phase", [(100_000, "initial_dispatch"), (1400, "selection")])
+def test_http_flush_after_window_reduction_retains_budget_details(tmp_path, monkeypatch, runtime_limit, phase):
+    async def scenario():
+        provider = _Provider(['{"candidates":[]}'] * 3)
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 1800)
+                config = _config(tmp_path)
+                config = config.model_copy(
+                    update={
+                        "runtime": config.runtime.model_copy(update={"atomic_memory_input_tokens_limit": runtime_limit})
+                    }
+                )
+                async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime, count=3)
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=create_app(application=cast(ServerApplication, runtime))),
+                        base_url="http://test",
+                    ) as client:
+                        response = await client.post("/v1/memory/flush", json={"scope_id": scope})
+                        assert response.status_code == 422, response.text
+                        error = response.json()["error"]
+                        assert error["code"] == "inference_budget_exceeded"
+                        details = error["details"]
+                        assert details["operation"] == "atomic_memory.extract"
+                        assert details["phase"] == phase
+                        assert details["estimated_value"] > details["limit_value"]
+                        assert details["limit_value"] == min(runtime_limit, 1800)
+                        assert details["estimator_id"]
+                        assert details["unit"] == "tokens"
+                        for sequence in range(1, 4):
+                            response = await client.post("/v1/memory/flush", json={"scope_id": scope})
+                            assert response.status_code == 200, response.text
+                            assert response.json()["current_cursor"] == sequence
+                        assert (await runtime.atomic_memory.for_scope(scope).processing_status()).block is None
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_http_flush_window_reduction_reports_context_binding_dimension(tmp_path, monkeypatch):
+    async def scenario():
+        provider = _Provider(['{"candidates":[]}'] * 2)
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 100_000)
+                original = pipeline.request_budgets["atomic_memory.extract"]
+                budget = EffectiveRequestBudget.model_validate({
+                    **original.model_dump(),
+                    "context_semantics": "joint_window",
+                    "context_window_tokens": 5_000,
+                    "input_tokens_limit": 100_000,
+                    "output_reserve_tokens": 0,
+                    "safety_margin_tokens": 0,
+                })
+                estimator = pipeline.estimator
+                pipeline = replace(
+                    pipeline,
+                    extraction_instructions="",
+                    input_renderer=lambda value: "X" * (4_000 * len(value.evidence)),
+                    estimator=TokenEstimator(estimator.profile, lambda text: len(text)),
+                    request_budgets={**pipeline.request_budgets, "atomic_memory.extract": budget},
+                )
+                config = _config(tmp_path)
+                config = config.model_copy(
+                    update={"runtime": config.runtime.model_copy(update={"atomic_memory_input_tokens_limit": 100_000})}
+                )
+                async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    assert runtime.scopes is not None
+                    scope = (
+                        await runtime.scopes.create(
+                            ScopeDraft(title="Evidence", summary="Evidence", idempotency_key="context-binding")
+                        )
+                    ).scope_id
+                    for index in range(2):
+                        await runtime.sources.for_scope(scope).capture(
+                            CaptureSource(
+                                source_id=f"source-{index}",
+                                content="Preserve all source evidence.",
+                                metadata={},
+                            )
+                        )
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=create_app(application=cast(ServerApplication, runtime))),
+                        base_url="http://test",
+                    ) as client:
+                        response = await client.post("/v1/memory/flush", json={"scope_id": scope})
+                        assert response.status_code == 422, response.text
+                        details = response.json()["error"]["details"]
+                        assert details["dimension"] == "context_tokens"
+                        assert details["estimated_value"] == 8_001
+                        assert details["limit_value"] == 5_000
+                        for sequence in range(1, 3):
+                            response = await client.post("/v1/memory/flush", json={"scope_id": scope})
+                            assert response.status_code == 200, response.text
+                            assert response.json()["current_cursor"] == sequence
+                        assert (await runtime.atomic_memory.for_scope(scope).processing_status()).block is None
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_zero_extraction_capacity_fails_at_use_without_a_durable_block(tmp_path, monkeypatch):
+    from powercontext.builtin.inference import InferenceConfigurationError
+    from powercontext.builtin.inference.budget import EffectiveRequestBudget
+
+    async def scenario():
+        provider = _Provider()
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 4000)
+                original = pipeline.request_budgets["atomic_memory.extract"]
+                zero = EffectiveRequestBudget.model_validate({
+                    **original.model_dump(),
+                    "context_semantics": "separate_limits",
+                    "input_tokens_limit": 1000,
+                    "safety_margin_tokens": 1000,
+                })
+                pipeline = replace(
+                    pipeline, request_budgets={**pipeline.request_budgets, "atomic_memory.extract": zero}
+                )
+                async with open_builtin_runtime(_config(tmp_path), candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime)
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    with pytest.raises(
+                        InferenceConfigurationError,
+                        match=r"atomic_memory\.extract input budget leaves no executable capacity",
+                    ):
+                        await memory.flush()
+                    assert (await memory.processing_status()).block is None
+                    assert provider.calls == []
         finally:
             await provider.aclose()
 

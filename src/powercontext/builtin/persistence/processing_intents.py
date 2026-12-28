@@ -551,14 +551,15 @@ class ArtifactProcessingIntentRepository:
     async def lift_block(self, connection: AsyncConnection, scope_id: str, binding_name: str, /) -> None:
         """Lift a stored block for a manual disposition or an accepted Dream request, so the next scan puts the Scope.
 
-        The generation advances even when no report or only a failure was stored yet, so a claim that started
-        under the earlier block cannot write its late report after this disposition. Nothing else lifts a block
+        The generation advances for a stored block or an active claim, so a claim that started
+        under the earlier block cannot write its late report after this disposition. An unclaimed, unblocked
+        Scope keeps its queued generation and position. Nothing else lifts a block
         before its recheck time. A failure report is left to its own backoff, and so is the unresolved failure a
         block carries: it becomes the report again, with its count and failure time.
         """
 
         row = await self.schedule(connection, scope_id, binding_name, for_update=True)
-        if row is None:
+        if row is None or (not isinstance(row.report, BlockedReport) and row.claim_token is None):
             return
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
         values: dict[str, object] = {"report_generation": table.c.report_generation + 1}

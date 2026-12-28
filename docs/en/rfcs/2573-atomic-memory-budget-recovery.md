@@ -13,14 +13,22 @@ block and receipt semantics of [RFC 2018](2018-topic-memory-recovery.md). Cross-
 ## Failure and scope
 
 Atomic Memory checks effective extraction instructions plus the complete rendered evidence before generation.
-Multiple journal positions can still reduce their persisted window. At a window of one position, a local
-`atomic_memory.extract` budget rejection becomes a durable `input_budget_exceeded` block. The cursor position,
-Source material and processing intent remain intact. No extraction request is sent and no partial Memory is published.
+Multiple journal positions can still reduce their persisted window; the rejecting flush returns HTTP 422
+`inference_budget_exceeded` with the budget decision details (operation, dimension, estimate, limit, estimator and
+phase), and a later flush processes the smaller window. At a window of one position, a local
+`atomic_memory.extract` budget rejection becomes a durable `input_budget_exceeded` block and returns HTTP 409
+`atomic_memory_processing_blocked` with its block ID. The cursor position, Source material and processing intent
+remain intact. No model extraction request is sent and no partial Memory is published. When a prefixed extraction
+gateway was attempted in the same attempt, a gateway outcome that may have sent upstream (a completed response, an
+indeterminate send, a timeout, or a refusal after upstream generation) prevents recording an unsent block, while a
+definite pre-send refusal (for example `prefix_unavailable`, `decision=not_sent`, or a connection failure) does not
+count as a send.
 
 This also covers the first serialized SDK request when the Source preview fits but provider templates or output schemas
 make the assembled input exceed its request budget. Only `initial_dispatch` input/context refusals for
-`atomic_memory.extract` with zero requests sent and a positive executable input allowance enter this recovery path. Output limits, output-correction retries,
-continuations, reconcile requests and provider failures retain their existing behavior.
+`atomic_memory.extract` with zero requests sent, no possible gateway send and a positive executable input allowance
+enter this recovery path. Output limits, output-correction retries, continuations, reconcile requests and provider
+failures retain their existing behavior.
 
 This policy applies to the automatic Source-window extraction path, including explicit flush of that path.
 Reconcile budget rejections, including those at the minimum comparison unit, retain their existing reduction and retry behavior;
@@ -110,7 +118,7 @@ acceptance; periodic discovery can still find the durable intent, and the receip
 
 ## Storage compatibility
 
-The additive table belongs to cumulative Server migration `000`, after frozen head `v1_6_0`, for SQLite and MySQL-compatible
+The additive table belongs to cumulative Server migration `000`, after frozen head `v1_6_4`, for SQLite and MySQL-compatible
 backends and both registered source paths. Existing released databases require explicit managed migration before startup;
 startup does not add the table. Earlier frozen resources remain unchanged. Databases created by unpublished `000` must be
 rebuilt when the draft changes. Backups cover the registered block table together with Sources, cursors, pending work,

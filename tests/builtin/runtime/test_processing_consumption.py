@@ -1379,3 +1379,34 @@ def test_ready_counts_each_queued_scope_once_across_scans(tmp_path):
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == len(scopes))
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("queue_kind", ["memory", "database"])
+def test_lifting_an_unblocked_queued_scope_keeps_fifo_order(tmp_path, queue_kind):
+    async def scenario():
+        async with _profile(tmp_path, "lift-queued") as profile:
+            scopes = [f"s{index}" for index in range(7)]
+            for scope in scopes:
+                await _request(profile.database, BINDING, scope)
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={scopes[0]: gate})
+            queue = (
+                InMemoryArtifactProcessingQueue()
+                if queue_kind == "memory"
+                else DatabaseArtifactProcessingQueue(profile.database)
+            )
+            async with _supervisor(profile, launcher, queue=queue):
+                await _wait(lambda: len(launcher.assignments) == 1)
+                async with asyncio.timeout(5):
+                    while await queue.size(BINDING) != 6:  # noqa: ASYNC110 - observe discovery filling the queue
+                        await asyncio.sleep(0.005)
+                # Dream admission lifts the block before requesting another generation.
+                async with profile.database.transaction() as connection:
+                    intents = ArtifactProcessingIntentRepository()
+                    await intents.lift_block(connection, scopes[2], BINDING)
+                    await intents.request(connection, scopes[2], BINDING)
+                gate.set()
+                await _wait(lambda: len(launcher.assignments) == len(scopes))
+                assert [work.scope_id for work in launcher.assignments] == scopes
+
+    asyncio.run(scenario())

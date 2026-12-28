@@ -757,3 +757,29 @@ def test_mysql_current_read_preserves_recovery_inside_an_older_snapshot(retained
             await database.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("retained_failure", [False, True])
+def test_lifting_an_unclaimed_unblocked_intent_preserves_its_queued_generation(retained_failure):
+    async def scenario():
+        intents = ArtifactProcessingIntentRepository()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await intents.request(connection, "queued", BINDING)
+            if retained_failure:
+                await intents.claim(
+                    connection, "queued", BINDING, "worker", datetime(2026, 1, 1, 13, tzinfo=UTC).replace(tzinfo=None)
+                )
+                await intents.release(connection, "queued", BINDING, "worker", report=_failure(1, 1, "worker"))
+            queued = await intents.schedule(connection, "queued", BINDING)
+            await intents.request(connection, "queued", BINDING)
+            await intents.lift_block(connection, "queued", BINDING)
+            current = await intents.schedule(connection, "queued", BINDING)
+            assert queued is not None and current is not None
+            assert current.report_generation == queued.report_generation
+            assert current.report == queued.report
+            assert current.requested_generation == queued.requested_generation + 1
+
+    asyncio.run(scenario())

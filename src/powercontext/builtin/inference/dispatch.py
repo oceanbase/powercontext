@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 @dataclass(slots=True)
 class DispatchCount:
-    """Requests that have crossed a transport boundary within one attempt."""
+    """Known or possible model sends within one attempt."""
 
     requests: int = 0
 
@@ -49,7 +49,7 @@ def count_dispatches() -> Iterator[DispatchCount]:
 
 
 def record_dispatch() -> None:
-    """Record one request after admission, immediately before it leaves Core."""
+    """Record a possible model send; gateways classify definite non-sends first."""
 
     current = _CURRENT.get()
     if current is not None:

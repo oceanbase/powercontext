@@ -19,7 +19,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from powercontext.builtin.inference import InvalidInferenceOutputError
+from powercontext.builtin.inference import InferenceBudgetExceededError, InvalidInferenceOutputError
 from powercontext.errors import PowerContextError
 from powercontext.sources import SourceRef
 
@@ -29,12 +29,16 @@ class AtomicMemoryInputBudgetError(InvalidInferenceOutputError):
 
     ``input_fingerprint`` hashes the exact extraction instructions and rendered
     input consumed by the estimator. Reconcile rejections have no fingerprint
-    and retain their existing recovery behavior.
+    and retain their existing recovery behavior. ``rejection`` preserves admission
+    facts so a reduced multi-Source window can surface the ordinary budget error.
     """
 
-    def __init__(self, input_fingerprint: str | None = None) -> None:
+    def __init__(
+        self, input_fingerprint: str | None = None, *, rejection: InferenceBudgetExceededError | None = None
+    ) -> None:
         super().__init__("atomic-memory-input-budget", "A complete input exceeds its token budget")
         self.input_fingerprint = input_fingerprint
+        self.rejection = rejection
 
 
 class AtomicMemoryWorkBlock(BaseModel):

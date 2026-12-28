@@ -349,10 +349,10 @@ class AtomicMemorySourceWindowProcessor:
             try:
                 yield
             except InferenceBudgetExceededError as error:
-                error.requests_sent = max(error.requests_sent, dispatches.requests)
                 decision = error.decision
                 if (
                     error.requests_sent != 0
+                    or dispatches.requests != 0
                     or decision.operation != "atomic_memory.extract"
                     or decision.phase != "initial_dispatch"
                     or decision.dimension not in {"input_tokens", "context_tokens"}
@@ -370,7 +370,7 @@ class AtomicMemorySourceWindowProcessor:
                     raise
                 fingerprint = sha256(preview.encode("utf-8")).hexdigest()
                 raise attach_diagnostics(
-                    AtomicMemoryInputBudgetError(fingerprint),
+                    AtomicMemoryInputBudgetError(fingerprint, rejection=error),
                     ProcessingDiagnostics(
                         stage=ProcessingStage.BUSINESS_VALIDATION,
                         reason=ProcessingFailureReason.CONTEXT_OVERFLOW,
@@ -523,6 +523,14 @@ class AtomicMemorySourceWindowProcessor:
             )
         if reducible and action.through - action.after > 1:
             await self._reduce_window(scope_id, context, processing, cursor, state, action, high_watermark)
+            if isinstance(error, AtomicMemoryInputBudgetError) and error.rejection is not None:
+                rejection = InferenceBudgetExceededError(error.rejection.decision)
+                rejection.request_estimate = error.rejection.request_estimate
+                rejection.requests_sent = error.rejection.requests_sent
+                rejection.usage = error.rejection.usage
+                if (diagnostics := diagnostics_of(error)) is not None:
+                    attach_diagnostics(rejection, diagnostics)
+                raise rejection from error
         elif (
             isinstance(error, AtomicMemoryInputBudgetError)
             and error.input_fingerprint is not None
@@ -1670,7 +1678,29 @@ class AtomicMemorySourceWindowProcessor:
             # including when the operation request budget is the tighter limit.
             if rendered is None:
                 rendered = self._budget_input(pipeline, value, key)
-            error = AtomicMemoryInputBudgetError(sha256(rendered.encode("utf-8")).hexdigest())
+            budget = pipeline.request_budgets.get(key)
+            rejection = None
+            if budget is not None:
+                dimension = (
+                    budget.binding_dimension
+                    if budget.allowed_input_tokens <= self.config.input_tokens_limit
+                    else "input_tokens"
+                )
+                rejection = InferenceBudgetExceededError(
+                    AdmissionDecision(
+                        allowed=False,
+                        operation=key,
+                        dimension=dimension,
+                        estimated_value=estimated,
+                        limit_value=limit,
+                        phase="selection",
+                        estimator_id=pipeline.estimator.profile.estimator_id,
+                        estimator_version=pipeline.estimator.profile.version,
+                        output_reserve_tokens=budget.output_reserve_tokens,
+                        safety_margin_tokens=budget.safety_margin_tokens,
+                    )
+                )
+            error = AtomicMemoryInputBudgetError(sha256(rendered.encode("utf-8")).hexdigest(), rejection=rejection)
         elif key in pipeline.request_budgets:
             budget = pipeline.request_budgets[key]
             error = InferenceBudgetExceededError(

@@ -12,12 +12,16 @@ description: 完整提取输入超过本地预算时的持久阻塞与条件式�
 
 ## 失败与范围
 
-Atomic Memory 在生成前检查生效的提取指令与完整渲染证据。包含多个 journal 位置的窗口继续使用现有的持久化缩窗。
-窗口只有一个位置时，本地 `atomic_memory.extract` 预算拒绝转为持久的 `input_budget_exceeded` 阻塞。
-cursor 位置、Source 材料与处理 intent 保持不变，不发送提取请求，也不发布部分 Memory。
+Atomic Memory 在生成前检查生效的提取指令与完整渲染证据。包含多个 journal 位置的窗口继续使用现有的持久化缩窗；
+触发拒绝的 flush 返回 HTTP 422 `inference_budget_exceeded` 及预算决定详情（operation、dimension、估算值、上限、
+估算器和 phase），后续 flush 处理缩小后的窗口。窗口只有一个位置时，本地 `atomic_memory.extract` 预算拒绝转为持久的
+`input_budget_exceeded` 阻塞，并返回 HTTP 409 `atomic_memory_processing_blocked` 与阻塞 ID。
+cursor 位置、Source 材料与处理 intent 保持不变，不发送模型提取请求，也不发布部分 Memory。
+同一次尝试中尝试过前缀提取网关时，任何可能已向上游发送的网关结果（已完成的响应、不确定的发送、超时，或上游生成后的拒绝）
+都会阻止记录未发送阻塞；明确在发送前拒绝的结果（例如 `prefix_unavailable`、`decision=not_sent` 或连接失败）不计为已发送。
 
 该策略也覆盖首个序列化 SDK 请求：Source 预览符合预算，但提供方模板或输出 schema 使组装后的输入超出请求预算。
-只有 `atomic_memory.extract` 在 `initial_dispatch` 阶段、已发送请求数为零且存在正的可执行输入额度时发生的输入或上下文预算拒绝进入此恢复路径。
+只有 `atomic_memory.extract` 在 `initial_dispatch` 阶段、已发送请求数为零、没有任何可能已发送的网关调用且存在正的可执行输入额度时发生的输入或上下文预算拒绝进入此恢复路径。
 输出上限、输出校正重试、续传、协调请求和提供方失败保留各自现有行为。
 
 该策略覆盖自动 Source 窗口提取路径及该路径的显式 flush。协调预算拒绝（包括最小比较单元上的拒绝）保留现有缩减与重试行为；
@@ -93,7 +97,7 @@ Dashboard 自动处理状态独立于进程内 Supervisor 观察读取持久阻�
 
 ## 存储兼容
 
-新增表归入冻结 head `v1_6_0` 之后的累计 Server 迁移 `000`，覆盖 SQLite、MySQL 兼容后端与两条已注册来源路径。
+新增表归入冻结 head `v1_6_4` 之后的累计 Server 迁移 `000`，覆盖 SQLite、MySQL 兼容后端与两条已注册来源路径。
 已发布数据库必须在启动前执行显式托管迁移，启动过程不增加表，之前的冻结资源不变。
 未发布 `000` 创建的数据库在草稿变化时需要重建。
 备份将注册的阻塞表与 Source、cursor、pending 工作、intent 和 lease 一起保存。
