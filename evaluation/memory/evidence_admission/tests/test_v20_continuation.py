@@ -86,6 +86,14 @@ def _terminate_v20_before_scoring(directory, rejected=False, during_state_write=
     )
 
 
+def _terminate_v20_during_provider_request(directory):
+    def terminate(_request):
+        (directory / "in-flight-request.txt").write_text("request\n", encoding="utf-8")
+        os._exit(92)
+
+    asyncio.run(workflow.run_next(directory, transport=httpx.MockTransport(terminate)))
+
+
 def _run_cli_until_scoring_waits(directory, ready, rejected):
     from powercontext_eval_evidence_admission.v20 import __main__ as cli
 
@@ -143,6 +151,85 @@ def test_attempted_unknown_usage_is_excluded_from_remaining_plan():
         workflow.remaining_calls(manifest, [{**attempted[0], "call_id": digest(calls[1])}])
     with pytest.raises(EvaluationError, match="input_binding"):
         workflow.remaining_calls(manifest, [{**attempted[0], "input_hash": "changed"}])
+
+
+@pytest.mark.parametrize(
+    ("execution_state", "records", "expected"),
+    [
+        pytest.param("ready", [], "4.889350", id="inactive-pointer"),
+        pytest.param("in_flight", [], "2.775814", id="unrecorded-call"),
+        pytest.param(
+            "in_flight", [{"call_id": "current", "known_charge_cny": None}], "2.775814", id="recorded-unknown"
+        ),
+        pytest.param("in_flight", [{"call_id": "current", "known_charge_cny": "0"}], "4.889350", id="recorded-known"),
+        pytest.param(
+            "in_flight", [{"call_id": "earlier", "known_charge_cny": None}], "0.662278", id="additional-unknown"
+        ),
+        pytest.param(
+            "scoring_pending", [{"call_id": "current", "known_charge_cny": "0"}], "4.889350", id="pending-score"
+        ),
+        pytest.param(
+            "cancelled", [{"call_id": "current", "known_charge_cny": None}], "2.775814", id="cancelled-unknown"
+        ),
+    ],
+)
+def test_balance_reserves_only_unrecorded_active_requests(execution_state, records, expected):
+    state = {"state": execution_state, "in_flight": "current", "known_charge_cny": "0", "records": records}
+    original = copy.deepcopy(state)
+    assert workflow.budget_available(state, "5") == Decimal(expected)
+    assert state == original
+
+
+def test_unrecorded_in_flight_balance_matches_export_and_prevents_resend(continuation):
+    directory, source = continuation
+    original_history = (source / "state.json").read_bytes()
+    before = read_json(directory / "state.json")
+    available_before = Decimal(workflow.status(directory)["protected_available_cny"])
+    process = multiprocessing.get_context("fork").Process(
+        target=_terminate_v20_during_provider_request, args=(directory,)
+    )
+    try:
+        process.start()
+        process.join(60)
+        assert process.exitcode == 92
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(10)
+
+    interrupted = read_json(directory / "state.json")
+    assert interrupted["state"] == "in_flight"
+    assert interrupted["in_flight"] not in {record["call_id"] for record in interrupted["records"]}
+    assert interrupted == {**before, "state": "in_flight", "in_flight": interrupted["in_flight"]}
+    assert (directory / "in-flight-request.txt").read_text() == "request\n"
+    state_bytes = (directory / "state.json").read_bytes()
+    audit = {path: path.read_bytes() for path in (directory / "audit").glob("*.json")}
+
+    balance = workflow.status(directory)
+    assert Decimal(balance["protected_available_cny"]) == available_before - reservation()
+    result = workflow.export(directory, directory / "in-flight-report.json")
+    report = read_json(directory / "in-flight-report.json")
+    budget = report["budget"]
+    assert budget["unrecorded_in_flight_call"] is True
+    assert Decimal(budget["unknown_reserved_upper_cny"]) == 2 * reservation()
+    assert report["continuation"]["protected_available_cny"] == balance["protected_available_cny"]
+    assert Decimal(balance["protected_available_cny"]) == (
+        Decimal(budget["approved_cny"])
+        - Decimal(budget["cumulative_known_upper_cny"])
+        - Decimal(budget["unknown_reserved_upper_cny"])
+    )
+    assert result["state"] == "in_flight" and result["decision"] == "insufficient_evidence"
+    assert report["execution_complete"] is False
+    assert budget["new_known_upper_cny"] == before["known_charge_cny"]
+
+    def reject_resend(_request):
+        pytest.fail("an unrecorded in-flight call must not be resent or followed by another request")
+
+    with pytest.raises(EvaluationError, match="no_resend"):
+        asyncio.run(workflow.run_next(directory, transport=httpx.MockTransport(reject_resend)))
+    assert (directory / "state.json").read_bytes() == state_bytes
+    assert {path: path.read_bytes() for path in (directory / "audit").glob("*.json")} == audit
+    assert (source / "state.json").read_bytes() == original_history
 
 
 def test_every_unknown_keeps_full_context_reserve_and_known_cost_is_not_reset():

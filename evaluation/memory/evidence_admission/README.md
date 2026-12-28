@@ -93,6 +93,12 @@ send later requests. Abrupt process termination without handled cancellation can
 for bound scoring recovery without resending the captured request. Neither case establishes completed evaluation,
 and local cancellation does not prove that the provider stopped execution or billing.
 
+If a process exits after saving `in_flight` but before appending the request record, v19/v20 status and exported
+continuation balances retain one full-context reservation for that unrecorded request. Once the same call ID is
+recorded, its known charge or unknown-usage reservation applies without another reservation for the pointer.
+These balances use the same unknown-cost exposure as the main report. The reservation does not alter the known
+charge subtotal or establish actual billing, and an in-flight session remains blocked from sending further requests.
+
 Report generation reloads the bound review context and recomputes each imported review derivative's score. It rejects
 changed evidence, review bindings and cached scores, including numeric type changes; it never silently repairs them.
 Human reviews append to `reviews/<call_id>.human.json`; existing human reviews in `reviews/<call_id>.json` remain

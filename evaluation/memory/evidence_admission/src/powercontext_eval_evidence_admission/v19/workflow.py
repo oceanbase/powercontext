@@ -58,7 +58,10 @@ def remaining_calls(manifest, records):
 def budget_available(state, total):
     known = Decimal(core.contract()["prior_known_upper_cny"]) + Decimal(state["known_charge_cny"])
     unknown = sum(r.get("known_charge_cny") is None for r in state["records"])
-    return Decimal(total) - known - reservation() * unknown
+    unrecorded_in_flight = state.get("state") == "in_flight" and state["in_flight"] not in {
+        r["call_id"] for r in state["records"]
+    }
+    return Decimal(total) - known - reservation() * (unknown + int(unrecorded_in_flight))
 
 
 def prepare(source, directory, *, approved_total="5.00", authorization="existing_user_approved_cumulative_5_CNY"):
