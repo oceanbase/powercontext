@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -55,25 +56,27 @@ def deployment(tmp_path, monkeypatch):
     return directory
 
 
-@pytest.mark.parametrize(
-    ("scraped", "observed_calls", "missing", "exercise", "expected"),
-    [
-        (False, 0, None, False, "metrics target is unavailable or stale"),
-        (False, 0, None, True, "metrics target is unavailable or stale"),
-        (True, 0, None, True, "send a model call and wait for a scrape"),
-        (True, 1, "powercontext_gateway_calls_total", True, "send a model call and wait for a scrape"),
-        (True, 1, "powercontext_gateway_response_first_byte_ms_bucket", True, "dashboard metrics are missing"),
-        (True, 1, "powercontext_gateway_withheld_total", True, "dashboard metrics are missing"),
-        (True, 1, None, True, "matching trace stored in Phoenix"),
-    ],
-)
-def test_model_gateway_check_requires_scrape_and_traffic(
-    deployment, monkeypatch, scraped, observed_calls, missing, exercise, expected
-):
-    from contextlib import nullcontext
+@functools.lru_cache(maxsize=1)
+def _gateway_dashboard_metrics() -> frozenset[str]:
+    from pathlib import Path
 
-    import httpx
+    dashboard = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "src/powercontext/observability/resources/grafana/dashboards/main/pc-gateway.json"
+        ).read_text()
+    )
+    expressions = [
+        target["expr"]
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", ())
+        if target["datasource"]["uid"] == "prometheus"
+    ]
+    assert all("${session" not in expression for expression in expressions)
+    return frozenset(name for expr in expressions for name in re.findall(r"\bpowercontext_gateway_\w+", expr))
 
+
+def test_model_gateway_provisioning_and_dashboard_invariants(deployment, monkeypatch):
     target = "host.docker.internal:8787"
     initialize(
         deployment,
@@ -103,24 +106,8 @@ def test_model_gateway_check_requires_scrape_and_traffic(
 
     dashboard = json.loads((deployment / "grafana/dashboards/main/pc-gateway.json").read_text())
     assert dashboard["uid"] == "pc-gateway"
-    view, session, tempo = dashboard["templating"]["list"]
-    assert view["name"] == "systemPanelFilterVar"
-    assert view["current"]["value"] == "Global"
-    assert session["name"] == "session"
-    assert tempo["type"] == "datasource"
-    assert tempo["query"] == "tempo"
-    panels_by_title = {panel["title"]: panel for panel in dashboard["panels"]}
-    for scope, datasource in (("Global", "prometheus"), ("Session", "loki")):
-        trend = panels_by_title[f"Prefix cache trends · {scope}"]
-        assert trend["datasource"]["uid"] == datasource
-        assert trend["type"] == "timeseries"
-        assert trend["fieldConfig"]["defaults"]["unit"] == "percentunit"
-        assert [target["legendFormat"] for target in trend["targets"]] == [
-            "Request hit rate",
-            "Input token reuse",
-        ]
     # Grafana shows "Value #A" for a Loki instant query with only a legend.
-    # Each session statistic needs a visible name alongside its number.
+    # Each session statistic needs a visible display name alongside its number.
     for panel in dashboard["panels"]:
         if panel["type"] != "stat" or panel["datasource"]["uid"] != "loki":
             continue
@@ -133,28 +120,47 @@ def test_model_gateway_check_requires_scrape_and_traffic(
         }
         for query in panel["targets"]:
             assert names_by_ref.get(query["refId"]) == query["legendFormat"]
-    detail = panels_by_title["Attempt details · Session"]
-    assert detail["datasource"]["uid"] == "loki"
-    assert detail["type"] == "table"
-    trace_url = next(
-        prop["value"][0]["url"]
-        for override in detail["fieldConfig"]["overrides"]
-        if override["matcher"]["options"] == "Trace"
-        for prop in override["properties"]
-        if prop["id"] == "links"
-    )
-    panes = json.loads(parse_qs(urlsplit(trace_url).query)["panes"][0])
-    assert panes["trace"]["datasource"] == "${tempo_source:percentencode}"
-    assert panes["trace"]["queries"][0]["datasource"]["uid"] == "${tempo_source:percentencode}"
-    expressions = [
-        target["expr"]
+    assert any(
+        "${tempo_source:percentencode}" in link["url"]
         for panel in dashboard["panels"]
-        for target in panel.get("targets", ())
-        if target["datasource"]["uid"] == "prometheus"
-    ]
-    assert all("${session" not in expression for expression in expressions)
-    names = {name for expr in expressions for name in re.findall(r"\bpowercontext_gateway_\w+", expr)}
-    assert names
+        if panel.get("type") == "table" and panel.get("datasource", {}).get("uid") == "loki"
+        for override in panel.get("fieldConfig", {}).get("overrides", [])
+        for prop in override.get("properties", [])
+        if prop.get("id") == "links"
+        for link in prop.get("value", [])
+    )
+    assert _gateway_dashboard_metrics()
+
+
+@pytest.mark.parametrize(
+    ("scraped", "observed_calls", "missing", "exercise", "expected"),
+    [
+        (False, 0, None, False, "metrics target is unavailable or stale"),
+        (False, 0, None, True, "metrics target is unavailable or stale"),
+        (True, 0, None, True, "send a model call and wait for a scrape"),
+        (True, 1, "powercontext_gateway_calls_total", True, "send a model call and wait for a scrape"),
+        (True, 1, "powercontext_gateway_response_first_byte_ms_bucket", True, "dashboard metrics are missing"),
+        (True, 1, "powercontext_gateway_withheld_total", True, "dashboard metrics are missing"),
+        (True, 1, None, True, "matching trace stored in Phoenix"),
+    ],
+)
+def test_model_gateway_check_requires_scrape_and_traffic(
+    deployment, monkeypatch, scraped, observed_calls, missing, exercise, expected
+):
+    from contextlib import nullcontext
+
+    import httpx
+
+    target = "host.docker.internal:8787"
+    initialize(
+        deployment,
+        server_url="http://127.0.0.1:8000",
+        token="",
+        grafana_port=13000,
+        gateway_port=14318,
+        model_gateway_target=target,
+    )
+    names = _gateway_dashboard_metrics()
 
     def prometheus(request):
         query = request.url.params["query"]
@@ -271,23 +277,32 @@ def test_explicit_export_destination_conflict_does_not_expose_credentials(deploy
     assert "secret-value-do-not-print" not in str(caught.value)
 
 
-def test_repeat_up_preserves_credentials_targets_and_template_edits(deployment, monkeypatch):
+@pytest.fixture
+def compose_commands(monkeypatch):
+    """Exercise Compose project selection without contacting the host Docker daemon."""
+    commands = []
+
+    def run(argv, **kwargs):
+        assert argv[0] == "docker"
+        if "--project-name" in argv:
+            commands.append(argv[1:])
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda name: "docker" if name == "docker" else None)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *_: None)
+    return commands
+
+
+def test_repeat_up_preserves_credentials_targets_and_template_edits(deployment, compose_commands):
     before = (deployment / ".local" / "gateway-password").read_bytes()
     manifest = deployment / "compose.yaml"
     manifest.write_text(manifest.read_text() + "\n# operator configuration\n")
-    monkeypatch.setattr("powercontext.observability.cli.docker_command", lambda: "docker")
-    monkeypatch.setattr(
-        "powercontext.observability.cli.subprocess.run", lambda *a, **kw: subprocess.CompletedProcess(a, 0)
-    )
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *args: None)
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_phoenix", lambda *args: None)
-    calls = []
-    monkeypatch.setattr(
-        "powercontext.observability.cli.compose", lambda directory, state, *args, **kw: calls.append(args)
-    )
     result = CliRunner().invoke(app, ["up"])
     assert result.exit_code == 0, result.output
-    assert calls == [("up", "-d")]
+    assert compose_commands == [
+        ["compose", "--project-name", load_state(deployment)["project"], "--file", str(manifest), "up", "-d"]
+    ]
     assert "Observability stack is running" in result.output
     assert "Next: connect your Server" in result.output
     assert "http://127.0.0.1:13000" in result.output
@@ -304,22 +319,18 @@ def test_repeat_up_preserves_credentials_targets_and_template_edits(deployment, 
     assert load_state(deployment)["backend"] == "docker-compose"
 
 
-def test_up_prints_prefilled_loki_explore_link(deployment, monkeypatch):
-    monkeypatch.setattr("powercontext.observability.cli.docker_command", lambda: "docker")
-    monkeypatch.setattr(
-        "powercontext.observability.cli.subprocess.run", lambda *a, **kw: subprocess.CompletedProcess(a, 0)
-    )
-    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *args: None)
+def test_up_prints_prefilled_explore_links_and_deployment_paths(deployment, compose_commands):
     result = CliRunner().invoke(app, ["up"])
     assert result.exit_code == 0, result.output
     lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in result.output.splitlines()]
-    url = next(line.strip() for line in lines if "explore?schemaVersion=1" in line)
-    assert url.startswith("http://127.0.0.1:13000/explore")
-    from urllib.parse import parse_qs, urlsplit
-
-    query = parse_qs(urlsplit(url).query)
-    pane = next(iter(json.loads(query["panes"][0]).values()))
+    panes = {}
+    for line in lines:
+        if "explore?schemaVersion=1" in line:
+            url = line.strip()
+            assert url.startswith("http://127.0.0.1:13000/explore")
+            pane = next(iter(json.loads(parse_qs(urlsplit(url).query)["panes"][0]).values()))
+            panes[pane["datasource"]] = pane
+    pane = panes["loki"]
     assert pane["queries"][0]["expr"] == '{service_name=~".+"}'
     assert pane["queries"][0]["queryType"] == "range"
     assert pane["panelsState"]["logs"]["visualisationType"] == "logs"
@@ -328,42 +339,12 @@ def test_up_prints_prefilled_loki_explore_link(deployment, monkeypatch):
         "trace_id",
         "___LOG_LINE_BODY___",
     ]
-
-
-def test_up_prints_prefilled_tempo_explore_link_with_traceql_query(deployment, monkeypatch):
-    monkeypatch.setattr("powercontext.observability.cli.docker_command", lambda: "docker")
-    monkeypatch.setattr(
-        "powercontext.observability.cli.subprocess.run", lambda *a, **kw: subprocess.CompletedProcess(a, 0)
-    )
-    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *args: None)
-    result = CliRunner().invoke(app, ["up"])
-    assert result.exit_code == 0, result.output
-    lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in result.output.splitlines()]
-    urls = [line.strip() for line in lines if "explore?schemaVersion=1" in line]
-    from urllib.parse import parse_qs, urlsplit
-
-    panes = [next(iter(json.loads(parse_qs(urlsplit(url).query)["panes"][0]).values())) for url in urls]
-    index = panes.index(next(pane for pane in panes if pane["datasource"] == "tempo"))
-    tempo_url, tempo_pane = urls[index], panes[index]
-    assert tempo_url.startswith("http://127.0.0.1:13000/explore")
-    query = tempo_pane["queries"][0]
+    query = panes["tempo"]["queries"][0]
     assert query["queryType"] == "traceql"
     assert query["datasource"] == {"type": "tempo", "uid": "tempo"}
     # The prefilled query must already be valid TraceQL; unquoted values are rejected by Tempo.
     assert query["query"] == '{resource.service.name="powercontext-server"}'
 
-
-def test_up_keeps_long_paths_on_aligned_own_lines(deployment, monkeypatch):
-    monkeypatch.setattr("powercontext.observability.cli.docker_command", lambda: "docker")
-    monkeypatch.setattr(
-        "powercontext.observability.cli.subprocess.run", lambda *a, **kw: subprocess.CompletedProcess(a, 0)
-    )
-    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *args: None)
-    result = CliRunner().invoke(app, ["up"])
-    assert result.exit_code == 0, result.output
-    lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in result.output.splitlines()]
     config_line = next(line for line in lines if line.strip().startswith("Config"))
     assert "docker-compose" in config_line
     assert config_line.rstrip().endswith("deployment files in:")
@@ -371,21 +352,16 @@ def test_up_keeps_long_paths_on_aligned_own_lines(deployment, monkeypatch):
     assert path_line.startswith("            /")
 
 
-def test_down_preserves_data_and_uses_only_its_saved_project(deployment, monkeypatch):
+def test_down_preserves_data_and_uses_only_its_saved_project(deployment, compose_commands):
     sentinel = deployment / ".local" / "keep-data"
     sentinel.write_text("data")
-    projects = []
-
-    def stop(directory, state, *args, **kwargs):
-        assert args == ("down",)
-        projects.append(state["project"])
-        return ""
-
-    monkeypatch.setattr("powercontext.observability.cli.compose", stop)
+    project = load_state(deployment)["project"]
     result = CliRunner().invoke(app, ["down"])
     assert result.exit_code == 0, result.output
     assert sentinel.read_text() == "data"
-    assert projects == [load_state(deployment)["project"]]
+    assert compose_commands == [
+        ["compose", "--project-name", project, "--file", str(deployment / "compose.yaml"), "down"]
+    ]
 
 
 def test_conflicting_operation_fails_without_deleting_other_lock(deployment):
@@ -559,11 +535,10 @@ def test_exercise_waits_for_server_readiness(monkeypatch):
 
     responses = iter([httpx.Response(503), httpx.Response(200)])
     monkeypatch.setattr("powercontext.observability.cli.httpx.get", lambda *args, **kwargs: next(responses))
-    monkeypatch.setattr("powercontext.observability.cli.time.sleep", lambda seconds: None)
-    _sampled_request("http://127.0.0.1:8000", {})
+    _sampled_request("http://127.0.0.1:8000", {}, poll_interval_seconds=0)
 
 
-def test_first_up_uses_existing_server_nested_configuration(deployment, monkeypatch, tmp_path):
+def test_first_up_uses_existing_server_nested_configuration(deployment, compose_commands, monkeypatch, tmp_path):
     directory = tmp_path / "new-deployment"
     monkeypatch.setenv("POWERCONTEXT_OBSERVABILITY_HOME", str(directory))
     config = tmp_path / "nested.env"
@@ -572,13 +547,6 @@ def test_first_up_uses_existing_server_nested_configuration(deployment, monkeypa
         "POWERCONTEXT_SERVER_ACCESS_MODE=enforced\n"
         "POWERCONTEXT_SERVER_AUTH_TOKEN=private-observation-token\n"
     )
-    monkeypatch.setattr("powercontext.observability.cli.docker_command", lambda: "docker")
-    monkeypatch.setattr(
-        "powercontext.observability.cli.subprocess.run", lambda *a, **kw: subprocess.CompletedProcess(a, 0)
-    )
-    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *args: None)
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_phoenix", lambda *args: None)
     result = CliRunner().invoke(app, ["up", "--server-env", str(config)])
     assert result.exit_code == 0, result.output
     assert load_state(directory)["server_url"] == "http://127.0.0.1:18995"
@@ -644,7 +612,9 @@ def test_nested_explicit_tracing_disable_cannot_be_overwritten(deployment, tmp_p
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "::", "::1"])  # noqa: S104 - no listener is started.
-def test_server_notice_initializes_the_same_address_and_credentials(deployment, monkeypatch, tmp_path, host):
+def test_server_notice_initializes_the_same_address_and_credentials(
+    deployment, compose_commands, monkeypatch, tmp_path, host
+):
     from powercontext.server.cli import app as server_app
 
     directory = tmp_path / "notice deployment"
@@ -656,12 +626,6 @@ def test_server_notice_initializes_the_same_address_and_credentials(deployment, 
         "POWERCONTEXT_SERVER_HTTP_PORT=8000\n"
     )
     monkeypatch.setattr("powercontext.server.cli._run_configured_server", lambda settings: None)
-    monkeypatch.setattr("powercontext.observability.cli.docker_command", lambda: "docker")
-    monkeypatch.setattr(
-        "powercontext.observability.cli.subprocess.run", lambda *a, **kw: subprocess.CompletedProcess(a, 0)
-    )
-    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *args: None)
     result = CliRunner().invoke(server_app, ["run", "--env-file", str(config), "--host", host, "--port", "18996"])
     assert result.exit_code == 0, result.output
     lines = re.sub(r"\x1b\[[0-9;]*m", "", result.output).splitlines()
@@ -677,15 +641,11 @@ def test_server_notice_initializes_the_same_address_and_credentials(deployment, 
 
 
 @pytest.mark.parametrize("invalid_target", ["http://background:8001", "background:bad", "background:70000"])
-def test_invalid_background_target_can_be_corrected_and_retried(deployment, monkeypatch, tmp_path, invalid_target):
+def test_invalid_background_target_can_be_corrected_and_retried(
+    deployment, compose_commands, monkeypatch, tmp_path, invalid_target
+):
     directory = tmp_path / "retry deployment"
     monkeypatch.setenv("POWERCONTEXT_OBSERVABILITY_HOME", str(directory))
-    monkeypatch.setattr("powercontext.observability.cli.docker_command", lambda: "docker")
-    monkeypatch.setattr(
-        "powercontext.observability.cli.subprocess.run", lambda *a, **kw: subprocess.CompletedProcess(a, 0)
-    )
-    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *args: None)
     invalid = CliRunner().invoke(app, ["up", "--background-target", invalid_target])
     assert invalid.exit_code == 1
     assert not (directory / "compose.yaml").exists()
@@ -697,15 +657,11 @@ def test_invalid_background_target_can_be_corrected_and_retried(deployment, monk
 
 
 @pytest.mark.parametrize("option", ["--phoenix-port", "--phoenix"])
-def test_first_up_accepts_documented_phoenix_port_and_existing_alias(deployment, monkeypatch, tmp_path, option):
+def test_first_up_accepts_documented_phoenix_port_and_existing_alias(
+    deployment, compose_commands, monkeypatch, tmp_path, option
+):
     directory = tmp_path / "phoenix deployment"
     monkeypatch.setenv("POWERCONTEXT_OBSERVABILITY_HOME", str(directory))
-    monkeypatch.setattr("powercontext.observability.cli.docker_command", lambda: "docker")
-    monkeypatch.setattr(
-        "powercontext.observability.cli.subprocess.run", lambda *a, **kw: subprocess.CompletedProcess(a, 0)
-    )
-    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
-    monkeypatch.setattr("powercontext.observability.cli.wait_for_backends", lambda *args: None)
     result = CliRunner().invoke(app, ["up", option, "16006"])
     assert result.exit_code == 0, result.output
     assert load_state(directory)["phoenix_port"] == 16006

@@ -27,7 +27,7 @@ export type OpsErrorCode = "attempt_conflict" | "attempt_limit" | "authorization
 export type OpsAction = "inspect" | "config_validate" | "preflight" | "apply" | "operation_status" | "cancel" | "resume" | "model_status" | "model_check";
 export type OpsOptions = { httpPort?: number, dashboardEnabled?: boolean, startOnLogin?: boolean, restart?: boolean, generationModel?: string, generationBaseUrl?: string, generationProtocol?: ModelProtocol, generationUseEnvCredential?: boolean, generationClear?: boolean, embeddingModel?: string, embeddingBaseUrl?: string, embeddingProtocol?: ModelProtocol, embeddingDimension?: number, embeddingProfileId?: string, embeddingSendDimensions?: boolean, embeddingUseEnvCredential?: boolean, embeddingClear?: boolean, };
 export type OpsResumeReference = { operationId: string, expectedAttempt: number, };
-export type OpsPreflightInput = { operation: OpsOperation, options: OpsOptions, resume?: OpsResumeReference, };
+export type OpsPreflightInput = { operation: OpsOperation, options: OpsOptions, resume?: OpsResumeReference, setup?: boolean, previousOperationId?: string, };
 export type OpsApprovalInput = { approvalId: string, planId: string, };
 export type OpsStatusInput = { operationId: string, };
 export type OpsCancelInput = { operationId: string, attempt: number, };
@@ -38,7 +38,7 @@ export type OpsInspectionReply = { outcome: OpsOutcome, components?: OpsComponen
 export type OpsValidationReply = { outcome: OpsOutcome, configuration: OpsConfigurationState, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
 export type OpsConfigurationState = "valid" | "missing_or_invalid" | "unknown";
 export type OpsPlanApproval = { approvalId: string, planId: string, operation: OpsOperation, options: OpsOptions, target: OpsTargetSummary, effects: OpsPlanEffects, installation?: OpsInstallationSummary, };
-export type OpsPreflightReply = { outcome: OpsOutcome, approval?: OpsPlanApproval, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
+export type OpsPreflightReply = { outcome: OpsOutcome, approval?: OpsPlanApproval, connect?: boolean, previous?: OpsOperationReply, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
 export type OpsTargetSummary = { targetId: string, pythonExecutable: string, packageVersion: string, envFile: string, endpoint?: string, dataDir?: string, startOnLogin: boolean, };
 export type OpsPlanEffects = { mayStart: boolean, preservesData: boolean, };
 export type OpsInstallationSummary = { classification: OpsInstallationClassification, resources: OpsInstallationResources, database: OpsDatabaseClassification, spaceRequired: number, verifyRunning: boolean, preserveStopped: boolean, registrationPresent: boolean, };
@@ -48,7 +48,7 @@ export type OpsDatabaseClassification = "new" | "existing_unknown" | "existing_r
 export type OpsComponents = { support?: OpsSupportState, registration?: OpsRegistrationState, definition?: OpsDefinitionState, managerOwnership?: OpsManagerOwnership, manager?: OpsManagerState, liveness?: OpsLivenessState, readiness?: OpsReadinessState, endpoint?: string, maintenance?: OpsMaintenancePhase, resources?: OpsRuntimeResources, configuration?: OpsConfigurationState, installationId?: string, resourceId?: string, resourceDigest?: string, database?: OpsDatabaseClassification, connectionCompatibility?: OpsConnectionCompatibility, installationStage?: OpsServicePhase, installationObservation?: OpsObservationState, };
 export type OpsProgress = { approvalId?: string, requestId: string, operationId: string, attempt: number, sequence: number | null, phase: OpsServicePhase | null, accepted: boolean, };
 export type OpsOperationReply = { operationId: string, outcome: OpsOutcome, attempt?: number, exitCode?: number, error?: OpsErrorCode, bridgeError?: OpsBridgeError, status?: OpsOperationStatus, };
-export type OpsOperationStatus = { operationId: string, attempt: number, phase: OpsAttemptPhase, executor: OpsExecutor, executionState: OpsExecutionState, outcome: OpsOutcome, cancelRequested?: boolean, result?: OpsStoredResult, observation: OpsObservation, history: Array<OpsAttemptSummary>, recoveryActions: Array<OpsRecoveryAction>, };
+export type OpsOperationStatus = { operationId: string, attempt: number, phase: OpsAttemptPhase, executor: OpsExecutor, executionState: OpsExecutionState, outcome: OpsOutcome, cancelRequested?: boolean, result?: OpsStoredResult, observation?: OpsObservation, history: Array<OpsAttemptSummary>, recoveryActions: Array<OpsRecoveryAction>, };
 export type OpsExecutor = { pid?: number, observation: OpsExecutorObservation, };
 export type OpsObservation = { state?: OpsObservationState, components?: OpsComponents, error?: OpsErrorCode, };
 export type OpsAttemptSummary = { attempt: number, outcome?: OpsOutcome, };
@@ -101,6 +101,7 @@ export type MemoryContext = { connectionId: string, endpoint: string, serverId: 
 export type WriteStatus = "pending" | "succeeded" | "failed" | "unknown";
 export type WriteRecord = { operationId: string, context: MemoryContext, status: WriteStatus, references: Array<ArtifactReference>, error: ApiFailure | null, };
 export type WriteOutcome = { record: WriteRecord, result: MemorySaveResponse | null, };
+export type ScopeMutationResult = { scope: ScopeDescriptor, state: DesktopState, };
 export type AtomicMemoryEditOutcome = { record: WriteRecord, result: AtomicMemoryDetail | null, };
 export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, retryGeneration?: number, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
 export type ApiFailure = { code: SafeError, requestId: string | null,
@@ -116,7 +117,7 @@ export type ExactScopeStatistics = { selection: ExactScopeSelection, scope_ids: 
 export type ExactRecallTokenStatistics = { period: ResolvedUsagePeriod, estimator: TokenEstimatorProfile | null, totals: RecallTokenValue, daily: Array<RecallTokenDay>, };
 export type ExactScopeStatisticsItem = { scope_id: string, inventory: InventoryStatistics, usage: UsageStatistics, recall: ExactRecallTokenStatistics, recurrence: RecurrenceStatistics, processing?: Array<ProcessingObservation>, bootstrap_delivery?: BootstrapDeliveryStatistics, };
 export type ObservationUnit = "http_request" | "user_operation";
-export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "get_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "list_atomic_memories" | "search_memory" | "get_artifact_revision" | "replace_artifact" | "get_atomic_memory_state" | "change_atomic_memory_lifecycle";
+export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "create_scope" | "get_scope" | "update_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "list_atomic_memories" | "search_memory" | "get_artifact_revision" | "replace_artifact" | "get_atomic_memory_state" | "change_atomic_memory_lifecycle";
 export type ObservationOutcome = "success" | "failure" | "cancelled" | "unknown";
 export type SessionObservation = { unit: ObservationUnit, operation: ObservedOperation, outcome: ObservationOutcome, completedAtMs: number, durationMs: number, httpStatus: number | null, errorCode: SafeError | null, };
 export type OutcomeCounts = { success: number, failure: number, cancelled: number, unknown: number, };
@@ -165,6 +166,7 @@ restored_from_revision?: number | null,
  * Reason recorded for a rollback.
  */
 reason?: string | null, };
+export type AtomicMemoryChannelScores = { text?: AtomicMemoryTextScore, vector?: AtomicMemoryVectorScore, };
 export type AtomicMemoryContentSchema = "powercontext.atomic-memory.v1";
 export type AtomicMemoryInput = { artifact: ArtifactReference, state_version: number, };
 export type AtomicMemoryLifecycleRequest = { scope_id: string, target: AtomicMemoryInput, state: AtomicMemoryLifecycleState, };
@@ -173,12 +175,34 @@ export type AtomicMemoryMutationResponse = { changed: boolean, records: Array<At
 export type AtomicMemoryRecord = { artifact: ArtifactReference, kind: string, text: string, state: AtomicMemoryState, state_version: number, merged_into_id: string | null, };
 export type AtomicMemorySearchHit = { memory: AtomicMemoryRecord,
 /**
- * Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights.
+ * Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits.
  */
-score: number, matched_by: Array<MatchedBy>, };
+score: number, matched_by: Array<MatchedBy>, scores?: AtomicMemoryChannelScores, };
 export type AtomicMemorySearchMode = "text" | "vector" | "hybrid";
 export type AtomicMemoryState = "active" | "forgotten" | "merged" | "retired";
 export type AtomicMemoryStateResponse = { artifact: ArtifactReference, state: AtomicMemoryState, state_version: number, merged_into_id: string | null, };
+export type AtomicMemoryTextScore = {
+/**
+ * The lexical score normalized to 0 to 1, where higher is a stronger match.
+ */
+relevance: number,
+/**
+ * The score as the lexical backend reported it. Its range depends on the backend.
+ */
+raw: number,
+/**
+ * The lexical backend that produced raw.
+ */
+metric: string, };
+export type AtomicMemoryVectorScore = {
+/**
+ * Cosine similarity between the query and the memory vectors. Higher is a stronger match.
+ */
+similarity: number,
+/**
+ * The Euclidean distance between the unit vectors, as the index reported it.
+ */
+distance: number, };
 export type AtomicMemoryWriteContent = { schema?: AtomicMemoryContentSchema, kind: string,
 /**
  * Memory text is NFC-normalized and trimmed before enforcing an 8192 UTF-8 byte limit.
@@ -246,6 +270,7 @@ atomic_memory_input_tokens?: number,
  */
 capture_batch_sources?: number, };
 export type ContractVersion = { major: number, minor: number, };
+export type CreateScopeRequest = { title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, idempotency_key: string, };
 export type DreamOperation = "refine_experience" | "derive_skill" | "revise_skill" | "revise_profile" | "revise_memory" | "revise_topic_memory" | "refresh_handoff" | "revise_prompt" | "revise_tags";
 export type EditStatus = "unchanged" | "edited";
 export type Effect = "review_then_publish" | "review_then_publish_configuration" | "review_then_replace_tags";
@@ -515,4 +540,5 @@ export type Timezone = "UTC";
 export type TokenEstimatorProfile = { estimator_id: string, version: string, };
 export type TopicMemoryWriteContent = { title: string, summary: string, detail: string, };
 export type Type = "user" | "service";
+export type UpdateScopeRequest = { expected_version: number, title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, };
 export type UsageStatistics = { period: ResolvedUsagePeriod, totals: ModelUsageStatistics, by_purpose: Array<ModelUsagePurposeBreakdown>, daily: Array<ModelUsageDay>, };

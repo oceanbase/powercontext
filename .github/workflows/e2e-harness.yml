@@ -526,8 +526,8 @@ jobs:
       ${{ !cancelled() && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && (github.event_name != 'workflow_dispatch' || inputs.suite != 'recall-effort') &&
           ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').database) }}
     runs-on: powercontext-ci-standard
-    # Eight cases (including three parser fallbacks), bounded setup, and diagnostics.
-    timeout-minutes: 80
+    # 11m pull + 14m startup + 50m tests + 10m for remaining setup and diagnostics.
+    timeout-minutes: 85
     env:
       OCEANBASE_CI_CONTAINER: atomic-memory-native-fts-oceanbase
       OCEANBASE_IMAGE: ghcr.io/oceanbase/oceanbase-ce:4.4.2.1-101000022026050611
@@ -570,8 +570,8 @@ jobs:
             --output "$MIGRATION_REPORTS/startup"
 
       - name: Test native FTS retrieval and admission without skips
-        # 8 * (300s + 10s grace) + 190s collection < 45m.
-        timeout-minutes: 45
+        # 9 cases (including three parser fallbacks) * (300s + 10s grace) + 190s collection < 50m.
+        timeout-minutes: 50
         run: |
           uv run --locked python scripts/run_atomic_memory_clean_migration.py \
             oceanbase --test-timeout 300 --output "$MIGRATION_REPORTS/native-fts" --tests \

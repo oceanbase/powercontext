@@ -33,7 +33,6 @@ tracing = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
 hyper = { workspace = true }
-base64 = { workspace = true }
 getrandom = { workspace = true }
 
 [dev-dependencies]

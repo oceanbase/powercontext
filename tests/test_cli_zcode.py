@@ -74,6 +74,20 @@ def test_zcode_executable_finds_macos_bundle_after_overrides(tmp_path: Path, mon
     assert zcode.zcode_executable() is None
 
 
+@pytest.fixture
+def zcode_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    executable = tmp_path / "zcode"
+    executable.touch()
+    monkeypatch.setenv("ZCODE_CLI_BIN", str(executable))
+    monkeypatch.delenv("POWERCONTEXT_ZCODE_AUTHORIZATION", raising=False)
+    return home
+
+
 def _checkout(root: Path) -> Path:
     plugin = root / "integrations" / "zcode" / "plugins" / "powercontext"
     (plugin / ".zcode-plugin").mkdir(parents=True)
@@ -114,13 +128,10 @@ def _checkout(root: Path) -> Path:
 
 
 @pytest.mark.parametrize("endpoint", ["https://memory.example.test", "https://memory.example.test/mcp/"])
-def test_zcode_install_preserves_other_config_and_is_repeatable(tmp_path: Path, monkeypatch, endpoint: str) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode" / "cli" / "config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+def test_zcode_install_preserves_other_config_and_is_repeatable(tmp_path: Path, zcode_home, endpoint: str) -> None:
     checkout = tmp_path / "checkout"
     _checkout(checkout)
-    config_path = zcode.zcode_config_file()
+    config_path = zcode_home / ".zcode" / "cli" / "config.json"
     config_path.parent.mkdir(parents=True)
     original = {"model": {"main": "glm"}, "plugins": {"dirs": ["C:/other/plugin"], "enabled": False}}
     config_path.write_text(json.dumps(original), encoding="utf-8")
@@ -128,7 +139,7 @@ def test_zcode_install_preserves_other_config_and_is_repeatable(tmp_path: Path, 
     for _ in range(2):
         result = install_plugin(
             "zcode",
-            source=str(str(checkout)),
+            source=str(checkout),
             ref="unused",
             server_url=endpoint,
             capture_prompts=False,
@@ -144,10 +155,7 @@ def test_zcode_install_preserves_other_config_and_is_repeatable(tmp_path: Path, 
     assert config["plugins"]["enabled"] is False
 
 
-def test_zcode_install_rejects_unowned_plugin_without_changing_config(tmp_path: Path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode" / "cli" / "config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+def test_zcode_install_rejects_unowned_plugin_without_changing_config(tmp_path: Path, zcode_home) -> None:
     plugin = zcode.zcode_plugin_dir()
     plugin.mkdir(parents=True)
     (plugin / "other.txt").write_text("keep", encoding="utf-8")
@@ -155,7 +163,7 @@ def test_zcode_install_rejects_unowned_plugin_without_changing_config(tmp_path: 
     _checkout(checkout)
 
     with pytest.raises(SetupError, match="not owned"):
-        install_plugin("zcode", source=str(str(checkout)), ref="unused")
+        install_plugin("zcode", source=str(checkout), ref="unused")
     assert (plugin / "other.txt").read_text(encoding="utf-8") == "keep"
     assert not zcode.zcode_config_file().exists()
 
@@ -169,18 +177,14 @@ def test_zcode_install_rejects_unowned_plugin_without_changing_config(tmp_path: 
     ],
 )
 def test_zcode_setup_rejects_invalid_origin_without_changing_installation(
-    tmp_path: Path, monkeypatch, installed: bool, endpoint: str
+    tmp_path: Path, zcode_home, monkeypatch, installed: bool, endpoint: str
 ) -> None:
-    home = tmp_path / "home"
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode/cli/config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
-    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(home / "clients.json"))
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(zcode_home / "clients.json"))
     checkout = tmp_path / "checkout"
     plugin = _checkout(checkout)
     if installed:
         install_plugin("zcode", source=str(checkout), server_url="https://memory.example.test")
-    before = {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
+    before = {path: path.read_bytes() for path in zcode_home.rglob("*") if path.is_file()}
     (plugin / "updated.txt").write_text("new package", encoding="utf-8")
 
     result = CliRunner().invoke(
@@ -190,25 +194,21 @@ def test_zcode_setup_rejects_invalid_origin_without_changing_installation(
 
     assert result.exit_code == 1, result.output
     assert "origin" in json.loads(result.output)["hosts"]["zcode"]["error"]
-    assert {path: path.read_bytes() for path in home.rglob("*") if path.is_file()} == before
+    assert {path: path.read_bytes() for path in zcode_home.rglob("*") if path.is_file()} == before
 
 
 @pytest.mark.parametrize("authorization", ["raw-token", "Bearer invalid token"])
 @pytest.mark.parametrize("command", ["setup", "config"])
 def test_zcode_rejects_invalid_runtime_authorization_without_changing_installation(
-    tmp_path: Path, monkeypatch, authorization: str, command: str
+    tmp_path: Path, zcode_home, monkeypatch, authorization: str, command: str
 ) -> None:
-    home = tmp_path / "home"
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode/cli/config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
     monkeypatch.delenv("POWERCONTEXT_ZCODE_AUTHORIZATION", raising=False)
-    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(home / "clients.json"))
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(zcode_home / "clients.json"))
     checkout = tmp_path / "checkout"
     _checkout(checkout)
     if command == "config":
         install_plugin("zcode", source=str(checkout), server_url="https://old.example")
-    before = {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
+    before = {path: path.read_bytes() for path in zcode_home.rglob("*") if path.is_file()}
     monkeypatch.setenv("POWERCONTEXT_ZCODE_AUTHORIZATION", authorization)
     arguments = ["setup", "zcode", "--source", str(checkout)] if command == "setup" else ["config", "agent", "zcode"]
 
@@ -217,40 +217,34 @@ def test_zcode_rejects_invalid_runtime_authorization_without_changing_installati
     assert result.exit_code == 1, result.output
     assert "authorization" in json.loads(result.output)["hosts"]["zcode"]["error"].lower()
     assert authorization not in result.output
-    assert {path: path.read_bytes() for path in home.rglob("*") if path.is_file()} == before
+    assert {path: path.read_bytes() for path in zcode_home.rglob("*") if path.is_file()} == before
 
 
 def test_zcode_upgrade_rejects_missing_packaged_reference_and_preserves_installation(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, zcode_home, monkeypatch
 ) -> None:
     from powercontext.cli.guidance import HOST_GUIDANCE, SKILL_DIRECTORY
 
-    home = tmp_path / "home"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode/cli/config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
     checkout = tmp_path / "checkout"
     source = _checkout(checkout)
     shutil.copytree(Path(__file__).parents[1] / HOST_GUIDANCE["agent-plugin"].skill, source / SKILL_DIRECTORY)
-    result = install_plugin("zcode", source=str(str(checkout)), ref="unused", server_url="https://memory.example.test")
+    result = install_plugin("zcode", source=str(checkout), ref="unused", server_url="https://memory.example.test")
     installed = Path(result["plugin_path"])
     (installed / SKILL_DIRECTORY / "personal.md").write_bytes(b"My instructions\r\n")
-    before = {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
+    before = {path: path.read_bytes() for path in zcode_home.rglob("*") if path.is_file()}
     (source / SKILL_DIRECTORY / "references/work-handoff.md").unlink()
 
     with pytest.raises(SetupError, match="missing guidance resource"):
-        install_plugin("zcode", source=str(str(checkout)), ref="unused", server_url="https://memory.example.test")
-    assert {path: path.read_bytes() for path in home.rglob("*") if path.is_file()} == before
+        install_plugin("zcode", source=str(checkout), ref="unused", server_url="https://memory.example.test")
+    assert {path: path.read_bytes() for path in zcode_home.rglob("*") if path.is_file()} == before
     assert not list(installed.parent.glob(".powercontext-stage-*"))
 
 
-def test_zcode_diagnostics_distinguish_registration_hook_mcp_and_server(tmp_path: Path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode" / "cli" / "config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+def test_zcode_diagnostics_distinguish_registration_hook_mcp_and_server(tmp_path: Path, zcode_home) -> None:
     checkout = tmp_path / "checkout"
     _checkout(checkout)
-    install_plugin("zcode", source=str(str(checkout)), ref="unused", server_url="http://127.0.0.1:1")
+    install_plugin("zcode", source=str(checkout), ref="unused", server_url="http://127.0.0.1:1")
     diagnostics = zcode.ZCodeInstaller().verify()
     assert diagnostics["plugin"].ok
     assert diagnostics["hooks"].ok
@@ -269,11 +263,8 @@ def test_zcode_diagnostics_distinguish_registration_hook_mcp_and_server(tmp_path
 
 @pytest.mark.parametrize("readiness", ["ready", "degraded"])
 def test_zcode_doctor_uses_installed_url_with_stale_environment_override(
-    tmp_path: Path, monkeypatch, server_checks, readiness
+    tmp_path: Path, zcode_home, monkeypatch, server_checks, readiness
 ) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode" / "cli" / "config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
     checkout = tmp_path / "checkout"
     _checkout(checkout)
 
@@ -297,7 +288,7 @@ def test_zcode_doctor_uses_installed_url_with_stale_environment_override(
     thread.start()
     try:
         endpoint = f"http://127.0.0.1:{server.server_address[1]}"
-        install_plugin("zcode", source=str(str(checkout)), ref="unused", server_url=endpoint)
+        install_plugin("zcode", source=str(checkout), ref="unused", server_url=endpoint)
         monkeypatch.setenv("POWERCONTEXT_ZCODE_SERVER_URL", "http://127.0.0.1:1")
         monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "http://127.0.0.1:2")
         result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "zcode", "--json"])
@@ -324,13 +315,12 @@ def test_zcode_doctor_uses_installed_url_with_stale_environment_override(
         server.server_close()
 
 
-def test_zcode_install_restores_config_and_plugin_when_config_write_fails(tmp_path: Path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode" / "cli" / "config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+def test_zcode_install_restores_config_and_plugin_when_config_write_fails(
+    tmp_path: Path, zcode_home, monkeypatch
+) -> None:
     checkout = tmp_path / "checkout"
     _checkout(checkout)
-    install_plugin("zcode", source=str(str(checkout)), ref="unused")
+    install_plugin("zcode", source=str(checkout), ref="unused")
     plugin = zcode.zcode_plugin_dir()
     (plugin / "keep.txt").write_text("prior installation", encoding="utf-8")
     config_before = zcode.zcode_config_file().read_bytes()
@@ -343,26 +333,22 @@ def test_zcode_install_restores_config_and_plugin_when_config_write_fails(tmp_pa
 
     monkeypatch.setattr(installation, "write_bytes", fail_config)
     with pytest.raises(SetupError, match="simulated write failure"):
-        install_plugin("zcode", source=str(str(checkout)), ref="unused", server_url="https://new.example.test")
+        install_plugin("zcode", source=str(checkout), ref="unused", server_url="https://new.example.test")
     assert zcode.zcode_config_file().read_bytes() == config_before
     assert (plugin / "keep.txt").read_text(encoding="utf-8") == "prior installation"
 
 
-def test_zcode_remote_http_requires_consent_and_auth_uses_runtime_env(tmp_path: Path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode" / "cli" / "config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
-    monkeypatch.setattr(zcode, "setup_environment", lambda: {})
+def test_zcode_remote_http_requires_consent_and_auth_uses_runtime_env(tmp_path: Path, zcode_home, monkeypatch) -> None:
     checkout = tmp_path / "checkout"
     _checkout(checkout)
     with pytest.raises(SetupError, match="explicit"):
-        install_plugin("zcode", source=str(str(checkout)), ref="unused", server_url="http://memory.example.test")
+        install_plugin("zcode", source=str(checkout), ref="unused", server_url="http://memory.example.test")
     assert not zcode.zcode_config_file().exists()
 
     monkeypatch.setenv("POWERCONTEXT_ZCODE_AUTHORIZATION", "Bearer test-value")
     result = install_plugin(
         "zcode",
-        source=str(str(checkout)),
+        source=str(checkout),
         ref="unused",
         server_url="http://memory.example.test",
         allow_insecure_http=True,
@@ -378,16 +364,12 @@ def test_zcode_remote_http_requires_consent_and_auth_uses_runtime_env(tmp_path: 
     assert not zcode.ZCodeInstaller().verify()["mcp"].ok
 
 
-def test_zcode_configuration_failure_keeps_completed_installation(tmp_path: Path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: home / ".zcode" / "cli" / "config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+def test_zcode_configuration_failure_keeps_completed_installation(tmp_path: Path, zcode_home, monkeypatch) -> None:
     checkout = tmp_path / "checkout"
     _checkout(checkout)
-    requested: list[tuple[str, str]] = []
 
     def clone(source: str, ref: str, target: Path) -> None:
-        requested.append((source, ref))
+        assert (source, ref) == ("owner/powercontext", "v1.2.3")
         shutil.copytree(checkout, target)
 
     monkeypatch.setattr(git_source, "clone_github_source", clone)
@@ -405,44 +387,37 @@ def test_zcode_configuration_failure_keeps_completed_installation(tmp_path: Path
     monkeypatch.setattr(installation, "write_bytes", fail_persistence)
     with pytest.raises(SetupError, match="later setup failure") as failure:
         install_plugin("zcode", source="owner/powercontext", ref="v1.2.3", server_url="https://new.test")
-    assert requested == [("owner/powercontext", "v1.2.3")] * 2
     assert zcode.zcode_config_file().read_bytes() == config_before
     assert (Path(first["plugin_path"]) / "updated.txt").read_text(encoding="utf-8") == "new package"
     assert "Plugin installation completed" in " ".join(failure.value.__notes__)
 
 
-def test_zcode_diagnostics_detect_missing_installed_scope_dependency(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: tmp_path / "home/.zcode/cli/config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+def test_zcode_diagnostics_detect_missing_installed_scope_dependency(tmp_path: Path, zcode_home) -> None:
     checkout = tmp_path / "checkout"
     _checkout(checkout)
-    result = install_plugin("zcode", source=str(str(checkout)), ref="unused")
+    result = install_plugin("zcode", source=str(checkout), ref="unused")
     (Path(result["plugin_path"]) / "shared/scope.mjs").unlink()
     assert not zcode.ZCodeInstaller().verify()["hooks"].ok
 
 
-def test_zcode_upgrade_keeps_saved_capture_and_boundary_options(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: tmp_path / "home/.zcode/cli/config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+def test_zcode_upgrade_keeps_saved_capture_and_boundary_options(tmp_path: Path, zcode_home, monkeypatch) -> None:
     monkeypatch.delenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", raising=False)
     checkout = tmp_path / "checkout"
     _checkout(checkout)
-    first = install_plugin("zcode", source=str(str(checkout)), ref="unused", capture_prompts=False, boundary_flush=True)
-    install_plugin("zcode", source=str(str(checkout)), ref="unused")
+    first = install_plugin("zcode", source=str(checkout), ref="unused", capture_prompts=False, boundary_flush=True)
+    install_plugin("zcode", source=str(checkout), ref="unused")
     saved = json.loads((Path(first["plugin_path"]) / "powercontext.json").read_text(encoding="utf-8"))
     assert saved["capture_prompts"] is False
     assert saved["boundary_flush"] is True
     monkeypatch.setenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", "false")
-    install_plugin("zcode", source=str(str(checkout)), ref="unused")
+    install_plugin("zcode", source=str(checkout), ref="unused")
     assert (
         json.loads((Path(first["plugin_path"]) / "powercontext.json").read_text(encoding="utf-8"))["boundary_flush"]
         is False
     )
 
 
-def test_zcode_setup_parses_boundary_flush_environment_like_the_plugin(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: tmp_path / "home/.zcode/cli/config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+def test_zcode_setup_parses_boundary_flush_environment_like_the_plugin(tmp_path: Path, zcode_home, monkeypatch) -> None:
     monkeypatch.delenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", raising=False)
     checkout = tmp_path / "checkout"
     _checkout(checkout)
@@ -483,11 +458,16 @@ def test_zcode_setup_parses_boundary_flush_environment_like_the_plugin(tmp_path:
     ],
 )
 def test_zcode_rebinding_preserves_other_headers_and_drops_old_authorization(
-    tmp_path, monkeypatch, installed_agent_checks, command, header, authorization, mcp_endpoint, selected_endpoint
+    tmp_path,
+    zcode_home,
+    monkeypatch,
+    installed_agent_checks,
+    command,
+    header,
+    authorization,
+    mcp_endpoint,
+    selected_endpoint,
 ):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(zcode, "zcode_config_file", lambda: tmp_path / "zcode/config.json")
-    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
     monkeypatch.delenv("POWERCONTEXT_ZCODE_AUTHORIZATION", raising=False)
     source = str(Path(__file__).parents[1])
     installed = install_plugin("zcode", source=source, server_url="https://old.example")

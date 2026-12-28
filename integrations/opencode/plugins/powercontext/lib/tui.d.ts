@@ -15,9 +15,11 @@
  */
 import { TuiPlugin } from "@opencode-ai/plugin/tui";
 
+//#region src/request-construction.d.ts
+type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
+//#endregion
 //#region src/client.d.ts
 type JsonObject = Record<string, unknown>;
-type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
 type ClientSuccess = {
   kind: 'json';
   value: unknown;

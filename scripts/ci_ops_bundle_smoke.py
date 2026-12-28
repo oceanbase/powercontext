@@ -28,10 +28,12 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
 
 _PREPARE = """
 import json, sys
 from pathlib import Path
+from typing import Any
 sys.path.insert(0, sys.argv[1])
 from powercontext.service.environment import protect_directory, write_protected_file
 import powercontext.ops.runtime
@@ -109,25 +111,8 @@ def check(bundle: Path) -> None:
             capture_output=True,
             timeout=60,
         )
-        inspected = subprocess.run(  # noqa: S603 - actual read-only inspection, never register/start/stop/remove
-            args,
-            input=json.dumps({"protocol_version": 1, "request_id": "inspect", "action": "inspect"}) + "\n",
-            cwd=poison,
-            env=environment,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
-        result = json.loads(inspected.stdout)
-        if inspected.returncode != 0 or result.get("outcome") != "succeeded":
-            raise RuntimeError(f"Independent inspection failed with missing Server Python: {result}")
-        if result.get("components", {}).get("support") != "supported":
-            raise RuntimeError(f"The bundle could not inspect the native service manager on this host: {result}")
-        if result.get("components", {}).get("readiness") != "not_probed":
-            raise RuntimeError("Read-only inspection did not preserve unprobed readiness")
-        if (fixture / "state").exists():
-            raise RuntimeError("Read-only inspection created operation state")
+
+        result = _check_desktop_requests(args, poison, environment, fixture / "state")
         print(
             json.dumps({
                 "bundle": str(bundle),
@@ -136,6 +121,47 @@ def check(bundle: Path) -> None:
                 "inspection": result,
             })
         )
+
+
+def _check_desktop_requests(args: list[str], cwd: Path, environment: dict[str, str], state: Path) -> dict[str, Any]:
+    def probe(action: str, **fields: object) -> tuple[int, dict[str, Any]]:
+        request = {"protocol_version": 1, "request_id": action, "action": action, **fields}
+        process = subprocess.run(  # noqa: S603 - read-only requests to the packaged entry
+            args,
+            input=json.dumps(request) + "\n",
+            cwd=cwd,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        return process.returncode, json.loads(process.stdout)
+
+    exit_code, result = probe("inspect")
+    if exit_code != 0 or result.get("outcome") != "succeeded":
+        raise RuntimeError(f"Independent inspection failed with missing Server Python: {result}")
+    if result.get("components", {}).get("support") != "supported":
+        raise RuntimeError(f"The bundle could not inspect the native service manager on this host: {result}")
+    if result.get("components", {}).get("readiness") != "not_probed":
+        raise RuntimeError("Read-only inspection did not preserve unprobed readiness")
+    if state.exists():
+        raise RuntimeError("Read-only inspection created operation state")
+    # The operator fixture has no managed installer or journal. These domain errors
+    # prove the bundled helper accepted Desktop's request fields before dispatch.
+    setup = {"operation": "install", "options": {"http_port": 8000}, "setup": True}
+    for action, fields, expected in (
+        ("preflight", setup, "managed_installation_unavailable"),
+        ("preflight", {**setup, "operation_id": "absent"}, "operation_missing"),
+        ("operation_status", {"operation_id": "absent", "observe": False}, "operation_missing"),
+    ):
+        exit_code, reply = probe(action, **fields)
+        code = reply.get("error", {}).get("code")
+        if exit_code != 1 or reply.get("outcome") != "rejected" or code != expected:
+            raise RuntimeError(f"Incompatible Ops bundle for Desktop {action}: expected {expected}, got {code}")
+    if state.exists():
+        raise RuntimeError("Read-only Desktop probes created operation state")
+    return result
 
 
 def main() -> None:

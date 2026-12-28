@@ -196,6 +196,10 @@ def test_prompt_http_history_generation_and_scoped_inference(
 ) -> None:
     token = "prompt-test-token"  # noqa: S105 - disposable test credential
 
+    probe_request = GeneratePromptDemonstrationsRequest(
+        instructions="Keep durable topic probes.", demonstration_count=1
+    )
+
     def respond(messages, info) -> ModelResponse:
         request = next(
             json.loads(part.content)
@@ -204,7 +208,7 @@ def test_prompt_http_history_generation_and_scoped_inference(
             if isinstance(part, UserPromptPart) and isinstance(part.content, str)
         )
         if "demonstration_count" in request:
-            if "Each probe cites" in info.instructions:
+            if request["instructions"] == probe_request.instructions:
                 demonstration = {
                     "input": {
                         "evidence": [{"evidence_id": "e1", "source_type": "content", "content": "Ports are checked."}]
@@ -352,12 +356,10 @@ def test_prompt_http_history_generation_and_scoped_inference(
             assert len(generated.demonstrations) == 2
             assert await client.get_artifact(scope, "prompt", "atomic_memory.extract") == before
             assert capabilities["prompts"]["topic_memory.probe"]["status"] == "supported"
-            topic_generated = await client.generate_prompt_demonstrations(
-                scope,
-                "topic_memory.probe",
-                GeneratePromptDemonstrationsRequest(instructions="Keep durable topic probes.", demonstration_count=1),
-            )
+            topic_generated = await client.generate_prompt_demonstrations(scope, "topic_memory.probe", probe_request)
+            assert topic_generated.prompt_key == "topic_memory.probe"
             assert len(topic_generated.demonstrations) == 1
+            assert topic_generated.demonstrations[0].expected_output["probes"][0]["evidence_ids"] == ["e1"]
             with pytest.raises(ServerResponseError) as duplicate:
                 await client.create_artifact(
                     scope,
