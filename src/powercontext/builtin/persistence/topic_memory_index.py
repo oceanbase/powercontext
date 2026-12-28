@@ -45,7 +45,9 @@ class TopicMemoryIndex(Protocol):
 
     async def initialize(self, connection: AsyncConnection, /) -> None: ...
 
-    async def validate_current(self, connection: AsyncConnection, /) -> None: ...
+    async def validate_current(
+        self, connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None
+    ) -> None: ...
 
     async def replace(
         self,
@@ -82,7 +84,9 @@ class NoTopicMemoryIndex:
     async def initialize(self, _connection: AsyncConnection, /) -> None:
         pass
 
-    async def validate_current(self, _connection: AsyncConnection, /) -> None:
+    async def validate_current(
+        self, _connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None
+    ) -> None:
         pass
 
     async def replace(
@@ -138,9 +142,9 @@ class CompositeTopicMemoryIndex:
         for index in self.indexes:
             await index.initialize(connection)
 
-    async def validate_current(self, connection: AsyncConnection, /) -> None:
+    async def validate_current(self, connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None) -> None:
         for index in self.indexes:
-            await index.validate_current(connection)
+            await index.validate_current(connection, scope_ids=scope_ids)
 
     async def replace(
         self,
@@ -213,6 +217,7 @@ async def validate_current_topic_vectors(
     chunk_vectors: Table,
     fingerprint: str,
     *,
+    scope_ids: Sequence[str] | None = None,
     topic_present: ColumnElement[bool] | None = None,
     chunk_present: ColumnElement[bool] | None = None,
 ) -> None:
@@ -301,11 +306,10 @@ async def validate_current_topic_vectors(
             .exists()
         )
         invalid_condition = or_(~has_chunks, extra_chunk, existing_topic & ~topic_complete, invalid_chunk)
-    invalid = (
-        await connection.execute(
-            select(active.c.scope_id, active.c.artifact_id, active.c.revision).where(invalid_condition).limit(1)
-        )
-    ).one_or_none()
+    statement = select(active.c.scope_id, active.c.artifact_id, active.c.revision).where(invalid_condition)
+    if scope_ids is not None:
+        statement = statement.where(active.c.scope_id.in_(scope_ids))
+    invalid = (await connection.execute(statement.limit(1))).one_or_none()
     if invalid is not None:
         ref = ArtifactRef(
             family=TopicMemory.family, artifact_id=str(invalid.artifact_id), revision=int(invalid.revision)

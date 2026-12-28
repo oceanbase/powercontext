@@ -18,6 +18,7 @@ import { useId, type ReactNode } from 'react';
 import { contributorSeal, sealMark, sealTitle, type SealInk } from '@/lib/contributor-seal';
 import { evidenceLabel, profilePath, type Contributor, type LanguageKey } from '@/lib/contributor-types';
 import { siteUrl, withBasePath } from '@/lib/urls';
+import { CardFrost, CardHat, CardKeyword, WinterRing } from './festive/card-details';
 
 export type CardTheme = 'light' | 'dark';
 
@@ -51,6 +52,11 @@ const THEMES = {
     avatar: { mat: '#ffffff', matOpacity: 0.45, edge: '#263785', edgeOpacity: 0.14, shadow: '#1b2550', shadowOpacity: 0.22, blank: '#dfe3f3' },
     watermark: { color: '#263785', opacity: 0.08 },
     role: { silver: '#5d688f', gold: '#8f7744' },
+    frost: { flake: '#5b7fd6', opacity: 0.34, ring: '#5f74b4' },
+    keyword: {
+      face: '#f7fafc', faceOpacity: 0.86, edge: '#668e88', edgeOpacity: 0.46, year: '#53677c', word: '#1e2944',
+      marks: { snowflake: '#3b6ea5', pine: '#2b6b5c', sparkle: '#9a7b3b' },
+    },
   },
   dark: {
     logo: undefined,
@@ -67,6 +73,11 @@ const THEMES = {
     avatar: { mat: '#d2e0ff', matOpacity: 0.08, edge: '#d2e0ff', edgeOpacity: 0.22, shadow: '#000000', shadowOpacity: 0.5, blank: '#1f2947' },
     watermark: { color: '#94a0bc', opacity: 0.1 },
     role: { silver: '#8d99b3', gold: '#c9b58a' },
+    frost: { flake: '#b9dcff', opacity: 0.32, ring: '#a9bdec' },
+    keyword: {
+      face: '#182434', faceOpacity: 0.78, edge: '#94cac2', edgeOpacity: 0.34, year: '#8fa1be', word: '#dfe7f7',
+      marks: { snowflake: '#8ebef5', pine: '#84d1be', sparkle: '#ddc282' },
+    },
   },
 } as const;
 
@@ -75,11 +86,14 @@ export function CardFace({
   lang,
   back = false,
   theme = 'light',
+  festive = false,
 }: {
   person: Contributor;
   lang: LanguageKey;
   back?: boolean;
   theme?: CardTheme;
+  /** Adds the Christmas details. Share images are cast without them and stay valid all year. */
+  festive?: boolean;
 }) {
   const id = useId().replace(/:/g, '');
   const zh = lang === 'zh';
@@ -137,6 +151,8 @@ export function CardFace({
         back ? (zh ? '代表贡献' : 'Selected contributions') : `${p.login} · ${title} · No. ${p.serial}`
       }
       style={{ display: 'block', width: '100%', height: '100%', fontFamily: SANS }}
+      // Hinted glyph positions pile letters on top of each other where a card is scaled down in the deck.
+      textRendering="geometricPrecision"
       fill={t.ink.text}
     >
       <defs>
@@ -231,6 +247,7 @@ export function CardFace({
           strokeWidth=".75"
           strokeOpacity={t.cut.lightOpacity}
         />
+        {festive && <CardFrost frost={t.frost} back={back} />}
         {/* The logo is cut into the metal like the type beneath it. */}
         {cut((ink, body) =>
           body && t.logo ? (
@@ -339,6 +356,7 @@ export function CardFace({
               </text>
               </>
             ))}
+            {festive && p.annual && <CardKeyword annual={p.annual} lang={lang} ink={t.keyword} mono={mono} />}
             {/* The portrait is set into the card: a soft shadow beneath it, a translucent mat around it and a faint inner edge. */}
             <rect
               x={AVATAR.x}
@@ -391,10 +409,12 @@ export function CardFace({
               strokeOpacity={t.avatar.edgeOpacity}
               strokeWidth=".75"
             />
+            {festive && <CardHat x={AVATAR.x} y={AVATAR.y} size={AVATAR.size} />}
             <g transform="translate(512 190)" fill="none" strokeLinejoin="round" strokeLinecap="round">
               <title>{sealTitle(p.seal, lang, p.login)}</title>
               {/* The seal rests in a pool of light. */}
               <circle r="132" fill={url('glow')} />
+              {festive && <WinterRing color={t.frost.ring} cut={cut} />}
               {scribed.map((stroke, i) => (
                 <path key={i} d={stroke.d} stroke={paint.aux} strokeWidth={stroke.width} />
               ))}
@@ -437,7 +457,7 @@ export function CardFace({
 }
 
 /** Both castings of a face; the page's theme decides which one shows. */
-export function ThemedCardFace(props: { person: Contributor; lang: LanguageKey; back?: boolean }) {
+export function ThemedCardFace(props: { person: Contributor; lang: LanguageKey; back?: boolean; festive?: boolean }) {
   return (
     <>
       {(['light', 'dark'] as const).map((theme) => (

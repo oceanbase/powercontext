@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
-from pydantic import TypeAdapter
+from pydantic import SecretStr, TypeAdapter
 from starlette.datastructures import State
 from starlette.middleware import Middleware
 
@@ -111,6 +111,8 @@ from powercontext.server.context import current_principal, current_request_id
 from powercontext.server.cursor_secret import resolve_cursor_secret
 from powercontext.server.dashboard import mount_dashboard
 from powercontext.server.dream_access import DreamAccess
+from powercontext.server.gateway_epoch_api import mount_gateway_epoch_api
+from powercontext.server.gateway_epochs import EpochStore
 from powercontext.server.http_limits import HttpAdmissionMiddleware, HttpRequestBodyLimitMiddleware
 from powercontext.server.identity import ServerIdentityRepository
 from powercontext.server.info import server_info
@@ -207,15 +209,7 @@ def create_server_app(  # noqa: C901
             authentication_provider=authentication_provider,
         )
     )
-    config = BuiltinConfig(
-        code=resolved.code,
-        runtime=resolved.runtime,
-        database=resolved.database,
-        handoff_report=resolved.handoff_report,
-        inference=resolved.inference,
-        external_skills=resolved.external_skills,
-        system_prompts=resolved.system_prompts,
-    )
+    config = _runtime_config(resolved)
     metrics = (
         ServerMetrics(
             role=resolved.runtime.artifact_processing_role,
@@ -240,14 +234,26 @@ def create_server_app(  # noqa: C901
         from powercontext.builtin.persistence.migrations.server_readiness import server_startup_storage
 
         async with AsyncExitStack() as resources:
+            # What the application injects into the runtime. The check before a capability widening is recorded
+            # composes these same resources, so it refuses what the open would refuse.
+            injected: dict[str, Any] = {
+                "candidate_pipeline": candidate_pipeline,
+                "experience_pipeline": experience_pipeline,
+                "experience_generator": experience_generator,
+                "profile_generator": profile_generator,
+                "skill_generator": skill_generator,
+                "dream_generator": dream_generator,
+                "external_skill_provider": external_skill_provider,
+                "handoff_pipeline": handoff_pipeline,
+                "embedding_model": embedding_model,
+            }
             # One set of arguments for the Worker identity: before a capability widening is recorded, and when the
             # Server builds its Workers. Only the Access service differs, the application's own here and the one in
             # use there.
             worker_identity = partial(
-                build_worker_security,
+                _scheduled_worker_identity,
                 resolved,
                 legacy_static_principal=static_principal if legacy_static_admin else None,
-                enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
                 injected=configured_access_control is not None,
             )
             async with server_startup_storage(
@@ -258,11 +264,7 @@ def create_server_app(  # noqa: C901
                     config=config,
                     access=configured_access_control,
                     worker_identity=worker_identity,
-                    candidate_pipeline=candidate_pipeline,
-                    experience_pipeline=experience_pipeline,
-                    profile_generator=profile_generator,
-                    dream_generator=dream_generator,
-                    embedding_model=embedding_model,
+                    **injected,
                 ),
             ):
                 configured_cursor_secret = (
@@ -310,21 +312,13 @@ def create_server_app(  # noqa: C901
                         config,
                         # Only the serving lifespan owns backfill, including in split-role deployments.
                         _run_vector_backfill=True,
-                        candidate_pipeline=candidate_pipeline,
-                        experience_pipeline=experience_pipeline,
-                        experience_generator=experience_generator,
-                        profile_generator=profile_generator,
-                        skill_generator=skill_generator,
-                        dream_generator=dream_generator,
+                        **injected,
                         dream_authorizer=None if dream_access is None else dream_access.authorize,
                         dream_authorization_context=nullcontext
                         if dream_access is None
                         else dream_access.access.defer_decision_audit,
                         dream_candidate_attester=None if dream_access is None else dream_access.attest_candidate,
                         dream_candidate_authorizer=None if dream_access is None else dream_access.authorize_candidate,
-                        external_skill_provider=external_skill_provider,
-                        handoff_pipeline=handoff_pipeline,
-                        embedding_model=embedding_model,
                         instrumentation=resolved_tracing.instrumentation,
                         scope_cache_observer=None if metrics is None else metrics.set_runtime_scopes,
                         topic_memory_search_observer=None if metrics is None else metrics.observe_topic_memory_search,
@@ -464,6 +458,7 @@ def create_server_app(  # noqa: C901
             app.state.capabilities = capabilities
             app.state.capability_provider = current_capabilities
             app.state.server_info = server_info(server_id)
+            await _initialize_gateway_epoch_state(app, runtime, resolved.gateway_state_token, resources, metrics)
             await readiness_probe()
             if metrics is not None:
                 await resources.enter_async_context(readiness_probe.monitor())
@@ -612,17 +607,105 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
     return server_id
 
 
+async def _initialize_gateway_epoch_state(
+    app: FastAPI,
+    runtime: BuiltinRuntime,
+    token: SecretStr | None,
+    resources: AsyncExitStack,
+    metrics: ServerMetrics | None,
+) -> None:
+    if token is None:
+        return
+    store = EpochStore(runtime.primary_database)
+    await store.initialize()
+    await resources.enter_async_context(store.periodic_cleanup(metrics=metrics))
+    app.state.gateway_epoch_store = store
+    mount_gateway_epoch_api(app, store, token.get_secret_value())
+
+
+def _runtime_config(settings: ServerSettings) -> BuiltinConfig:
+    """The runtime a Server start composes from these settings."""
+
+    return BuiltinConfig(
+        code=settings.code,
+        runtime=settings.runtime,
+        database=settings.database,
+        handoff_report=settings.handoff_report,
+        inference=settings.inference,
+        external_skills=settings.external_skills,
+        system_prompts=settings.system_prompts,
+    )
+
+
+def _static_bearer_principal() -> PrincipalRef:
+    """The identity of the static Bearer token, which was the Server's only authentication before Access Mode."""
+
+    return PrincipalRef(
+        type="service",
+        id="server-token",
+        description="PowerContext static bearer",
+    )
+
+
+def _legacy_static_admin(settings: ServerSettings, authentication_provider: AuthenticationProvider | None) -> bool:
+    """Whether the static Bearer token is the Server's only authentication, so it still acts as an administrator."""
+
+    return (
+        settings.access.mode != "disabled"
+        and authentication_provider is None
+        and settings.auth.identities_file is None
+        and settings.auth.token is not None
+    )
+
+
+def _scheduled_worker_identity(
+    settings: ServerSettings,
+    access: AccessControlService | None,
+    *,
+    legacy_static_principal: PrincipalRef | None,
+    injected: bool = False,
+) -> dict[str, Any] | None:
+    """The Worker identity of a Server start with these settings; refuse what that start refuses.
+
+    Only a configuration that declares a Family with a Worker needs one.
+    """
+
+    capabilities = processing_capabilities(BuiltinConfig(inference=settings.inference, runtime=settings.runtime))
+    return build_worker_security(
+        settings,
+        access,
+        legacy_static_principal=legacy_static_principal,
+        enabled=settings.runtime.artifact_processing_role != "api" and bool(capabilities),
+        injected=injected,
+    )
+
+
+async def check_configured_start(settings: ServerSettings) -> None:
+    """Refuse settings that a Server start refuses before storage records a capability widening.
+
+    Neither check needs storage: the runtime is composed without opening it, and the Worker identity follows from
+    the settings, as it does for a start with the built-in Access service. Commands that speak of that start run
+    it, so they promise the start only for settings it accepts.
+    """
+
+    await _check_adoption(
+        _runtime_config(settings),
+        access=None,
+        worker_identity=partial(
+            _scheduled_worker_identity,
+            settings,
+            legacy_static_principal=_static_bearer_principal() if _legacy_static_admin(settings, None) else None,
+        ),
+    )
+
+
 def _resolve_security_providers(
     settings: ServerSettings,
     *,
     access_control: AccessControlService | None,
     authentication_provider: AuthenticationProvider | None,
 ) -> tuple[PrincipalRef, AuthenticationProvider | None, AccessControlService | None, bool]:
-    static_principal = PrincipalRef(
-        type="service",
-        id="server-token",
-        description="PowerContext static bearer",
-    )
+    static_principal = _static_bearer_principal()
     if settings.access.mode == "disabled":
         if access_control is not None or authentication_provider is not None:
             raise ValueError("disabled Access Mode cannot load security Providers")  # noqa: TRY003
@@ -638,7 +721,7 @@ def _resolve_security_providers(
         settings.auth.token.get_secret_value(),
         static_principal,
     )
-    return static_principal, authentication, access_control, True
+    return static_principal, authentication, access_control, _legacy_static_admin(settings, authentication_provider)
 
 
 async def _check_adoption(

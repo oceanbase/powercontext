@@ -17,8 +17,8 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
 1.6.4 target (stored compatibility IDs shown below):
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000` through a separate frozen source bridge.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -197,11 +197,11 @@ Existing managed databases require the full Server migration even if you keep th
 Stop all writers, [back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
 
-Both registered source paths reach `v1_6_4` after `v1_6_3`. CI selects the 1.3.0 baseline for upgrade acceptance.
+Both registered source paths reach `000` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> 000
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> 000
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
@@ -319,6 +319,8 @@ head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development 
 plans using the former PR-based Source collection identity must be rebuilt. There is no runtime alias.
 Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3` and 1.6.4 to `v1_6_4`.
 
+The shared unpublished revision `000` follows `v1_6_4` and adds the Dream history index `ix_pc_dream_operation_list` on `(scope_id, operation, accepted_at, run_id)`. It preserves retained Run payloads and supports bounded operation-filtered history reads; existing managed databases require explicit migration.
+
 ## Initialization and maintenance ownership
 
 The following inventory identifies the owners of schema changes and projection repair. "Managed" means that the
@@ -409,15 +411,16 @@ If another operation remains pending, success returns `state=ready`, `readiness_
   validates the actual storage layout without creating vector tables or computing embeddings.
 
 On SQLite and embedded seekDB, one process owns the database. Once database maintenance is complete, a Server
-start can adopt a pure capability increase under a generated `startup-` migration ID. If you add Generation alone,
-the Embedding settings stay unchanged. Until the next start, `db-migrate status`, `plan` and `verify` report
-`blocked` with `incompatible_processing_configuration` and exit with code 1. The message explains that starting
-the Server records the change. This also applies to databases that already store vectors.
+start can adopt a pure capability increase under a generated `startup-` migration ID. SQLite takes the usual
+backup first. Embedded seekDB has no recovery point for this step. Before recording the change, the Server
+composes the configured runtime with the resources the application injects and checks the Worker identity and
+processing queue. If any check fails, the declaration and journal stay unchanged.
 
-SQLite takes the usual backup. Embedded seekDB has no recovery point for this step.
-Before recording the change, the Server composes the configured runtime and checks the Worker identity.
-If either check fails, the declaration and journal stay unchanged. Withdrawing a capability, changing the mode
-or bindings, and any change on OceanBase still need the offline switch above.
+If you add Generation alone, the Embedding settings stay unchanged. Until the next start, `db-migrate status`,
+`plan` and `verify` report `blocked` with `incompatible_processing_configuration` and exit with code 1. This also
+applies to databases that already store vectors. The message explains whether the next start can record the change
+or why the Server would refuse it. `powercontext config validate` also reports refusals based on settings alone.
+Withdrawing a capability, changing the mode or bindings, and any change on OceanBase still need the offline switch above.
 
 ## Atomic Memory projection maintenance
 

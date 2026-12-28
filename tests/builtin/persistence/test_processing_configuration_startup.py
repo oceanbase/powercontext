@@ -20,6 +20,7 @@ import json
 import os
 import sqlite3
 import struct
+import sys
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -35,6 +36,7 @@ from typer.testing import CliRunner
 from powercontext.builtin.authz import AccessControlService
 from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
 from powercontext.builtin.authz.service import BuiltinAuthorizationProvider
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig
 from powercontext.builtin.persistence.migrations.backup import SQLiteBackupProvider
 from powercontext.builtin.persistence.migrations.deployment import (
     configured_embedding_profile,
@@ -161,6 +163,24 @@ def _journal_files(database: SQLiteConfig) -> dict[Path, bytes]:
         path: path.read_bytes()
         for path in _file(database).parent.glob("*.pc-migration-state/processing_configuration/*/maintenance.json")
     }
+
+
+def _identities(path: Path, token: str) -> Path:
+    """The identity file of an enforced deployment that has no static Bearer token: one service identity."""
+
+    path.write_text(
+        json.dumps({
+            "identities": [
+                {
+                    "credential_id": "admin",
+                    "token_digest": hashlib.sha256(token.encode()).hexdigest(),
+                    "subject": {"type": "service", "id": "admin"},
+                }
+            ]
+        })
+    )
+    path.chmod(0o600)
+    return path
 
 
 def _assert_refusal_records_nothing(
@@ -429,30 +449,34 @@ def test_config_validate_refuses_what_a_start_would_refuse(tmp_path):
         assert result.exit_code != 0, result.output
         assert "built-in runtime cannot be configured" in result.output
 
-    assert CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(valid)]).exit_code == 0
+    # Scheduled processing needs a background identity. Settings accept enforced mode without one, and a Server
+    # start with a Generation model refuses it. A model-free one schedules nothing and needs none.
+    enforced = (
+        "POWERCONTEXT_SERVER_ACCESS_MODE=enforced\n"
+        f"POWERCONTEXT_SERVER_AUTH_IDENTITIES_FILE={_identities(tmp_path / 'identities.json', 'config-validate')}\n"
+    )
+    without_principal = _environment(tmp_path / "without-a-principal.env", database, **_generation(GENERATION))
+    without_principal.write_text(without_principal.read_text() + enforced)
+    result = CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(without_principal)])
+    assert result.exit_code != 0, result.output
+    assert "ACCESS_BACKGROUND_PRINCIPAL_ID" in result.output
+    model_free = _environment(tmp_path / "model-free.env", database)
+    model_free.write_text(model_free.read_text() + enforced)
+
+    for path in (model_free, valid):
+        assert CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(path)]).exit_code == 0
 
 
 def test_a_missing_background_identity_is_refused_before_a_widening_is_adopted(tmp_path):
     database = _storage(tmp_path)
     token = "start-without-a-background-principal"  # noqa: S105 - test credential.
-    identities = tmp_path / "identities.json"
-    identities.write_text(
-        json.dumps({
-            "identities": [
-                {
-                    "credential_id": "admin",
-                    "token_digest": hashlib.sha256(token.encode()).hexdigest(),
-                    "subject": {"type": "service", "id": "admin"},
-                }
-            ]
-        })
-    )
-    identities.chmod(0o600)
     model_free = ServerSettings(
         database=database,
         mcp=McpConfig(enabled=False),
         access=AccessControlConfig(mode="enforced"),
-        auth=BearerAuthConfig(identities_file=identities, administrators=("service:admin",)),
+        auth=BearerAuthConfig(
+            identities_file=_identities(tmp_path / "identities.json", token), administrators=("service:admin",)
+        ),
     )
 
     # Scheduled processing needs a background identity. A model-free Server schedules none and starts; the first
@@ -527,6 +551,55 @@ def test_an_injected_access_service_is_checked_before_a_widening_is_adopted(tmp_
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("resource", ["skill_generator", "experience_generator", "handoff_pipeline"])
+def test_an_injected_provider_under_enforcing_protection_is_refused_before_a_widening_is_adopted(tmp_path, resource):
+    class Injected:
+        """A generator or pipeline an application supplies; no generation runs during these starts."""
+
+        async def generate(self, *arguments):
+            pytest.fail("no generation runs during a start")
+
+    model_free = ServerSettings(database=_storage(tmp_path), mcp=McpConfig(enabled=False))
+
+    # Enforcing inference protection must see every model call, so the runtime refuses what an application injects.
+    # Only the open refused it, after the start had recorded the first Generation model.
+    _assert_refusal_records_nothing(
+        model_free,
+        ServerSettings(
+            database=model_free.database,
+            mcp=McpConfig(enabled=False),
+            inference=GENERATION.model_copy(update={"protection": InferenceProtectionConfig(mode="enforcing")}),
+        ),
+        BuiltinConfigurationError,
+        "enforcing inference protection requires owned provider transports",
+        injected={resource: Injected()},
+    )
+
+
+def test_a_queue_without_its_extra_is_refused_before_a_widening_is_adopted(tmp_path, monkeypatch):
+    # As in an installation without powercontext[redis].
+    for name in ["redis", *(name for name in sys.modules if name.startswith("redis."))]:
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "powercontext.builtin.runtime.processing_redis_queue", raising=False)
+    model_free = ServerSettings(database=_storage(tmp_path), mcp=McpConfig(enabled=False))
+
+    # The queue opens when scheduled processing starts, so a model-free Server never learns that the extra is
+    # missing. Together with the first Generation model, that setting was recorded before the open refused it.
+    _assert_refusal_records_nothing(
+        model_free,
+        ServerSettings(
+            database=model_free.database,
+            mcp=McpConfig(enabled=False),
+            inference=GENERATION,
+            runtime=RuntimeConfig(
+                artifact_processing_queue="redis", artifact_processing_queue_redis_url=SecretStr("redis://queue.test")
+            ),
+        ),
+        BuiltinConfigurationError,
+        r"powercontext\[redis\]",
+    )
+
+
 def test_inspecting_a_widening_names_the_start_that_records_it(tmp_path):
     database = _storage(tmp_path)
     prepare_server_storage(ServerSettings(database=database))
@@ -547,6 +620,39 @@ def test_inspecting_a_widening_names_the_start_that_records_it(tmp_path):
     result = CliRunner().invoke(create_cli([app]), ["server", "db-migrate", "status", "--env-file", str(narrowed)])
     assert result.exit_code == 1, result.output
     assert "next server start" not in json.loads(result.output)["message"]
+
+
+def test_inspecting_names_no_start_that_refuses_the_configuration(tmp_path):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    without_model = _environment(tmp_path / "without-a-model.env", database)
+    without_model.write_text(
+        without_model.read_text() + "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES='[\"memory\"]'\n"
+    )
+    without_principal = _environment(tmp_path / "without-a-principal.env", database, **_generation(GENERATION))
+    without_principal.write_text(
+        without_principal.read_text()
+        + "POWERCONTEXT_SERVER_ACCESS_MODE=enforced\n"
+        + f"POWERCONTEXT_SERVER_AUTH_IDENTITIES_FILE={_identities(tmp_path / 'identities.json', 'db-migrate')}\n"
+    )
+
+    # Both only add capabilities, and a start refuses both before it records one. Inspecting does not promise it,
+    # and says why.
+    for environment, refusal in (
+        (without_model, "Declared background families"),
+        (without_principal, "ACCESS_BACKGROUND_PRINCIPAL_ID"),
+    ):
+        for action in ("status", "plan", "verify"):
+            result = CliRunner().invoke(
+                create_cli([app]), ["server", "db-migrate", action, "--env-file", str(environment)]
+            )
+            assert result.exit_code == 1, result.output
+            refused = json.loads(result.output)
+            assert (refused["state"], refused["error"]) == ("blocked", "incompatible_processing_configuration")
+            assert "The next server start records" not in refused["message"]
+            named, _, reason = refused["message"].partition("A server start with these settings is refused: ")
+            assert named and refusal in reason
+    assert _declaration(database) == ("fresh", [])
 
 
 def test_enabling_dream_is_adopted_like_a_first_generation_model(tmp_path):

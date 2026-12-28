@@ -81,6 +81,14 @@ pub struct CheckReport {
     pub discovery: Option<DiscoveryResult>,
 }
 impl CheckReport {
+    fn clear_readiness(&mut self) {
+        self.readiness = Fact {
+            value: None,
+            error: None,
+        };
+        self.readiness_checked_at = None;
+    }
+
     fn can_attempt(&self, operation: &str) -> bool {
         self.compatibility_verified
             && (self.supported_operations.iter().any(|op| op == operation)
@@ -157,6 +165,12 @@ pub struct WriteRecord {
 pub struct WriteOutcome {
     pub record: WriteRecord,
     pub result: Option<crate::transport::MemorySaveResponse>,
+}
+#[derive(Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeMutationResult {
+    pub scope: ScopeDescriptor,
+    pub state: DesktopState,
 }
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -380,40 +394,55 @@ impl ConnectionManager {
     pub async fn check(&self, id: &str, activate: bool) -> Result<DesktopState, ApiFailure> {
         self.check_expected(id, activate, None, None).await
     }
-    /// Resume the verified service, retaining the original Scope if it is still available.
-    pub async fn retry_connection(&self, generation: u32) -> Result<DesktopState, ApiFailure> {
+    /// Resume the verified service. After a managed restart, recheck even a still-active Scope.
+    pub async fn retry_connection(
+        &self,
+        generation: u32,
+        recheck_active: bool,
+    ) -> Result<DesktopState, ApiFailure> {
         let _permit = self.probes.try_acquire().map_err(|_| SafeError::Busy)?;
-        let (mut interrupted, expected, mut cancelled) = {
+        let (mut previous, expected, was_active, mut cancelled) = {
             let inner = self.lock()?;
-            if inner.generation == generation && inner.active.is_some() {
-                return Ok(self.state_view(&inner));
+            if let Some(active) = inner.active.as_ref() {
+                if inner.generation != generation {
+                    return Err(SafeError::StaleContext.into());
+                }
+                if !recheck_active {
+                    return Ok(self.state_view(&inner));
+                }
+                (active.clone(), generation, true, self.changed.subscribe())
+            } else {
+                let interrupted = inner
+                    .interrupted
+                    .as_ref()
+                    .filter(|active| active.view.generation == generation)
+                    .ok_or(SafeError::StaleContext)?;
+                (
+                    interrupted.clone(),
+                    inner.generation,
+                    false,
+                    self.changed.subscribe(),
+                )
             }
-            let interrupted = inner
-                .interrupted
-                .as_ref()
-                .filter(|active| active.view.generation == generation)
-                .ok_or(SafeError::StaleContext)?
-                .clone();
-            (interrupted, inner.generation, self.changed.subscribe())
         };
-        let scope_id = &interrupted
+        let scope_id = &previous
             .view
             .scope
             .as_ref()
             .ok_or(SafeError::ScopeRequired)?
             .scope_id;
-        let report = &interrupted.view.report;
+        let report = &previous.view.report;
         let identity = NativeIdentity::from_report(report)?;
         let result = Self::cancellable(&mut cancelled, async {
-            Self::verify_identity(&interrupted.api, &identity).await?;
-            let scope = match interrupted.api.scope(scope_id).await {
+            Self::verify_identity(&previous.api, &identity).await?;
+            let scope = match previous.api.scope(scope_id).await {
                 Ok(scope) => Some(scope),
                 Err(error) if matches!(error.code, SafeError::Forbidden | SafeError::NotFound) => {
                     None
                 }
                 Err(error) => return Err(error),
             };
-            Self::verify_identity(&interrupted.api, &identity).await?;
+            Self::verify_identity(&previous.api, &identity).await?;
             Ok(scope)
         })
         .await;
@@ -422,9 +451,11 @@ impl ConnectionManager {
             return Err(SafeError::StaleContext.into());
         }
         match result {
-            Ok(scope) => interrupted.view.scope = scope,
+            Ok(scope) => previous.view.scope = scope,
             Err(error) => {
-                if !Self::retryable_interruption(error.code) {
+                if was_active {
+                    self.retire_active(&mut inner, error.code)?;
+                } else if !Self::retryable_interruption(error.code) {
                     // Publish a new generation when the retry handle is retired.
                     self.invalidate(&mut inner)?;
                 }
@@ -432,12 +463,16 @@ impl ConnectionManager {
             }
         }
         self.invalidate(&mut inner)?;
-        interrupted.view.generation = inner.generation;
+        previous.view.generation = inner.generation;
+        // Identity and scope checks cannot establish readiness after a restart.
+        if recheck_active {
+            previous.view.report.clear_readiness();
+        }
         inner.reports.insert(
-            interrupted.view.connection_id.clone(),
-            interrupted.view.report.clone(),
+            previous.view.connection_id.clone(),
+            previous.view.report.clone(),
         );
-        inner.active = Some(interrupted);
+        inner.active = Some(previous);
         Ok(self.state_view(&inner))
     }
     /// Explicit local setup handoff. The endpoint comes from native Ops, never the renderer.
@@ -530,7 +565,12 @@ impl ConnectionManager {
             };
             // A failed recheck must not expose a previously verified report.
             inner.reports.remove(id);
-            if use_as_active {
+            let local_handoff_keeps_other_context = local_version.is_some()
+                && inner
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.view.connection_id != id);
+            if use_as_active && !local_handoff_keeps_other_context {
                 inner.active = None;
                 self.invalidate(&mut inner)?;
             }
@@ -703,25 +743,27 @@ impl ConnectionManager {
             }
             let identity = NativeIdentity::from_report(&report)?;
             let server_id = server.server_id.clone();
+            // The candidate has not replaced the active connection yet.
             Some(
                 Self::cancellable(&mut cancelled, async {
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
-                    report.readiness = api.readiness().await.into();
+                    Self::verify_identity(&api, &identity).await?;
+                    let readiness = api.readiness().await;
+                    Self::verify_identity(&api, &identity).await?;
+                    let readiness = readiness?;
+                    if readiness.status == ReadinessStatus::NotReady {
+                        return Err(SafeError::RuntimeNotReady.into());
+                    }
+                    report.readiness = Ok(readiness).into();
                     report.readiness_checked_at = Some(
                         std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs(),
                     );
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
                     let default = api.default_scope().await?;
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
+                    Self::verify_identity(&api, &identity).await?;
                     let exact = api.scope(&default.scope_id).await?;
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
+                    Self::verify_identity(&api, &identity).await?;
                     match api.server_info().await? {
                         crate::transport::DiscoveryDocument::Server(current)
                             if current.server_id == server_id
@@ -943,9 +985,23 @@ impl ConnectionManager {
                 | SafeError::Timeout
                 | SafeError::Server
                 | SafeError::Busy
+                | SafeError::Unauthorized
                 | SafeError::AuthenticationUnavailable
                 | SafeError::RuntimeNotReady
         )
+    }
+    fn retire_active(&self, inner: &mut Inner, code: SafeError) -> Result<(), SafeError> {
+        let mut active = inner.active.take();
+        if let Some(active) = &mut active {
+            // A later Retry verifies identity and scope, not the old readiness observation.
+            active.view.report.clear_readiness();
+            inner.reports.remove(&active.view.connection_id);
+        }
+        self.invalidate(inner)?;
+        if Self::retryable_interruption(code) {
+            inner.interrupted = active.filter(|active| active.view.scope.is_some());
+        }
+        Ok(())
     }
     async fn identity_unchanged(
         &self,
@@ -955,18 +1011,10 @@ impl ConnectionManager {
         generation: u32,
     ) -> Result<(), ApiFailure> {
         let result = Self::verify_identity(api, original).await;
-        if result.is_ok() {
-            return result;
-        }
-        let mut inner = self.lock()?;
-        if inner.generation == generation {
-            let active = inner.active.take();
-            if let Some(active) = &active {
-                inner.reports.remove(&active.view.connection_id);
-            }
-            self.invalidate(&mut inner)?;
-            if matches!(&result, Err(error) if Self::retryable_interruption(error.code)) {
-                inner.interrupted = active.filter(|active| active.view.scope.is_some());
+        if let Err(error) = &result {
+            let mut inner = self.lock()?;
+            if inner.generation == generation {
+                self.retire_active(&mut inner, error.code)?;
             }
         }
         result
@@ -1082,6 +1130,232 @@ impl ConnectionManager {
                 self.state().map_err(Into::into)
             })
             .await
+    }
+    pub async fn create_scope(
+        &self,
+        generation: u32,
+        title: &str,
+        summary: &str,
+        idempotency_key: &str,
+        parent_scope_id: Option<&str>,
+        context_references: Option<&[String]>,
+    ) -> Result<ScopeMutationResult, ApiFailure> {
+        let mut observation = self.observations.begin(
+            ObservationUnit::UserOperation,
+            ObservedOperation::CreateScope,
+        );
+        let result = async {
+            let _permit = self.writes.try_acquire().map_err(|_| SafeError::Busy)?;
+            crate::transport::validate_scope_title(title)?;
+            crate::transport::validate_scope_summary(summary)?;
+            crate::transport::validate_idempotency_key(idempotency_key)?;
+            if let Some(parent) = parent_scope_id {
+                crate::transport::validate_scope(parent)?;
+            }
+            if let Some(references) = context_references {
+                crate::transport::validate_context_references(references)?;
+            }
+            let ReadSnapshot {
+                api,
+                server_id,
+                identity,
+                mut cancelled,
+            } = self.snapshot(generation, "create_scope")?;
+            Self::cancellable(
+                &mut cancelled,
+                self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
+            )
+            .await
+            .map_err(|error| ApiFailure {
+                dispatched: false,
+                ..error
+            })?;
+            {
+                let inner = self.lock()?;
+                if inner.generation != generation {
+                    return Err(SafeError::StaleContext.into());
+                }
+            }
+            observation.write_dispatched();
+            let response = api
+                .create_scope(
+                    title,
+                    summary,
+                    idempotency_key,
+                    parent_scope_id,
+                    context_references,
+                )
+                .await;
+            let identity_result = self
+                .identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                .await;
+            match response {
+                Ok(scope) => {
+                    let mut inner = self.lock()?;
+                    // The write succeeded. A subsequent identity denial invalidates
+                    // the session, but is not a rejection of the mutation.
+                    if identity_result.is_err() || inner.generation != generation {
+                        return Err(ApiFailure {
+                            code: SafeError::StaleContext,
+                            request_id: identity_result.err().and_then(|error| error.request_id),
+                            dispatched: true,
+                        });
+                    }
+                    self.invalidate(&mut inner)?;
+                    inner
+                        .active
+                        .as_mut()
+                        .ok_or(SafeError::NotConnected)?
+                        .view
+                        .scope = Some(scope.clone());
+                    let state = self.state_view(&inner);
+                    Ok(ScopeMutationResult { scope, state })
+                }
+                Err(error) => Err(error),
+            }
+        }
+        .await;
+        match &result {
+            Ok(_) => observation.write_finished(ObservationOutcome::Success, None),
+            Err(error) if error.dispatched => observation.write_finished(
+                if write_failure_status(error) == WriteStatus::Unknown {
+                    ObservationOutcome::Unknown
+                } else {
+                    ObservationOutcome::Failure
+                },
+                Some(error.code),
+            ),
+            Err(_) => observation.finish(&result),
+        }
+        result
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_scope(
+        &self,
+        generation: u32,
+        scope_id: &str,
+        expected_version: i64,
+        title: &str,
+        summary: &str,
+        parent_scope_id: Option<&str>,
+        context_references: Option<&[String]>,
+        external_references: Option<&[ScopeExternalReference]>,
+    ) -> Result<ScopeMutationResult, ApiFailure> {
+        let mut observation = self.observations.begin(
+            ObservationUnit::UserOperation,
+            ObservedOperation::UpdateScope,
+        );
+        let result = async {
+            let _permit = self.writes.try_acquire().map_err(|_| SafeError::Busy)?;
+            crate::transport::validate_scope(scope_id)?;
+            crate::transport::validate_expected_version(expected_version)?;
+            crate::transport::validate_scope_title(title)?;
+            crate::transport::validate_scope_summary(summary)?;
+            if let Some(parent) = parent_scope_id {
+                crate::transport::validate_scope(parent)?;
+            }
+            if let Some(references) = context_references {
+                crate::transport::validate_context_references(references)?;
+            }
+            if let Some(external) = external_references {
+                crate::transport::validate_external_references(external)?;
+            }
+            let ReadSnapshot {
+                api,
+                server_id,
+                identity,
+                mut cancelled,
+            } = self.snapshot(generation, "update_scope")?;
+            Self::cancellable(
+                &mut cancelled,
+                self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
+            )
+            .await
+            .map_err(|error| ApiFailure {
+                dispatched: false,
+                ..error
+            })?;
+            let (effective_context_references, effective_external_references) = {
+                let inner = self.lock()?;
+                if inner.generation != generation {
+                    return Err(SafeError::StaleContext.into());
+                }
+                let matching_active = inner
+                    .active
+                    .as_ref()
+                    .and_then(|active| active.view.scope.as_ref())
+                    .filter(|scope| scope.scope_id == scope_id);
+                let resolved_context = match context_references {
+                    Some(refs) => Some(refs.to_vec()),
+                    None => matching_active.map(|scope| scope.context_references.clone()),
+                };
+                let resolved_external = match external_references {
+                    Some(refs) => Some(refs.to_vec()),
+                    None => matching_active.map(|scope| scope.external_references.clone()),
+                };
+                (resolved_context, resolved_external)
+            };
+            observation.write_dispatched();
+            let response = api
+                .update_scope(
+                    scope_id,
+                    expected_version,
+                    title,
+                    summary,
+                    parent_scope_id,
+                    effective_context_references.as_deref(),
+                    effective_external_references.as_deref(),
+                )
+                .await;
+            let identity_result = self
+                .identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                .await;
+            match response {
+                Ok(scope) => {
+                    let mut inner = self.lock()?;
+                    // The write succeeded. A subsequent identity denial invalidates
+                    // the session, but is not a rejection of the mutation.
+                    if identity_result.is_err() || inner.generation != generation {
+                        return Err(ApiFailure {
+                            code: SafeError::StaleContext,
+                            request_id: identity_result.err().and_then(|error| error.request_id),
+                            dispatched: true,
+                        });
+                    }
+                    if inner
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.view.scope.as_ref())
+                        .is_some_and(|current| current.scope_id == scope.scope_id)
+                    {
+                        self.invalidate(&mut inner)?;
+                        inner
+                            .active
+                            .as_mut()
+                            .ok_or(SafeError::NotConnected)?
+                            .view
+                            .scope = Some(scope.clone());
+                    }
+                    let state = self.state_view(&inner);
+                    Ok(ScopeMutationResult { scope, state })
+                }
+                Err(error) => Err(error),
+            }
+        }
+        .await;
+        match &result {
+            Ok(_) => observation.write_finished(ObservationOutcome::Success, None),
+            Err(error) if error.dispatched => observation.write_finished(
+                if write_failure_status(error) == WriteStatus::Unknown {
+                    ObservationOutcome::Unknown
+                } else {
+                    ObservationOutcome::Failure
+                },
+                Some(error.code),
+            ),
+            Err(_) => observation.finish(&result),
+        }
+        result
     }
     fn memory_snapshot(
         &self,

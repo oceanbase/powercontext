@@ -19,9 +19,14 @@ import { notFound } from 'next/navigation';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
 import { SiteFooter } from '@/components/site-footer';
 import { Card } from '@/components/contributors/card';
+import { AnnualBadge } from '@/components/contributors/festive/annual-badge';
+import { FestiveBackdrop, FestiveOnly, FestiveScript } from '@/components/contributors/festive/festive-backdrop';
+import { FestiveToggle } from '@/components/contributors/festive/festive-toggle';
 import styles from '@/components/contributors/contributors.module.css';
+import { annualKeyword } from '@/lib/contributor-annual';
 import { evidenceLabel, evidenceUrl, profilePath } from '@/lib/contributor-types';
 import { contributors, getContributor } from '@/lib/contributors';
+import { FESTIVE_CHRISTMAS_ENABLED } from '@/lib/festive';
 import { isLanguage } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
 import { baseOptions } from '@/lib/site';
@@ -48,13 +53,17 @@ export default async function Page({ params }: Props) {
   const { lang, login } = await params;
   const profile = getContributor(login);
   if (!isLanguage(lang) || !profile) notFound();
-  const { summary: p, history } = profile;
+  const { summary, history } = profile;
+  const p = { ...summary, annual: FESTIVE_CHRISTMAS_ENABLED ? annualKeyword(summary, history) : undefined };
   const counts = { issue: 0, pull: 0, commit: 0 };
   for (const record of history) counts[record.kind]++;
   const zh = lang === 'zh';
   return (
-    <HomeLayout {...baseOptions(lang)}>
+    <HomeLayout {...baseOptions(lang, FESTIVE_CHRISTMAS_ENABLED && <FestiveToggle lang={lang} />)}>
+      <FestiveScript />
+      <FestiveBackdrop />
       <main className={styles.profile}>
+        {FESTIVE_CHRISTMAS_ENABLED && <FestiveToggle lang={lang} floating />}
         <Link className={styles.backlink} href={`/${lang}/contributor/`}>
           ← {zh ? '全部贡献者' : 'All contributors'}
         </Link>
@@ -73,6 +82,11 @@ export default async function Page({ params }: Props) {
         </div>
         <p className={styles.summary}>
           {p.nickname[lang]} · {zh ? '首次贡献' : 'Since'} {p.since}
+          {p.annual && (
+            <FestiveOnly>
+              <AnnualBadge annual={p.annual} lang={lang} />
+            </FestiveOnly>
+          )}
         </p>
         <h2 id="history">{zh ? '贡献记录' : 'Contributions'}</h2>
         <p>
