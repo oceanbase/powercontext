@@ -487,6 +487,9 @@ class SQLiteMigrationRunner:
             evidence=evidence, revision=revision, initialized=initialized, inventory=inventory
         )
         self.bundle.assert_unchanged()
+        fingerprint = digest(
+            sqlite_inventory(connection, exclude=_CONTROL_NAMES | frozenset(self.bundle.retained_objects))
+        )
         self._vector_target = None
         # An active migration without enablement intent can be a fresh vector
         # initialization with the version table committed before its first revision.
@@ -502,17 +505,15 @@ class SQLiteMigrationRunner:
 
             configured = None if self.bundle.vector_profile is None else self.bundle.vector_profile.profile
             stored = read_embedding_profile(connection)
-            if self.startup and revision is None and stored is None:
-                # The process may have stopped after version table creation.
-                pass
-            elif stored is None and configured is not None:
-                self._vector_target = self.bundle
-                self.bundle = full_text_bundle(self.bundle)
+            if stored is None and configured is not None:
+                # The vector baseline commits before the profile declaration. Only
+                # an empty version table or the exact vector layout can resume it.
+                initializing = revision is None or self.bundle.baselines.get(fingerprint) == revision
+                if not (self.startup and initializing):
+                    self._vector_target = self.bundle
+                    self.bundle = full_text_bundle(self.bundle)
             else:
                 require_matching_embedding_profile(stored, configured)
-        fingerprint = digest(
-            sqlite_inventory(connection, exclude=_CONTROL_NAMES | frozenset(self.bundle.retained_objects))
-        )
         if initialized:
             self._verify_schema(connection, revision)
             if (

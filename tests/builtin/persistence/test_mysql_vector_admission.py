@@ -19,9 +19,11 @@ SQLite supplies the stored data; native backend acceptance has separate tests.
 
 import copy
 import shutil
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
+from alembic import command
 from sqlalchemy import create_engine
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
@@ -40,7 +42,7 @@ from powercontext.builtin.runtime.processing_registry import canonical_processin
 
 
 @pytest.fixture
-def managed(tmp_path, monkeypatch):
+def modeled(tmp_path, monkeypatch):
     profile = EmbeddingProfile(profile_id="stored-space", model="fixture", dimension=3)
     bundle = server_bundle(embedding_profile=profile)
     configuration = {
@@ -49,15 +51,17 @@ def managed(tmp_path, monkeypatch):
         "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
     }
     database = tmp_path / "database.sqlite3"
-    sqlite = SQLiteMigrationRunner(database, bundle, configuration=configuration)
-    sqlite.apply(plan_id=sqlite.plan().plan_id, accepted=True, maintenance_confirmed=True)
     directory = tmp_path / "mysql-evidence"
     connections = MaintenanceConnections(SeekDBConfig(path=tmp_path / "native"))
     identity = BackendIdentity("seekdb", "fixture-vectors", "test")
 
-    def runner(selected=bundle, configured=configuration):
+    def runner(selected=bundle, configured=configuration, *, startup=False):
         return migration.MySQLMigrationRunner(
-            connections, selected, evidence_directory=directory, configuration=configured
+            connections,
+            selected,
+            evidence_directory=None if startup else directory,
+            configuration=configured,
+            startup=startup,
         )
 
     original = runner()
@@ -102,7 +106,6 @@ def managed(tmp_path, monkeypatch):
             release_checksums=original.checksums,
         )
     )
-    assert original.verify().state == "ready"
     return SimpleNamespace(
         database=database,
         profile=profile,
@@ -113,6 +116,14 @@ def managed(tmp_path, monkeypatch):
         inventory=inventory,
         control=control,
     )
+
+
+@pytest.fixture
+def managed(modeled):
+    sqlite = SQLiteMigrationRunner(modeled.database, modeled.bundle, configuration=modeled.configuration)
+    sqlite.apply(plan_id=sqlite.plan().plan_id, accepted=True, maintenance_confirmed=True)
+    assert modeled.runner().verify().state == "ready"
+    return modeled
 
 
 @pytest.mark.parametrize("change", ["profile", "resource"])
@@ -139,20 +150,72 @@ def test_vector_configuration_drift_is_distinct_from_changed_migration_resources
         assert (managed.database.read_bytes(), managed.journal.path.read_bytes()) == before
 
 
-def test_vector_recovery_allows_declaration_table_before_domain_seed(managed):
-    original = managed.runner()
-    engine = create_engine(f"sqlite:///{managed.database}")
+@contextmanager
+def _seed(database):
+    engine = create_engine(f"sqlite:///{database}")
     try:
         with engine.begin() as connection:
-            connection.exec_driver_sql("DELETE FROM pc_server_storage_profile")
-            connection.exec_driver_sql("UPDATE pc_schema_revision SET version_num='s1300'")
+            load_sqlite_vector_extension(connection)
+            yield connection
     finally:
         engine.dispose()
-    # Model the s1400 DDL prefix after the profile table was created, before
-    # its domain transaction stored the declaration or advanced the revision.
+
+
+def test_startup_with_only_the_maintenance_lock_is_still_empty(modeled):
+    with _seed(modeled.database) as connection:
+        connection.exec_driver_sql(mysql_schema.MAINTENANCE_DDL)
+    # mysql_inventory excludes the validated lock table, but domain readers see it.
+    modeled.inventory["tables"].clear()
+    assert modeled.runner(startup=True).plan().state == "uninitialized"
+
+
+@pytest.mark.parametrize("vector", [False, True])
+def test_startup_only_resumes_vector_initialization_on_a_vector_baseline(modeled, vector):
+    bundle = modeled.bundle if vector else server_bundle()
+    with _seed(modeled.database) as connection:
+        config = bundle.config(connection)
+        config.attributes["configuration"] = modeled.configuration
+        command.upgrade(config, "s1300")
+        if vector:
+            assert bundle.vector_profile is not None
+            bundle.vector_profile.sqlite_upgrade(connection, "s1300")
+    modeled.inventory.update(modeled.runner(bundle).schema.required("s1300"))
+    modeled.inventory["tables"][modeled.control[0]] = modeled.control[1]
+    plan = modeled.runner(startup=True).plan()
+    assert plan.source_revision == "s1300" and plan.revisions[0] == "s1400"
+    assert ("embedding_enablement" in plan.domain_steps) is not vector
+
+
+def _interrupt_at_profile_table(managed, schema, *, empty=True):
+    with _seed(managed.database) as connection:
+        if empty:
+            connection.exec_driver_sql("DELETE FROM pc_server_storage_profile")
+        connection.exec_driver_sql("UPDATE pc_schema_revision SET version_num='s1300'")
     managed.inventory.clear()
-    managed.inventory.update(copy.deepcopy(original.schema._schemas["s1400"]))
+    managed.inventory.update(schema.required("s1400"))
     managed.inventory["tables"][managed.control[0]] = managed.control[1]
+
+
+def test_startup_resumes_registered_vector_baseline_before_profile_seed(managed):
+    runner = managed.runner(startup=True)
+    _interrupt_at_profile_table(managed, runner.schema)
+    plan = runner.plan()
+    assert plan.source_revision == "s1300" and plan.revisions[0] == "s1400"
+    assert "embedding_enablement" not in plan.domain_steps
+
+
+def test_startup_checks_existing_declaration_before_resuming_vector_baseline(managed):
+    _interrupt_at_profile_table(managed, managed.runner().schema, empty=False)
+    profile = managed.profile.model_copy(update={"profile_id": "different-space"})
+    configuration = {**managed.configuration, "embedding_profile": profile.model_dump(mode="json")}
+    with pytest.raises(MigrationError) as error:
+        managed.runner(server_bundle(embedding_profile=profile), configuration, startup=True).plan()
+    assert error.value.code == "embedding_profile_mismatch"
+
+
+def test_vector_recovery_allows_declaration_table_before_domain_seed(managed):
+    original = managed.runner()
+    _interrupt_at_profile_table(managed, original.schema)
     evidence = managed.journal.read()
     assert evidence is not None
     evidence.state = "active"

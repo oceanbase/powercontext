@@ -201,6 +201,17 @@ def require_completed_domain_maintenance(
             )
 
 
+def _intent_flags_incomplete(connection: Connection) -> bool:
+    return (
+        connection.exec_driver_sql(
+            "SELECT 1 FROM pc_artifact_processing_intents "
+            "WHERE is_requested <> (requested_generation > handled_generation) "
+            "OR is_dirty <> (dirty_generation > clean_generation) LIMIT 1"
+        ).first()
+        is not None
+    )
+
+
 class MySQLMigrationRunner:
     """Use one version table and a guard independent of the DDL connection.
 
@@ -686,14 +697,7 @@ class MySQLMigrationRunner:
             )
             if recovery.revision != revision:
                 raise MigrationError("recovery_required", "The stored intent does not match the schema transition.")
-            for statement in recovery.pending_statements:
-                guard()
-                if statement.lstrip().upper().startswith(("INSERT ", "UPDATE ", "DELETE ", "REPLACE ", "@")):
-                    lock_write()
-                self.schema.execute(connection, statement, self._domain_configuration, revision=revision)
-                # DDL may already have committed; rollback cannot undo it.
-                guard()
-                self.schema.recovery(mysql_inventory(connection), source)
+            self._execute_statements(connection, source, recovery, guard, lock_write)
             self.schema.verify(mysql_inventory(connection), revision)
             lock_write()
             self.bundle.domains.apply(
@@ -721,6 +725,41 @@ class MySQLMigrationRunner:
         connection.commit()
         guard()
         self.schema.verify(mysql_inventory(connection), target)
+
+    def _execute_statements(
+        self,
+        connection: Connection,
+        source: str | None,
+        recovery: MySQLRecovery,
+        guard: Callable[[], None],
+        lock_write: Callable[[], None],
+    ) -> None:
+        revision = recovery.revision
+        pending = recovery.pending_statements
+        check_flags = self.startup and revision == "v1_6_3"
+        # Indexes can survive an interruption. Their presence does not
+        # certify the backfill. Replay only the frozen conditional update.
+        if check_flags and self.schema.data_statements.isdisjoint(pending) and _intent_flags_incomplete(connection):
+            (backfill,) = self.schema.data_statements.intersection(self.schema.statements(revision))
+            pending = (backfill, *pending)
+        writing_data = False
+        for statement in pending:
+            guard()
+            data = self.startup and statement in self.schema.data_statements
+            if data and not writing_data:
+                lock_write()
+            elif writing_data and not data:
+                # End the predecessor transaction before independent DDL.
+                # Trailing DML stays atomic with Alembic's version update.
+                connection.commit()
+                guard()
+            writing_data = data
+            self.schema.execute(connection, statement, self._domain_configuration, revision=revision)
+            if check_flags and data and _intent_flags_incomplete(connection):
+                raise MigrationError("data_integrity_error", "Processing intent flags are inconsistent.")
+            # DDL may already have committed; rollback cannot undo it.
+            guard()
+            self.schema.recovery(mysql_inventory(connection), source)
 
     def _config(self, connection: Connection) -> Config:
         config = Config()
@@ -785,12 +824,21 @@ class MySQLMigrationRunner:
             configured = None if selected.vector_profile is None else selected.vector_profile.profile
             stored = None
             declaration = "pc_server_storage_profile" in inventory["tables"]
+            # The vector baseline commits before the next revision seeds its
+            # profile. _recognize_source validates the full DDL prefix below.
+            vector_baseline = (
+                self.startup
+                and evidence is None
+                and selected.vector_profile is not None
+                and current == selected.vector_profile.source_revision
+                and selected.vector_profile.mysql_tables().keys() <= inventory["tables"].keys()
+            )
             if declaration and not (
-                enablement_ddl
+                (enablement_ddl or vector_baseline)
                 and not connection.exec_driver_sql("SELECT 1 FROM pc_server_storage_profile LIMIT 1").first()
             ):
                 stored = read_embedding_profile(connection)
-            if self.startup and current is None and stored is None:
+            if self.startup and (current is None or vector_baseline) and stored is None:
                 pass
             elif configured is not None and (stored is None or enablement_ddl):
                 if stored is not None:
@@ -973,6 +1021,9 @@ class MySQLMigrationRunner:
         return MigrationPlan.model_validate({"plan_id": digest(fields), **fields})
 
     def _initializing(self, current: str | None, evidence: _Evidence | None) -> bool:
+        if self.startup:
+            # Domain readers can see the startup lock table before any business tables exist.
+            return current is None
         return (
             current is None
             and evidence is not None

@@ -183,6 +183,7 @@ class MySQLSchema:
         self.optional_table_options = {}
         self.affected_objects = bundle.affected_objects
         self.vector_tables: dict[str, str] = {}
+        self.data_statements: set[str] = set()
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -287,6 +288,10 @@ class MySQLSchema:
                         continue
                     self.vector_tables[name] = statement
                 selected.append(statement)
+                # A frozen Python operation can issue DDL too. Data-only
+                # operations have an empty registered layout change.
+                if not change:
+                    self.data_statements.add(statement)
                 for name, table in change.items():
                     if table is None:
                         if name not in inventory["tables"]:

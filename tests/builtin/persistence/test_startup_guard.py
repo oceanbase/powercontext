@@ -24,8 +24,12 @@ import pytest
 from sqlalchemy import Connection, create_engine, event
 from sqlalchemy.engine import make_url
 
+from powercontext.builtin.persistence.migrations import mysql
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
+from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
+from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
+from powercontext.builtin.persistence.migrations.mysql_schema import MySQLRecovery
 from powercontext.builtin.persistence.migrations.startup_guard import guarded_startup, lock_revision
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 
@@ -117,6 +121,100 @@ def test_incompatible_mutex_is_never_replaced(sessions, definition: str) -> None
     with pytest.raises(MigrationError, match="incompatible_schema"):
         guarded_startup(guard, work, lambda _verify: pytest.fail("must not reach the runner"))
     assert guard.exec_driver_sql("SELECT * FROM pc_maintenance_state").all() == []
+
+
+@pytest.fixture
+def startup_runner(monkeypatch):
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://root@localhost:2881/test?charset=utf8mb4"})
+    runner = MySQLMigrationRunner(
+        MaintenanceConnections(config), server_bundle(), evidence_directory=None, startup=True
+    )
+    # Use the frozen native SQL with real transactions. SQLite cannot reflect
+    # MySQL table definitions, which have their own schema recognition tests.
+    monkeypatch.setattr(mysql, "mysql_inventory", lambda _: {})
+    monkeypatch.setattr(runner.schema, "recovery", lambda *_: None)
+    return runner
+
+
+def test_registered_python_operations_distinguish_data_from_ddl(startup_runner):
+    schema = startup_runner.schema
+    assert "@mysql_operations.py:initialize_processing" in schema.data_statements
+    drop_fk = "@mysql_operations.py:drop_candidate_head_version_fk"
+    assert drop_fk in schema.statements("s1400") and drop_fk not in schema.data_statements
+
+
+def test_startup_commits_verified_backfill_before_index(sessions, startup_runner):
+    _, work = sessions
+    runner = startup_runner
+    work.exec_driver_sql(
+        "CREATE TEMP TABLE pc_artifact_processing_intents (requested_generation, handled_generation, "
+        "dirty_generation, clean_generation, binding_name, pending_sequence)"
+    )
+    work.exec_driver_sql("INSERT INTO pc_artifact_processing_intents VALUES (2, 1, 3, 4, 'binding', 1)")
+    work.commit()
+
+    def lock():
+        lock_revision(work, "first")
+
+    @event.listens_for(work, "before_cursor_execute")
+    def interrupt(_conn, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith("CREATE INDEX"):
+            raise InterruptedError
+
+    steps = MySQLRecovery("v1_6_3", runner.schema.statements("v1_6_3"))
+    with pytest.raises(InterruptedError):
+        runner._execute_statements(work, "first", steps, lambda: None, lock)
+    work.rollback()
+    assert work.exec_driver_sql("SELECT is_requested, is_dirty FROM pc_artifact_processing_intents").one() == (1, 0)
+    assert work.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == "first"
+
+
+def test_trailing_insert_checks_predecessor_and_rolls_back_with_revision(sessions, startup_runner):
+    _, work = sessions
+    runner = startup_runner
+    # The final INSERT in this older revision is not replayable on its own.
+    work.exec_driver_sql("CREATE TEMP TABLE pc_atomic_memory_evidence_schema (schema_version PRIMARY KEY)")
+    work.commit()
+    tail = MySQLRecovery("v1_5_0_002", runner.schema.statements("v1_5_0_002")[-1:])
+    with pytest.raises(MigrationError, match="schema_changed"):
+        runner._execute_statements(work, "stale", tail, lambda: None, lambda: lock_revision(work, "stale"))
+    runner._execute_statements(work, "first", tail, lambda: None, lambda: lock_revision(work, "first"))
+    work.rollback()
+    assert not work.exec_driver_sql("SELECT * FROM pc_atomic_memory_evidence_schema").all()
+
+
+@pytest.mark.parametrize("ignore_update", [False, True])
+def test_indexed_intents_require_verified_flags_before_publication(sessions, startup_runner, ignore_update):
+    _, work = sessions
+    runner = startup_runner
+    work.exec_driver_sql(
+        "CREATE TEMP TABLE pc_artifact_processing_intents (requested_generation, handled_generation, "
+        "dirty_generation, clean_generation, binding_name, pending_sequence, is_requested, is_dirty)"
+    )
+    work.exec_driver_sql(
+        "INSERT INTO pc_artifact_processing_intents VALUES (1, 1, 2, 1, 'a', 1, 0, 0), (2, 1, 1, 1, 'b', 2, 0, 0)"
+    )
+    for index in runner.schema.statements("v1_6_3")[-2:]:
+        work.exec_driver_sql(index)
+    if ignore_update:
+        work.exec_driver_sql(
+            "CREATE TEMP TRIGGER skip_update BEFORE UPDATE ON pc_artifact_processing_intents BEGIN SELECT RAISE(IGNORE); END"
+        )
+    work.commit()
+
+    def resume():
+        runner._execute_statements(
+            work, "first", MySQLRecovery("v1_6_3", ()), lambda: None, lambda: lock_revision(work, "first")
+        )
+
+    if ignore_update:
+        with pytest.raises(MigrationError, match="data_integrity_error"):
+            resume()
+    else:
+        resume()
+        assert work.exec_driver_sql(
+            "SELECT is_requested, is_dirty FROM pc_artifact_processing_intents ORDER BY pending_sequence"
+        ).all() == [(0, 1), (1, 0)]
 
 
 @pytest.mark.skipif(
