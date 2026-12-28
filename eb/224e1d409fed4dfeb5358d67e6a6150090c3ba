@@ -1,0 +1,35 @@
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_02d10bc35f5a8b 6-7
+src/powercontext/builtin/persistence/migrations/connections.py
+  s_0775e71aa8f89c::t_84edb1c9a613aa 49,166-167,169-185,319,321-322,346,373-390
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_b0236668d25eab 19,28,39-40,42,49,209-238,789-796,809-811,819-871,1236-1254
+src/powercontext/builtin/persistence/migrations/mysql_schema.py
+  s_0775e71aa8f89c::t_a2fc843eff9e76 654-665
+src/powercontext/builtin/persistence/migrations/startup_guard.py
+  s_0775e71aa8f89c::t_9edfda912fb37c 20,32,80,105,107-108,113
+tests/builtin/persistence/test_database_migration_connections.py
+  s_0775e71aa8f89c::t_443c8fbf84570a 31,40,370-388
+tests/builtin/persistence/test_startup_ddl.py
+  s_0775e71aa8f89c::t_5b66466d9e968e 1-177
+tests/builtin/persistence/test_startup_guard.py
+  s_0775e71aa8f89c::t_639fd19d085d67 29,117-142,186,189-211,311-315
+tests/e2e/test_server_startup_validation.py
+  s_0775e71aa8f89c::t_334baebbca451c 131,145-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "eb224e1d409fed4dfeb5358d67e6a6150090c3ba",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
