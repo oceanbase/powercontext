@@ -43,7 +43,12 @@ from powercontext_lifecycle.session_start import (  # noqa: E402
     hook_event_id,
     run_session_start,
 )
-from powercontext_lifecycle.user_prompt_submit import UserPromptEvent, run_user_prompt_submit  # noqa: E402
+from powercontext_lifecycle.user_prompt_submit import (  # noqa: E402
+    PromptSettings,
+    SubmittedPrompt,
+    UserPromptEvent,
+    run_user_prompt_submit,
+)
 
 _USER_REQUEST_RE = re.compile(r"^\s*<USER_REQUEST>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?</USER_REQUEST>")
 # Only the framing this hook injects, and only ahead of the user's text: a block the user typed is kept as written.
@@ -343,30 +348,45 @@ def _select_quote_blocks(
     return quotes if len(quotes) == expected_count else None
 
 
+def _join_inline(parts: list[str], quotes: list[str]) -> str:
+    out = [parts[0]]
+    for idx, quote in enumerate(quotes):
+        out.append(quote)
+        out.append(parts[idx + 1])
+    return "".join(out)
+
+
 def _resolve_prompt_quotes(
     last_user_input: str,
     raw_payload_input: object,
     raw_transcript_content: str | None,
     *,
     authorization: str | None,
-) -> tuple[str, bool]:
+) -> tuple[str, str | None]:
     expected_count = last_user_input.count(_QUOTE_PLACEHOLDER)
     if expected_count == 0:
-        return last_user_input, False
+        return last_user_input, None
     quotes = _select_quote_blocks(raw_payload_input, raw_transcript_content, expected_count)
     if quotes is None:
-        return last_user_input, False
+        return last_user_input, None
 
     # Scrub before '> ' prefixing or clipping so multiline indentation rules and split tokens still match.
     scrubbed_quotes: list[str] = []
-    quote_redacted = False
+    sensitive_probe: str | None = None
     for quote in quotes:
         scrubbed = scrub_secrets(quote, authorization)
-        if scrubbed != quote:
-            quote_redacted = True
+        if scrubbed != quote and sensitive_probe is None:
+            sensitive_probe = quote
         scrubbed_quotes.append(scrubbed)
 
     parts = last_user_input.split(_QUOTE_PLACEHOLDER)
+    inline_text = _join_inline(parts, scrubbed_quotes)
+    scrubbed_inline = scrub_secrets(inline_text, authorization)
+    if scrubbed_inline != inline_text:
+        scrubbed_parts = [scrub_secrets(part, authorization) for part in parts]
+        if scrubbed_inline != _join_inline(scrubbed_parts, scrubbed_quotes):
+            return scrubbed_inline, sensitive_probe or inline_text
+
     before_seps, after_seps, inserted_bytes = _build_quote_separators(parts)
     remaining = _QUOTES_TOTAL_MAX_BYTES - inserted_bytes
     full_sizes = [
@@ -374,7 +394,7 @@ def _resolve_prompt_quotes(
         for quote in scrubbed_quotes
     ]
     if remaining < sum(min(size, _QUOTE_MIN_RENDERED_BYTES) for size in full_sizes):
-        return last_user_input, False
+        return last_user_input, None
 
     rendered = [""] * expected_count
     order = sorted(range(expected_count), key=lambda idx: full_sizes[idx])
@@ -391,7 +411,7 @@ def _resolve_prompt_quotes(
         out.append(block)
         out.append(after_seps[idx])
         out.append(parts[idx + 1])
-    return "".join(out), quote_redacted
+    return "".join(out), sensitive_probe
 
 
 def _read_stdin_utf8() -> str:
@@ -507,6 +527,57 @@ def _repeats_handled_turn(
     )
 
 
+def _submit_prompt(
+    event_prompt: str,
+    sensitive_probe: str | None,
+    *,
+    cwd: str,
+    session_id: str,
+    prompt_id: str,
+    prompt_settings: PromptSettings,
+    http_budget_seconds: float,
+) -> SubmittedPrompt | None:
+    if sensitive_probe is not None:
+        if prompt_settings.prompt_recall:
+            prompt_settings = replace(prompt_settings, capture_prompts=False)
+        elif prompt_settings.capture_prompts:
+            event_prompt = sensitive_probe
+
+    event = UserPromptEvent(
+        prompt=event_prompt,
+        cwd=cwd,
+        session_id=session_id,
+        prompt_id=prompt_id,
+    )
+    budget = host_bounded_http_budget(http_budget_seconds)
+    submitted = run_user_prompt_submit(
+        ANTIGRAVITY,
+        event,
+        prompt_settings,
+        deadline=monotonic() + budget,
+    )
+    if (
+        sensitive_probe is not None
+        and submitted is not None
+        and submitted.scope_id is not None
+        and getattr(submitted, "scrubbed_prompt", None) == event_prompt
+    ):
+        with contextlib.suppress(Exception):
+            sys.stderr.write(
+                json.dumps(
+                    {
+                        "component": f"{ANTIGRAVITY.component}.recall",
+                        "event": "capture_source",
+                        "outcome": "skipped",
+                        "reason": "sensitive_content",
+                    },
+                    separators=(",", ":"),
+                )
+                + "\n"
+            )
+    return submitted
+
+
 def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginSettings) -> None:
     invocation_num = payload.get("invocationNum")
     if isinstance(invocation_num, int) and not isinstance(invocation_num, bool) and invocation_num > 0:
@@ -549,47 +620,21 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
     prompt_id = f"{session_id}:{turn_step}" if turn_step > 0 else f"{session_id}:unindexed:{boundary}:{prompt_hash}"
 
     prompt_settings = settings.prompt_settings()
-    event_prompt, quote_redacted = _resolve_prompt_quotes(
+    event_prompt, sensitive_probe = _resolve_prompt_quotes(
         last_user_input,
         raw_user_input,
         matched_transcript_raw,
         authorization=prompt_settings.scope_binding.authorization,
     )
-    if quote_redacted:
-        prompt_settings = replace(prompt_settings, capture_prompts=False)
-
-    event = UserPromptEvent(
-        prompt=event_prompt,
+    submitted = _submit_prompt(
+        event_prompt,
+        sensitive_probe,
         cwd=cwd,
         session_id=session_id,
         prompt_id=prompt_id,
+        prompt_settings=prompt_settings,
+        http_budget_seconds=settings.http_budget_seconds,
     )
-    budget = host_bounded_http_budget(settings.http_budget_seconds)
-    submitted = run_user_prompt_submit(
-        ANTIGRAVITY,
-        event,
-        prompt_settings,
-        deadline=monotonic() + budget,
-    )
-    if (
-        quote_redacted
-        and submitted is not None
-        and submitted.scope_id is not None
-        and getattr(submitted, "scrubbed_prompt", None) == event_prompt
-    ):
-        with contextlib.suppress(Exception):
-            sys.stderr.write(
-                json.dumps(
-                    {
-                        "component": f"{ANTIGRAVITY.component}.recall",
-                        "event": "capture_source",
-                        "outcome": "skipped",
-                        "reason": "sensitive_content",
-                    },
-                    separators=(",", ":"),
-                )
-                + "\n"
-            )
     if turn_step > 0:
         state["last_recalled_step"] = turn_step
         state["last_recalled_hash"] = prompt_hash

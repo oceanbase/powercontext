@@ -2626,8 +2626,16 @@ def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_p
     clipped_known_quote = ("z" * 2030) + known_value + "tail"
 
     scenarios = [
-        ("yaml", cases["yaml-continuation-value"]["prompt"], "synthetic-value-2084"),
-        ("clipped-known", clipped_known_quote, known_value[:10]),
+        ("yaml", "@[Quote] explain this config", cases["yaml-continuation-value"]["prompt"], "synthetic-value-2084"),
+        ("clipped-known", "@[Quote] explain this config", clipped_known_quote, known_value[:10]),
+        ("req-key-colon", "Here is the db password: @[Quote]", "tr0ub4dor-7Qx", "tr0ub4dor-7Qx"),
+        (
+            "req-key-eq",
+            "New SERVICE_API_KEY=@[Quote] please update the deploy script",
+            "tr0ub4dor-7Qx",
+            "tr0ub4dor-7Qx",
+        ),
+        ("req-auth-hdr", "Authorization: Bearer @[Quote]", "tr0ub4dor-7Qx", "tr0ub4dor-7Qx"),
     ]
 
     workspace = tmp_path / "workspace"
@@ -2637,11 +2645,9 @@ def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_p
     plugin_copy, env = _copy_plugin_and_env(tmp_path, server.server_port, auth=known_auth)
 
     try:
-        for cid, secret_quote, leak_fragment in scenarios:
+        for cid, user_req, secret_quote, leak_fragment in scenarios:
             requests.clear()
-            raw = _wrap_quote_meta(
-                "@[Quote] explain this config", f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\n{secret_quote}"
-            )
+            raw = _wrap_quote_meta(user_req, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\n{secret_quote}")
             completed = _run_pre_invocation_stdlib(
                 plugin_copy,
                 {
@@ -2662,6 +2668,29 @@ def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_p
             assert len(sensitive_events) == 1
             assert sensitive_events[0]["event"] == "capture_source"
             assert sensitive_events[0]["outcome"] == "skipped"
+
+        requests.clear()
+        no_recall_raw = _wrap_quote_meta(
+            "@[Quote] explain", f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\npassword: hunter2-Zx81"
+        )
+        no_recall = _run_pre_invocation_stdlib(
+            plugin_copy,
+            {
+                "conversationId": "c-priv-no-recall",
+                "invocationNum": 0,
+                "lastUserInput": no_recall_raw,
+                "workspacePaths": [workspace.as_uri()],
+            },
+            {**env, "POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL": "false"},
+        )
+        assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve"]
+        injected = json.loads(no_recall.stdout)["injectSteps"]
+        assert "PowerContext task outcome guidance:" in injected[0]["systemMessage"]["systemMessage"]
+        diag_lines = [json.loads(line) for line in no_recall.stderr.splitlines() if line.strip()]
+        sensitive_events = [d for d in diag_lines if d.get("reason") == "sensitive_content"]
+        assert len(sensitive_events) == 1
+        assert sensitive_events[0]["event"] == "capture_source"
+        assert sensitive_events[0]["outcome"] == "skipped"
     finally:
         server.shutdown()
         thread.join()
