@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Contributor, Evidence } from '../../lib/contributor-types';
 
-type Person = Omit<Contributor, 'seal' | 'total' | 'latest' | 'highlights'> & {
+export type Person = Omit<Contributor, 'seal' | 'total' | 'latest' | 'highlights'> & {
   featured: string | number;
   records: (string | number)[];
   avatarId?: number;
@@ -27,10 +27,14 @@ type Person = Omit<Contributor, 'seal' | 'total' | 'latest' | 'highlights'> & {
   gesture?: string;
 };
 
-function rows<T>(filename: string): T[] {
-  const file = path.resolve(process.cwd(), 'src/data/contributors', filename);
+export const reviewedDirectory = 'src/data/contributors';
+export const refreshedDirectory = '.generated/contributors';
+const directory = process.env.PC_REFRESH_CONTRIBUTORS === '1' ? refreshedDirectory : reviewedDirectory;
+
+function rows<T>(filename: string, source: string): T[] {
+  const file = path.resolve(process.cwd(), source, filename);
   return readFileSync(file, 'utf8').trimEnd().split(/\r?\n/).map((line) => JSON.parse(line) as T);
 }
 
-export const readPeople = () => rows<Person>('people.jsonl');
-export const readRecords = () => rows<Evidence>('records.jsonl');
+export const readPeople = (source = directory) => rows<Person>('people.jsonl', source);
+export const readRecords = (source = directory) => rows<Evidence>('records.jsonl', source);
