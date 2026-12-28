@@ -37,7 +37,7 @@ from uuid import uuid4
 from powercontext.cli.guidance import HOST_GUIDANCE, SKILL_FILE, refresh_skill, write_if_changed
 from powercontext.cli.installation import publish
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, SetupError
-from powercontext.cli.transport import configure_connection, remove_connection
+from powercontext.cli.transport import SetupTransport, configure_connection, remove_connection
 from powercontext.paths import powercontext_data_dir
 
 OPENCODE_PLUGIN_NAME = "powercontext-opencode"
@@ -774,10 +774,7 @@ __all__ = ["OPENCODE_PLUGIN_NAME", "opencode_config_dir", "opencode_executable",
 
 
 class OpenCodeInstaller:
-    def __init__(self, *, connection: Any = None) -> None:
-        self.connection = connection  # Only install needs it.
-
-    def install(self, source):
+    def install(self, source, *, connection: SetupTransport):
         from powercontext.cli.git_source import retained_checkouts
         from powercontext.cli.memory_protocol import read_plugin_memory_protocol
 
@@ -853,7 +850,7 @@ class OpenCodeInstaller:
                     writes.update(dict.fromkeys(unused))
                 # A running OpenCode 2 service loads the plugin directory as soon as it appears, and the plugin reads
                 # its connection only then.
-                configure_connection(self.connection, action=lambda: publish(replacements, writes))
+                configure_connection(connection, action=lambda: publish(replacements, writes))
             return {
                 "plugin": OPENCODE_PLUGIN_NAME,
                 "plugin_path": str(package if major == 1 else directory),
