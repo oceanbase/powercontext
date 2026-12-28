@@ -317,20 +317,26 @@ are sent to the planner.
 
 The first search in `POST /v1/context/prepare` uses `recall_min_semantic_similarity` for Atomic Memory vectors in the
 current Scope and its context references, and for Topic Memory vectors in the current Scope. This setting applies
-even with the recall gate off. Raising it can remove vector-only matches. Candidates that meet the fixed lexical
-threshold still qualify. Experience uses text only, and explicit searches keep their own `admission` settings.
+even with the recall gate off. Raising it can remove vector-only matches. Candidates that meet the first search's
+lexical threshold still qualify. Experience uses text only, and explicit searches keep their own `admission` settings.
 
 The recall-sufficiency gate is disabled by default. When enabled, it assesses candidate count, family coverage,
 vector relevance and lexical coverage without calling a model. It uses the first search's floor to calculate the
-score gap in every round. The separate `recall_gate_min_top_score` threshold can trigger expansion when the best
-available vector score is weak. It does not filter individual candidates.
+score gap in every round. A top vector score below `recall_gate_min_top_score` (default `0.35`) can trigger
+expansion. This check does not filter individual candidates. Only admitted vector matches contribute to the
+score, so if `recall_min_semantic_similarity` is at least `recall_gate_min_top_score`, this check cannot trigger
+expansion after the first search. Other signals still can.
 
 The gate can run up to two more searches with the same Scopes, families, limits, context budget and query vectors.
 With the gate enabled, startup requires `recall_gate_round2_min_semantic_similarity` ≤
-`recall_gate_round1_min_semantic_similarity` ≤ `recall_min_semantic_similarity`. Raise both expansion floors along
-with the first floor to keep weaker vector matches out. For example, set all three to `0.6` to enforce that minimum
-in every round. Otherwise a later round can bring weaker matches back. Check retrieval quality and latency on
-your own data.
+`recall_gate_round1_min_semantic_similarity` ≤ `recall_min_semantic_similarity`. Raising only the first floor lets
+weaker vector matches return in later rounds.
+
+For example, set all three floors to `0.6` to require at least `0.6` for every vector match. To keep the top-score
+check effective after the first search, set `recall_gate_min_top_score` above `0.6`. Both expansion rounds accept
+a lexical match on a single query term regardless of the semantic floors. A candidate below `0.6` can therefore
+still qualify by text. When the two expansion floors are equal, you can set `recall_gate_max_rounds=1` to avoid
+repeating the same search. Check retrieval quality and latency on your own data.
 
 When the gate produces a `RecallEffort`, the relational Runtime adds one observation to `pc_recall_effort_daily`, keyed by
 `(scope_id, usage_date, policy_id, assessment)`. Dates use UTC. The additive counters describe committed search rounds,

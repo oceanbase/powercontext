@@ -241,9 +241,11 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 ### 召回权重、充分性门控与 Embedding 超时
 
 - **召回通道权重**：仅作用于 hybrid 融合（单通道搜索不变，请求显式传入 `fusion` 时覆盖部署权重）。同比例缩放不改结果，设为 `0` 从融合中排除该通道（不关闭底层检索与 embedding 计算）；非零归一化权重不得低于 IEEE 754 binary64 最小正规数（`2.2250738585072014e-308`）。调高 FTS 权重可能影响 `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD`（默认 `70`）选出的历史 Topic 集合。
-- **首轮语义相似度下限**由 `recall_min_semantic_similarity` 设置。`POST /v1/context/prepare` 在首轮搜索中将该下限应用于当前 Scope 及其上下文引用中的 Atomic Memory 向量，以及当前 Scope 中的 Topic Memory 向量。关闭召回门控时该设置仍然生效。提高下限可以过滤仅靠向量匹配的候选。达到固定词法门槛的候选仍可入选。Experience 仅按文本匹配，显式搜索沿用请求自身的 `admission` 设置。
-- **召回充分性门控**默认关闭。开启后，门控无需调用模型即可评估候选数、类别覆盖、向量相关度和词法覆盖。每轮计算分差都以首轮语义相似度下限为基准。最高向量分数低于单独设置的 `recall_gate_min_top_score` 时可能触发追加搜索，该设置不会过滤单个候选。
-- **追加搜索**最多两轮，复用相同的 Scope、类别、数量上限、上下文预算和查询向量。启用门控后，启动时要求 `recall_gate_round2_min_semantic_similarity` ≤ `recall_gate_round1_min_semantic_similarity` ≤ `recall_min_semantic_similarity`。要持续排除较弱的向量匹配，请在提高首轮下限时同步提高两轮追加搜索的下限。例如，将三者都设为 `0.6` 即可让每轮都执行这个下限。否则，后续轮次可能重新召回较弱的匹配。请用自己的数据评估召回质量和延迟。
+- **首轮语义相似度下限**由 `recall_min_semantic_similarity` 设置。`POST /v1/context/prepare` 在首轮搜索中将该下限应用于当前 Scope 及其上下文引用中的 Atomic Memory 向量，以及当前 Scope 中的 Topic Memory 向量。关闭召回门控时该设置仍然生效。提高下限可以过滤仅靠向量匹配的候选。达到首轮词法门槛的候选仍可入选。Experience 仅按文本匹配，显式搜索沿用请求自身的 `admission` 设置。
+- **召回充分性门控**默认关闭。开启后，门控无需调用模型即可评估候选数、类别覆盖、向量相关度和词法覆盖。每轮计算分差都以首轮语义相似度下限为基准。最高向量分数低于 `recall_gate_min_top_score`（默认 `0.35`）时可能触发追加搜索。这项检查不会过滤单个候选。只有达到语义下限的向量匹配才参与评分，因此当 `recall_min_semantic_similarity` 大于或等于 `recall_gate_min_top_score` 时，最高分检查无法在首轮搜索后触发追加搜索，其他信号仍可触发。
+- **追加搜索**最多两轮，复用相同的 Scope、类别、数量上限、上下文预算和查询向量。启用门控后，启动时要求 `recall_gate_round2_min_semantic_similarity` ≤ `recall_gate_round1_min_semantic_similarity` ≤ `recall_min_semantic_similarity`。如果只提高首轮下限，后续轮次仍可能召回较弱的向量匹配。
+
+  例如，将三个下限都设为 `0.6`，每轮向量匹配的相似度就必须达到 `0.6`。要让最高分检查在首轮搜索后仍能触发追加搜索，请将 `recall_gate_min_top_score` 设为高于 `0.6` 的值。两轮追加搜索的词法匹配都只需命中一个查询词，不受语义下限影响。因此，相似度低于 `0.6` 的候选仍可通过文本匹配入选。两轮追加搜索的语义下限相同时，可设置 `recall_gate_max_rounds=1`，避免按相同的准入规则重复搜索。请用自己的数据评估召回质量和延迟。
 - 关系型 Runtime 将**门控统计**累计至内部表 `pc_recall_effort_daily`（主键 `(scope_id, usage_date, policy_id, assessment)`，UTC 日期，不含查询或正文），在 `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` 内尝试写入一次，失败不影响返回结果。
 - **查询 Embedding 共享预算**：`POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS`（默认 `0.5` 秒）由同一上下文准备内所有 Scope/reference 的 Atomic 与 Topic 检索共享，仅计算等待 embedding 的耗时；预算耗尽时记 `memory.search.embedding_fallback` 或 `topic_memory.search.embedding_fallback`，后续检索复用已有向量或改用词法匹配。请将其设为小于宿主超时（Cindy hook 1.3s / OpenClaw 2.5s / Kimi Code·ZCode·DSH 单次 3s、总预算 4s）。
 
