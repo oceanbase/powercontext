@@ -250,8 +250,40 @@ value timestamp and evidence stay intact.
 ```
 
 Unlocking does not trigger generation. The customer then says “My budget is now 500,000 yuan” (`S5`).
-If the next window includes both messages, only `S5` arrived after unlocking and can update the budget.
-Revision 7 records `500000` with origin `model` and `locked` still `false`. With only `S4`, the budget stays at `400000`.
+If the next window includes both messages, only `S5` entered the journal after unlocking and can update
+the budget. Revision 7 records `500000` with origin `model` and `locked` still `false`.
+With only `S4`, the budget stays at `400000`.
+
+## 6. Withdraw a model-extracted budget in one request
+
+The customer asks to withdraw the budget. An authorized application can do this in one request even though
+the model extracted the value in revision 7 and the key is unlocked.
+
+```http
+PATCH /v1/scopes/S_U1/profile/attributes
+Content-Type: application/json
+
+{"remove":["budget"]}
+```
+
+The server clears and locks the key atomically, returning `200` and `ETag: "revision:8"`.
+The response includes the following fields.
+
+```json
+{
+  "revision": 8,
+  "content": {
+    "attributes": {"budget": null},
+    "attribute_details": {
+      "budget": {"origin": "external", "reason": "withdrawn", "locked": true}
+    }
+  }
+}
+```
+
+The recommendation service must treat the budget as unknown even if the summary still mentions 500,000 yuan.
+Other attributes stay unchanged. Withdrawal affects the current Profile and preserves revision history,
+the original conversations and the existing summary.
 
 # Reference-level explanation
 
@@ -420,7 +452,10 @@ For evidence-only changes, repeat the current value in `attribute_updates` and s
 An explicit correction supersedes the previous value. For an unresolved contradiction, return `null` for the
 key and cite the current evidence. The server also keeps valid opposing evidence from the preceding revision.
 When earlier text must be checked, use only original material selected within budget. An old summary alone
-cannot establish a new value. Omit the key if there is simply no new information.
+cannot establish a new value. Omit the key if there is no new information. Also omit it when the message
+describes only a relative change and eligible original evidence for the key cannot establish the baseline.
+The application can ask the customer to clarify. A missing baseline does not establish two conflicting
+values and does not justify writing `null`.
 
 The server checks keys, types, enum values, disjoint operations, evidence scope and permissions. An undefined
 model key, unauthorized change or fabricated reference fails the attempt and leaves the window available for retry.
@@ -439,7 +474,7 @@ If a caller can write to both personal Scopes, the server cannot detect a mistak
 | Parameter | Location and type | Behavior |
 | --- | --- | --- |
 | `set` | Body, object | Validate configured values against the field map. Extra keys accept the nonempty scalars above. Reject `null` as a deletion. See the lock rules below |
-| `remove` | Body, string array | Clear and lock keys written or locked by the business. Explicitly unlock to allow later extraction |
+| `remove` | Body, string array | Clear and lock any existing attribute in one operation. No prior lock is required. Explicitly unlock to allow later extraction |
 | `lock` | Body, string array | Set `locked` to `true` for each key. Used alone, it preserves the current value |
 | `unlock` | Body, string array | Set `locked` to `false` for each key. Used alone, it preserves the current value. Withdrawn values stay empty |
 | `idempotency_key` | Body, optional nonempty string | Identifies one operation for this Scope and caller. Use a new key for a new operation |
@@ -448,8 +483,17 @@ If a caller can write to both personal Scopes, the server cannot detect a mistak
 All four operations are optional. Supply at least one nonempty operation. Each array must contain unique keys.
 Merge by key and commit the entire request atomically. Only `set` may be combined with `lock` or `unlock`
 on the same key. A key cannot appear in both `lock` and `unlock` or in `remove` and any other operation.
-A standalone lock or unlock requires a key in the current Profile's `attributes` or `attribute_details`.
-Withdrawal requires `origin=external` or `locked=true` and may be repeated.
+For `remove`, standalone `lock` or standalone `unlock`, check the latest Profile at commit.
+A key in either `attributes` or `attribute_details` qualifies, including a `null` value or an extra key
+with only a withdrawal record. If the Profile or any such key is missing, return 409 for the whole batch.
+Only `set` can introduce a new key.
+
+Applications may withdraw attributes from `model`, `manual` or `external` regardless of the current lock
+or `lock_on_set`. Record `origin=external`, `reason=withdrawn` and the business receipt for the withdrawal.
+If the application already withdrew the key and it remains locked, another withdrawal preserves that key's
+original withdrawal time and evidence. Return the existing revision only if the entire batch leaves the
+Profile unchanged. A withdrawal detected by the model in conversation still follows the generation rules
+and leaves the key unlocked.
 
 ### Assignment and lock precedence
 
@@ -511,17 +555,33 @@ an explicit `"unlock": ["budget"]` to unlock it.
 - A change to a value, origin, withdrawal or lock state publishes a complete revision. A lock change alone
   updates the `ETag` while preserving the value's `origin`, `updated_at` and `sources`. Repeating an operation
   with the same final state returns the existing revision with its evidence and timestamps intact.
-- When a key transitions to unlocked, or an effective assignment leaves it unlocked, record the Scope's
-  journal high watermark for that key in the same transaction, including unprocessed entries. Both normal
-  generation and Dream may change this key only with evidence at later positions. Repeated unlocks leave
-  the watermark in place. The server lists eligible evidence IDs per key and checks each ID at commit.
-  Omit keys without eligible evidence from the writable fields for this request. For example, a window with
-  only `S4` can update other fields but cannot change the budget. Once `S5` arrives, only `S5` can support
-  a budget update. Even if the customer independently confirms the same amount, accepting the new evidence
-  changes the origin from `external` to `model` and publishes a revision.
-- Unlocking only changes update eligibility. An extra key needs a field definition before the model can
-  extract it. Unlocking a withdrawn key leaves it empty. For example, after `{"remove":["budget"]}`
-  followed by `{"unlock":["budget"]}`, the budget stays `null` until new evidence arrives.
+- An extra key needs a field definition before the model can extract it. Unlocking a withdrawn key leaves it
+  empty. For example, after `{"remove":["budget"]}` followed by `{"unlock":["budget"]}`, the budget stays
+  `null` until new evidence arrives.
+
+### Which messages qualify as evidence after unlocking?
+
+When a key transitions to unlocked or an effective assignment leaves it unlocked, record the personal Scope's
+current journal high watermark `H` for that key in the same transaction. Include entries already ingested but
+still unprocessed. Repeated unlocks and assignments that change nothing leave `H` intact. Normal generation
+and Dream may update this key only from eligible original records in that personal Scope with `position > H`.
+Use journal position for this comparison. The processing cursor, message send time and `source_id` cannot
+substitute for it.
+
+| What happens around the budget unlock | Effect on the budget |
+| --- | --- |
+| `S4` entered the journal before unlocking but is processed later | `position <= H`. Exclude it for the budget. It can still support other eligible fields |
+| `S5` entered the journal after unlocking and states a new amount | `position > H`. It can support the budget correction |
+| A retry of `S4` creates a new record after unlocking, or an older conversation is first imported then | The new record may satisfy `position > H`. Position alone cannot identify duplicates or late arrivals |
+
+The server lists eligible evidence IDs per key and validates each at commit. Omit keys without eligible
+evidence from the writable fields for this request. Even if the customer independently confirms the same
+amount, accepting the new evidence changes the origin from `external` to `model` and publishes a revision.
+
+Retrying `subject-sources` can create a new pair of Sources. Applications that need to exclude duplicates
+or late messages should deduplicate by the original business message ID before writing and handle imports
+in business event order. Including a message ID in `content` does not activate server deduplication.
+The `idempotency_key` on `PATCH` protects only that attribute operation and cannot deduplicate conversations.
 
 ### Retries and conflicts
 
@@ -541,7 +601,7 @@ If-Match: "revision:3"
 | Lost response, exact retry after revision 5 | 200 with revision 4 and its ETag. Revision 5 remains current. Use GET for the latest value |
 | Same key used to withdraw membership instead | 409. Use a new key for a different operation |
 | New operation still conditioned on revision 3 | 412. Read the Profile again before deciding whether to overwrite |
-| Structured mode disabled or Profile state incompatible with a standalone lock, unlock or withdrawal | 409. Check the Profile, origin and lock state |
+| Structured mode disabled, or a missing key in `remove`, standalone `lock` or standalone `unlock` | 409. Check the target Profile and key names. No other keys are committed |
 | Invalid budget type, four empty operations, duplicate list entry, conflicting operations on a key or a direct write to `locked` or `lock_on_set` | 422. Correct the request. No other fields are committed |
 
 Check current access first (403 if denied), then look up the receipt by idempotency key. Compare the normalized
@@ -607,17 +667,53 @@ For example, `attribute_details.budget` in revision 2 looks like this, with `con
   timestamp and evidence in that case.
 - `origin` identifies the source of the current value or withdrawal. `locked` independently controls updates.
   A model value can be locked and an external value can be unlocked. Keep lock receipts separate from value evidence.
-- Direct writes only change attributes. The conversation summary may still mention an older value. Display the
-  two separately and use `attributes` for decisions. Generation, Dream (including ordinary Tag revision), prompt
-  examples and context assembly exclude `origin=external` values and internal receipts even after unlocking.
-  The same information can independently appear in conversations. Context omits Profile by default and
-  includes only the summary when explicitly selected.
+### Which value should the application use when the summary and attributes disagree?
+
+`PATCH` preserves the conversation summary. Display the Markdown summary separately from current attributes
+and their origins. Applications and agents that need a current value should read `attributes` from the
+published Profile. Treat a missing key or `null` as unknown. Never fill it from an older value in the summary.
+An agent with only the summary should fetch the attribute or ask the customer before acting on that field.
+
+Normal generation, Dream (including ordinary Tag revision), prompt examples and context assembly exclude
+`origin=external` values and internal receipts. Unlocking only restores eligibility for future updates.
+The same information may appear independently in conversation. Context omits Profile by default and includes
+only the conversation summary when explicitly selected.
+
+Consider a separate example starting at revision 1. The summary still says 300,000 yuan. The business system
+corrects the budget to 400,000 yuan and allows future updates.
+
+```http
+PATCH /v1/scopes/S_U1/profile/attributes
+Content-Type: application/json
+
+{"set":{"budget":400000},"unlock":["budget"]}
+```
+
+The customer then says “Add 50,000 yuan to my budget and call me from now on” (`E6` in this request).
+This statement gives no starting amount. The model cannot see the external 400,000 yuan and should not
+infer 350,000 yuan from the old summary. Only update the confirmed contact channel and leave any guessed
+amount out of the summary.
+
+```json
+{
+  "content": "The customer prefers phone calls and weekend home visits. The revised car budget needs confirmation.",
+  "attribute_updates": {"contact_channel": "phone"},
+  "remove": [],
+  "evidence": {"contact_channel": ["E6"]}
+}
+```
+
+After publication, `contact_channel` is `phone` and `budget` remains `400000` with its external origin,
+value timestamp and evidence intact. The application can ask “What is your total car budget now?”
+An explicit answer of “450,000 yuan” then supports updating the budget to `450000`. The server can validate
+IDs and evidence scope. Evaluating whether the cited text supports a conclusion requires labeled conversations.
 
 ## Review, editing and restoration
 
 With `automatic`, publication is immediate. With `review_required`, one Candidate contains the complete
 summary, merged attributes and evidence. Reviewers see changes to the summary and attributes and can
-expand evidence by key. Suppose the example budget correction requires review.
+expand evidence by key. Returning to the guide, suppose the budget correction `S3` after revision 1
+requires review.
 Then `flush` returns `review_pending` and a `candidate_id`, the cursor stays at 2 and the published budget
 remains `300000`. Call `POST /v1/candidates/get` with `scope_id` and `candidate_id`. If the Candidate's
 `version` is 1, send the following approval.
@@ -728,21 +824,29 @@ The design adds no label tables, separate configuration Artifacts or per-attribu
    Losing access to the original blocks evidence expansion.
 5. Assign values before the first Profile. Test both `lock_on_set` defaults, explicit overrides, equal-value
    origin changes, repeated operations and safe retries across a default change. Locking or unlocking alone
-   preserves the value, timestamp and evidence. Same-key conflicts fail atomically. `PATCH` invokes or schedules no model.
-6. Test unlocking after withdrawal, unlocking an unconfigured key and a backlog spanning an unlock. Old evidence
-   cannot refill the key. New evidence updates only configured, unlocked keys. During review, a manual replacement
-   or lock change alone prevents stale approval. Retrying can process other fields in the same conversation.
+   preserves the value, timestamp and evidence. Withdraw model, manual and external attributes in one step
+   each. Repeated withdrawal adds no revision. Unknown keys in a withdrawal or conflicting operations fail
+   the entire batch. `PATCH` invokes or schedules no model.
+6. Test unlocking after withdrawal and unlocking an unconfigured key. In a mixed window, records with
+   `position <= H` cannot update the budget but can update other eligible fields. Test retries after unlocking,
+   late imports and upstream deduplication. Check eligibility by the new record's position. During review, a
+   manual replacement or lock change alone prevents stale approval. Retrying can process other fields in
+   the same conversation.
 7. Exercise first generation after prior consumption, configuration changes, old-client write protection,
    historical restoration and readback after upgrade and restart.
-8. Check attribution, values and evidence against annotated real conversations. Measure tokens, retries and
-   latency separately for single-field updates and full output.
+8. Check attribution, values and evidence against labeled conversations. Reproduce the 300,000 yuan summary,
+   400,000 yuan external budget and “add 50,000 yuan” case. Verify the external value and receipt stay out of
+   model input, the budget is preserved and the contact channel updates. After withdrawal, consumers must
+   not recover the budget from the summary. Measure tokens, retries and latency separately for single-field
+   updates and full output.
 
 # Drawbacks
 
 Incremental output can miss a needed change. An outdated preference can persist until corrected or withdrawn.
 Sending the entire map with automatic locking enabled can freeze fields that should track later conversations.
 External values do not automatically rewrite conversation summaries. Without a version condition, the last
-commit wins when concurrent integrations update the same key.
+commit wins when concurrent integrations update the same key. Journal position establishes ingestion order
+only. A duplicate arriving after an unlock may qualify as new evidence.
 
 # Rationale and alternatives
 
