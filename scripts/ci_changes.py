@@ -35,7 +35,11 @@ def select_suites(paths: list[str], rules: dict[str, Any]) -> dict[str, bool]:
     selected = dict.fromkeys(rules["suites"], False)
     for path in paths:
         if any(fnmatchcase(path, pattern) for pattern in rules["full"]):
-            return dict.fromkeys(selected, True)
+            # A full-scope exception only narrows this path, never a sibling's selection.
+            for suite in selected:
+                if path not in rules.get("full_exclusions", {}).get(suite, ()):
+                    selected[suite] = True
+            continue
         matches = {
             suite
             for suite, patterns in rules["suites"].items()

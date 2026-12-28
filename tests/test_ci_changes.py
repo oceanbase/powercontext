@@ -42,6 +42,11 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         ([".github/workflows/gateway-distribution.yml"], {"tests"}),
         (["scripts/gateway_distribution.py"], {"tests"}),
         (["tests/e2e/gateway_distribution_smoke.py"], {"tests"}),
+        (["plugins/knowledge-base/README.md"], {"docs_tests"}),
+        (["plugins/knowledge-base/frontend/README.md"], {"docs_tests"}),
+        (["evaluation/knowledge_base/README.md"], {"evaluation"}),
+        (["evaluation/knowledge_base/fixtures.py"], {"evaluation", "knowledge_base"}),
+        (["tests/e2e/test_plugin_pages.py"], {"tests", "knowledge_base"}),
         (["gateway/crates/pc-gateway-app/src/main.rs"], {"gateway"}),
         (["tests/e2e/gateway_core_process.py"], {"tests", "gateway"}),
         (["tests/e2e/gateway_process_fixture.py"], {"tests", "gateway"}),
@@ -198,6 +203,7 @@ def test_pr_selects_affected_suites(paths: list[str], expected: set[str]) -> Non
         ".github/workflows/master.yml",
         ".github/ci-paths.toml",
         "tests/e2e/conftest.py",
+        "tests/new-component/conftest.py",
         "new-component/code.py",
         ".github/workflows/new-workflow.yml",
         ".github/ci-examples/new-example.yml",
@@ -409,6 +415,36 @@ def test_native_acceptance_helper_changes_keep_real_backend_coverage(path: str) 
     selected = select_suites([path], RULES)
     assert selected["tests"]
     assert selected["oceanbase_acceptance"]
+
+
+@pytest.mark.parametrize("path", [".env.example", "scripts/generate_api.py", "tests/builtin/conftest.py"])
+def test_unrelated_full_inputs_preserve_other_suites_and_python_matrix(path):
+    selected = select_suites([path], RULES)
+    assert {suite for suite, enabled in selected.items() if not enabled} == {"knowledge_base"}
+    assert ci_changes.test_matrix("pull_request", [path], RULES) == ci_changes.test_matrix(
+        "pull_request", [path], RULES, full=True
+    )
+    for other in (
+        "tests/e2e/test_knowledge_base_ocr.py",
+        "tests/e2e/test_plugin_pages.py",
+        "tests/conftest.py",
+        "new-component/code.py",
+    ):
+        assert all(select_suites([other, path], RULES).values())
+        assert all(select_suites([path, other], RULES).values())
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_knowledge_base_gate_remains_required_for_mixed_changes(repository, event):
+    base = git(repository, "rev-parse", "HEAD")
+    head = commit(repository, ".env.example", "scripts/generate_api.py", "plugins/knowledge-base/README.md")
+    assert not run_selector(repository, event, base, head)["knowledge_base"]
+    outputs = dict(line.split("=", 1) for line in (repository / "outputs.txt").read_text().splitlines())
+    assert {"knowledge-base", "knowledge-base-evaluation"}.isdisjoint(json.loads(outputs["required-jobs"]))
+    head = commit(repository, "plugins/knowledge-base/pc_knowledge_base/content.py")
+    assert run_selector(repository, event, base, head)["knowledge_base"]
+    outputs = dict(line.split("=", 1) for line in (repository / "outputs.txt").read_text().splitlines())
+    assert {"knowledge-base", "knowledge-base-evaluation"} <= set(json.loads(outputs["required-jobs"]))
 
 
 def test_test_only_exclusion_cannot_suppress_shared_or_full_coverage() -> None:
