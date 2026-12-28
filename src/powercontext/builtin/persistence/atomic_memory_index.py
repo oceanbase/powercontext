@@ -1057,6 +1057,8 @@ class RelationalAtomicMemoryIndex:
 
     async def validate_current(self, connection: AsyncConnection, /) -> None:
         """Audit vector deployment readiness at startup, outside ordinary bounded search."""
+        from .vector_backfill_admission import permits_missing_vectors
+
         profile = self.capabilities.embedding_profile
         if profile is None:
             return
@@ -1070,12 +1072,68 @@ class RelationalAtomicMemoryIndex:
         ]
         if connection.dialect.name == "sqlite":
             invalid.append(func.length(table.c.embedding) != profile.dimension * 4)
-        if await connection.scalar(select(table.c.artifact_id).where(or_(*invalid)).limit(1)) is not None:
+        condition = or_(*invalid)
+        if permits_missing_vectors("atomic-memory"):
+            missing = (
+                table.c.embedding.is_(None)
+                & table.c.embedding_input_hash.is_(None)
+                & table.c.profile_fingerprint.is_(None)
+            )
+            condition = condition & ~missing
+        if await connection.scalar(select(table.c.artifact_id).where(condition).limit(1)) is not None:
             raise AtomicMemoryIndexError(
                 "incomplete-vector",
                 "Current Atomic Memory vectors are incomplete or use another profile. Stop writers and run "
                 "powercontext server atomic-memory-rebuild-projection --maintenance-confirmed.",
             )
+
+    async def backfill_vectors(
+        self, connection: AsyncConnection, scope_id: str, items: Sequence[tuple[ArtifactRef, tuple[float, ...], str]]
+    ) -> None:
+        """Fill only vector fields after the caller locks and verifies the current head.
+
+        SQLite's existing triggers mirror this update into sqlite-vec in the same
+        transaction. Content, lifecycle, tags and FTS publication remain unchanged.
+        """
+        profile = self.capabilities.embedding_profile
+        if profile is None:
+            raise AtomicMemoryIndexError("embedding-profile", "Vector profile is unavailable")
+        if not items:
+            return
+        statement = (
+            update(self.table)
+            .where(
+                self.table.c.scope_id == scope_id,
+                self.table.c.artifact_id == bindparam("expected_id"),
+                self.table.c.revision == bindparam("expected_revision"),
+                self.table.c.embedding.is_(None),
+                self.table.c.profile_fingerprint.is_(None),
+                self.table.c.embedding_input_hash.is_(None),
+            )
+            .values(
+                embedding=bindparam("new_embedding"),
+                profile_fingerprint=atomic_memory_profile_fingerprint(profile),
+                embedding_input_hash=bindparam("input_hash"),
+            )
+        )
+        changed = await connection.execute(
+            statement,
+            [
+                {
+                    "expected_id": ref.artifact_id,
+                    "expected_revision": ref.revision,
+                    "new_embedding": self._encode_embedding(
+                        canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization)
+                    ),
+                    "input_hash": input_hash,
+                }
+                for ref, vector, input_hash in items
+            ],
+        )
+        # Each guarded update matches at most one row. A short batch must roll
+        # back together with its cursor, even if earlier updates succeeded.
+        if changed.rowcount != len(items):
+            raise AtomicMemoryIndexError("backfill-conflict", "Current vector projection changed before publication")
 
     def _encode_embedding(self, vector: tuple[float, ...]) -> object:
         return vector
