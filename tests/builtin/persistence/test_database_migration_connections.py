@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import Connection, event
@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from powercontext.builtin.persistence import dream_schema
 from powercontext.builtin.persistence.bootstrap import MissingDatabaseError
-from powercontext.builtin.persistence.migrations import connections
+from powercontext.builtin.persistence.migrations import connections, startup_guard
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
@@ -365,6 +365,25 @@ class _RemoteSession:
 
     async def run_sync(self, operation):
         return operation(self.connection)
+
+
+def test_startup_bounds_stalled_driver_without_dispatching_work(monkeypatch):
+    class StalledSession(_RemoteSession):
+        async def __aenter__(self):
+            await asyncio.sleep(0)
+            return self
+
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    engine = SimpleNamespace(connect=lambda: StalledSession(1), dispose=AsyncMock())
+    factory = Mock(return_value=engine)
+    monkeypatch.setattr(connections, "create_async_engine", factory)
+    monkeypatch.setattr(startup_guard, "STARTUP_TIMEOUT_SECONDS", 0)
+    operation = Mock()
+    with pytest.raises(MigrationError, match="recovery_required"):
+        MaintenanceConnections(config).run_startup(operation)
+    operation.assert_not_called()
+    engine.dispose.assert_awaited_once()
+    assert factory.call_args.kwargs["connect_args"]["connect_timeout"] > 0
 
 
 def test_oceanbase_write_requires_an_explicit_single_host_coordinator() -> None:

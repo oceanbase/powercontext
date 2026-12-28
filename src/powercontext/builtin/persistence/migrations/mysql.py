@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -24,6 +25,7 @@ import socket
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -34,14 +36,17 @@ from alembic.script.revision import RevisionError
 from alembic.util.exc import CommandError
 from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import Connection
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.util import await_only
 
+from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 
 from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
 from .connections import BackendIdentity, MaintenanceConnections
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
-from .mysql_schema import MySQLRecovery, MySQLSchema, mysql_inventory, read_revision
+from .mysql_schema import MySQLRecovery, MySQLSchema, _quote, addition_target, mysql_inventory, read_revision
 from .server_baselines import recognize_mysql_server_baseline
 from .sources import MigrationSources
 from .sqlite import verify_release_checksums
@@ -199,6 +204,36 @@ def require_completed_domain_maintenance(
             raise MigrationError(
                 "recovery_required", f"Resume the recorded {operation} maintenance before full Server admission."
             )
+
+
+_INDEX_WAIT_SECONDS = 30
+
+
+def _reviewed_additions(schema: MySQLSchema, revision: str) -> bool:
+    # These frozen additions survive subsequent revisions. Identify the
+    # unpublished changes by their objects, never authorize every draft.
+    if revision in {"v1_4_1_005", "v1_6_0", "v1_6_3", "v1_6_4"}:
+        return True
+    reviewed = (
+        "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs ",
+        "CREATE TABLE pc_vector_backfill_state ",
+        "CREATE TABLE pc_gateway_epoch_admission ",
+        "CREATE TABLE pc_gateway_conversations ",
+    )
+    statements = schema.statements(revision)
+    return bool(statements) and all(sql.startswith(reviewed) for sql in statements)
+
+
+def _index_status(connection: Connection, table: str, index: str) -> str | None:
+    # SHOW CREATE supplies the actual definition. Visible and Index_comment
+    # do not indicate whether an OceanBase index has finished building.
+    rows = connection.exec_driver_sql(f"SHOW INDEX FROM {_quote(table)}").mappings()
+    states = {str(row.get("Comment")).lower() for row in rows if row["Key_name"] == index}
+    if not states:
+        return None
+    if len(states) != 1 or not states <= {"available", "unavailable", "index_error", "error"}:
+        raise MigrationError("recovery_required", "Cannot confirm the state of the required index.")
+    return states.pop()
 
 
 def _intent_flags_incomplete(connection: Connection) -> bool:
@@ -751,6 +786,14 @@ class MySQLMigrationRunner:
         if check_flags and self.schema.data_statements.isdisjoint(pending) and _intent_flags_incomplete(connection):
             (backfill,) = self.schema.data_statements.intersection(self.schema.statements(revision))
             pending = (backfill, *pending)
+        shared = (
+            self.startup and self.connections.config.kind == "oceanbase" and _reviewed_additions(self.schema, revision)
+        )
+        if shared:
+            # A reflected index may still be building or being removed.
+            pending = tuple(
+                sql for sql in self.schema.statements(revision) if sql in pending or sql.startswith("CREATE INDEX ")
+            )
         writing_data = False
         for statement in pending:
             guard()
@@ -763,12 +806,68 @@ class MySQLMigrationRunner:
                 connection.commit()
                 guard()
             writing_data = data
+            if shared and not data:
+                self._ensure_addition(connection, source, recovery, statement, guard, lock_write)
+                continue
             self.schema.execute(connection, statement, self._domain_configuration, revision=revision)
             if check_flags and data and _intent_flags_incomplete(connection):
                 raise MigrationError("data_integrity_error", "Processing intent flags are inconsistent.")
             # DDL may already have committed; rollback cannot undo it.
             guard()
             self.schema.recovery(mysql_inventory(connection), source)
+
+    def _ensure_addition(
+        self,
+        connection: Connection,
+        source: str | None,
+        recovery: MySQLRecovery,
+        statement: str,
+        guard: Callable[[], None],
+        lock_write: Callable[[], None],
+    ) -> None:
+        """Recheck existing indexes and settle duplicates before advancing the revision."""
+        table, kind, name = addition_target(statement)
+        duplicate = {"tables": 1050, "columns": 1060, "indexes": 1061}[kind]
+        # One normal dispatch, plus at most one replay for a column or ordinary
+        # index. A previously observed index can only need the replacement.
+        planned = statement in recovery.pending_statements
+        replay = kind != "tables"
+        deadline = monotonic() + _INDEX_WAIT_SECONDS
+        while True:
+            guard()
+            lock_write()
+            connection.commit()
+            status = _index_status(connection, table, name) if kind == "indexes" else None
+            if status in {None, "available"}:
+                actual = self._startup_recovery(mysql_inventory(connection), source, locked=True)
+                connection.rollback()  # end the inspection snapshot before independent DDL
+                missing = statement in actual.pending_statements
+                if not missing and (kind != "indexes" or status == "available"):
+                    return
+                if missing and status is None:
+                    if not (planned or replay) or monotonic() >= deadline:
+                        raise MigrationError("recovery_required", "The required database change is still missing.")
+                    if planned:
+                        planned = False
+                    else:
+                        replay = False
+                    guard()
+                    try:
+                        self.schema.execute(
+                            connection, statement, self._domain_configuration, revision=recovery.revision
+                        )
+                    except DBAPIError as error:
+                        if error.connection_invalidated or mysql_error_code(error) != duplicate:
+                            raise
+                        connection.rollback()
+                    continue
+            # A build may disappear after cleanup. Never hold a transaction
+            # during the wait or treat an unavailable index as successful.
+            planned = False
+            connection.rollback()
+            if monotonic() >= deadline:
+                raise MigrationError("recovery_required", "Index construction or cleanup is unresolved. Retry startup.")
+            await_only(asyncio.sleep(0.25))
 
     def _config(self, connection: Connection) -> Config:
         config = Config()
@@ -1134,11 +1233,25 @@ class MySQLMigrationRunner:
             and (set(inventory["tables"]) - {"pc_schema_revision"} or inventory["views"] or inventory["triggers"])
         ):
             raise MigrationError("unknown_baseline", "An empty revision row cannot authorize a nonempty database.")
-        if locked and self.connections.config.kind == "oceanbase" and not at_start and recovery.pending_statements:
-            raise MigrationError(
-                "recovery_required",
-                "Incomplete remote DDL. Verify the previous operation and target objects before retrying.",
-            )
+        if locked and self.connections.config.kind == "oceanbase" and recovery.pending_statements:
+            if _reviewed_additions(self.schema, recovery.revision):
+                # Extension tolerance must not hide conflicting or out-of-order
+                # columns, indexes or tables owned by the pending revision.
+                tables = inventory["tables"]
+                for sql in recovery.pending_statements:
+                    if sql in self.schema.data_statements:
+                        continue
+                    table, kind, name = addition_target(sql)
+                    objects = tables if kind == "tables" else tables.get(table, {}).get(kind, {})
+                    if name in objects:
+                        raise MigrationError(
+                            "recovery_required", "A pending object conflicts with the registered DDL order."
+                        )
+            elif not at_start:
+                raise MigrationError(
+                    "recovery_required",
+                    "Incomplete remote DDL. Verify the previous operation and target objects before retrying.",
+                )
         return recovery
 
     def _recognize_source(

@@ -651,6 +651,18 @@ def _tokens(statement: str) -> list[str]:
     return tokens
 
 
+def addition_target(sql: str) -> tuple[str, str, str]:
+    """Return the table, layout key and object name for reviewed standalone additions."""
+    tokens = _tokens(sql)
+    if tokens[:2] == ["alter", "table"] and tokens[3:5] == ["add", "column"]:
+        return tokens[2], "columns", tokens[5]
+    if tokens[:2] == ["create", "index"] and tokens[3] == "on":
+        return tokens[4], "indexes", tokens[2]
+    if tokens[:2] == ["create", "table"]:
+        return tokens[2], "tables", tokens[2]
+    raise MigrationError("recovery_required", "This operation is not a registered additive change.")
+
+
 def _group(tokens: list[str], position: int) -> tuple[list[str], int]:
     if position >= len(tokens) or tokens[position] != "(":
         raise MigrationError("incompatible_schema", "A schema definition is missing a parenthesized group.")

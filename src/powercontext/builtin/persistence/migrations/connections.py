@@ -46,6 +46,7 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 
+from . import startup_guard
 from .locking import local_migration_lock, read_migration_lock
 from .models import MigrationError, digest, migration_storage_error
 from .oceanbase import oceanbase_migration_lock, pending_run
@@ -162,11 +163,26 @@ class MaintenanceConnections:
         expected_identity: BackendIdentity | None = None,
     ) -> _T:
         """Serialize a previously identified startup write and recheck the target."""
-        if not isinstance(self.config, OceanBaseConfig):
+        config = self.config
+        if not isinstance(config, OceanBaseConfig):
             return self.run(operation, writable=True)
-        return asyncio.run(
-            self._oceanbase(operation, self.config, writable=True, startup=True, expected_identity=expected_identity)
-        )
+
+        async def run() -> _T:
+            # aiomysql's connect_timeout does not bound a stalled driver or proxy after login.
+            timeout = asyncio.timeout(startup_guard.STARTUP_TIMEOUT_SECONDS)
+            try:
+                async with timeout:
+                    return await self._oceanbase(
+                        operation, config, writable=True, startup=True, expected_identity=expected_identity
+                    )
+            except TimeoutError as error:
+                if not timeout.expired():
+                    raise
+                raise MigrationError(
+                    "recovery_required", "Database startup timed out. Check powercontext server db-migrate status."
+                ) from error
+
+        return asyncio.run(run())
 
     @staticmethod
     def _sqlite(
@@ -300,9 +316,10 @@ class MaintenanceConnections:
                 "coordination_required", "Select single-host coordination and one persistent evidence directory."
             )
         oceanbase_profile._register_official_dialect()
+        url = config.url.get_secret_value()
         engine = create_async_engine(
-            config.url.get_secret_value(),
-            connect_args={"init_command": "SET autocommit = 0"},
+            url,
+            connect_args=_oceanbase_connect_args(url, startup=startup),
             echo=False,
             hide_parameters=True,
             pool_pre_ping=config.pool_pre_ping,
@@ -322,13 +339,11 @@ class MaintenanceConnections:
                             "target_identity_unavailable", "Maintenance sessions reached different database identities."
                         )
                     if startup:
-                        from .startup_guard import guarded_startup
-
                         guard_session = contender.sync_connection
                         if guard_session is None:
                             raise MigrationError("migration_lock_unsupported", "No dedicated guard session.")
                         return await connection.run_sync(
-                            lambda work: guarded_startup(
+                            lambda work: startup_guard.guarded_startup(
                                 guard_session, work, lambda verify: operation(work, identity, verify)
                             )
                         )
@@ -353,6 +368,24 @@ class MaintenanceConnections:
                         return await connection.run_sync(execute)
         finally:
             await _dispose_engine(engine)
+
+
+def _oceanbase_connect_args(url: str, *, startup: bool) -> dict[str, object]:
+    if not startup:
+        return {"init_command": "SET autocommit = 0"}
+    # Only the two disposable migration sessions get these limits. Bound lock
+    # waits before SQL expires and allow an idle guard to outlive a work statement.
+    # OceanBase uses microseconds except for wait_timeout (seconds).
+    connect_args: dict[str, object] = {
+        "init_command": (
+            "SET SESSION autocommit = 0, ob_trx_lock_timeout = 30000000, ob_query_timeout = 600000000, "
+            "ob_trx_idle_timeout = 900000000, wait_timeout = 900, "
+            f"ob_trx_timeout = {startup_guard.STARTUP_TIMEOUT_SECONDS * 1_000_000}"
+        )
+    }
+    if "connect_timeout" not in make_url(url).query:
+        connect_args["connect_timeout"] = 10
+    return connect_args
 
 
 async def _provision_database(

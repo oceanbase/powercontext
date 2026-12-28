@@ -26,7 +26,7 @@ from sqlalchemy import Connection, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 
-from powercontext.builtin.persistence.migrations import mysql
+from powercontext.builtin.persistence.migrations import mysql, startup_guard
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
@@ -114,6 +114,32 @@ def test_only_startup_mutex_contention_reports_maintenance_busy(sessions, blocke
     assert not guard.in_transaction() and not work.in_transaction()
 
 
+@pytest.mark.parametrize("stage", ["dispatch", "commit", "return"])
+def test_guard_deadline_is_not_renewed_by_successful_checks(sessions, monkeypatch, stage):
+    guard, work = sessions
+    now = 0
+    monkeypatch.setattr(startup_guard, "monotonic", lambda: now)
+
+    def upgrade(verify):
+        nonlocal now
+        now = startup_guard.STARTUP_TIMEOUT_SECONDS - 1
+        verify()
+        if stage == "commit":
+            work.exec_driver_sql("UPDATE pc_schema_revision SET version_num = 'second'")
+        now += 1
+        if stage == "dispatch":
+            work.exec_driver_sql("UPDATE pc_schema_revision SET version_num = 'second'")
+            pytest.fail("must not dispatch a write after the deadline")
+        if stage == "commit":
+            work.commit()
+            pytest.fail("must not publish a revision after the deadline")
+
+    with pytest.raises(MigrationError, match="migration_lock_lost"):
+        guarded_startup(guard, work, upgrade)
+    assert not guard.in_transaction() and not work.in_transaction()
+    assert work.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == "first"
+
+
 @pytest.mark.parametrize("stage", ["dispatch", "commit"])
 def test_lost_guard_transaction_stops_work_even_on_live_session(sessions, stage: str) -> None:
     guard, work = sessions
@@ -157,9 +183,32 @@ def startup_runner(monkeypatch):
     runner = MySQLMigrationRunner(
         MaintenanceConnections(config), server_bundle(), evidence_directory=None, startup=True
     )
+
     # Use the frozen native SQL with real transactions. SQLite cannot reflect
     # MySQL table definitions, which have their own schema recognition tests.
-    monkeypatch.setattr(mysql, "mysql_inventory", lambda _: {})
+    def inspect(work):
+        columns = {row[1] for row in work.exec_driver_sql("PRAGMA table_info(pc_artifact_processing_intents)")}
+        indexes = {row[1] for row in work.exec_driver_sql("PRAGMA index_list(pc_artifact_processing_intents)")}
+        steps = runner.schema.statements("v1_6_3")
+        pending = tuple(
+            sql
+            for sql in steps
+            if (sql.startswith("ALTER") and sql.split()[5] not in columns)
+            or (sql.startswith("CREATE") and sql.split()[2] not in indexes)
+        )
+        return MySQLRecovery("v1_6_3", pending)
+
+    monkeypatch.setattr(mysql, "mysql_inventory", inspect)
+    monkeypatch.setattr(
+        mysql,
+        "_index_status",
+        lambda work, table, index: (
+            "available"
+            if work.exec_driver_sql("SELECT 1 FROM sqlite_temp_master WHERE name=?", (index,)).first()
+            else None
+        ),
+    )
+    monkeypatch.setattr(runner, "_startup_recovery", lambda inventory, *_, **__: inventory)
     monkeypatch.setattr(runner.schema, "recovery", lambda *_: None)
     return runner
 
@@ -259,6 +308,11 @@ def test_remote_startup_releases_guard_after_worker_commits_and_exceptions() -> 
     def upgrade(work: Connection | None, target: BackendIdentity, verify: Callable[[], None]) -> None:
         assert target == identity
         assert work is not None
+        lock_wait, statement, idle, total, session = work.exec_driver_sql(
+            "SELECT @@ob_trx_lock_timeout, @@ob_query_timeout, @@ob_trx_idle_timeout, @@ob_trx_timeout, @@wait_timeout"
+        ).one()
+        assert 0 < lock_wait < statement < idle < total == startup_guard.STARTUP_TIMEOUT_SECONDS * 1_000_000
+        assert statement < session * 1_000_000
         for _ in range(2):
             assert work.exec_driver_sql("SELECT singleton FROM pc_maintenance_state").scalars().all() == [1]
             work.commit()

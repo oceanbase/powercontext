@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from time import monotonic
 from typing import TypeVar
 
 from sqlalchemy import Connection, event
@@ -28,6 +29,7 @@ from powercontext.builtin.persistence.database import is_transaction_contention
 from .models import MigrationError, migration_storage_error
 from .mysql_schema import MAINTENANCE_DDL, MAINTENANCE_TABLE, _parse_table, validate_maintenance_table
 
+STARTUP_TIMEOUT_SECONDS = 3600
 _T = TypeVar("_T")
 _READ_HEAD = "SELECT version_num FROM pc_schema_revision LIMIT 2 FOR UPDATE"
 
@@ -75,6 +77,7 @@ def _acquire(guard: Connection, work: Connection) -> Callable[[], None]:
         raise MigrationError("migration_lock_unsupported", "Startup requires two independent transactional sessions.")
     try:
         _prepare(guard)
+        deadline = monotonic() + STARTUP_TIMEOUT_SECONDS
         guard.exec_driver_sql("START TRANSACTION")
         rows = (
             guard
@@ -99,12 +102,15 @@ def _acquire(guard: Connection, work: Connection) -> Callable[[], None]:
     session = work.connection
 
     def verify() -> None:
+        # The marker query itself can cross the deadline.
         if (
-            guard.invalidated
+            monotonic() >= deadline
+            or guard.invalidated
             or guard.get_transaction() is not transaction
             or work.invalidated
             or work.connection is not session
             or guard.exec_driver_sql("SELECT singleton FROM pc_maintenance_state WHERE singleton = 0").first() is None
+            or monotonic() >= deadline
         ):
             raise MigrationError(
                 "migration_lock_lost", "Startup lost the original database transaction. Stop and retry."

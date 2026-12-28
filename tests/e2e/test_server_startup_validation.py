@@ -128,7 +128,7 @@ def test_startup_does_not_initialize_unknown_tables_beside_an_empty_version_tabl
     assert path.read_bytes() == before
 
 
-def test_remote_startup_refuses_ambiguous_ddl_even_when_old_layout_still_matches():
+def test_remote_startup_rechecks_the_column_even_when_old_layout_still_matches():
     # Frozen metadata only. This does not require a driver session or establish
     # that a backend can detect in-flight DDL after a connection loss.
     database = OceanBaseConfig(url=SecretStr("mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"))
@@ -142,6 +142,11 @@ def test_remote_startup_refuses_ambiguous_ddl_even_when_old_layout_still_matches
     observed = runner._startup_recovery(before, "v1_6_0", locked=False)
     assert observed.revision == "v1_6_3"
     assert observed.pending_statements == runner.schema.statements("v1_6_3")[1:]
+    assert runner._startup_recovery(before, "v1_6_0", locked=True) == observed
+    # The previous layout also accepts an independent nullable extension.
+    # It must never authorize skipping or overwriting a conflicting column.
+    before["tables"][table]["columns"]["is_requested"]["nullable"] = True
+    runner.schema.verify(before, "v1_6_0")
     with pytest.raises(MigrationError, match="recovery_required"):
         runner._startup_recovery(before, "v1_6_0", locked=True)
 
