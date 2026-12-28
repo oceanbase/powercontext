@@ -371,6 +371,8 @@ pub struct TransportObservation {
     pub anthropic_usage: Option<serde_json::Value>,
     /// Protocol completion, independent of downstream delivery and capture.
     pub stream_complete: Option<bool>,
+    /// Whether the upstream stream reached its protocol terminal event.
+    pub stream_ended: Option<bool>,
     /// Whether the answer is final for capture, with no pending tool choice.
     pub stream_terminal: Option<bool>,
     /// In-memory branch identities for replay, including sparse Responses streams.
