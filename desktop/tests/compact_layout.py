@@ -275,14 +275,19 @@ def test_memory_focus(browser: Browser, url: str, screenshots: Path | None) -> N
 
         # A dialog opened outside Memories also owns Escape before the detail.
         scope_trigger = page.get_by_role("button", name="Current memory space: Example workspace")
-        scope_trigger.click()
-        page.get_by_role("menuitem", name="Create memory space").click()
-        scope_dialog = page.get_by_role("dialog", name="Create memory space")
-        expect(scope_dialog).to_be_visible()
-        page.keyboard.press("Escape")
-        expect(scope_dialog).to_have_count(0)
-        expect(scope_trigger).to_be_focused()
-        expect(detail.get_by_role("button", name="Collapse details")).to_be_visible()
+        for action, title_text in (
+            ("Create memory space", "Create memory space"),
+            ("Rename current space", "Rename memory space"),
+        ):
+            scope_trigger.click()
+            page.get_by_role("menuitem", name=action).click()
+            scope_dialog = page.get_by_role("dialog", name=title_text)
+            expect(scope_dialog).to_be_visible()
+            expect(scope_dialog.get_by_role("textbox", name="Space name")).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(scope_dialog).to_have_count(0)
+            expect(scope_trigger).to_be_focused()
+            expect(detail.get_by_role("button", name="Collapse details")).to_be_visible()
 
         page.keyboard.press("Escape")
         expect(detail).to_have_count(0)

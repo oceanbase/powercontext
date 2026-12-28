@@ -258,6 +258,14 @@ fn replace_event_data(frame: &[u8], json: &[u8], output: &mut Vec<u8>) {
     }
 }
 
+pub fn buffered_sse_ended(body: &[u8], expected: u64) -> bool {
+    let mut events = EventStream::new(Budget::new(None));
+    events.projection.expect_chat_choices(expected);
+    events.push(body);
+    events.finish();
+    events.projection.ended()
+}
+
 pub(crate) struct EventStream {
     pub projection: StreamProjection,
     budget: Budget,
@@ -330,6 +338,12 @@ impl EventStream {
             if self.line_part(part) {
                 self.dispatch(|_, _| ());
             }
+        }
+    }
+
+    pub fn finish(&mut self) {
+        if self.has_data {
+            self.projection.invalidate();
         }
     }
 
