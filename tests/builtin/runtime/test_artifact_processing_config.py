@@ -117,11 +117,9 @@ def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
             generation_model="test",
             generation_model_context_window_tokens=5,
         )
-    with pytest.raises(ValidationError, match="input_budget_exceeded"):
-        InferenceConfig(
-            generation_model="test",
-            generation_model_context_window_tokens=1_000,
-        )
+    # Fixed prompt capacity is checked when executable Topic processing is assembled.
+    inference = InferenceConfig(generation_model="test", generation_model_context_window_tokens=1_000)
+    assert inference.generation_budget("topic_memory.global").allowed_input_tokens > 0
 
 
 def test_atomic_memory_processing_config_validates_the_page_size() -> None:
