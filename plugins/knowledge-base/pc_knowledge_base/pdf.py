@@ -162,6 +162,7 @@ class TextRegion:
     glyph_centers: tuple[tuple[str, float], ...] = ()
     ink_band: tuple[float, float] | None = None  # bottom and top in unrotated page coordinates
     text_object_id: int | None = None
+    space_before: bool = False
 
     def fit_to_ink(self, geometry: PageGeometry) -> TextRegion:
         if self.ink_band is None:
@@ -558,7 +559,7 @@ def _check_native_line(textpage, bounds, chars, line):
             raise ValueError("Overlapping text characters")  # noqa: TRY003
 
 
-def _group_native_lines(textpage, bounds, chars):
+def _group_native_lines(textpage, bounds, chars, word_breaks):
     # Keep PDFium indices until each candidate baseline has been checked.
     lines = []
     for index in sorted(chars, key=lambda i: (chars[i].box[1] + chars[i].box[3], chars[i].box[0])):
@@ -574,6 +575,10 @@ def _group_native_lines(textpage, bounds, chars):
     for _, _, line in lines:
         line.sort(key=lambda i: chars[i].box[0])
         _check_native_line(textpage, bounds, chars, line)
+        if word_breaks:
+            for previous, current in pairwise(line):
+                if (previous, current) in word_breaks:
+                    chars[current] = replace(chars[current], space_before=True)
         result.append([chars[i] for i in line])
     return result
 
@@ -647,9 +652,14 @@ def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None): 
                     raise NativeOcrRequired("Unknown damaged text object")  # noqa: TRY003
                 damaged.add(ctypes.cast(obj.raw, ctypes.c_void_p).value)
         unreliable = unverified | damaged
-        for index, value in characters:
+        word_breaks = set()
+        for position, (index, value) in enumerate(characters):
             # PDFium character indices are never Python Unicode string offsets.
             if value is None or value in ("\t", "\n", "\r"):
+                continue
+            if value == " " and raw.FPDFText_IsGenerated(textpage, index) == 1:
+                if 0 < position < len(characters) - 1:
+                    word_breaks.add((characters[position - 1][0], characters[position + 1][0]))
                 continue
             obj = textpage.get_textobj(index)
             if obj is None and value.isspace():
@@ -719,7 +729,7 @@ def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None): 
             ):
                 raise ValueError("Unsupported text direction")  # noqa: TRY003
             visible[index] = region
-        return _group_native_lines(textpage, geometry.bounds, visible)
+        return _group_native_lines(textpage, geometry.bounds, visible, word_breaks)
 
 
 def _is_step_marker(value):
@@ -783,7 +793,7 @@ def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
                 gap = char.box[0] - previous.box[2]
                 if gap < -height * 0.6:
                     raise ValueError("Overlapping text characters")  # noqa: TRY003
-                word_gap = gap > height / 2 or (gap > height / 3 and _is_step_marker(value))
+                word_gap = char.space_before or gap > height / 2 or (gap > height / 3 and _is_step_marker(value))
                 if word_gap and not (previous.text.isspace() or char.text.isspace()):
                     value += " "
                 value += char.text

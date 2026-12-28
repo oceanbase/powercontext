@@ -71,8 +71,9 @@ def fuse_regions(native, facts, geometry, size):  # noqa: C901
         if fact.state != "recognized":
             remaining.extend(remaining_gaps(fact, regions, geometry, size))
             continue
-        if not fact.characters:
-            raise ValueError("Cannot separate a region without model alignment")  # noqa: TRY003
+        aligned_text = "".join(label for label, _ in fact.characters if not label.isspace())
+        if not aligned_text or aligned_text != "".join(fact.text.split()):
+            raise ValueError("Cannot separate a region without complete model alignment")  # noqa: TRY003
         groups, group = [], []
         matched = [[] for _ in matches]
         for character in fact.characters:

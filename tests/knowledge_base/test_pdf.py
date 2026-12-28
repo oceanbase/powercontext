@@ -192,6 +192,21 @@ def test_readable_digit_runs_preserve_their_order(x, y, expected):
     assert document.pages[0].method == "native" and document.coverage.covered == 1
 
 
+@pytest.mark.parametrize(
+    "commands",
+    [
+        "BT /F1 12 Tf 30 370 Td [(Hello) -278 (world)] TJ ET",
+        "BT /F1 12 Tf 30 370 Td [(Hel) -50 (lo) -278 (world)] TJ ET",
+        text("Hello", 30, 370) + text("world", 60.672, 370),
+    ],
+)
+def test_positioned_native_words_keep_their_separator(commands):
+    document = parse_pdf(pdf_bytes([commands]))
+
+    assert [block.text for block in document.blocks] == ["Hello world"]
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+
+
 def test_native_run_can_fill_a_gap_in_another_text_object():
     commands = "BT /F1 12 Tf 30 210 Td [(AB) -3000 (CD)] TJ ET " + text("X", 60, 210)
     document = parse_pdf(pdf_bytes([commands]))
@@ -1056,6 +1071,23 @@ def test_fusion_settles_stage_facts_after_native_reconciliation(monkeypatch, sta
         warning = document.pages[0].warnings[0]
         assert isinstance(warning.locator, PageLocator) and warning.locator.region
         assert min(p[0] for p in warning.locator.region.canonical_polygon) > 0.25
+
+
+def test_partial_ocr_overlap_rejects_a_missing_final_character(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import OcrRegion, PdfOcr
+
+    def box(left, right):
+        return ((left, 86), (right, 86), (right, 124), (left, 124))
+
+    source = mixed_pdf(text("A", 28.8, 210), scan_text="BC", scan_xy=(110, 84))
+    characters = (("A", box(80, 102)), ("B", box(110, 133)))
+    fact = OcrRegion("ABC", 0.99, box(80, 156), "recognized", characters)
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: (fact,))
+
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(source)
+
+    assert caught.value.report is not None and caught.value.report.code == "pdf_fusion_ambiguous"
 
 
 @pytest.mark.parametrize("word", ["world", "Hello"])
