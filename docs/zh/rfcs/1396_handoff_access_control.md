@@ -594,13 +594,15 @@ identity 归 publisher 所有。
 独立的读取授权仍可允许读取，但不会因此成为所有权。
 
 标准关系型 repository 同时负责 relationship 和 audit，且与业务共用数据库时，Artifact 创建、首次 Handoff commit、跨 Scope
-publication，以及 Experience/Skill Candidate 创建，会在业务事务内提交 owner relation 或 proposed-owner attestation。
+publication、Experience/Skill Candidate 创建，以及发布新 Artifact 的 Candidate approval（Experience、Skill（含 Dream
+`derive_skill`）和 Profile），会在业务事务内提交 owner relation 或 proposed-owner attestation。
 这包括生成、上传、导入和定时处理产生的 Candidate。所有权写入失败时，相关业务写入一起回滚；定时 incubation 的
 Source cursor 也保持不变，供后续重试。Atomic Memory、Profile 生成、Dream 和 supervisor worker 保留各自领域已有的事务回调。
 
 外部 relationship writer 和独立 audit store 无法加入业务事务。标准组合的 Server 为具备 domain commit hook 的创建路径，
 在业务库保存 `pc_access_owner_recovery`：包括基础 Artifact 创建、首次 Handoff commit、publication、Candidate
-提交/生成/上传/导入、定时 incubation 和 Profile flush。不可变 intent 与业务对象同事务提交，仅保存可信发起者的
+提交/生成/上传/导入、定时 incubation、Profile flush，以及发布新 Artifact 的 Candidate approval（Experience、Skill（含 Dream
+`derive_skill`）和 Profile）。不可变 intent 与业务对象同事务提交，仅保存可信发起者的
 Principal type/ID、精确逻辑 resource 或 Candidate identity/target、幂等键和最小化审计上下文；
 不保存 Artifact/Source 正文、模型输出、token 或凭据。
 
@@ -617,8 +619,10 @@ Candidate intent 保留不可变拟定归属凭证，不会建立已有 target �
 重放只接受已有 intent ID，不接受调用者指定 Principal；unknown 历史不能重放。同库 publication 和 Handoff no-op
 重放不会把历史缺失 owner 归给当前调用者；已有独立授权保留原来的读取语义。
 
-Candidate approval 已保存原拟定归属凭证及 approved result；对同一终态 approval 的重试可恢复拟定 owner，不会再次批准。
-不具备事务 commit hook 的自组装 Runtime/RecordService 保留各自明确的业务重试保证，
+在与业务共用数据库时，发布新 Artifact 的 approval 若写入 owner 失败会回滚审批，Candidate 保持 `pending`，重试将首次批准该
+Candidate。在外部存储上，或对于结果尚无 owner 的已批准 Candidate，Candidate approval 保留原拟定归属凭证及 approved result；
+对同一终态 approval 的重试会交付或补写拟定 owner，不会再次批准。不具备事务 commit hook 的自组装 Runtime/RecordService
+保留各自明确的业务重试保证，
 不会仅因注入外部 writer 就获得持久恢复能力。Atomic Memory、Dream 和 supervisor worker security 保留各自领域的事务要求。
 操作方法和验证边界见[外部所有权写入恢复](../docs/workflows/scopes-and-access.md#恢复外部所有权写入)。
 
