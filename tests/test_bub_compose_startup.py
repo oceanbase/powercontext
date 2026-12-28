@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Compose initialization must finish before a managed remote Server starts."""
+"""Compose must wait for database and Server readiness before starting the harness."""
 
 import json
 import os
@@ -30,14 +30,12 @@ def _run(tmp_path, monkeypatch, *, vector=False, code=False, failed_action=""):
     commands = tmp_path / "bin"
     commands.mkdir()
     events = tmp_path / "events.jsonl"
-    # Substitute only process boundaries: execute the real shell launcher and
-    # its inline maintenance program without Docker or a database service.
+    # Run the shell launcher against a fake Compose process.
     executable = (
         f"#!{sys.executable}\n"
         + r"""
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -50,27 +48,21 @@ def record(action):
             "code": settings.code.enabled}) + "\n")
 
 args = sys.argv[1:]
-if Path(sys.argv[0]).name == "docker":
-    if "--entrypoint" in args:
-        raise SystemExit(subprocess.run([sys.executable, "-c", args[-1]]).returncode)
-    if "up" in args and args[-1] == "powercontext":
-        record("server-start")
-    elif "run" in args and "harness" in args:
-        record("harness")
-else:
-    action = args[2]
+if "--entrypoint" in args:
+    raise SystemExit("unexpected maintenance process")
+if "up" in args:
+    assert "--wait" in args
+    action = args[-1]
     record(action)
     if action == os.environ.get("BUB_TEST_FAILED_ACTION"):
         raise SystemExit(9)
-    if action == "apply":
-        assert args[args.index("--plan-id") + 1] == "reviewed-plan"
-    print(json.dumps({"plan_id": "reviewed-plan", "state": "ready", "server_ready": True}))
+elif "run" in args and "harness" in args:
+    record("harness")
 """
     )
-    for name in ("docker", "powercontext"):
-        path = commands / name
-        path.write_text(executable, encoding="utf-8")
-        path.chmod(0o755)
+    path = commands / "docker"
+    path.write_text(executable, encoding="utf-8")
+    path.chmod(0o755)
     monkeypatch.setenv("PATH", f"{commands}{os.pathsep}{os.defpath}")
     monkeypatch.setenv("PYTHONPATH", str(_ROOT / "src"))
     monkeypatch.setenv("POWERCONTEXT_VERSION", "1.4.1")
@@ -102,17 +94,18 @@ else:
 def test_oceanbase_compose_initializes_configured_profile_before_server(tmp_path, monkeypatch, vector, code):
     result, events = _run(tmp_path, monkeypatch, vector=vector, code=code)
     assert result.returncode == 0, result.stderr
-    assert [event["action"] for event in events] == ["plan", "apply", "verify", "server-start", "harness"]
+    assert [event["action"] for event in events] == ["oceanbase", "powercontext", "harness"]
     assert all(event["vector"] == vector and event["code"] == code for event in events)
 
 
-@pytest.mark.parametrize("failed_action", ["plan", "apply", "verify"])
-def test_oceanbase_compose_does_not_start_server_after_migration_failure(tmp_path, monkeypatch, failed_action):
+@pytest.mark.parametrize("failed_action", ["oceanbase", "powercontext"])
+def test_oceanbase_compose_waits_for_database_and_server_before_harness(tmp_path, monkeypatch, failed_action):
     result, events = _run(tmp_path, monkeypatch, vector=True, code=True, failed_action=failed_action)
     assert result.returncode != 0
     actions = [event["action"] for event in events]
     assert failed_action in actions
-    assert "server-start" not in actions
+    if failed_action == "oceanbase":
+        assert "powercontext" not in actions
     assert "harness" not in actions
 
 

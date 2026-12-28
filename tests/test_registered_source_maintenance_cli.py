@@ -69,9 +69,7 @@ def test_release140_compatibility_commands_preserve_source_and_share_full_upgrad
     assert plan["source_revision"] == "r1400" and plan["target_revision"] == runner.bundle.head
     assert plan["readiness_scope"] == "server"
     assert plan["compatibility_steps"] == []
-    full = CliRunner().invoke(cli, ["server", "db-migrate", "plan", "--backup", "skip"])
-    assert full.exit_code == 0, full.output
-    assert json.loads(full.output)["plan_id"] == plan["plan_id"]
+    assert runner.plan(backup_policy="skip").plan_id == plan["plan_id"]
     assert runner.database.read_bytes() == original
 
     applied = CliRunner().invoke(

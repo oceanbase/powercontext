@@ -154,6 +154,19 @@ class MaintenanceConnections:
                 )
         return asyncio.run(self._oceanbase(operation, self.config, writable=writable))
 
+    def run_startup(
+        self,
+        operation: Callable[[Connection | None, BackendIdentity, Callable[[], None]], _T],
+        *,
+        expected_identity: BackendIdentity | None = None,
+    ) -> _T:
+        """Serialize a previously identified startup write and recheck the target."""
+        if not isinstance(self.config, OceanBaseConfig):
+            return self.run(operation, writable=True)
+        return asyncio.run(
+            self._oceanbase(operation, self.config, writable=True, startup=True, expected_identity=expected_identity)
+        )
+
     @staticmethod
     def _sqlite(
         operation: Callable[[Connection | None, BackendIdentity, Callable[[], None]], _T],
@@ -277,9 +290,11 @@ class MaintenanceConnections:
         config: OceanBaseConfig,
         *,
         writable: bool,
+        startup: bool = False,
+        expected_identity: BackendIdentity | None = None,
     ) -> _T:
         evidence_directory = self.evidence_directory
-        if writable and (self.lock_coordination != "single-host" or evidence_directory is None):
+        if writable and not startup and (self.lock_coordination != "single-host" or evidence_directory is None):
             raise MigrationError(
                 "coordination_required", "Select single-host coordination and one persistent evidence directory."
             )
@@ -299,14 +314,25 @@ class MaintenanceConnections:
                 identity = await connection.run_sync(_oceanbase_identity)
                 if not writable:
                     return await connection.run_sync(lambda sync: operation(sync, identity, lambda: None))
-                if evidence_directory is None:
-                    raise MigrationError("coordination_required", "Select one persistent evidence directory.")
                 async with engine.connect() as contender:
                     other_identity = await contender.run_sync(_oceanbase_identity)
-                    if other_identity != identity:
+                    if other_identity != identity or (expected_identity is not None and expected_identity != identity):
                         raise MigrationError(
                             "target_identity_unavailable", "Maintenance sessions reached different database identities."
                         )
+                    if startup:
+                        from .startup_guard import guarded_startup
+
+                        guard_session = contender.sync_connection
+                        if guard_session is None:
+                            raise MigrationError("migration_lock_unsupported", "No dedicated guard session.")
+                        return await connection.run_sync(
+                            lambda work: guarded_startup(
+                                guard_session, work, lambda verify: operation(work, identity, verify)
+                            )
+                        )
+                    if evidence_directory is None:
+                        raise MigrationError("coordination_required", "Select one persistent evidence directory.")
                     async with oceanbase_migration_lock(
                         connection,
                         database_id=identity.database_id,

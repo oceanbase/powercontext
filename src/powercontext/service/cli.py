@@ -139,7 +139,7 @@ def status(
 
 @app.command()
 def start() -> None:
-    """Start the owned registered Server and check business readiness."""
+    """Start the registered Server, apply required migrations and check readiness."""
 
     _run_lifecycle("start")
 
@@ -153,15 +153,27 @@ def stop() -> None:
 
 @app.command()
 def restart() -> None:
-    """Stop then start the registered Server; run required migrations separately."""
+    """Stop then start the registered Server, including any required migrations."""
 
     _run_lifecycle("restart")
+
+
+def _report_startup_wait() -> None:
+    typer.echo(
+        "The managed process is still running. Waiting for startup. "
+        "Check powercontext service status or run powercontext server db-migrate status "
+        "with the same database configuration in another terminal.",
+        err=True,
+    )
 
 
 def _run_lifecycle(operation: str) -> None:
     controller = _controller()
     try:
-        service_status = getattr(controller, operation)()
+        if operation in {"start", "restart"}:
+            service_status = getattr(controller, operation)(on_wait=_report_startup_wait)
+        else:
+            service_status = controller.stop()
     except (OSError, ServiceError) as error:
         typer.echo(f"PowerContext personal service {operation} failed: {error}", err=True)
         for note in getattr(error, "__notes__", ()):

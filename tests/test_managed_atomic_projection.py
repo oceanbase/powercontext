@@ -108,10 +108,15 @@ def test_managed_repair_uses_shared_plan_backup_and_lock_without_changing_author
                 connection.execute("UPDATE pc_atomic_memory_current_fts SET identity_token='broken'")
     original_authority = authority(path)
     original = path.read_bytes()
-    for operation in ("status", "plan", "verify"):
-        rejected = CliRunner().invoke(cli, ["server", "db-migrate", operation])
-        assert rejected.exit_code != 0, rejected.output
-        assert json.loads(rejected.output)["error"] == "projection_verification_failed"
+    # Reading committed revisions must work even while domain validation fails.
+    status = CliRunner().invoke(cli, ["server", "db-migrate", "status"])
+    assert status.exit_code == 0, status.output
+    progress = json.loads(status.output)
+    assert progress["source_revision"] == progress["target_revision"]
+    assert progress["verification"] == "not_checked"
+    rejected = CliRunner().invoke(cli, ["server", "db-migrate", "verify"])
+    assert rejected.exit_code != 0, rejected.output
+    assert json.loads(rejected.output)["error"] == "projection_verification_failed"
 
     async def reject_runtime():
         with pytest.raises(MigrationError, match="projection_verification_failed"):
@@ -234,10 +239,9 @@ def interrupt(connection, cursor, statement, parameters, context, executemany):
 main()
 """,
             "server",
-            "db-migrate",
+            "atomic-memory-rebuild-projection",
+            "--action",
             "apply",
-            "--bundle",
-            "atomic-projection",
             "--batch-size",
             "1",
             "--plan-id",

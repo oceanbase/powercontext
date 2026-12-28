@@ -161,7 +161,7 @@ def test_interrupted_partial_maintenance_blocks_startup_after_lock_release(tmp_p
     )
     database_before = path.read_bytes()
     journals_before = {entry: entry.read_bytes() for entry in full.evidence_path.parent.rglob("maintenance.json")}
-    for action in ("status", "plan", "verify", "apply"):
+    for action in ("status", "verify"):
         result = CliRunner().invoke(create_cli([app]), ["server", "db-migrate", action, "--env-file", str(environment)])
         assert result.exit_code == 1, result.output
         assert json.loads(result.output)["error"] == "recovery_required", result.output

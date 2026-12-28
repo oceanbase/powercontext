@@ -52,7 +52,7 @@ MANAGED_INPUTS = (
 PHASES = frozenset({
     "test_source_release_database",
     "test_public_migration_commands",
-    "test_legacy_startup_is_rejected",
+    "test_legacy_migration_commands_are_rejected",
     "test_repeated_migration",
     "test_target_startup",
     "test_read_write_and_retrieval",

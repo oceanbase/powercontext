@@ -39,6 +39,8 @@ _LEXEME = re.compile(
 )
 
 _CONTROL_TABLE = "pc_schema_revision"
+MAINTENANCE_TABLE = "pc_maintenance_state"
+MAINTENANCE_DDL = "CREATE TABLE pc_maintenance_state (singleton INT NOT NULL, PRIMARY KEY (singleton))"
 _PHYSICAL_VALUES = frozenset({
     "row_format",
     "compression",
@@ -95,6 +97,13 @@ def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozens
             key=lambda row: str(row.get("Trigger", "")),
         )
         inventory["views"].sort()
+        # The startup mutex is independent of all frozen schema snapshots.
+        # Never hide an unrelated object that happens to share its name.
+        if MAINTENANCE_TABLE in inventory["views"]:
+            raise MigrationError("incompatible_schema", "The startup control object must be a table.")
+        if MAINTENANCE_TABLE in inventory["tables"]:
+            table = inventory["tables"].pop(MAINTENANCE_TABLE)
+            validate_maintenance_table(table, inventory["triggers"])
         # Native tables of the removed Artifact plugin framework are named per registered space and have no
         # registered layout here; v1_5_0_005 drops the framework only when nothing was registered.
         if (
@@ -140,6 +149,13 @@ def _reflect_tables(connection: Connection, database: str, exclude: frozenset[st
             if reflected_name != name:
                 raise MigrationError("incompatible_schema", "A reflected table identity is inconsistent.")
             inventory["tables"][name] = table
+
+
+def validate_maintenance_table(table: dict[str, Any], triggers: list[dict[str, Any]]) -> None:
+    """Reject noncanonical keys, extra fields or triggers before writing the singleton."""
+    _, expected = _parse_table(MAINTENANCE_DDL)
+    if any(trigger.get("Table") == MAINTENANCE_TABLE for trigger in triggers) or not _table_matches(table, expected):
+        raise MigrationError("incompatible_schema", "The startup control table has an unsupported definition.")
 
 
 def read_revision(

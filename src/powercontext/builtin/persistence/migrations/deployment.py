@@ -118,10 +118,18 @@ def _historical_embedding_factory(settings: ServerSettings):
     return opened
 
 
+def _legacy_embedded_directory(database: SeekDBConfig | OceanBaseConfig) -> Path | None:
+    if not isinstance(database, SeekDBConfig):
+        return None
+    target = database.path.expanduser().resolve()
+    return target.with_name(target.name + ".pc-migration-state")
+
+
 def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     settings: ServerSettings,
     *,
     evidence_dir: Path | None = None,
+    startup: bool = False,
     lock_coordination: Literal["single-host"] | None = None,
     acknowledge_previous_run: str | None = None,
     bundle: Literal["server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"] = "server",
@@ -130,6 +138,8 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     embedding_profile: EmbeddingProfile | None = None,
 ) -> MigrationRunner:
     """Use the real configured identity without opening a business profile."""
+    if startup and bundle != "server":
+        raise MigrationError("unsupported_option", "Startup only handles the full Server bundle.")
     database = settings.database
     configuration = _migration_configuration(settings)
     profile = embedding_profile or configured_embedding_profile(settings)
@@ -172,6 +182,16 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     if acknowledge_previous_run is not None and not isinstance(database, OceanBaseConfig):
         raise MigrationError("unsupported_option", "--acknowledge-previous-run is supported only for OceanBase.")
     if isinstance(database, (SeekDBConfig, OceanBaseConfig)):
+        if startup:
+            return MySQLMigrationRunner(
+                MaintenanceConnections(database),
+                selected,
+                source_bundles=sources,
+                startup=True,
+                evidence_directory=_legacy_embedded_directory(database),
+                configuration=configuration,
+                embedding_factory=_historical_embedding_factory(settings) if profile is not None else None,
+            )
         if evidence_dir is None:
             if isinstance(database, OceanBaseConfig):
                 raise MigrationError(
@@ -232,6 +252,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     return SQLiteMigrationRunner(
         target,
         selected,
+        startup=startup,
         source_bundles=sources,
         configuration=configuration,
         evidence_directory=evidence_dir,

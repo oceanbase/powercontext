@@ -95,26 +95,7 @@ initialize_database() {
         return
     fi
     docker compose $compose_files up --detach --wait oceanbase || return
-    # Plan/apply/verify share one container, fixed host and evidence directory.
-    # Remote Server startup only verifies storage; it cannot initialize it.
-    docker compose $compose_files run --rm --no-deps --entrypoint python powercontext -c '
-import json
-import subprocess
-
-common = [
-    "--evidence-dir", "/data/migration-state",
-    "--lock-coordination", "single-host",
-]
-command = ["powercontext", "server", "db-migrate"]
-plan = json.loads(subprocess.check_output([*command, "plan", *common, "--backup", "auto"], text=True))
-print(json.dumps(plan), flush=True)
-subprocess.run([
-    *command, "apply", *common,
-    "--backup", "auto", "--plan-id", plan["plan_id"],
-    "--yes", "--maintenance-confirmed",
-], check=True)
-subprocess.run([*command, "verify", *common], check=True)
-'
+    # The Server prepares its own database before reporting readiness.
 }
 
 start_services() {

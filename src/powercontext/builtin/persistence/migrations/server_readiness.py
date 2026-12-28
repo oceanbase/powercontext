@@ -16,6 +16,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -267,42 +268,62 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
     if injected_embedding and profile is None:
         _check_unmanaged_optional_profile(database)
         return None
-    if database.kind == "oceanbase":
-        from .connections import MaintenanceConnections
-        from .vector_profile import require_matching_embedding_profile
-
-        def verify(connection, identity, guard):
-            if connection is None or "pc_schema_revision" not in inspect(connection).get_table_names():
-                raise MigrationError(
-                    "migration_required", "Initialize the remote database with an explicit db-migrate job."
-                )
-            bundle = check_server_layout(connection)
-            stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
-            require_matching_embedding_profile(stored, profile)
-            check_server_schema(connection, _bundle=bundle)
-            return _record_validated_startup(_connection_target(connection), bundle.head, profile)
-
-        return MaintenanceConnections(database).run(verify)
-    runner = deployment_runner(settings, embedding_profile=profile)
+    if database.kind == "oceanbase" and settings.runtime.artifact_processing_role == "background":
+        return _admit_remote_worker(database, profile)
+    runner = deployment_runner(settings, embedding_profile=profile, startup=True)
+    if not isinstance(runner, (SQLiteMigrationRunner, MySQLMigrationRunner)):
+        raise MigrationError("unsupported_backend", "No Server upgrade adapter is registered.")
     try:
-        plan = runner.plan()
+        plan = runner.plan(backup_policy="skip")
     except MigrationError as error:
         guidance = _processing_configuration_guidance(error, runner, database)
         if guidance is error:
             raise
         raise guidance from error
-    if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
-        runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
-        return None
     if plan.state != "ready":
-        raise MigrationError(plan.state, "Stop writers and run powercontext server db-migrate apply before startup.")
+        if settings.runtime.artifact_processing_role == "background":
+            raise MigrationError(plan.state, "Start the Server before starting background workers.")
+        if plan.state == "recovery_required":
+            raise MigrationError(plan.state, "Resolve unfinished legacy maintenance before startup.")
+        if "embedding_enablement" in plan.domain_steps:
+            raise MigrationError(
+                "embedding_profile_mismatch",
+                "Startup cannot change a registered storage profile. Check the configured embedding model.",
+            )
+        logging.getLogger(__name__).warning(
+            "Preparing Server storage (%s -> %s). No automatic backup or restore. "
+            "Check progress with powercontext server db-migrate status.",
+            plan.source_revision or "empty",
+            plan.target_revision,
+        )
+        runner.upgrade_at_startup()
+        return None
     # Use the identity recorded during the audit. The path may already point elsewhere.
     if isinstance(runner, SQLiteMigrationRunner) and runner.inspected_inode is not None:
         return _record_validated_startup(("sqlite", runner.inspected_inode), plan.target_revision, profile)
+    if isinstance(runner, MySQLMigrationRunner) and runner.inspected_target is not None:
+        return _record_validated_startup(runner.inspected_target, plan.target_revision, profile)
     if isinstance(runner, MySQLMigrationRunner) and runner.connections.seekdb_inode is not None:
         target = ("seekdb", runner.connections.seekdb_inode, database.database)
         return _record_validated_startup(target, plan.target_revision, profile)
     return None
+
+
+def _admit_remote_worker(database, profile):
+    """Workers cannot initialize storage, acquire a migration guard or change schema."""
+    from .connections import MaintenanceConnections
+    from .vector_profile import require_matching_embedding_profile
+
+    def verify(connection, identity, guard):
+        if connection is None or "pc_schema_revision" not in inspect(connection).get_table_names():
+            raise MigrationError("migration_required", "Start the Server before starting background workers.")
+        bundle = check_server_layout(connection)
+        stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
+        require_matching_embedding_profile(stored, profile)
+        check_server_schema(connection, _bundle=bundle)
+        return _record_validated_startup(_connection_target(connection), bundle.head, profile)
+
+    return MaintenanceConnections(database).run(verify)
 
 
 def _processing_configuration_guidance(error, runner, database):

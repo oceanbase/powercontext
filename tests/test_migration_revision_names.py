@@ -47,15 +47,14 @@ def test_release_names_preserve_source_upgrade_plan_and_evidence(tmp_path, monke
     reviewed = runner.plan(backup_policy="skip")
     original = runner.database.read_bytes()
     status = invoke("status")
-    plan = invoke("plan", "--backup", "skip")
     expected_source = {
         "revision": "s1300" if release == "1.3.0" else "r1400",
         "name": "v" + release.replace(".", "_") + "_000",
         "software_version": release,
         "sequence": 0,
     }
-    assert status["source_migration"] == plan["source_migration"] == expected_source
-    assert plan["plan_id"] == reviewed.plan_id
+    assert status["source_migration"] == expected_source
+    assert "plan_id" not in status
     assert runner.database.read_bytes() == original
     # Keep one independent record of the shared upgrade path and its public names.
     target = {"revision": "000", "name": "000", "software_version": None, "sequence": None}
@@ -77,27 +76,24 @@ def test_release_names_preserve_source_upgrade_plan_and_evidence(tmp_path, monke
         "v1_6_4",
         target["revision"],
     ]
-    assert [item["name"] for item in plan["pending_migrations"]] == [
+    assert [item["name"] for item in status["pending_migrations"]] == [
         "v1_4_1_001",
         "v1_4_1_002",
         "v1_4_1_003",
         *expected_revisions[3:],
     ]
-    assert [item["revision"] for item in plan["pending_migrations"]] == expected_revisions
+    assert [item["revision"] for item in status["pending_migrations"]] == expected_revisions
     assert list(reviewed.revisions) == expected_revisions
-    assert plan["target_migration"] == target
+    assert status["target_migration"] == target
 
-    applied = invoke(
-        "apply",
-        "--backup",
-        "skip",
-        "--plan-id",
-        reviewed.plan_id,
-        "--yes",
-        "--maintenance-confirmed",
-        "--accept-no-backup",
+    applied = runner.apply(
+        plan_id=reviewed.plan_id,
+        accepted=True,
+        maintenance_confirmed=True,
+        backup_policy="skip",
+        accept_no_backup=True,
     )
-    assert applied["migration"] == target and applied["server_ready"]
+    assert applied.revision == target["revision"] and applied.state == "ready"
     with closing(sqlite3.connect(runner.database)) as connection:
         assert connection.execute("SELECT version_num FROM pc_schema_revision").fetchall() == [(target["revision"],)]
     evidence = runner.evidence_path.read_bytes()
@@ -106,8 +102,8 @@ def test_release_names_preserve_source_upgrade_plan_and_evidence(tmp_path, monke
     assert set(recorded["release_checksums"]) == {expected_source["revision"], *expected_revisions}
     assert runner.verify().state == "ready"
     assert invoke("verify")["migration"] == target
-    repeated = invoke("apply")
-    assert repeated["changed"] is False and repeated["migration"] == target
+    repeated = runner.apply()
+    assert repeated.changed is False and describe_revision(repeated.revision) == target
     assert runner.evidence_path.read_bytes() == evidence
 
 

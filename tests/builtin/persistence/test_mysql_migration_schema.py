@@ -90,6 +90,25 @@ class _ReflectedDatabase:
         pytest.fail(f"Unexpected query: {statement}")
 
 
+def test_startup_mutex_is_verified_but_not_part_of_frozen_layouts() -> None:
+    database = _ReflectedDatabase({
+        "pc_maintenance_state": (
+            "CREATE TABLE `pc_maintenance_state` (`singleton` int(11) NOT NULL, PRIMARY KEY (`singleton`))"
+        )
+    })
+    connection = cast(Connection, database)
+    assert mysql_inventory(connection) == {"tables": {}, "views": [], "triggers": []}
+    database.triggers.append({
+        "Trigger": "on_lock",
+        "Table": "pc_maintenance_state",
+        "Timing": "AFTER",
+        "Event": "INSERT",
+        "Statement": "SET @changed = 1",
+    })
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        mysql_inventory(connection)
+
+
 @pytest.fixture
 def schema() -> MySQLSchema:
     return MySQLSchema(MigrationBundle(_RESOURCES))

@@ -22,6 +22,7 @@ Readiness applies only to the registered bundle, not the entire Server runtime.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import stat
@@ -156,7 +157,9 @@ class SQLiteMigrationRunner:
         evidence_directory: Path | None = None,
         source_bundles: tuple[MigrationBundle, ...] = (),
         embedding_factory=None,
+        startup: bool = False,
     ) -> None:
+        self.startup = startup
         self.database = database.expanduser().resolve()
         self.bundle = bundle
         self.sources = MigrationSources(bundle, source_bundles)
@@ -178,6 +181,15 @@ class SQLiteMigrationRunner:
 
         return source_configuration(self.configuration)
 
+    def _check_domain_maintenance(self) -> None:
+        if self.bundle.readiness_scope == "server":
+            from .connections import BackendIdentity
+            from .mysql import require_completed_domain_maintenance
+
+            require_completed_domain_maintenance(
+                self.evidence_path.parent, BackendIdentity("sqlite", self._database_id(), self.database.name)
+            )
+
     def plan(
         self,
         *,
@@ -188,13 +200,9 @@ class SQLiteMigrationRunner:
         """Inspect without creating a database, parent, lock or external evidence."""
         self.inspected_inode = None
         self.bundle.assert_unchanged()
-        if self.bundle.readiness_scope == "server":
-            from .connections import BackendIdentity
-            from .mysql import require_completed_domain_maintenance
-
-            require_completed_domain_maintenance(
-                self.evidence_path.parent, BackendIdentity("sqlite", self._database_id(), self.database.name)
-            )
+        self._check_domain_maintenance()
+        if self.startup:
+            backup_policy = "skip"
         if backup_policy not in {"auto", "manual", "skip"}:
             raise MigrationError("invalid_backup_policy", "Choose auto, manual or skip.")
         if not self.database.exists():
@@ -222,7 +230,7 @@ class SQLiteMigrationRunner:
         policy = evidence["backup_policy"] if evidence and evidence["state"] != "complete" else "auto"
         plan = self.plan(backup_policy=policy)
         if plan.state != "ready":
-            raise MigrationError(plan.state, "Inspect and explicitly apply the registered bundle before verification.")
+            raise MigrationError(plan.state, "Check the target and run Server startup before verification.")
         return MigrationResult(revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope)
 
     def admit_snapshot(self, snapshot: Path) -> MigrationPlan:
@@ -256,6 +264,63 @@ class SQLiteMigrationRunner:
                 raise MigrationError("migration_required", "Explicit full Server maintenance is required.")
         assert_no_local_migration(self.database)
         return plan
+
+    def _prepare_version_table(self, connection: Connection, initial: MigrationPlan) -> None:
+        self.bundle.assert_unchanged()
+        if initial.compatibility_steps:
+            from . import historical
+
+            if historical.checksum() != initial.compatibility_checksum:
+                raise MigrationError("plan_changed", "The historical conversion definitions changed.")
+            historical.apply(connection, self.bundle, self.configuration, embedding_factory=self.embedding_factory)
+        self.bundle.domains.preflight(
+            connection, initial.source_revision, backend="sqlite", configuration=self._domain_configuration
+        )
+        version_exists = (
+            connection.exec_driver_sql("SELECT name FROM sqlite_schema WHERE name='pc_schema_revision'").first()
+            is not None
+        )
+        if not version_exists:
+            connection.exec_driver_sql(_VERSION_DDL)
+            if initial.adopt_baseline and initial.source_revision is not None:
+                with ALEMBIC_CONTEXT_LOCK:
+                    command.stamp(self._config(connection), initial.source_revision)
+
+    def upgrade_at_startup(self) -> None:
+        """Replan under the file lock. Each revision and its validated head commit together."""
+        if not self.startup or self.bundle.readiness_scope != "server":
+            raise MigrationError("unsupported_option", "Startup requires the Server migration runner.")
+        with local_migration_lock(self.database):
+            self._check_domain_maintenance()
+            # A file can be populated or replaced while the first reader waits.
+            inode = self._check_file() if self.database.exists() else None
+            with self._connect(read_only=False) as connection:
+                opened = self._check_file()
+                if inode is not None and inode != opened:
+                    raise MigrationError("migration_lock_lost", "The SQLite database was replaced during startup.")
+                connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+                connection.commit()
+                self._begin(connection)
+                plan = self._inspect(connection, backup_policy="skip", service=None, shared_database=False)
+                if plan.state == "ready":
+                    return
+                if self._vector_target is not None:
+                    raise MigrationError(
+                        "embedding_profile_mismatch",
+                        "Ordinary startup cannot enable a different storage profile. Check the configured model.",
+                    )
+                self._prepare_version_table(connection, plan)
+                connection.commit()
+                self._upgrade(connection)
+                if self._check_file() != opened:
+                    raise MigrationError("migration_lock_lost", "The SQLite database changed during migration.")
+                self._begin(connection)
+                if connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all() != [
+                    self.bundle.head
+                ]:
+                    raise MigrationError("verification_failed", "The committed Server revision is not the target.")
+                self._verify_schema(connection, self.bundle.head)
+                connection.commit()
 
     def apply(
         self,
@@ -291,27 +356,7 @@ class SQLiteMigrationRunner:
                 if self._inspect(connection, **options) != initial:
                     raise MigrationError("plan_changed", "State changed before acquiring the write transaction.")
                 evidence = self._prepare_evidence(initial, backup_ref)
-                self.bundle.assert_unchanged()
-                if initial.compatibility_steps:
-                    from . import historical
-
-                    if historical.checksum() != initial.compatibility_checksum:
-                        raise MigrationError("plan_changed", "The historical conversion definitions changed.")
-                    historical.apply(
-                        connection, self.bundle, self.configuration, embedding_factory=self.embedding_factory
-                    )
-                self.bundle.domains.preflight(
-                    connection, initial.source_revision, backend="sqlite", configuration=self._domain_configuration
-                )
-                version_exists = (
-                    connection.exec_driver_sql("SELECT name FROM sqlite_schema WHERE name='pc_schema_revision'").first()
-                    is not None
-                )
-                if not version_exists:
-                    connection.exec_driver_sql(_VERSION_DDL)
-                    if initial.adopt_baseline and initial.source_revision is not None:
-                        with ALEMBIC_CONTEXT_LOCK:
-                            command.stamp(self._config(connection), initial.source_revision)
+                self._prepare_version_table(connection, initial)
                 connection.commit()
                 self._upgrade(connection)
                 if self._vector_target is not None:
@@ -435,6 +480,8 @@ class SQLiteMigrationRunner:
         if len(revisions) > 1:
             raise MigrationError("incompatible_schema", "Multiple revision heads are unsupported.")
         revision = revisions[0] if revisions else None
+        if self.startup and initialized and revision is None and inventory != controls:
+            raise MigrationError("unknown_baseline", "An empty revision row cannot authorize a nonempty database.")
         evidence = self._evidence()
         self.bundle = self.sources.select(
             evidence=evidence, revision=revision, initialized=initialized, inventory=inventory
@@ -455,7 +502,10 @@ class SQLiteMigrationRunner:
 
             configured = None if self.bundle.vector_profile is None else self.bundle.vector_profile.profile
             stored = read_embedding_profile(connection)
-            if stored is None and configured is not None:
+            if self.startup and revision is None and stored is None:
+                # The process may have stopped after version table creation.
+                pass
+            elif stored is None and configured is not None:
                 self._vector_target = self.bundle
                 self.bundle = full_text_bundle(self.bundle)
             else:
@@ -465,7 +515,11 @@ class SQLiteMigrationRunner:
         )
         if initialized:
             self._verify_schema(connection, revision)
-            if (self.bundle.pending(revision) or self._vector_target is not None) and evidence is None:
+            if (
+                not self.startup
+                and (self.bundle.pending(revision) or self._vector_target is not None)
+                and evidence is None
+            ):
                 raise MigrationError(
                     "recovery_required",
                     "The original external maintenance evidence is missing; do not back up partial state.",
@@ -523,6 +577,8 @@ class SQLiteMigrationRunner:
             state = "uninitialized"
         evidence = self._evidence()
         if evidence:
+            if self.startup and evidence["state"] != "complete":
+                raise MigrationError("recovery_required", "Resolve unfinished legacy maintenance before startup.")
             from .vector_enablement import verify_enablement_history
 
             verify_enablement_history(evidence, self._vector_target or self.bundle) if evidence.get(
@@ -746,6 +802,8 @@ class SQLiteMigrationRunner:
         current = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one_or_none()
         connection.commit()
         for revision in self.bundle.pending(current):
+            if self.startup:
+                logging.getLogger(__name__).info("Applying Server revision %s", revision)
             self._begin(connection)
             self._verify_schema(connection, current)
             if self.bundle.readiness_scope == "server":

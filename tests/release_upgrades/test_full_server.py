@@ -28,10 +28,11 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, TypedDict
@@ -670,7 +671,7 @@ def historical(case):
 
 
 @pytest.fixture(scope="session")
-def rejected_legacy_startup(case, historical):
+def rejected_legacy_commands(case, historical):
     before = snapshot(case, "target", "before-rejected-startup")
     if case["backend"] == "seekdb":
         implicit_environment = environment_for(case)
@@ -683,13 +684,18 @@ def rejected_legacy_startup(case, historical):
             pytest.fail("The target Server switched away from the historical seekdb database")
         assert "explicit_database_required" in implicit_log.read_text()
         assert "POWERCONTEXT_SERVER_DATABASE_DATABASE=test" in implicit_log.read_text()
-    log = case["report"] / "legacy-target-server.log"
-    with (
-        pytest.raises(AssertionError, match="Server exited before readiness"),
-        server(case["target"], environment_for(case), case["work"], log),
-    ):
-        pytest.fail("The target Server admitted an unmigrated database")
-    assert "migration_required" in log.read_text()
+    for operation in ("plan", "apply"):
+        response = subprocess.run(
+            [console(case["target"]), "server", "db-migrate", operation],
+            cwd=case["work"],
+            env=environment_for(case),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert response.returncode == 2, response.stdout + response.stderr
+        assert "No such command" in response.stderr
     after = snapshot(case, "target", "after-rejected-startup")
     assert canonical_schema(before) == canonical_schema(after)
     assert before["data_sha256"] == after["data_sha256"]
@@ -697,7 +703,7 @@ def rejected_legacy_startup(case, historical):
 
 
 @pytest.fixture(scope="session")
-def migrated(case, historical, rejected_legacy_startup):
+def migrated(case, historical, rejected_legacy_commands):
     embedding_requests = len(case["model"]["embeddings"])
     environment = environment_for(case)
     env_file = case["work"] / "deployment.env"
@@ -707,8 +713,6 @@ def migrated(case, historical, rejected_legacy_startup):
         )
     )
     common = ["--env-file", str(env_file)]
-    if case["backend"] == "oceanbase":
-        common += ["--evidence-dir", str(case["report"] / "maintenance"), "--lock-coordination", "single-host"]
 
     def migration(operation, *options, label=""):
         text = command(
@@ -722,49 +726,44 @@ def migrated(case, historical, rejected_legacy_startup):
         return result
 
     status = migration("status")
-    backup_policy = "auto" if case["backend"] == "sqlite" else "skip"
-    plan = migration("plan", "--backup", backup_policy)
-    assert plan.get("plan_id"), "The public plan must identify exactly what will be applied"
+    assert status["state"] == "migration_required"
+    assert "plan_id" not in status
     expected_source_name = "v" + case["source_version"].replace(".", "_") + "_000"
-    assert status["source_migration"] == plan["source_migration"]
-    assert plan["source_migration"]["name"] == expected_source_name
-    assert plan["source_migration"]["revision"] == SOURCE_ADAPTERS[case["source_version"]]["revision"]
-    assert [item["revision"] for item in plan["pending_migrations"]] == plan["revisions"]
-    assert [item["name"] for item in plan["pending_migrations"][:3]] == ["v1_4_1_001", "v1_4_1_002", "v1_4_1_003"]
-    assert plan["target_migration"] == plan["pending_migrations"][-1]
-    # SQLite exercises its supported automatic recovery point. The other
-    # disposable backend fixtures explicitly accept no backup.
-    applied = migration(
-        "apply",
-        "--backup",
-        backup_policy,
-        "--plan-id",
-        plan["plan_id"],
-        "--yes",
-        "--maintenance-confirmed",
-        *(["--accept-no-backup"] if backup_policy == "skip" else []),
-    )
+    assert status["source_migration"]["name"] == expected_source_name
+    assert status["source_migration"]["revision"] == SOURCE_ADAPTERS[case["source_version"]]["revision"]
+    assert [item["name"] for item in status["pending_migrations"][:3]] == ["v1_4_1_001", "v1_4_1_002", "v1_4_1_003"]
+    assert status["target_migration"] == status["pending_migrations"][-1]
+
+    # Exercise an operator-managed recovery point independently of Server startup.
+    backup = None
+    if case["backend"] == "sqlite":
+        backup = case["work"] / "operator-backup.sqlite"
+        with (
+            closing(sqlite3.connect((case["work"] / "database").as_uri() + "?mode=ro", uri=True)) as source,
+            closing(sqlite3.connect(backup)) as destination,
+        ):
+            source.backup(destination)
+            assert destination.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+    def start_and_stop(label):
+        with server(
+            case["target"],
+            environment,
+            case["work"],
+            case["report"] / f"{label}-startup.log",
+            readiness_timeout=360 if case["backend"] in {"seekdb", "oceanbase"} else 180,
+        ) as client:
+            assert client.get("/health/ready").status_code == 200
+
+    start_and_stop("upgrade")
     verified = migration("verify")
-    assert applied["migration"] == verified["migration"] == plan["target_migration"]
-    assert verified.get("state") == "ready" and verified.get("server_ready") is True, (
-        "Full Server readiness is required; registered-bundle verification is insufficient",
-        verified,
-    )
+    assert verified["migration"] == status["target_migration"]
+    assert verified["state"] == "ready" and verified["readiness_scope"] == "server"
     before_repeat = snapshot(case, "target", "before-repeat")
-    repeat = migration("plan", "--backup", "skip", label="repeat-")
-    repeated = migration(
-        "apply",
-        "--backup",
-        "skip",
-        "--plan-id",
-        repeat["plan_id"],
-        "--yes",
-        "--maintenance-confirmed",
-        "--accept-no-backup",
-        label="repeat-",
-    )
-    assert repeated["changed"] is False
-    assert migration("verify", label="repeat-")["server_ready"] is True
+    start_and_stop("repeat")
+    repeated = migration("status", label="repeat-")
+    assert repeated["state"] == "ready" and repeated["pending_migrations"] == []
+    assert migration("verify", label="repeat-") == verified
     after_repeat = snapshot(case, "target", "after-repeat")
     assert canonical_schema(before_repeat) == canonical_schema(after_repeat)
     assert before_repeat["data_sha256"] == after_repeat["data_sha256"]
@@ -772,7 +771,7 @@ def migrated(case, historical, rejected_legacy_startup):
     # same scope by publishing new Artifacts. Compare exact old counters here.
     processing = task_state(case, "target", "verify", historical["scope"])
     result = {
-        "applied": applied,
+        "backup": backup,
         "verified": verified,
         "repeated": repeated,
         "schema": snapshot(case, "target", "migrated"),
@@ -789,8 +788,8 @@ def migrated(case, historical, rejected_legacy_startup):
 def restored_backup(case, migrated):
     if case["backend"] != "sqlite":
         return None
-    backup = Path(migrated["applied"].get("backup_ref") or "")
-    assert backup.is_file(), "SQLite installed-release acceptance requires an actual automatic backup"
+    backup = migrated["backup"]
+    assert backup.is_file(), "SQLite installed-release acceptance requires a real recovery point"
     before = hashlib.sha256(backup.read_bytes()).hexdigest()
     restored = {
         **case,
@@ -839,11 +838,9 @@ def restored_backup(case, migrated):
             )
         )
 
-    plan = migration("plan", "--backup", "auto")
-    assert plan["source_revision"] == SOURCE_ADAPTERS[case["source_version"]]["revision"]
-    applied = migration("apply", "--backup", "auto", "--plan-id", plan["plan_id"], "--yes", "--maintenance-confirmed")
-    assert applied["changed"] is True and applied["backup_state"] == "completed"
-    assert migration("verify")["server_ready"] is True
+    status = migration("status")
+    assert status["source_revision"] == SOURCE_ADAPTERS[case["source_version"]]["revision"]
+    assert status["state"] == "migration_required"
     with server(restored["target"], environment, restored["work"], restored["report"] / "target-server.log") as client:
         records = post(client, "/v1/memory/entries/list", {"scope_id": historical["scope"]})["entries"]
         assert {digest(item) for item in records} == {digest(item) for item in historical["memory"]}
@@ -865,6 +862,7 @@ def restored_backup(case, migrated):
         assert written and written[0]["text"] == text
         if case["vector_dimension"]:
             assert_vector_reads(client, historical, new_text=text)
+    assert migration("verify")["state"] == "ready"
     assert hashlib.sha256(backup.read_bytes()).hexdigest() == before
     if case["code_enabled"]:
         assert code_cache_snapshot(restored) == historical["code"]["cache_sha256"]
@@ -1025,16 +1023,16 @@ def test_source_release_database(historical):
     assert historical["task"]["requested_generation"] > historical["task"]["handled_generation"]
 
 
-def test_legacy_startup_is_rejected(rejected_legacy_startup):
-    assert rejected_legacy_startup
+def test_legacy_migration_commands_are_rejected(rejected_legacy_commands):
+    assert rejected_legacy_commands
 
 
 def test_repeated_migration(migrated):
-    assert migrated["repeated"]["changed"] is False
+    assert migrated["repeated"]["source_migration"] == migrated["verified"]["migration"]
 
 
 def test_public_migration_commands(migrated, restored_backup):
-    assert migrated["verified"]["server_ready"] is True
+    assert migrated["verified"]["state"] == "ready"
 
 
 def test_target_startup(target):
@@ -1204,49 +1202,6 @@ def canonical_schema(snapshot):
 def test_fresh_upgrade_equivalence(
     case, migrated, processed_background, preserved_code, restored_backup, vector_admission
 ):
-    if case["backend"] == "oceanbase":
-        environment = environment_for(case, fresh=True)
-        env_file = case["work"] / "fresh.env"
-        env_file.write_text(
-            "".join(
-                f"{key}={shlex.quote(value)}\n" for key, value in environment.items() if key.startswith("POWERCONTEXT_")
-            )
-        )
-        common = [
-            "--env-file",
-            str(env_file),
-            "--evidence-dir",
-            str(case["report"] / "fresh-maintenance"),
-            "--lock-coordination",
-            "single-host",
-        ]
-        plan = json.loads(
-            command(
-                [console(case["target"]), "server", "db-migrate", "plan", *common, "--backup", "skip"],
-                environment,
-                case["work"],
-                case["report"] / "fresh-plan.log",
-            )
-        )
-        command(
-            [
-                console(case["target"]),
-                "server",
-                "db-migrate",
-                "apply",
-                *common,
-                "--backup",
-                "skip",
-                "--plan-id",
-                plan["plan_id"],
-                "--yes",
-                "--maintenance-confirmed",
-                "--accept-no-backup",
-            ],
-            environment,
-            case["work"],
-            case["report"] / "fresh-apply.log",
-        )
     with server(
         case["target"],
         environment_for(case, fresh=True),

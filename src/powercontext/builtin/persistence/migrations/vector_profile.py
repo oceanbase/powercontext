@@ -41,7 +41,8 @@ def require_matching_embedding_profile(stored: EmbeddingProfile | None, configur
         return
     if stored is None:
         raise MigrationError(
-            "migration_required", "Stop writers and run powercontext server db-migrate apply before startup."
+            "migration_required",
+            "Check the stored embedding profile and the vector enablement procedure before startup.",
         )
     action = "Disabling" if configured is None else "Changing"
     raise MigrationError(

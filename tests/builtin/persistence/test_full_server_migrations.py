@@ -70,6 +70,37 @@ def dump(path):
         return tuple(connection.iterdump())
 
 
+def test_server_startup_retries_only_uncommitted_revisions_without_a_backup(source, monkeypatch):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.settings import ServerSettings
+
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
+    verify = SQLiteMigrationRunner._verify_schema
+
+    def interrupt(runner, connection, revision):
+        verify(runner, connection, revision)
+        if revision == "v1_6_3":
+            raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteMigrationRunner, "_verify_schema", interrupt)
+        with pytest.raises(InterruptedError):
+            prepare_server_storage(settings)
+    with closing(sqlite3.connect(source.database)) as db:
+        assert db.execute("SELECT version_num FROM pc_schema_revision").fetchall() == [("v1_6_0",)]
+        assert "is_requested" not in {row[1] for row in db.execute("PRAGMA table_info(pc_artifact_processing_intents)")}
+    prepare_server_storage(settings)
+    with closing(sqlite3.connect(source.database)) as db:
+        assert db.execute("SELECT version_num FROM pc_schema_revision").fetchall() == [(source.bundle.head,)]
+        assert db.execute("SELECT content FROM pc_artifacts WHERE artifact_id='historical'").fetchall() == [
+            (b'{"history":"unchanged"}',)
+        ]
+    assert not source.evidence_path.parent.exists()
+    before = source.database.read_bytes()
+    prepare_server_storage(settings)
+    assert source.database.read_bytes() == before
+
+
 def test_complete_upgrade_preserves_history_backup_and_repeated_apply(source):
     before = dump(source.database)
     plan = source.plan()

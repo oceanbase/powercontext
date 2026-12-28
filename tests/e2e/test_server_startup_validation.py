@@ -22,15 +22,19 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from powercontext.builtin.artifacts.topic_memory import TopicMemoryCapabilityError
 from powercontext.builtin.persistence.migrations import server_readiness
+from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
+from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage, server_startup_storage
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
@@ -93,6 +97,53 @@ def test_server_rechecks_sqlite_replaced_after_preflight(tmp_path, monkeypatch, 
     app = create_server_app(settings=settings)
     with pytest.raises(MigrationError, match="projection_verification_failed"), TestClient(app):
         pytest.fail("Server admitted an unaudited replacement database")
+
+
+def test_startup_discards_an_empty_plan_when_another_instance_finished(tmp_path):
+    path = tmp_path / "race.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    waiter = deployment_runner(settings, startup=True)
+    assert isinstance(waiter, SQLiteMigrationRunner)
+    assert waiter.plan(backup_policy="skip").state == "uninitialized"
+    prepare_server_storage(settings)
+    before = path.read_bytes()
+    waiter.upgrade_at_startup()
+    assert path.read_bytes() == before
+    assert not path.with_name(path.name + ".pc-migration-state").exists()
+    assert waiter.verify().state == "ready"
+
+
+def test_startup_does_not_initialize_unknown_tables_beside_an_empty_version_table(tmp_path):
+    path = tmp_path / "unknown.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE pc_schema_revision (version_num VARCHAR(32) NOT NULL, "
+            "CONSTRAINT pc_schema_revision_pkc PRIMARY KEY (version_num))"
+        )
+        db.execute("CREATE TABLE unrelated (value INTEGER)")
+    before = path.read_bytes()
+    with pytest.raises(MigrationError, match="unknown_baseline"):
+        prepare_server_storage(settings)
+    assert path.read_bytes() == before
+
+
+def test_remote_startup_refuses_ambiguous_ddl_even_when_old_layout_still_matches():
+    # Frozen metadata only. This does not require a driver session or establish
+    # that a backend can detect in-flight DDL after a connection loss.
+    database = OceanBaseConfig(url=SecretStr("mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"))
+    runner = deployment_runner(ServerSettings(database=database), startup=True)
+    assert isinstance(runner, MySQLMigrationRunner)
+    before = runner.schema.required("v1_6_0")
+    after = runner.schema.required("v1_6_3")
+    table = "pc_artifact_processing_intents"
+    before["tables"][table]["columns"]["is_requested"] = after["tables"][table]["columns"]["is_requested"]
+    runner.schema.verify(before, "v1_6_0")
+    observed = runner._startup_recovery(before, "v1_6_0", locked=False)
+    assert observed.revision == "v1_6_3"
+    assert observed.pending_statements == runner.schema.statements("v1_6_3")[1:]
+    with pytest.raises(MigrationError, match="recovery_required"):
+        runner._startup_recovery(before, "v1_6_0", locked=True)
 
 
 def test_oceanbase_startup_validation_distinguishes_host_overrides():
@@ -158,7 +209,12 @@ def test_startup_scope_cannot_authorize_another_open(tmp_path, change):
 def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
     path = tmp_path / "managed.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
-    prepare_server_storage(settings)
+    if change == "maintenance":
+        # A legacy journal must still block startup. New startup creates none.
+        runner = deployment_runner(settings)
+        runner.apply(plan_id=runner.plan().plan_id, accepted=True, maintenance_confirmed=True)
+    else:
+        prepare_server_storage(settings)
 
     async def reopen():
         assert isinstance(settings.database, SQLiteConfig)

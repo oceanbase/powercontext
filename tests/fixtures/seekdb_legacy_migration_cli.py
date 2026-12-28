@@ -66,7 +66,7 @@ def main(directory: Path) -> None:
     )
     cli = create_cli()
     runner = CliRunner()
-    for action in ("status", "plan", "verify", "apply"):
+    for action in ("status", "verify"):
         print(action, file=sys.stderr, flush=True)
         result = runner.invoke(cli, ["server", "db-migrate", action, "--env-file", str(environment)])
         assert result.exit_code == 1, (action, result.stdout, result.stderr, result.exception)

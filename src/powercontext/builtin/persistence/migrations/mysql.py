@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import socket
 from collections.abc import Callable, Mapping
@@ -40,7 +41,7 @@ from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
 from .connections import BackendIdentity, MaintenanceConnections
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
-from .mysql_schema import MySQLSchema, mysql_inventory, read_revision
+from .mysql_schema import MySQLRecovery, MySQLSchema, mysql_inventory, read_revision
 from .server_baselines import recognize_mysql_server_baseline
 from .sources import MigrationSources
 from .sqlite import verify_release_checksums
@@ -201,12 +202,11 @@ def require_completed_domain_maintenance(
 
 
 class MySQLMigrationRunner:
-    """Use one version table, a pinned backend lock, and persistent external intent.
+    """Use one version table and a guard independent of the DDL connection.
 
-    The supported historical layouts are intentionally finite. A partial DDL
-    state is resumable only when both the original intent and its exact declared
-    schema prefix agree. Each Alembic upgrade callback verifies the full target
-    before Alembic advances its standard version_num row.
+    Startup recognizes the committed head and registered transition. Legacy
+    offline jobs additionally require their external intent. In both paths,
+    each callback verifies its target before Alembic advances version_num.
     """
 
     def __init__(
@@ -214,7 +214,8 @@ class MySQLMigrationRunner:
         connections: MaintenanceConnections,
         bundle: MigrationBundle,
         *,
-        evidence_directory: Path,
+        evidence_directory: Path | None,
+        startup: bool = False,
         configuration: Mapping[str, Any] | None = None,
         backup_factory: BackupFactory | None = None,
         source_bundles: tuple[MigrationBundle, ...] = (),
@@ -226,13 +227,18 @@ class MySQLMigrationRunner:
         self.embedding_factory = embedding_factory
         self._vector_target: MigrationBundle | None = None
         self._compatibility_objects: tuple[str, ...] = ()
-        self.evidence_directory = evidence_directory.expanduser().resolve()
+        self.startup = startup
+        self._inspected_identity: BackendIdentity | None = None
+        self.inspected_target: tuple[object, ...] | None = None
+        if evidence_directory is None and not startup:
+            raise MigrationError("evidence_required", "Legacy maintenance requires an evidence directory.")
+        self.evidence_directory = evidence_directory.expanduser().resolve() if evidence_directory is not None else None
         self.configuration = json.loads(json.dumps(configuration or {}))
         embedded_code = self.configuration.get("embedded_code_enabled", False)
         if embedded_code and connections.config.kind != "seekdb":
             raise MigrationError("unsupported_upgrade_configuration", "Embedded Code storage requires seekDB.")
         self.configuration_digest = digest(self.configuration)
-        if connections.config.kind == "oceanbase":
+        if connections.config.kind == "oceanbase" and not startup:
             if (
                 connections.lock_coordination != "single-host"
                 or connections.evidence_directory != self.evidence_directory
@@ -345,17 +351,25 @@ class MySQLMigrationRunner:
         require_existing_database: bool = False,
     ) -> MigrationPlan:
         self._assert_unchanged()
+        self._inspected_identity = None
+        self.inspected_target = None
 
         def inspect(
             connection: Connection | None, identity: BackendIdentity, _guard: Callable[[], None]
         ) -> MigrationPlan:
-            return self._inspect(
+            plan = self._inspect(
                 connection,
                 identity,
-                backup_policy=backup_policy,
+                backup_policy="skip" if self.startup else backup_policy,
                 service=service,
                 shared_database=shared_database,
             )
+            self._inspected_identity = identity
+            if self.startup and identity.product == "oceanbase" and plan.state == "ready" and connection is not None:
+                from .server_readiness import _connection_target
+
+                self.inspected_target = _connection_target(connection)
+            return plan
 
         if isinstance(self.connections.config, SeekDBConfig) and not require_existing_database:
             return self.connections.run(inspect, allow_missing_database=True)
@@ -365,19 +379,63 @@ class MySQLMigrationRunner:
         def verify(
             connection: Connection | None, identity: BackendIdentity, _guard: Callable[[], None]
         ) -> MigrationResult:
-            evidence = _Journal(self.evidence_directory, identity).read()
+            evidence = _Journal(self.evidence_directory, identity).read() if self.evidence_directory else None
             policy = evidence.backup_policy if evidence and evidence.state != "complete" else "auto"
-            plan = self._inspect(connection, identity, backup_policy=policy)
+            plan = self._inspect(connection, identity, backup_policy="skip" if self.startup else policy)
             if plan.state != "ready":
-                raise MigrationError(
-                    plan.state, "Inspect and explicitly apply the registered bundle before verification."
-                )
+                raise MigrationError(plan.state, "Check the target and run Server startup before verification.")
             return MigrationResult(
                 revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope
             )
 
         self._assert_unchanged()
         return self.connections.run(verify)
+
+    def upgrade_at_startup(self) -> None:
+        """Recheck under one guard and commit each verified revision independently."""
+        if not self.startup or self.bundle.readiness_scope != "server" or self._inspected_identity is None:
+            raise MigrationError("unsupported_option", "Inspect the full Server target before startup migration.")
+        self.connections.run_startup(self._startup_locked, expected_identity=self._inspected_identity)
+
+    def _startup_locked(
+        self, connection: Connection | None, identity: BackendIdentity, guard: Callable[[], None]
+    ) -> None:
+        if connection is None or identity != self._inspected_identity:
+            raise MigrationError("target_identity_unavailable", "The inspected startup target changed.")
+        guard()
+        self._assert_unchanged()
+        plan = self._inspect(connection, identity, backup_policy="skip")
+        if plan.state == "ready":
+            return
+        if plan.state == "recovery_required" or plan.compatibility_steps:
+            raise MigrationError(
+                "recovery_required", "Complete the legacy conversion with its original release before startup."
+            )
+        if self._vector_target is not None:
+            raise MigrationError("embedding_profile_mismatch", "Check the registered embedding configuration.")
+        current = plan.source_revision
+        config = self._config(connection)
+        if plan.adopt_baseline:
+            if current is None:
+                raise MigrationError("unknown_baseline", "Cannot adopt an unidentified baseline.")
+            self.schema.verify(mysql_inventory(connection), current)
+            connection.commit()
+            guard()
+            connection.exec_driver_sql("START TRANSACTION")
+            with ALEMBIC_CONTEXT_LOCK:
+                command.stamp(config, current)
+            guard()
+            connection.commit()
+        for revision in plan.revisions:
+            logging.getLogger(__name__).info("Applying Server revision %s", revision)
+            self._upgrade(connection, config, current, revision, guard)
+            current = revision
+        guard()
+        inventory = mysql_inventory(connection)
+        if read_revision(connection, inventory, revisions=self.sources.revisions) != (True, self.bundle.head):
+            raise MigrationError("verification_failed", "The committed Server revision is not the target.")
+        self.schema.verify(inventory, self.bundle.head)
+        guard()
 
     def apply(
         self,
@@ -478,6 +536,8 @@ class MySQLMigrationRunner:
             != initial
         ):
             raise MigrationError("plan_changed", "The database changed before the maintenance lock was acquired.")
+        if self.startup or self.evidence_directory is None:
+            raise MigrationError("unsupported_option", "Startup cannot invoke offline maintenance.")
         journal = _Journal(self.evidence_directory, identity)
         previous = journal.read()
         if (
@@ -607,20 +667,35 @@ class MySQLMigrationRunner:
         target: str,
         guard: Callable[[], None],
     ) -> None:
+        def lock_write() -> None:
+            if self.startup and self.connections.config.kind == "oceanbase":
+                from .startup_guard import lock_revision
+
+                lock_revision(connection, source)
+                guard()
+
         def upgrade(revision: str) -> None:
             if revision != target:
                 raise MigrationError("invalid_bundle", "Alembic selected an unexpected migration revision.")
             guard()
-            recovery = self.schema.recovery(mysql_inventory(connection), source)
+            inventory = mysql_inventory(connection)
+            recovery = (
+                self._startup_recovery(inventory, source, locked=True)
+                if self.startup
+                else self.schema.recovery(inventory, source)
+            )
             if recovery.revision != revision:
                 raise MigrationError("recovery_required", "The stored intent does not match the schema transition.")
             for statement in recovery.pending_statements:
                 guard()
+                if statement.lstrip().upper().startswith(("INSERT ", "UPDATE ", "DELETE ", "REPLACE ", "@")):
+                    lock_write()
                 self.schema.execute(connection, statement, self._domain_configuration, revision=revision)
                 # DDL may already have committed; rollback cannot undo it.
                 guard()
                 self.schema.recovery(mysql_inventory(connection), source)
             self.schema.verify(mysql_inventory(connection), revision)
+            lock_write()
             self.bundle.domains.apply(
                 connection,
                 revision,
@@ -633,6 +708,7 @@ class MySQLMigrationRunner:
                 connection, revision, backend=self.connections.config.kind, configuration=self._domain_configuration
             )
             guard()
+            lock_write()
 
         config.attributes["execute_revision"] = upgrade
         connection.commit()
@@ -640,6 +716,8 @@ class MySQLMigrationRunner:
         connection.exec_driver_sql("START TRANSACTION")
         with ALEMBIC_CONTEXT_LOCK:
             command.upgrade(config, target)
+        if self.startup:
+            guard()
         connection.commit()
         guard()
         self.schema.verify(mysql_inventory(connection), target)
@@ -661,10 +739,12 @@ class MySQLMigrationRunner:
     ) -> MigrationPlan:
         if backup_policy not in {"auto", "manual", "skip"}:
             raise MigrationError("invalid_backup_policy", "Choose auto, manual or skip.")
-        if self.bundle.readiness_scope == "server":
+        if self.bundle.readiness_scope == "server" and self.evidence_directory is not None:
             require_completed_domain_maintenance(self.evidence_directory, identity)
-        journal = _Journal(self.evidence_directory, identity)
-        evidence = journal.read()
+        journal = _Journal(self.evidence_directory, identity) if self.evidence_directory is not None else None
+        evidence = journal.read() if journal else None
+        if self.startup and evidence and evidence.state != "complete":
+            raise MigrationError("recovery_required", "Resolve unfinished legacy maintenance before startup.")
         compatibility_steps: tuple[str, ...] = ()
         self._compatibility_objects = ()
         inventory = (
@@ -710,7 +790,9 @@ class MySQLMigrationRunner:
                 and not connection.exec_driver_sql("SELECT 1 FROM pc_server_storage_profile LIMIT 1").first()
             ):
                 stored = read_embedding_profile(connection)
-            if configured is not None and (stored is None or enablement_ddl):
+            if self.startup and current is None and stored is None:
+                pass
+            elif configured is not None and (stored is None or enablement_ddl):
                 if stored is not None:
                     require_matching_embedding_profile(stored, configured)
                 self._vector_target = selected
@@ -791,9 +873,17 @@ class MySQLMigrationRunner:
                 compatibility_steps = steps(connection, self.schema)
         if compatibility_steps:
             self._compatibility_objects = tuple(sorted(inventory["tables"]))
-        if initialized and (self.bundle.pending(current) or self._vector_target is not None) and evidence is None:
+        if (
+            not self.startup
+            and initialized
+            and (self.bundle.pending(current) or self._vector_target is not None)
+            and evidence is None
+        ):
             raise MigrationError("recovery_required", "The original external maintenance evidence is missing.")
-        self._validate_position(evidence, current)
+        if not self.startup:
+            self._validate_position(evidence, current)
+        elif evidence and evidence.last_revision and evidence.last_revision in self.bundle.pending(current):
+            raise MigrationError("recovery_required", "The database predates its recorded migration.")
         if connection is not None and current is not None and not compatibility_steps and not enablement_ddl:
             self.schema.validate_data(connection, current)
             if evidence is None or evidence.pending_revision is None:
@@ -835,10 +925,18 @@ class MySQLMigrationRunner:
                 raise MigrationError(
                     "recovery_required", "Do not create an automatic backup of partially migrated state."
                 )
-        available, reasons = self._backup_availability(
-            connection, identity, journal, evidence, current, backup_policy=backup_policy, ready=state == "ready"
+        available, reasons = (
+            (True, ())
+            if journal is None
+            else self._backup_availability(
+                connection, identity, journal, evidence, current, backup_policy=backup_policy, ready=state == "ready"
+            )
         )
-        coordination = self.connections.coordination(identity)
+        coordination = (
+            {"mode": "database-row"}
+            if self.startup and identity.product == "oceanbase"
+            else self.connections.coordination(identity)
+        )
         if coordination.get("pending_run_id"):
             state = "recovery_required"
         fields = {
@@ -944,6 +1042,24 @@ class MySQLMigrationRunner:
         elif current not in {evidence.last_revision, evidence.pending_revision}:
             raise MigrationError("recovery_required", "The database head is outside the stored migration intent.")
 
+    def _startup_recovery(self, inventory: dict[str, Any], current: str | None, *, locked: bool) -> MySQLRecovery:
+        # A new nullable column or ordinary index can be compatible with the
+        # preceding revision. Always check the prefix, even if verify() passes.
+        recovery = self.schema.recovery(inventory, current)
+        at_start = recovery.pending_statements == self.schema.statements(recovery.revision)
+        if (
+            current is None
+            and at_start
+            and (set(inventory["tables"]) - {"pc_schema_revision"} or inventory["views"] or inventory["triggers"])
+        ):
+            raise MigrationError("unknown_baseline", "An empty revision row cannot authorize a nonempty database.")
+        if locked and self.connections.config.kind == "oceanbase" and not at_start and recovery.pending_statements:
+            raise MigrationError(
+                "recovery_required",
+                "Incomplete remote DDL. Verify the previous operation and target objects before retrying.",
+            )
+        return recovery
+
     def _recognize_source(
         self,
         inventory: dict[str, Any],
@@ -969,6 +1085,11 @@ class MySQLMigrationRunner:
                 raise MigrationError("recovery_required", "The adoption intent has no source revision.")
             self.schema.verify(inventory, current)
             return current, True
+        if self.startup and self.bundle.pending(current):
+            # The shared guard may be busy. Classify a recognizable prefix on
+            # the read-only pass, then decide whether to write under the guard.
+            self._startup_recovery(inventory, current, locked=False)
+            return current, False
         try:
             self.schema.verify(inventory, current)
         except MigrationError:
