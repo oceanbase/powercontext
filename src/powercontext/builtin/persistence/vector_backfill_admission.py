@@ -38,17 +38,23 @@ def admit_pending_vectors(families):
         _pending.reset(token)
 
 
+def vector_fingerprints(profile):
+    from .atomic_memory_index import atomic_memory_profile_fingerprint
+    from .experience_vectors import experience_profile_fingerprint
+    from .topic_memory_index import topic_memory_embedding_profile_fingerprint
+
+    return {
+        "atomic-memory": atomic_memory_profile_fingerprint(profile),
+        "topic-memory": topic_memory_embedding_profile_fingerprint(profile),
+        "experience": experience_profile_fingerprint(profile),
+    }
+
+
 def pending_vector_families(connection, profile):
     """Called only after the registered draft layout has been admitted."""
     if profile is None:
         return ()
-    from .atomic_memory_index import atomic_memory_profile_fingerprint
-    from .topic_memory_index import topic_memory_embedding_profile_fingerprint
-
-    expected = {
-        "atomic-memory": atomic_memory_profile_fingerprint(profile),
-        "topic-memory": topic_memory_embedding_profile_fingerprint(profile),
-    }
+    expected = vector_fingerprints(profile)
     rows = connection.execute(select(VECTOR_BACKFILL_STATE_TABLE)).mappings().all()
     completed = set()
     for row in rows:

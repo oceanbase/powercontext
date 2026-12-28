@@ -1,11 +1,12 @@
 ---
 title: 融合算法与参数
-description: 配置 Topic 和 Atomic Memory 的 RRF 排名常数、通道权重和归一化检索评分。
+description: 配置 Experience、Topic 和 Atomic Memory 的 RRF 排名常数、通道权重和归一化检索评分。
 ---
 
 # 融合算法与参数
 
-本页说明统一检索入口中 `rrf`（Reciprocal Rank Fusion，倒数排名融合）的计算公式、参数规则与评分边界。Topic Memory 与 Atomic Memory 通过 `fusion` 开放这些参数；Experience 和 Skill 仅有一个文本通道，不接受融合参数。
+当前实现的融合方法为 `rrf`（Reciprocal Rank Fusion，倒数排名融合）。统一 Experience、Topic 和 Atomic Memory 检索通过 `fusion`
+开放这些参数。Skill 只有一个文本通道，不接受融合参数。
 
 Family 支持范围、准入、模式和请求限制见[检索 Artifact](search-artifacts.md)。
 
@@ -56,6 +57,9 @@ retrieval(x) = raw_rrf(x) / upper
 
 | Family | 模式 | 合法权重键 |
 | --- | --- | --- |
+| Experience | `text` | `text` |
+| Experience | `vector` | `trigger_vector`、`resolution_vector` |
+| Experience | `hybrid` | `text`、`trigger_vector`、`resolution_vector` |
 | Topic | `text` | `topic_fts`、`detail_fts` |
 | Topic | `vector` | `topic_vector`、`detail_vector` |
 | Topic | `hybrid` | `topic_fts`、`topic_vector`、`detail_fts`、`detail_vector` |
@@ -66,8 +70,11 @@ retrieval(x) = raw_rrf(x) / upper
 未启用或未知的通道键即使权重为 `0` 也会被拒绝：
 
 - **Topic 省略模式**：显式提供向量权重键即要求向量能力，不再默认改用文本检索。
-- **Atomic 省略模式**：默认使用文本模式，仅在显式选择向量或混合模式时接受 `vector` 权重键。
+- **Experience 和 Atomic 省略模式**：默认使用文本模式，仅在显式选择向量或混合模式时接受向量通道的权重键。
 - **能力约束**：准入与部署能力检查照常生效，修改权重不能启用未部署的通道。
+
+Experience 混合检索将部署级向量权重平分给问题和解决办法两路。默认配置下省略 `fusion` 时，文本、问题和解决办法
+三路的权重比为 `2:1:1`。显式指定 `rrf` 但未设置权重时，三个通道的权重均为 `1`。
 
 ## 示例：为两个文本通道设置不同权重
 

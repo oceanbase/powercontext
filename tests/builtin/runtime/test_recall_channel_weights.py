@@ -229,8 +229,10 @@ def test_composition_passes_recall_weights_to_regular_and_topic_worker_contexts(
 
     async def scenario() -> None:
         async with composition.open_builtin_contexts(config) as contexts:
+            assert contexts.recall_channel_weights == expected
             assert contexts.repositories.topic_memories.recall_channel_weights == expected
         async with composition.open_builtin_contexts(config, _topic_memory_worker=True) as worker_contexts:
+            assert worker_contexts.recall_channel_weights == expected
             assert worker_contexts.repositories.topic_memories.recall_channel_weights == expected
 
     asyncio.run(scenario())

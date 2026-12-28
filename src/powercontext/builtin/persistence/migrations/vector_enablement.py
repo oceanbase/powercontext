@@ -167,6 +167,12 @@ class NativeVectorEnablement:
             self.statements.append(definitions[name])
             state["tables"][name] = copy.deepcopy(destination["tables"][name])
             self.prefixes.append(copy.deepcopy(state))
+        for extension in profile.revision_layouts.values():
+            for statement in extension.get("mysql", ()):
+                name, _ = _parse_table(statement)
+                self.statements.append(statement)
+                state["tables"][name] = copy.deepcopy(destination["tables"][name])
+                self.prefixes.append(copy.deepcopy(state))
         declaration = profile.layout["mysql_profile_table"]
         name, layout = _parse_table(declaration)
         self.statements.append(declaration)

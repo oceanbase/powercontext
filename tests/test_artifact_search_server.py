@@ -304,10 +304,49 @@ def test_artifact_search_http_reports_family_validation_paths_and_nonfinite_nest
     assert "private-query" not in str(mode.json()) + str(nested.json())
 
 
-@pytest.mark.parametrize("family", ["experience", "skill"])
-def test_sqlite_artifact_search_http_returns_exact_current_revision_and_lineage(family: str, tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("controls", "path"),
+    [
+        ({"mode": "text", "admission": {"min_semantic_similarity": 0.3}}, ["admission", "min_semantic_similarity"]),
+        ({"mode": "vector", "admission": {"lexical_coverage": 0.5}}, ["admission", "lexical_coverage"]),
+        ({"mode": "vector", "admission": {"lexical_min_matched_terms": 2}}, ["admission", "lexical_min_matched_terms"]),
+        (
+            {"mode": "vector", "fusion": {"method": "rrf", "params": {"weights": {"vector": 1}}}},
+            ["fusion", "params", "weights", "vector"],
+        ),
+        (
+            {"fusion": {"method": "rrf", "params": {"weights": {"trigger_vector": 1}}}},
+            ["fusion", "params", "weights", "trigger_vector"],
+        ),
+        ({"fusion": {"method": "rrf", "params": {"weights": {"text": 0}}}}, ["fusion", "params", "weights"]),
+        ({"fusion": {"method": "rrf", "params": {"rank_constant": 0}}}, ["fusion", "params", "rank_constant"]),
+    ],
+)
+def test_experience_search_http_reports_exact_control_paths(controls, path) -> None:
+    from powercontext.builtin.artifacts.experience import ExperienceSearchRequest
+
+    class ExperienceSearcher:
+        family = "custom-family"
+        request_type = ExperienceSearchRequest
+
+        async def search(self, *args, **kwargs):
+            pytest.fail("invalid controls must not execute a search")
+
+    with _client(cast(Any, ExperienceSearcher())) as client:
+        response = client.post(PATH, json={"query": "private-query", **controls})
+    assert response.status_code == 422
+    assert response.json()["error"]["details"]["errors"][0]["loc"] == path
+    assert "private-query" not in response.text
+
+
+@pytest.mark.parametrize(("family", "mode"), [("experience", "text"), ("skill", "text"), ("experience", "hybrid")])
+def test_sqlite_artifact_search_http_returns_exact_current_revision_and_lineage(
+    family: str, mode: str, tmp_path
+) -> None:
     from powercontext.builtin.artifacts.experience import ExperienceContent
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.artifacts.skill import SkillContent
+    from powercontext.builtin.inference import EmbeddingResult
     from powercontext.builtin.persistence.sqlite import SQLiteConfig
     from powercontext.builtin.runtime import (
         ApproveCandidateRequest,
@@ -321,8 +360,15 @@ def test_sqlite_artifact_search_http_returns_exact_current_revision_and_lineage(
     from powercontext.server.factory import create_server_app
     from powercontext.server.settings import ServerSettings
 
+    class Embedding:
+        profile = EmbeddingProfile(profile_id="experience-http", model="fixture", dimension=3)
+
+        async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+            return EmbeddingResult(vectors=((1.0, 0.0, 0.0),) * len(texts))
+
     app = create_server_app(
-        settings=ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'http.db'}"))
+        settings=ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'http.db'}")),
+        embedding_model=Embedding() if mode == "hybrid" else None,
     )
 
     async def seed():
@@ -368,14 +414,16 @@ def test_sqlite_artifact_search_http_returns_exact_current_revision_and_lineage(
         assert client.portal is not None
         scope, refs, source, content = client.portal.call(seed)
         path = f"/v1/scopes/{scope}/artifacts/{family}/search"
-        plain = client.post(path, json={"query": "newmarker", "limit": 200})
-        scored = client.post(path, json={"query": "newmarker", "limit": 200, "include_scores": True})
-        rejected = client.post(path, json={"query": "newmarker", "min_score": 1})
+        request = {"query": "newmarker", "limit": 200, "mode": mode}
+        plain = client.post(path, json=request)
+        scored = client.post(path, json={**request, "include_scores": True})
+        threshold = {"query": "oldmarker", "min_score": 0.75} if mode == "hybrid" else {"min_score": 1}
+        rejected = client.post(path, json={**request, **threshold})
         old = client.post(path, json={"query": "oldmarker"})
         for field, value in (
             ("mode", "semantic"),
             ("filters", {"tags": ["unsupported"]}),
-            ("fusion", {"method": "rrf"}),
+            ("fusion", {"method": "unsupported"}),
             ("rerank", {}),
         ):
             invalid = client.post(path, json={"query": "newmarker", field: value})
@@ -390,7 +438,11 @@ def test_sqlite_artifact_search_http_returns_exact_current_revision_and_lineage(
     assert item["lineage"]["artifacts"] == [refs[0].model_dump(mode="json")]
     assert "scores" not in item
     assert scored.json()["results"][0]["artifact_id"] == item["artifact_id"]
-    assert scored.json()["results"][0]["scores"]["channels"]["text"]["raw"] < 0
+    channels = scored.json()["results"][0]["scores"]["channels"]
+    assert channels["text"]["raw"] < 0
+    if mode == "hybrid":
+        expected = {"raw": 0, "metric": "l2_distance", "higher_is_better": False}
+        assert channels["trigger_vector"] == channels["resolution_vector"] == expected
     assert rejected.json() == old.json() == {"results": []}
 
 

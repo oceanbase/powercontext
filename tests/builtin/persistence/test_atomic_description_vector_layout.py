@@ -123,6 +123,7 @@ def test_description_upgrade_preserves_registered_owner_recovery_and_evidence(tm
     for revision in appended:
         del manifest["sqlite_fingerprints"][revision]
         del manifest["domain_readiness"][revision]
+        manifest.get("vector_profile_extensions", {}).get("revisions", {}).pop(revision, None)
         manifest.get("mysql_wrappers", {}).pop(revision, None)
     manifest["mysql_state_layouts"] = [
         resource for resource in manifest["mysql_state_layouts"] if resource not in removed_resources
@@ -165,6 +166,7 @@ def test_description_upgrade_preserves_registered_owner_recovery_and_evidence(tm
         "plugin_artifacts",
         "source_collection",
         "vector_backfill",
+        "experience_vectors",
     )
     assert upgraded.evidence_path.read_bytes() == original_evidence_bytes
     assert (

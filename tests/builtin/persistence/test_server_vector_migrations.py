@@ -158,6 +158,62 @@ def test_vector_upgrade_preserves_history_shape_and_matches_fresh_storage(tmp_pa
         assert searched.json()["hits"][0]["memory"]["text"] == "New vectors remain searchable after maintenance."
 
 
+@pytest.mark.parametrize("damage", ["profile", "channel", "length", "helper", "inactive"])
+def test_vector_verify_rejects_corrupt_experience_projection(tmp_path, damage):
+    from powercontext.builtin.records import ArtifactWrite
+    from powercontext.builtin.runtime import open_builtin_runtime
+    from powercontext.builtin.scope import ScopeDraft
+
+    embedding = profile(3)
+    database = tmp_path / "experience.db"
+    bundle = server_bundle(embedding_profile=embedding)
+    runner = SQLiteMigrationRunner(database, bundle, configuration=configuration(embedding))
+    apply(runner)
+
+    async def seed():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"))
+        # Only the serving runtime persists completion, which enables full membership verification.
+        async with open_builtin_runtime(
+            config, embedding_model=ControlledEmbedding(embedding), _run_vector_backfill=True
+        ) as runtime:
+            assert runtime.scopes is not None
+            scope = await runtime.scopes.create(
+                ScopeDraft(title="Experience", summary="Vector validation", idempotency_key="experience-vectors")
+            )
+            await runtime.records.for_scope(scope.scope_id).create_artifact(
+                "experience",
+                ArtifactWrite(
+                    content={"situation": "rollback", "action": "revert", "outcome": "recovered", "lesson": "verify"}
+                ),
+            )
+
+    asyncio.run(seed())
+    assert runner.verify().state == "ready"
+    with closing(connect(database)) as connection, connection:
+        if damage == "profile":
+            connection.execute("UPDATE pc_experience_embeddings SET profile_fingerprint='wrong'")
+        elif damage == "channel":
+            connection.execute("UPDATE pc_experience_embeddings SET channel='unknown' WHERE channel='trigger'")
+        elif damage in {"length", "inactive"}:
+            connection.execute("UPDATE pc_artifact_heads SET lifecycle_state='deprecated' WHERE family='experience'")
+            if damage == "length":
+                connection.execute("UPDATE pc_experience_embeddings SET embedding=x'0102'")
+        else:
+            connection.execute("DELETE FROM pc_experience_vec")
+    with pytest.raises(MigrationError) as error:
+        runner.verify()
+    assert error.value.code == (
+        "projection_verification_failed" if damage in {"helper", "inactive"} else "embedding_profile_mismatch"
+    )
+    engine = create_engine("sqlite://", creator=lambda: connect(database))
+    try:
+        with engine.connect() as connection, pytest.raises(MigrationError) as startup_error:
+            check_server_schema(connection)
+        assert startup_error.value.code == error.value.code
+    finally:
+        engine.dispose()
+
+
 def test_vector_configuration_change_is_rejected_without_rebuilding_helpers(tmp_path):
     database = tmp_path / "managed.db"
     embedding = profile(3)

@@ -466,6 +466,53 @@ def test_spawned_family_restores_trusted_identity_and_persists_noop_ack(tmp_path
     asyncio.run(scenario())
 
 
+def test_experience_worker_embeds_before_automatic_publication(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from sqlalchemy import text
+
+    from powercontext.builtin.inference.models import EmbeddingResult
+    from powercontext.builtin.runtime import composition
+
+    path = tmp_path / "automatic.db"
+
+    class Embedding:
+        profile = EmbeddingProfile(profile_id="test", model="fixture", dimension=2)
+
+        async def embed(self, texts):
+            # Another writer must be able to start while the model is running.
+            with closing(sqlite3.connect(path, timeout=1)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+            return EmbeddingResult(vectors=((1.0, 0.0),) * len(texts))
+
+    async def models(*args, **kwargs):
+        return Embedding(), None
+
+    async def pipelines(*args, **kwargs):
+        return None, None, ExperiencePipeline()
+
+    monkeypatch.setattr(composition, "_embedding_models", models)
+    monkeypatch.setattr(composition, "_generation_pipelines", pipelines)
+
+    async def scenario():
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}")
+        initial = BuiltinConfig(database=database, inference=InferenceConfig(generation_model="test"))
+        async with open_builtin_contexts(initial, embedding_model=Embedding()) as contexts:
+            _, assignment = await prepare(contexts, "experience")
+            config = BuiltinConfig(
+                database=database,
+                inference=initial.inference,
+                runtime=RuntimeConfig(experience_auto_approve_scopes=(assignment.scope_id,)),
+            )
+            await _run_family_worker(FamilyWorkerSpec(config=config), assignment)
+            async with contexts.database.transaction() as connection:
+                channels = await connection.scalars(text("SELECT channel FROM pc_experience_embeddings"))
+                assert sorted(channels) == ["resolution", "trigger"]
+
+    asyncio.run(scenario())
+
+
 def test_profile_worker_rejects_a_different_vector_profile_without_opening_embedding_provider(tmp_path):
     class Embedding:
         profile = EmbeddingProfile(

@@ -86,6 +86,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 - **普通启动与初始化**：普通 Server 启动只做只读就绪检查，不修补已有库。空的本地持久 SQLite/seekDB 可按同一版本链初始化；OceanBase 须先执行显式迁移命令初始化。内存 SQLite 仅作临时运行时存储。
 - **Server Identity**：受管库上的 identity 初始化只检查已登记表，不执行 DDL；首次创建与已停止副本的显式轮换沿用原有事务语义。
 - **归档恢复中断**：[可移植归档恢复](portable-archive.md)中断后，请使用同一校验通过的归档重新执行 `powercontext archive restore <bundle> --yes`；普通启动与 worker 会拒绝检索索引不完整的库。
+- **Experience 向量**。受管库首次启用向量或升级到支持 Experience 向量的版本时，`db-migrate` 准备表和索引。重启 Server 后，由[在线向量补算](vector-backfill.md)处理存量经验并维护进度。
 - **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已受管无向量库不可直接切换启用向量，缺少 Code 表的受管库不可隐式扩展。
 - **seekDB 依赖版本**：嵌入式 seekDB 必须固定使用 `pylibseekdb==1.4.0.post2`（含恢复事务锁修复）。
 - **局部原型 Bundle**：`--bundle artifacts`（自 `p0001` 起）与 `--bundle topic-memory-recovery` 仅处理各自登记布局，输出 `server_ready=false`，不得将其版本号标记为完整 Server 版本。
@@ -116,6 +117,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
+| `000` | — | — | `000` | Dream 历史索引、可选的 Gateway 状态、在线向量补算进度与 Experience 向量 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 

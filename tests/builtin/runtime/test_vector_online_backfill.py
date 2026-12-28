@@ -155,6 +155,63 @@ def test_standalone_runtime_does_not_start_backfill_during_export_or_maintenance
         assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
 
 
+def test_experience_first_enable_serves_text_until_both_vectors_are_ready(tmp_path):
+    from powercontext.builtin.runtime import open_builtin_runtime
+    from tests.builtin.runtime.test_artifact_search import _approve, _scope
+
+    path = tmp_path / "experience.db"
+    migrate(path)
+
+    async def seed():
+        async with open_builtin_runtime(BuiltinConfig(database=settings(path).database)) as runtime:
+            scope = await _scope(runtime)
+            ref, _ = await _approve(runtime, scope, "experience", "Historical rollback")
+            return scope, ref
+
+    scope, ref = asyncio.run(seed())
+    runner, _ = migrate(path, PROFILE)
+    model = BlockingEmbedding()
+    endpoint = f"/v1/scopes/{scope}/artifacts/experience/search"
+
+    def prepare_mode(client):
+        response = client.post(
+            "/v1/context/prepare",
+            json={
+                "scope_id": scope,
+                "query": "rollback",
+                "include_receipt": True,
+                "assembly": {"sections": [{"family": "experience", "limit": 1}]},
+            },
+        )
+        assert response.status_code == 200, response.text
+        groups = response.json()["receipt"]["retrieval"]["searches"]
+        return next(group["mode"] for group in groups if group["family"] == "experience")
+
+    with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
+        assert model.started.wait(5)
+        states = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
+        assert states["experience"]["status"] == "running"
+        assert prepare_mode(client) == "fts"
+        assert states["atomic-memory"]["status"] == states["topic-memory"]["status"] == "ready"
+        assert client.post(endpoint, json={"query": "rollback"}).json()["results"][0]["artifact_id"] == ref.artifact_id
+        for mode in ("vector", "hybrid"):
+            response = client.post(endpoint, json={"query": "rollback", "mode": mode})
+            assert response.status_code == 503, response.text
+            assert response.json()["error"]["code"] == "vector_not_ready"
+        model.release.set()
+        wait_ready(client, "experience")
+        assert prepare_mode(client) == "hybrid"
+        response = client.post(endpoint, json={"query": "rollback", "mode": "hybrid"})
+        assert response.status_code == 200, response.text
+        assert response.json()["results"][0]["artifact_id"] == ref.artifact_id
+    assert runner.verify().state == "ready"
+    with sqlite3.connect(path) as connection:
+        assert set(connection.execute("SELECT channel FROM pc_experience_embeddings")) == {
+            ("trigger",),
+            ("resolution",),
+        }
+
+
 def test_first_enable_at_current_head_serves_fts_then_publishes_ready(tmp_path):
     path = tmp_path / "managed.db"
     seed_history(path)

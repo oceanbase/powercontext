@@ -36,7 +36,7 @@ The built-in deployment currently exposes these capabilities through this route:
 
 | Family | Unified search | Modes and default | Searchable content |
 | --- | --- | --- | --- |
-| `experience` | Supported | `text`; omitted mode selects text | Approved, active Experience heads |
+| `experience` | Supported | `text` by default; `vector` and `hybrid` on SQLite, OceanBase, and seekDB with configured Embedding | Approved, active Experience heads |
 | `skill` | Supported | `text`; omitted mode selects text | Approved, active managed Skill heads; external Skill catalogs are excluded |
 | `topic-memory` | Supported | `text`, `vector`, `hybrid`; default is hybrid with configured Embedding, otherwise text | Current Topic Memory heads, including title/summary and detail channels |
 | `atomic-memory` | Supported | `text`, `vector`, `hybrid`; default is text | Active independent Atomic Memory heads in the readable Scope |
@@ -46,7 +46,7 @@ The built-in deployment currently exposes these capabilities through this route:
 | `prompt` | Unsupported | No relevance search through this route | See [Manage Prompts](manage-prompts.md) |
 
 Sources are evidence and Tags are metadata; neither is an Artifact Family for this route. The deployment must have
-the selected Family's retrieval index enabled. Topic and Atomic vector and hybrid modes also require a compatible configured
+the selected Family's retrieval index enabled. Experience, Topic and Atomic vector and hybrid modes also require a compatible configured
 Embedding model and index Profile. See [Configure vector search](configure-vector-search.md) for deployment settings.
 
 ## Common controls and limits
@@ -60,11 +60,11 @@ Embedding model and index Profile. See [Configure vector search](configure-vecto
 | `admission` | Optional object | Controls whether a retrieved candidate may contribute; fields are described below. |
 | `min_score` | Optional finite number in `[0, 1]` | Keeps only results whose normalized retrieval score is at least this value. Omitted means no score threshold. |
 | `include_scores` | Boolean, default `false` | Adds retrieval and available channel scores to each result. |
-| `fusion` | Optional object | Topic and Atomic expose `rrf`; see [Fusion algorithms and parameters](search-fusion.md). |
+| `fusion` | Optional object | Experience, Topic, and Atomic expose `rrf`; see [Fusion algorithms and parameters](search-fusion.md). |
 
 Omit optional fields to use their defaults. Explicit `null`, unknown fields, numeric strings, and booleans in numeric
 fields are rejected. `limit` must be an integer; `include_scores` must be a JSON boolean. Request `rerank` and the
-`weighted_score` fusion method are unsupported. Experience and Skill reject `fusion` entirely.
+`weighted_score` fusion method are unsupported. Skill rejects `fusion` entirely.
 
 Thresholds are applied after admission and score calculation, before the final limit. The search does not add lower
 scoring candidates to fill a result after `min_score` removes hits. Enabling scores changes only response metadata;
@@ -92,9 +92,86 @@ Let `n` be the number of distinct analyzed query terms. A query with at most two
 Longer queries require at least `max(lexical_min_matched_terms, ceil(lexical_coverage × n))` matching terms. This admission
 check precedes scoring and truncation. Unapproved or inactive heads cannot enter the result.
 
-Their normalized score is `relevance / (1 + relevance)`, where relevance is the negated SQLite BM25 raw score or the
-OceanBase MATCH raw score. Both backends produce scores in `[0, 1]`, but their scales differ. Choose `min_score` from
-observed results for your backend and workload; there is no shared recommended threshold across backends.
+By default, Skill and Experience text search score each hit as `relevance / (1 + relevance)`. Here `relevance` is
+the negated SQLite BM25 score or the native MATCH score on OceanBase and seekDB. Scores fall in `[0, 1]`, but the
+scales differ across backends. Choose `min_score` using examples from your deployment.
+
+For Experience, explicitly setting `fusion.method` to `rrf` in `text` mode scores hits by their position in the
+text ranking. The first hit scores `1`. In this case `min_score` applies to the [normalized RRF score](search-fusion.md).
+
+## Experience vector and hybrid search
+
+Pass `"mode": "vector"` or `"mode": "hybrid"` to the Experience search endpoint with a unit-normalized
+[Embedding model](configure-vector-search.md) configured on SQLite, OceanBase, or seekDB. The `text` channel uses
+SQLite FTS5 or native FULLTEXT with the lexical admission rules above. Both vector channels use exact sqlite-vec
+L2 search on SQLite and approximate VECTOR/HNSW search on OceanBase and seekDB.
+
+Vector mode ranks problems (`trigger_vector`) and solutions (`resolution_vector`) separately using one query vector.
+Each channel admits matches with cosine similarity at least `admission.min_semantic_similarity` (default `0.3`,
+range `[-1, 1]`). Hybrid mode adds `text`. A match in any positive-weight channel can qualify. Matching multiple
+channels adds their [RRF contributions](search-fusion.md) to one result.
+
+By default, vector mode weights both rankings equally. Hybrid mode assigns `recall_fts_weight` to text and half
+of `recall_vector_weight` to each vector ranking. To rank only by the problem, set the solution weight to zero.
+
+```json
+{
+  "query": "database connection pool exhausted",
+  "mode": "vector",
+  "fusion": {"method": "rrf", "params": {"weights": {"resolution_vector": 0}}}
+}
+```
+
+Explicit `fusion` replaces deployment weights. Unspecified weights default to `1` and `rank_constant` defaults to `60`.
+Zero-weight channels still run and can appear in `scores.channels` when another channel selects the result.
+Only enabled channels can have weights, and their total must be positive. `min_score` applies to the normalized
+retrieval score. Explicit vector and hybrid requests surface embedding or storage failures.
+
+Each active Experience stores two vectors in `pc_experience_embeddings`. Each row records the revision, input hash
+and a model profile fingerprint that includes the version of the input rules.
+
+- `trigger` represents the problem. It combines `failure.signature.recall_cue`, `failure.signature.symptom`
+  and `situation` in order, skipping absent fields.
+- `resolution` represents the solution. It combines `lesson`, `action` and `outcome` in order.
+
+Prepare uses the same ranking rules as hybrid search without a `fusion` override. Text, problem and solution
+rank independently with a default weight ratio of `2:1:1`. Both vector channels share one query vector.
+When both match, both contribute to the score of a single result. Prepare uses deployment weights and
+does not accept per-request `fusion` overrides.
+
+Approval, direct writes, publication, merges and restores generate vectors before committing
+the current revision, full-text index and vectors in one transaction. When an Experience becomes inactive, the same
+transaction removes both vectors. SQLite triggers keep the helper index in sync. OceanBase and seekDB select nearest
+neighbors from the vector table alone. Search then loads the selected revisions in a batch. Restarts reuse saved vectors.
+
+### Vector readiness and online backfill
+
+For an existing managed database, stop writers and prepare storage with `db-migrate`. On restart, one Server
+[backfills historical vectors online](../operate/vector-backfill.md) while text search and writes remain available.
+Check `vector_backfill.experience.status` in `GET /v1/capabilities?include_vector_backfill=true`.
+While the status is `running`, `verifying` or
+`failed`, explicit vector and hybrid searches return HTTP 503 (`vector_not_ready`). Prepare uses text without
+requesting a query vector for Experience. Once the database reaches `ready`, Prepare switches to hybrid automatically.
+It can still use text if its shared embedding wait budget expires or the model is temporarily unavailable.
+Search defaults to text regardless of readiness.
+
+Managed databases reject invalid channels, incompatible profiles and schema mismatches. Both final backfill verification
+and subsequent managed database checks reject vectors that have no matching active revision. SQLite also checks vector
+byte lengths and helper contents. If backfill fails, check `last_error_code`, resolve the cause and restart the Server
+to resume from the last committed batch.
+
+Unmanaged databases have no online backfill worker. With embeddings enabled, the runtime checks Atomic Memory and
+Experience across the database at startup. Each active Experience must have both vectors for its current revision
+and embedding profile. A missing or incompatible vector in any Scope, or a vector for an inactive revision,
+blocks startup with `ArtifactSearchUnavailable`.
+
+An existing text-only database can still open with its original configuration. To enable embeddings, use
+`powercontext archive export` with that configuration to export the Scopes you need. Run `powercontext archive restore`
+on a new database with embeddings enabled. Restore generates the vectors. See [Portable archives](../operate/portable-archive.md).
+
+With embeddings configured, writes and archive restores synchronously generate document vectors before publishing
+their results. This adds model calls and latency. Document embedding usage is attributed to `experience_indexing`
+and query embedding usage to `experience_recall`.
 
 ## Topic Memory controls
 
@@ -225,22 +302,24 @@ scores of channels that admitted this result:
 | --- | --- | --- |
 | `sqlite_bm25` | Signed SQLite FTS BM25 score | Lower; matching scores are negative |
 | `oceanbase_match` | OceanBase MATCH relevance | Higher |
-| `l2_distance` | Topic or Atomic vector L2 distance | Lower |
+| `l2_distance` | Experience, Topic, or Atomic vector L2 distance | Lower |
 
-Experience and Skill use `text`; Atomic uses `text` and `vector`; Topic uses the four names above. Missing channels
+Skill uses `text`. Experience uses `text`, `trigger_vector` and `resolution_vector` according to the mode.
+Atomic uses `text` and/or `vector`. Topic uses the four names above. Missing channels
 are omitted, with no fabricated zero. An admitted zero-weight channel can still appear in metadata when another
 channel selects the same Artifact. Topic detail raw scores belong to the representative detail chunk selected by that channel.
 
 Raw values are backend and query dependent; they are not a universal similarity scale across queries or backends.
-Topic and Atomic channel raw values are FTS scores or vector distances, not RRF contributions. Scores belong to this search
+Channel raw values describe FTS relevance or vector distance. Scores belong to this search
 response and do not alter persisted Artifact content or lineage. With `include_scores: false`, `scores` is omitted.
 
 ## Failures and existing interfaces
 
 An unknown Family returns `404`. A known Family without unified search, an unavailable configured search capability,
 or an unsupported parameter returns `422`. Invalid requests report the parameter path; changing the limit or using
-an empty Scope does not bypass validation. Model timeout/unavailability returns a service error when fallback is
-not permitted (`503`). Implementation and storage failures remain failures, rather than successful empty results.
+an empty Scope does not bypass validation. Explicit vector or hybrid search returns HTTP `503` with
+`vector_not_ready` while historical vectors are pending verification or backfill has failed. A timeout or unavailable
+model also returns `503` when fallback is disabled. Storage and implementation errors surface as failures.
 
 Unified search preserves the dedicated Atomic and Topic search behavior, Skill Library search, and existing
 SDK/internal Experience recall. Legacy Memory collections are removed from public Artifact storage by the offline

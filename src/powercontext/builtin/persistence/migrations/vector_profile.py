@@ -29,6 +29,7 @@ from sqlalchemy.exc import OperationalError
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.persistence.atomic_memory_index import atomic_memory_profile_fingerprint
+from powercontext.builtin.persistence.experience_vectors import experience_profile_fingerprint
 
 from .models import MigrationError, digest
 
@@ -76,6 +77,16 @@ class ServerVectorProfile:
             .replace("__VECTOR_BYTES__", str(profile.dimension * 4))
             .replace("__ATOMIC_FINGERPRINT__", atomic_memory_profile_fingerprint(profile))
         )
+        # Extensions belong to their revision; the frozen baseline profile retains its checksum.
+        self.revision_layouts = {
+            revision: json.loads(
+                (directory / resource)
+                .read_text(encoding="utf-8")
+                .replace("__DIMENSION__", str(profile.dimension))
+                .replace("__EXPERIENCE_FINGERPRINT__", experience_profile_fingerprint(profile))
+            )
+            for revision, resource in manifest.get("vector_profile_extensions", {}).get("revisions", {}).items()
+        }
         if self.layout.get("format") != "powercontext.server-vector-profile.v1":
             raise MigrationError("invalid_bundle", "The Server vector schema registration is invalid.")
         self.checksum = digest({
@@ -127,6 +138,8 @@ class ServerVectorProfile:
             for statement in self.layout["sqlite"][operations[revision]]:
                 connection.exec_driver_sql(statement)
         for statement in self._sqlite_additions.get(revision, ()):
+            connection.exec_driver_sql(statement)
+        for statement in self.revision_layouts.get(revision, {}).get("sqlite", ()):
             connection.exec_driver_sql(statement)
 
     def verify_declaration(self, connection: Connection, *, required: bool) -> None:

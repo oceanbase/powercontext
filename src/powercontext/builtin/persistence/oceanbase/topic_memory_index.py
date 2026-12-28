@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from typing import Any
@@ -42,7 +41,6 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy.dialects.mysql import match
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import CompoundSelect, Select, Subquery
 from typing_extensions import override
@@ -77,7 +75,6 @@ from powercontext.limits import MAX_ARTIFACT_ID_LENGTH, MAX_SCOPE_ID_LENGTH
 
 _TOPIC_FTS_INDEX = "ix_pc_topic_memory_active_topics_fts"
 _CHUNK_FTS_INDEX = "ix_pc_topic_memory_active_chunks_fts"
-_INDEX_DDL_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8, 1.6)
 _TOPIC_VECTOR_TABLE = "pc_topic_memory_vector_topics"
 _CHUNK_VECTOR_TABLE = "pc_topic_memory_vector_chunks"
 _TOPIC_VECTOR_INDEX = "ix_pc_topic_memory_vector_topics_embedding"
@@ -408,20 +405,9 @@ class OceanBaseTopicMemoryVectorIndex:
                     "vector",
                     f"OceanBase projection {table.name} uses {actual!r}; expected {expected}",
                 )
-        for attempt in range(len(_INDEX_DDL_RETRY_DELAYS) + 1):
-            try:
-                await connection.run_sync(lambda sync: self._topic_index.create(sync, checkfirst=True))
-            except OperationalError as error:
-                if (
-                    error.orig is None
-                    or not error.orig.args
-                    or error.orig.args[0] != 1205
-                    or attempt == len(_INDEX_DDL_RETRY_DELAYS)
-                ):
-                    raise
-                await asyncio.sleep(_INDEX_DDL_RETRY_DELAYS[attempt])
-            else:
-                return
+        from powercontext.builtin.persistence.oceanbase.vector_index import ensure_vector_index
+
+        await ensure_vector_index(connection, self._topic_index)
 
     async def validate_current(self, connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None) -> None:
         await validate_current_topic_vectors(

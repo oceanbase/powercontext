@@ -29,6 +29,7 @@ from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile, SQLiteTopicMemoryVectorIndex
 from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
+from powercontext.builtin.persistence.sqlite.experience_vectors import SQLiteExperienceVectorIndex
 from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
 from powercontext.builtin.runtime.vector_backfill import VectorBackfillManager
@@ -62,7 +63,11 @@ async def _open(path, *, vector=_VECTOR):
     async with SQLiteProfile.open(config, tables=(), load_vector_extension=True) as profile:
         yield VectorBackfillManager(
             profile.database,
-            BackfillProjections(SQLiteAtomicMemoryIndex(PROFILE), SQLiteTopicMemoryVectorIndex(PROFILE)),
+            BackfillProjections(
+                SQLiteAtomicMemoryIndex(PROFILE),
+                SQLiteTopicMemoryVectorIndex(PROFILE),
+                SQLiteExperienceVectorIndex(PROFILE),
+            ),
             lambda: _Embedding(vector),
             VectorReadiness(enabled=True),
             embedding_batch_size=10,

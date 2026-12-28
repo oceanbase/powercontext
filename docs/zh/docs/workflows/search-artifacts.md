@@ -33,7 +33,7 @@ Content-Type: application/json
 
 | Family | 统一检索 | 模式与默认策略 | 检索内容 |
 | --- | --- | --- | --- |
-| `experience` | 支持 | `text`；省略模式时使用文本检索 | 已批准、处于 active 状态的 Experience head |
+| `experience` | 支持 | 默认 `text`，配置 Embedding 的 SQLite、OceanBase 和 seekDB 支持 `vector` 和 `hybrid` | 已批准、处于 active 状态的 Experience head |
 | `skill` | 支持 | `text`；省略模式时使用文本检索 | 已批准、处于 active 状态的托管 Skill head；不检索外部 Skill 目录 |
 | `topic-memory` | 支持 | `text`、`vector`、`hybrid`；配置 Embedding 时默认混合检索，否则默认文本检索 | Topic Memory 当前 head，分别检索标题/摘要和详情通道 |
 | `atomic-memory` | 支持 | `text`、`vector`、`hybrid`；默认文本检索 | 可读取 Scope 内处于 active 状态的独立 Atomic Memory head |
@@ -43,7 +43,7 @@ Content-Type: application/json
 | `prompt` | 不支持 | 此入口不提供相关性检索 | 见[管理 Prompt](manage-prompts.md) |
 
 > [!NOTE]
-> Source 是证据、Tag 是元数据，两者不属于 Artifact Family。使用统一检索前，部署须启用对应 Family 的索引；Topic 与 Atomic 的向量/混合模式还要求配置兼容的 Embedding 模型和索引 Profile，详见[配置向量检索](configure-vector-search.md)。
+> Source 是证据、Tag 是元数据，两者不属于 Artifact Family。使用统一检索前，部署须启用对应 Family 的索引；Experience、Topic 与 Atomic 的向量/混合模式还要求配置兼容的 Embedding 模型和索引 Profile，详见[配置向量检索](configure-vector-search.md)。
 
 ## 通用参数与限制
 
@@ -56,9 +56,9 @@ Content-Type: application/json
 | `admission` | 可省略对象 | 决定候选能否进入评分，字段见下文 |
 | `min_score` | 可省略有限数值 `[0, 1]` | 仅保留归一化分数不低于该值的结果；省略时不设阈值 |
 | `include_scores` | 布尔值，默认 `false` | 为每条结果附加归一化评分与通道原分 |
-| `fusion` | 可省略对象 | Topic 和 Atomic 开放 `rrf`，见[融合算法与参数](search-fusion.md) |
+| `fusion` | 可省略对象 | Experience、Topic 和 Atomic 开放 `rrf`，见[融合算法与参数](search-fusion.md) |
 
-- **严格类型校验**：使用默认值时请省略字段；显式 `null`、未知字段、数字字符串及数值位上的布尔值均被拒绝。`rerank` 与 `weighted_score` 融合暂未开放；Experience 和 Skill 不接受 `fusion`。
+- **严格类型校验**：使用默认值时请省略字段；显式 `null`、未知字段、数字字符串及数值位上的布尔值均被拒绝。`rerank` 与 `weighted_score` 融合暂未开放；Skill 不接受 `fusion`。
 - **过滤顺序**：准入与评分完成后，先按 `min_score` 过滤再按 `limit` 截断（过滤后不用更低分候选补齐）。开启 `include_scores` 仅追加元数据，不改变候选与排序。
 
 ## 统一分词
@@ -77,7 +77,70 @@ Content-Type: application/json
 | `admission.lexical_min_matched_terms` | `2` | 不小于 `1` 的整数 |
 
 - **准入计算**：设 `n` 为分析去重后的查询词数。`n <= 2` 时至少匹配 1 个词；更长查询至少匹配 `max(lexical_min_matched_terms, ceil(lexical_coverage × n))` 个词。未批准或非 active 的 head 不参与返回。
-- **归一化评分**：公式为 `relevance / (1 + relevance)`（SQLite 取 BM25 原分相反数，OceanBase 取 MATCH 原分）。两者均映射到 `[0, 1]` 但标尺不同，请按实际 backend 与样本确定 `min_score`。
+- **默认评分**。Skill 和 Experience 文本检索默认按 `relevance / (1 + relevance)` 评分。SQLite 的 `relevance` 取 BM25 原分的相反数，OceanBase 和 seekDB 取 MATCH 原分。得分都在 `[0, 1]` 内，但不同后端的标尺不同，请用实际部署中的样本确定 `min_score`。
+- **按名次评分**。Experience 在 `text` 模式下显式指定 `fusion.method` 为 `rrf` 时，按文本检索的名次评分，第一名得 `1` 分。此时 `min_score` 过滤的是[归一化后的 RRF 得分](search-fusion.md)。
+
+## Experience 向量与混合检索
+
+在 SQLite、OceanBase 或 seekDB 上配置单位归一化的 [Embedding 模型](configure-vector-search.md)，然后在 Experience 检索请求中传入
+`"mode": "vector"` 或 `"mode": "hybrid"`。`text` 通道使用 SQLite FTS5 或原生 FULLTEXT，并遵循上述词法准入规则。
+两路向量在 SQLite 上使用 sqlite-vec 精确 L2 检索，在 OceanBase 和 seekDB 上使用原生 VECTOR/HNSW 近似 L2 检索。
+
+向量模式用同一个查询向量，分别按问题（`trigger_vector`）和解决办法（`resolution_vector`）排名。
+每路候选的余弦相似度须达到 `admission.min_semantic_similarity`（默认 `0.3`，范围 `[-1, 1]`）。
+混合模式再加入 `text`。任一正权重通道命中即可入选，多路命中时各路的 [RRF 得分](search-fusion.md) 相加，同一条经验只返回一次。
+
+默认情况下，向量模式两路等权。混合模式将 `recall_fts_weight` 分配给文本，将 `recall_vector_weight` 平分给两路向量。
+只想按问题排名时，可将解决办法的权重设为零。
+
+```json
+{
+  "query": "数据库连接池耗尽",
+  "mode": "vector",
+  "fusion": {"method": "rrf", "params": {"weights": {"resolution_vector": 0}}}
+}
+```
+
+显式指定 `fusion` 会覆盖部署权重，未指定的通道权重默认为 `1`，`rank_constant` 默认为 `60`。
+零权重通道仍会检索，其他通道选中该结果时可在 `scores.channels` 中看到它的命中分数。
+权重只能指定已启用通道，且总和必须为正。
+`min_score` 应用于归一化检索分数。显式向量和混合请求会返回模型或存储故障。
+
+每条有效经验在 `pc_experience_embeddings` 中保存两个向量。两个向量各自记录版本号、输入哈希和包含输入规则版本的模型配置指纹。
+
+- `trigger` 表示问题。按顺序拼接 `failure.signature.recall_cue`、`failure.signature.symptom` 和 `situation`，跳过缺失字段。
+- `resolution` 表示解决办法。按顺序拼接 `lesson`、`action` 和 `outcome`。
+
+Prepare 使用与默认混合检索相同的排序规则。文本、问题和解决办法各自排名，默认权重比为 `2:1:1`。
+两路向量共享一个查询向量。两路都命中时，分数分别计入同一条经验，结果只保留一条。
+Prepare 使用部署权重，暂不支持按请求指定 `fusion`。
+
+审批、直接写入、发布、合并和恢复会在提交前生成向量，在同一个事务中更新当前版本、全文索引和向量索引。
+经验失效时，同一事务会删除它的两条向量。SQLite 通过触发器同步辅助索引。OceanBase 和 seekDB 直接在向量表中
+选取近邻，确定结果后再批量读取对应版本的正文。重启复用已保存的向量。
+
+### 向量就绪状态与在线补算
+
+已有托管数据库先停写并通过 `db-migrate` 准备存储。重启后，单个 Server 会[在线补齐历史向量](../operate/vector-backfill.md)，
+同时继续提供文本检索和写入。可通过 `GET /v1/capabilities?include_vector_backfill=true` 查看 `vector_backfill.experience.status`。
+状态为 `running`、`verifying` 或 `failed` 时，显式向量和混合检索返回 HTTP 503（`vector_not_ready`）。
+Prepare 直接使用文本，不为 Experience 请求查询向量。全库状态变为 `ready` 后，Prepare 自动切换为混合召回。
+共享等待预算耗尽或模型暂时不可用时，Prepare 仍会回退到文本。搜索接口始终默认查文本。
+
+托管库校验会拒绝未知通道、不匹配的模型配置和向量表结构。在线补算完成前的校验和就绪后的托管库校验都会拒绝
+无法对应当前有效版本的向量。SQLite 还会检查向量字节长度和辅助索引内容。
+补算失败时，查看 `last_error_code`，排除故障后重启 Server，即可从上次已提交的批次继续。
+
+非托管数据库没有在线补算任务。启用向量模型后，运行时会在启动时检查全库的 Atomic Memory 和 Experience。
+每条有效经验都必须有两路向量，且与当前版本和向量模型配置匹配。任一 Scope 中的经验缺少向量、向量不匹配，
+或仍有失效版本的向量，都会导致启动失败并抛出 `ArtifactSearchUnavailable`。
+
+原来只使用文本检索的数据库仍可按原配置打开。要启用向量模型，先用原配置执行 `powercontext archive export`
+导出所需的 Scope，再对已启用向量模型的新库执行 `powercontext archive restore`。恢复时会生成向量。
+详见[可移植归档](../operate/portable-archive.md)。
+
+配置向量模型后，写入和归档恢复需要先同步生成文档向量再发布结果，会增加模型调用和延迟。
+文档向量用量记入 `experience_indexing`，查询向量用量记入 `experience_recall`。
 
 ## Topic Memory 参数
 
@@ -184,9 +247,9 @@ Content-Type: application/json
 | --- | --- | --- |
 | `sqlite_bm25` | SQLite FTS 的带符号 BM25 原分 | 越小越好；匹配分数为负数 |
 | `oceanbase_match` | OceanBase MATCH 相关性原分 | 越大越好 |
-| `l2_distance` | Topic 或 Atomic 向量 L2 距离 | 越小越好 |
+| `l2_distance` | Experience、Topic 或 Atomic 向量 L2 距离 | 越小越好 |
 
-- **通道命名与缺省**：Experience 与 Skill 使用 `text`；Atomic 使用 `text`、`vector`；Topic 使用四通道名。未命中通道不输出（不补 `0`）；若其他通道选中同一 Artifact，通过准入但权重为 `0` 的通道仍会出现在 `channels` 中。Topic 详情原分对应所选代表分块。
+- **通道命名与缺省**。Skill 使用 `text`。Experience 按模式使用 `text`、`trigger_vector` 和 `resolution_vector`，Atomic 使用 `text` 和 `vector`，Topic 使用上述四个通道名。未命中通道不输出，若其他通道选中同一 Artifact，通过准入但权重为 `0` 的通道仍会出现在 `channels` 中。Topic 详情原分对应所选代表分块。
 - **分数作用域**：通道原分依赖 backend 与当前查询，代表 FTS 原分或 L2 距离（非 RRF 贡献值），不可跨查询或跨 backend 直接比较。评分仅属于本次响应，不改动存储内容。
 
 ## 故障与原有接口
@@ -197,7 +260,7 @@ Content-Type: application/json
 | --- | --- |
 | `404` | 未知 Family，或已移除的旧 `memory` 统一检索入口 |
 | `422` | 不支持统一检索的已知 Family、未配置所需能力或非法参数（返回具体参数路径；缩小 `limit` 或空 Scope 均不跳过校验） |
-| `503` | 无法降级时的模型超时或不可用；实现与存储故障保留失败状态，不转为成功空结果 |
+| `503` | 历史向量尚未通过验证或补算失败时，显式向量与混合请求返回 `vector_not_ready`。不允许降级时，模型超时或不可用也返回 `503`。实现与存储故障保留失败状态。 |
 
 ### 与原有专用接口的兼容关系
 

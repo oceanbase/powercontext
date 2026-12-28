@@ -243,6 +243,7 @@ def test_native_released_profile_upgrade_prepares_state_without_model_work(backe
     settings = ServerSettings(database=backend.config, mcp=McpConfig(enabled=False))
     with TestClient(create_server_app(settings=settings, embedding_model=model)) as client:
         states = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
+        assert set(states) == {"atomic-memory", "topic-memory", "experience"}
         assert all(state["status"] == "ready" for state in states.values())
     assert not model.started.is_set()
-    assert backend.connections().run(tasks) == 2
+    assert backend.connections().run(tasks) == len(states)

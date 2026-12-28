@@ -811,7 +811,12 @@ def test_mysql_vector_upgrade_preserves_space_and_registered_indexes(
     def verify(connection, _identity, _guard):
         check_server_schema(connection)
         inventory = mysql_inventory(connection)
-        for name in ("pc_atomic_memory_current", "pc_topic_memory_vector_topics", "pc_topic_memory_vector_chunks"):
+        for name in (
+            "pc_atomic_memory_current",
+            "pc_topic_memory_vector_topics",
+            "pc_topic_memory_vector_chunks",
+            "pc_experience_embeddings",
+        ):
             table = inventory["tables"][name]
             assert table["columns"]["embedding"]["type"] == ["vector", [str(dimension)]]
             assert any(index.get("kind") == "vector" for index in table["indexes"].values())

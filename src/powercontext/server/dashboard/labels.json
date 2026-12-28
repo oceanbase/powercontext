@@ -188,6 +188,8 @@
   "generation": "文本生成",
   "memory_indexing": "记忆索引",
   "memory_recall": "记忆检索",
+  "experience_indexing": "经验索引",
+  "experience_recall": "经验检索",
   "skill_generation": "生成技能",
   "handoff_generation": "生成交接",
   "profile_generation": "生成画像",

@@ -61,6 +61,7 @@ from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.dream import DreamRepository
 from powercontext.builtin.persistence.errors import RepositoryError, RepositoryNotFoundError
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
+from powercontext.builtin.persistence.experience_projection import ExperienceProjection, ExperienceProjectionPublisher
 from powercontext.builtin.persistence.family_management import HandoffManagementWriter, PromptManagementWriter
 from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
@@ -114,6 +115,7 @@ class ReviewService:
         candidates: CandidateRepository,
         artifacts: ArtifactRepository,
         experience_index: ExperienceIndex,
+        experience_publisher: ExperienceProjectionPublisher | None = None,
         skill_packages: SkillPackageRepository,
         sources: GenerationSourceAccess,
         id_factory: IdFactory,
@@ -130,6 +132,7 @@ class ReviewService:
         self._candidates = candidates
         self._artifacts = artifacts
         self._experience_index = experience_index
+        self._experience_publisher = experience_publisher or ExperienceProjectionPublisher(experience_index)
         self._skill_packages = skill_packages
         self._sources = sources
         self._id_factory = id_factory
@@ -140,7 +143,9 @@ class ReviewService:
         self._prompt_registry = prompt_registry
         self._authorization_context = authorization_context
         self._bound_connection = connection
-        self.approve_generated: Callable[[AsyncConnection, Candidate[Any]], Awaitable[Candidate[Any]]] | None = None
+        self.generated_approvers: dict[
+            str, Callable[[AsyncConnection, Candidate[Any], ExperienceProjection | None], Awaitable[Candidate[Any]]]
+        ] = {}
         self.authorize_action: Callable[[str, str, Candidate[Any]], Awaitable[None]] | None = None
 
     def configure_authorization(self, authorize: EvidenceAuthorizer, context: AuthorizationContext) -> None:
@@ -352,6 +357,9 @@ class ReviewService:
         canonical_sources = _unique_sources(sources)
         canonical_artifacts = _unique_artifacts(artifacts)
         _validate_reason(reason)
+        projection = None
+        if target is None and family in self.generated_approvers and isinstance(proposal, ExperienceContent):
+            projection = await self._experience_publisher.prepare(proposal, usage_scope_id=self._scope_id)
         async with self._connection() as connection:
             candidate = await self._propose_with_connection(
                 connection,
@@ -363,6 +371,7 @@ class ReviewService:
                 reason=reason,
                 candidate_id=candidate_id,
                 on_commit=on_commit,
+                experience_projection=projection,
             )
         return _reviewed_candidate(candidate)
 
@@ -379,6 +388,7 @@ class ReviewService:
         reason: str | None,
         candidate_id: str | None = None,
         on_commit: CandidateCommitHook | None = None,
+        experience_projection: ExperienceProjection | None = None,
     ) -> ReviewedCandidate:
         candidate = await self._prepare_proposal(
             connection,
@@ -393,8 +403,9 @@ class ReviewService:
         candidate = (await self._candidates.create_many(connection, self._scope_id, (candidate,)))[0]
         if on_commit is not None:
             await on_commit(connection, candidate)
-        if self.approve_generated is not None:
-            candidate = await self.approve_generated(connection, candidate)
+        approver = self.generated_approvers.get(family)
+        if approver is not None and target is None:
+            candidate = await approver(connection, candidate, experience_projection)
         return _reviewed_candidate(candidate)
 
     async def _prepare_proposal(
@@ -671,7 +682,9 @@ class ReviewService:
             )
         return _reviewed_candidate(rejected)
 
-    async def approve(self, candidate_id: str, expected_version: int, /) -> ReviewedCandidate:
+    async def approve(
+        self, candidate_id: str, expected_version: int, /, *, experience_projection: ExperienceProjection | None = None
+    ) -> ReviewedCandidate:
         """Publish once and return the stored result for overlapping approval retries."""
 
         async with self._connection() as connection:
@@ -685,7 +698,7 @@ class ReviewService:
             else nullcontext()
         ):
             try:
-                return await self._approve(current, expected_version)
+                return await self._approve(current, expected_version, experience_projection)
             except (ArtifactTargetConflictError, CandidateTerminalError, RevisionConflictError):
                 # Another instance can publish after our pending read. Leave the failed
                 # transaction before reading the terminal decision; never
@@ -703,6 +716,7 @@ class ReviewService:
         self,
         current: Candidate[Any],
         expected_version: int,
+        projection: ExperienceProjection | None,
         /,
     ) -> ReviewedCandidate:
         """Atomically commit the reviewed Artifact and Candidate result."""
@@ -723,6 +737,10 @@ class ReviewService:
             return await self._approve_handoff_dream(candidate_id, expected_version)
         if current.family == Prompt.family:
             return await self._approve_prompt_dream(candidate_id, expected_version)
+        if current.version != expected_version:
+            raise CandidateConflictError(candidate_id, expected_version, current.version)
+        if isinstance(current.proposal, ExperienceContent) and projection is None:
+            projection = await self._experience_publisher.prepare(current.proposal, usage_scope_id=self._scope_id)
         async with self._connection() as connection:
             current = await self._candidates.get(connection, self._scope_id, candidate_id)
             if current.status is CandidateStatus.REJECTED:
@@ -748,6 +766,8 @@ class ReviewService:
             )
             if candidate != current:
                 raise CandidateConflictError(candidate_id, expected_version, candidate.version)
+            if projection is not None and projection.content != candidate.proposal:
+                raise InvalidCandidateError("proposal", "Experience changed during embedding")
             await self._authorize_decision("approve", candidate)
             await self._validate_candidate_audit(connection, candidate)
             if candidate.family == Skill.family and candidate.candidate_id.startswith("cand_dream_"):
@@ -792,7 +812,9 @@ class ReviewService:
                         raise
                     raise ArtifactTargetConflictError(candidate.target, artifact_current.as_ref()) from error
             if isinstance(artifact, Experience):
-                await self._experience_index.replace(connection, self._scope_id, artifact)
+                await self._experience_publisher.publish(
+                    connection, self._scope_id, artifact, cast(ExperienceProjection, projection)
+                )
             elif isinstance(artifact, Skill) and artifact.content.package is not None:
                 package = await self._skill_packages.get(connection, self._scope_id, artifact.content.package)
                 await self._experience_index.replace_skill(connection, self._scope_id, artifact, package)

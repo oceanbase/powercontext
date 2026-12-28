@@ -93,6 +93,7 @@ def previous_upstream_bundle(directory, embedding):
     for revision in appended:
         del manifest["sqlite_fingerprints"][revision]
         del manifest["domain_readiness"][revision]
+        manifest.get("vector_profile_extensions", {}).get("revisions", {}).pop(revision, None)
     manifest["mysql_state_layouts"] = [
         resource for resource in manifest["mysql_state_layouts"] if resource not in removed_resources
     ]
@@ -168,6 +169,7 @@ def test_evidence_upgrade_accepts_upstream_history_and_preserves_data(tmp_path, 
         "plugin_artifacts",
         "source_collection",
         "vector_backfill",
+        "experience_vectors",
     )
     assert upgraded.evidence_path.read_bytes() == old_evidence_bytes
     result = upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
@@ -242,6 +244,7 @@ def test_evidence_projection_upgrade_preserves_registered_evidence_revision(tmp_
         "plugin_artifacts",
         "source_collection",
         "vector_backfill",
+        "experience_vectors",
     )
     assert old.evidence_path.read_bytes() == before
     assert upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True).revision == current.head

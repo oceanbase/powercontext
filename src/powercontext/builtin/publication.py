@@ -20,7 +20,7 @@ import hashlib
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from sqlalchemy import insert, select
@@ -34,6 +34,7 @@ from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.codec import dump_model
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
+from powercontext.builtin.persistence.experience_projection import ExperienceProjection, ExperienceProjectionPublisher
 from powercontext.builtin.persistence.tables import ARTIFACT_PUBLICATIONS_TABLE
 from powercontext.builtin.persistence.topic_memory_management import TopicMemoryManagementWriter
 from powercontext.builtin.processing_diagnostics import observe_processing_failure
@@ -102,13 +103,14 @@ class ArtifactPublicationApplication:
         scopes: ScopeApplication,
         *,
         experience_index: ExperienceIndex,
+        experience_publisher: ExperienceProjectionPublisher | None = None,
         id_factory: PublicationIdFactory | None = None,
         topic_memory_writer: TopicMemoryManagementWriter | None = None,
     ) -> None:
         self._database = database
         self._artifacts = artifacts
         self._scopes = scopes
-        self._experience_index = experience_index
+        self._experience_publisher = experience_publisher or ExperienceProjectionPublisher(experience_index)
         self._topic_memory_writer = topic_memory_writer
         self._id_factory = generate_publication_artifact_id if id_factory is None else id_factory
 
@@ -129,7 +131,7 @@ class ArtifactPublicationApplication:
         ):
             return await self._publish_request(request, on_commit=on_commit)
 
-    async def _publish_request(
+    async def _publish_request(  # noqa: C901 -- Prepare each Family's projection before the publication transaction.
         self,
         request: ArtifactPublicationRequest,
         *,
@@ -143,6 +145,16 @@ class ArtifactPublicationApplication:
             if scope_id not in existing_scopes:
                 raise ScopeNotFoundError(scope_id)
         projection = None
+        experience_projection = None
+        if request.source.artifact.family == Experience.family:
+            async with self._database.transaction() as connection:
+                existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
+                if existing is not None:
+                    return _resolve_request(existing, request)
+                experience = await self._artifacts.get(connection, request.source.scope_id, request.source.artifact)
+            experience_projection = await self._experience_publisher.prepare(
+                cast(Experience, experience).content, usage_scope_id=request.target_scope_id
+            )
         if request.source.artifact.family == TopicMemory.family:
             writer = self._topic_memory_writer
             if writer is None:
@@ -155,7 +167,9 @@ class ArtifactPublicationApplication:
             projection = await writer.prepare(source.topic.content, usage_scope_id=request.target_scope_id)
         try:
             async with self._database.transaction() as connection:
-                return await self._publish(connection, request, projection, on_commit=on_commit)
+                return await self._publish(
+                    connection, request, projection, experience_projection=experience_projection, on_commit=on_commit
+                )
         except IntegrityError:
             async with self._database.transaction() as connection:
                 existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
@@ -169,6 +183,7 @@ class ArtifactPublicationApplication:
         request: ArtifactPublicationRequest,
         projection: TopicMemoryProjection | None = None,
         *,
+        experience_projection: ExperienceProjection | None = None,
         on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None = None,
     ) -> ArtifactPublication:
         source = await self._artifacts.get(connection, request.source.scope_id, request.source.artifact)
@@ -195,7 +210,9 @@ class ArtifactPublicationApplication:
                 content_digest,
             )
         if isinstance(target, Experience):
-            await self._experience_index.replace(connection, request.target_scope_id, target)
+            await self._experience_publisher.publish(
+                connection, request.target_scope_id, target, cast(ExperienceProjection, experience_projection)
+            )
         publication = ArtifactPublication(
             source=request.source,
             target=ArtifactAddress(scope_id=request.target_scope_id, artifact=target.as_ref()),

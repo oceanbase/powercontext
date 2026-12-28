@@ -75,6 +75,7 @@ def previous_bundle(directory, embedding, *, through="s1401"):
         del manifest["sqlite_fingerprints"][revision]
         del manifest["domain_readiness"][revision]
         manifest.get("mysql_wrappers", {}).pop(revision, None)
+        manifest.get("vector_profile_extensions", {}).get("revisions", {}).pop(revision, None)
         manifest["domain_steps"] = [step for step in manifest["domain_steps"] if step["revision"] != revision]
     manifest["affected_objects"] = [name for name in manifest["affected_objects"] if name not in created]
     for module in pruned_modules - {step["module"] for step in manifest["domain_steps"]}:

@@ -38,6 +38,7 @@ from powercontext.builtin.persistence.artifacts import ArtifactRepository, Repos
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
+from powercontext.builtin.persistence.experience_projection import ExperienceProjection, ExperienceProjectionPublisher
 from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess
 from powercontext.builtin.persistence.handoff import RelationalHandoffBackend, RelationalHandoffEvidenceResolver
 from powercontext.builtin.persistence.skill_packages import SkillPackageRepository
@@ -247,9 +248,17 @@ class ExperienceManagementWriter(_RepositoryFamilyWriter):
     family = Experience.family
     content_type = ExperienceContent
 
-    def __init__(self, artifacts: ArtifactRepository, index: ExperienceIndex, /) -> None:
+    def __init__(
+        self,
+        artifacts: ArtifactRepository,
+        index: ExperienceIndex,
+        publisher: ExperienceProjectionPublisher | None = None,
+    ) -> None:
         super().__init__(artifacts)
-        self._index = index
+        self._publisher = publisher or ExperienceProjectionPublisher(index)
+
+    async def prepare(self, content: BaseModel, /, *, usage_scope_id: str | None = None) -> ExperienceProjection:
+        return await self._publisher.prepare(cast(ExperienceContent, content), usage_scope_id=usage_scope_id)
 
     async def create(
         self,
@@ -260,10 +269,12 @@ class ExperienceManagementWriter(_RepositoryFamilyWriter):
         direct_source: SourceRef,
         /,
     ) -> Experience:
+        projection = cast(ExperienceProjection, content)
         artifact = cast(
-            Experience, await self._create_artifact(connection, scope_id, artifact_id, content, direct_source)
+            Experience,
+            await self._create_artifact(connection, scope_id, artifact_id, projection.content, direct_source),
         )
-        await self._index.replace(connection, scope_id, artifact)
+        await self._publisher.publish(connection, scope_id, artifact, projection)
         return artifact
 
     async def replace(
@@ -275,8 +286,11 @@ class ExperienceManagementWriter(_RepositoryFamilyWriter):
         direct_source: SourceRef,
         /,
     ) -> Experience:
-        artifact = cast(Experience, await self._revise_artifact(connection, scope_id, current, content, direct_source))
-        await self._index.replace(connection, scope_id, artifact)
+        projection = cast(ExperienceProjection, content)
+        artifact = cast(
+            Experience, await self._revise_artifact(connection, scope_id, current, projection.content, direct_source)
+        )
+        await self._publisher.publish(connection, scope_id, artifact, projection)
         return artifact
 
 

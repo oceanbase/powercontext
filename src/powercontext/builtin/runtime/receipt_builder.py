@@ -205,7 +205,7 @@ class ReceiptEvidence:
             if outcome == "completed" and mode is None:
                 self.incomplete = "search-mode-missing"
                 return
-            if scope_id is not None and family in {"atomic-memory", "topic-memory"}:
+            if scope_id is not None and family in {"atomic-memory", "topic-memory", "experience"}:
                 key = (family, scope_id)
                 if fallback in {"inference_timeout", "inference_unavailable"}:
                     self.fallback_scopes.add(key)

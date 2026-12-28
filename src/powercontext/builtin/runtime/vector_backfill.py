@@ -58,7 +58,7 @@ from powercontext.builtin.statistics import ModelUsagePurpose
 
 logger = logging.getLogger(__name__)
 
-_VERIFY_PAGE_SIZE = {"atomic-memory": 200, "topic-memory": 20}
+_VERIFY_PAGE_SIZE = {"atomic-memory": 200, "topic-memory": 20, "experience": 100}
 _SQLITE_LOCK_BACKOFF = (0.05, 0.10)
 
 
@@ -194,7 +194,7 @@ class VectorBackfillManager:
 
     @asynccontextmanager
     async def _write_transaction(self):
-        # The two families share SQLite's one writer. Acquire this before
+        # All families share SQLite's one writer. Acquire this before
         # borrowing a connection; model calls and write pauses never hold it.
         async with (
             self._write_lock if self._write_lock is not None else nullcontext(),
@@ -516,11 +516,11 @@ class VectorBackfillManager:
         return results
 
     async def _request(self, item, texts):
-        purpose = (
-            ModelUsagePurpose.MEMORY_INDEXING
-            if item.ref.family == "atomic-memory"
-            else ModelUsagePurpose.TOPIC_MEMORY_INDEXING
-        )
+        purpose = {
+            "atomic-memory": ModelUsagePurpose.MEMORY_INDEXING,
+            "topic-memory": ModelUsagePurpose.TOPIC_MEMORY_INDEXING,
+            "experience": ModelUsagePurpose.EXPERIENCE_INDEXING,
+        }[item.ref.family]
         attempt = 0
         while True:
             try:

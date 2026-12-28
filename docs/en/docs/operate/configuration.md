@@ -213,9 +213,9 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ROUND1_MIN_SEMANTIC_SIMILARITY` | `0.15` | Semantic-similarity admission floor for the first expansion round; must not exceed the round-zero `0.3` |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ROUND2_MIN_SEMANTIC_SIMILARITY` | `0.10` | Semantic-similarity admission floor for the second expansion round; must not exceed the first round's value |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ALLOW_WITH_RERANK` | `false` | Whether expansion may still run when `MEMORY_RERANK_ENABLED` is set; by default reranking ends the expansion |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_FTS_WEIGHT` | `1.0` | Relative FTS contribution in hybrid Atomic Memory and Topic Memory RRF; `0` excludes FTS-only matches from hybrid results |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_VECTOR_WEIGHT` | `1.0` | Relative vector contribution in hybrid Atomic Memory and Topic Memory RRF; `0` excludes vector-only matches from hybrid results |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS` | `0.5` | Seconds one context preparation waits for query embeddings in total, at most `60`. The Atomic Memory searches of the Scope and each of its context references and the Topic Memory search share this budget, and only the time spent waiting for an embedding is charged to it: each search waits only for what the earlier ones left, so the preparation's wait stays within it however many Scopes are searched, while database reads and reranking between the searches do not use it up. The search whose embedding wait spends the budget logs `memory.search.embedding_fallback` or `topic_memory.search.embedding_fallback` once. A later search in the same preparation sends no new embedding request and logs no fallback event: it still uses a query vector an earlier search obtained, and otherwise continues with lexical matching only. The default covers a typical remote embedding round trip; keep it below the prepare request timeout of the hosts in use. The shortest default is Cindy's prompt hook, which gives preparation at most 1.3 seconds of its 1.8-second hook budget; OpenClaw allows 2.5 seconds per request, and Kimi Code, ZCode, and DSH allow 3 seconds per request within a 4-second total budget |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_FTS_WEIGHT` | `1.0` | Relative FTS contribution in hybrid Atomic Memory, Topic Memory, and Experience RRF; `0` excludes FTS-only matches from hybrid results |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_VECTOR_WEIGHT` | `1.0` | Relative vector contribution in hybrid Atomic Memory, Topic Memory, and Experience RRF; `0` excludes vector-only matches from hybrid results |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS` | `0.5` | Total seconds to wait for query embeddings in one context preparation, up to `60`. Atomic Memory, Topic Memory and Experience share this budget across the Scope and its references. Only time waiting for embeddings counts. After the budget runs out, later searches reuse a compatible vector or use lexical matching without starting another embedding request. A timeout during embedding produces `memory.search.embedding_fallback` for Atomic Memory or `topic_memory.search.embedding_fallback` for Topic Memory. Experience records `fallback_reason` in `receipt.retrieval.searches` when a receipt is requested, with no separate log event. Keep the budget below the host timeout. By default Cindy allows 1.3 seconds for preparation within a 1.8-second hook, OpenClaw allows 2.5 seconds per request, and Kimi Code, ZCode and DSH allow 3 seconds per request within a 4-second total budget. |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS` | unset | Memory automatic admission interval; `SCHEDULE_SECONDS` remains a compatibility alias |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SCHEDULE_SECONDS` | unset | Topic Memory automatic admission interval; unset disables new automatic admission |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SOURCE_WINDOW_LIMIT` | `10` | Maximum Sources per Topic Memory Window, capped at 100; one Scope invocation can finish several Windows |
@@ -297,14 +297,15 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_SCHEDULE_SECONDS` | unset | Experience automatic admission interval; unset preserves accepted work and stops new automatic admission |
 | `POWERCONTEXT_SERVER_EXTERNAL_SKILLS` | automatic local project targets | JSON override containing the host identity and explicit Agent Skill targets |
 
-The recall channel weights are a ratio and apply to Atomic Memory and Topic Memory only after hybrid candidates pass
+The recall channel weights are a ratio and apply to Atomic Memory, Topic Memory, and Experience only after hybrid candidates pass
 their channel admission floors. Single-channel searches remain unweighted; `auto` applies the weights only when it
-selects hybrid search. Atomic Memory excludes zero-weight channels from `matched_by` and recall-gate relevance.
+selects hybrid search. Atomic Memory excludes zero-weight channels from `matched_by`. For both Atomic Memory and
+Experience, a zero-weight vector channel contributes no semantic relevance to the recall sufficiency gate.
 Topic Memory retains their evidence for Topics selected by a positive-weight channel.
 Scaling both values equally has no effect. Setting one value to `0` excludes that channel from hybrid fusion, but a
 higher weight cannot restore a candidate rejected before fusion. A zero weight does not disable that channel's
 retrieval or admission work: vector embeddings may still be generated, and retrieval/admission counts still include
-the zero-weight channel. A Topic or Atomic Memory Artifact search request that supplies its own `fusion` parameters replaces the
+the zero-weight channel. A Topic, Atomic Memory, or Experience Artifact search request that supplies its own `fusion` parameters replaces the
 deployment recall weights entirely. The deployment weights apply only when the request does not specify `fusion`
 parameters. After normalization, each non-zero channel weight must be at least the smallest normal IEEE 754 binary64
 value (`2.2250738585072014e-308`); smaller values are rejected at startup. Only an explicit `0` disables a channel's
@@ -920,12 +921,18 @@ export POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25
 
 To use SQLAlchemy's standard pool limits, set `pool_size=5`, `max_overflow=10` and `pool_timeout=30`.
 
-### Embeddings and SQLite vector search
+### Embeddings and vector search
 
 Vector search requires all three embedding identity variables: model, stable profile ID, and positive dimension.
 Normalization defaults to `unit`; timeout and batch size are optional controls. SQLite vector and hybrid search use the
 bundled sqlite-vec extension. The Server probes it when opening the database, and startup fails if the installed library
 is incompatible with the platform or SQLite build. Full-text search remains available without an embedding profile.
+
+Experience uses the same embedding profile on all three backends. While a managed Server
+[backfills historical vectors online](vector-backfill.md), Prepare uses text for Experience. It switches to hybrid
+recall once both vectors of every active Experience are ready. An unmanaged database with embeddings enabled
+must pass a database-wide vector check at startup. Writes and archive restores generate vectors synchronously.
+See [Search artifacts](../workflows/search-artifacts.md) for search modes, recall defaults and migration from a text-only database.
 For configuration and capability verification, see [Configure vector search](../workflows/configure-vector-search.md).
 
 ## CLI Server connection
