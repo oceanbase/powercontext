@@ -225,6 +225,14 @@ Types are strict: a boolean is not an integer; numbers must be finite; enum valu
 Unknown, conflicted, or withdrawn assessments have a null value rather than an invented enum member.
 Empty strings are invalid assessed string values. Display names do not serve as lookup keys.
 
+An `integer` field takes an unquoted decimal JSON integer. Reject strings, booleans, fractions, exponent notation
+and out-of-range values. The server, SDK and Dashboard must parse, compare and write signed 64-bit integers
+without passing through floating point. The current JSON canonicalizer rejects integer magnitudes above
+`2^53 - 1`. For structured Profiles, bind canonicalization to the format version. Write these fields in the
+shortest decimal integer form (normalize `-0` to `0`) and keep all other rules unchanged. Apply the same rule
+to Prompt demonstrations, Candidates, external events and receipts, snapshots and digests. Verify replays
+using the original version. Existing v1 digests remain unchanged.
+
 The limits contract adds configurable `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_LABELS` (default 32) and
 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_LABEL_EVIDENCE` (default 128 distinct evidence references per Profile).
 Distinctness uses the canonical `(source_type, source_id, source_digest, locator, external_field_path)` tuple within
@@ -309,8 +317,10 @@ principal. Sharing a Schema does not share Sources or Profile data. A Profile re
 enterprise configuration catalog; the saved label name/value snapshots are part of the authorized Profile.
 
 The server resolves the Schema revision and content digest when binding. Each generation and Candidate freezes the
-binding, subject, Schema address/digest, and selected Prompt revision/digest. A change to any relevant binding or
-Prompt selection invalidates publication prepared against the old configuration. An unrelated update to another
+binding, subject, Schema address/digest, and effective Prompt identity. Record the Prompt definition version,
+built-in version and `compiled_digest`. Include the Scope customization revision and the deployment entry ID
+and version whenever each applies. Deployment guidance text stays on the server. A change to any relevant binding or effective
+Prompt invalidates publication prepared against the old configuration. An unrelated update to another
 Schema revision does not invalidate a pinned revision.
 
 For a pending source-window Candidate, changing the relevant policy binding atomically records a rejection with
@@ -596,8 +606,10 @@ cannot be smuggled in by labeling it inherited. On initial citation there is no 
 On subsequent revisions the origin is attributable through the previous Profile, without making the Profile itself
 an independent observation.
 
-This preserves the current combined direct-evidence budget of 32 Source/Artifact references. The separate configured
-label-evidence limit bounds retained leaf references. Resolve distinct inherited citations once per request, with
+The combined limit remains 32 direct Source and Artifact references. A normal window reserves one slot each
+for the previous Profile and the selected Scope custom Prompt revision when present. With both, at most 30
+Sources fit. Deployment guidance and the Schema are recorded as configuration and consume no reference slots.
+The separate label-evidence limit bounds retained leaf references. Resolve distinct inherited citations once per request, with
 batched authorization/read checks and memoized origin reads; never scan the complete revision history.
 An invalid/missing required inherited reference blocks new publication or requires an explicit reviewed change to the
 affected label. It is not silently dropped. Historical reads may show unavailable evidence without rewriting history.
@@ -676,17 +688,31 @@ Reuse Prompt revisioning, compiled-prompt identity, and demonstration validation
 input/output contract. Administrators can prepare structured demonstrations before enabling the binding: each example
 includes its Schema in the typed input and is validated against that Schema and the structured output shape at save
 time. Binding additionally checks compatibility with the pinned Schema. Structured mode selects only the new key;
-old custom examples returning only `content` stay with `profile.generate` and are not silently migrated. The new key
-has working built-in instructions, so opt-in does not require a custom Prompt. No dual-mode demonstration protocol
-or general Prompt-template framework is introduced.
+old custom examples returning only `content` stay with `profile.generate` and are not silently migrated.
+Automatic generation, explicit flush and Dream revisions follow the same
+[deployment guidance rules](1468_scope_owned_prompt_management.md) for the new key. If the entry omits that key,
+it behaves as unbound and can use its built-in instructions or Scope customization.
+If the assigned entry is missing, report `system_prompt_entry_missing` before inference and leave the normal
+window unconsumed.
 
 The model request normally produces all analysis fields and the paragraph in one pass. Keep the stable rules/Schema prefix ahead of varying
 evidence where the provider supports prefix reuse; do not promise a cache hit or a price reduction.
-Additional fields and citations increase output tokens. Apply existing generation budgets, report actual usage,
-and fail an over-budget request explicitly rather than silently omit attributes or evidence.
+Additional fields and citations increase output tokens.
+
+For normal windows, use the [inference budget](2127_inference_budget_contract.md) for `profile.generate`
+and report actual usage.
+The window may shrink under the original deadline only if selection or initial dispatch detects an input or
+context overflow before any model request goes out. Take a shorter contiguous journal prefix immediately after
+the cursor and rebuild its evidence catalog. Keep the full Schema, permitted previous analysis view, required
+evidence and external facts.
+New Source references, the Candidate window and the eventual cursor cover only the processed prefix. Leave the
+rest for later. If a single record still exceeds the budget or required evidence is missing, fail explicitly
+without moving the cursor. Once a request has gone out, a budget failure cannot restart generation on a shorter window.
+
 Evidence clicks, JSON reads, comparison, and restoration perform no model inference.
-Prepared context defaults to the usable Profile paragraph and its assessment times without automatically appending
-every label and citation. Omit prose invalidated by dependency changes or expiry and show a refresh notice.
+Prepared context omits Profile by default. When explicitly selected, render the paragraph and assessment times
+using validity at each preparation. Do not append all labels and citations automatically or rewrite conversation
+history already delivered. Omit prose invalidated by dependency changes or expiry and show a refresh notice.
 When prose is still valid but analysis labels have themselves expired, list the expired keys and flag the related
 claims as historical. Expiry of unrelated external fields leaves the paragraph visible. Rendering neither rewrites
 history nor calls a model.
@@ -698,13 +724,19 @@ a second model extraction step.
 
 ## 7. Dream, review, manual changes, and restoration
 
-Extend `Dream.revise_profile` to understand the full v2 business body and produce a complete v2 replacement proposal.
+Extend the operation-specific output contract for `Dream.revise_profile`. The model proposes only prose and
+analysis fields. The server merges protected external state to build a complete v2 replacement proposal.
+Dream retains its per-run budget and all explicitly selected evidence.
 The Profile evidence renderer supplies the same restricted analysis view and allowed external-fact projection; the
 current Markdown-only renderer is insufficient, and dumping the complete stored Profile is not permitted. The target is a comparison baseline, not evidence that its own conclusion is correct.
 For the structured branch, supply the resolved Schema and extraction instructions from the selected
 `profile.generate_structured` Prompt as generation policy, and freeze its identity in the Candidate context.
 Dream's fixed trust, evidence, and review invariants retain precedence; the external operation remains
-`revise_profile`. This makes an explicit repair apply the intended extraction policy without adding a new operation.
+`revise_profile`.
+
+Before reusing a Dream proposal or rejection, recheck the binding, Schema, effective Prompt and active
+external-fact projection. Dependency expiry or a change in effective deployment guidance prevents reuse even if
+the target revision is unchanged. A system invalidation cannot count as a human rejection yielding `no_change`.
 
 A Candidate retains one identity and review history. The server pins its target revision, Schema, binding, subject,
 Prompt identity, admitted evidence catalog, and external dependencies for each proposed result. Normal generation
@@ -841,9 +873,10 @@ deliberate confirmations only. A periodic poll with no new observation needs no 
 The resulting revision adds `generation.mode=external_input`, with no model-generator identity, Source processing
 window, or Dream run. This identifies the snapshot's writer; each label's `origin` still identifies how its own value
 was obtained. One external revision may contain historical model analysis, and must show its freshness explicitly.
-The command does not advance any Source consumer cursor, trigger `profile.generate`, or request Dream. A generic
-manual-write helper that marks generation dirty must not accidentally schedule analysis for this path. Internal
-receipt records may advance the journal, but remain ineligible for model Source windows.
+The command does not advance any Source consumer cursor, trigger `profile.generate`, or request Dream.
+A receipt may advance the journal but cannot by itself mark ordinary processing dirty or enqueue a request.
+Preserve existing pending work and active claims. Background workers must still verify their claim and the
+current head at commit. Receipts remain ineligible for model Source windows.
 
 Check the freshness of published results separately from a pending proposal's target. Even an unrelated sync creates
 a new head that cannot inherit approval of an older proposal. For a pending normal window, record invalidation with
@@ -896,6 +929,8 @@ Proposed error distinctions are:
 | Invalid type/enum, missing field, unknown evidence ID, invalid locator, incompatible write format | HTTP 422 with a field-level reason |
 | Required authority revoked | HTTP 403; inaccessible evidence is not echoed in the error |
 | Schema/field/evidence size budget exceeded | HTTP 422 identifying the violated limit |
+| Explicit flush exceeds the inference budget and cannot shrink the window further | HTTP 422 `inference_budget_exceeded`, cursor unchanged |
+| Explicit flush cannot find the assigned deployment entry during Prompt resolution | HTTP 503 `system_prompt_entry_missing`, no model call |
 | Historical evidence unavailable on read | Explicit unavailable/changed evidence state; no replacement quote |
 
 A v2 write is explicit through its content-format discriminator. The server distinguishes application business fields
@@ -991,13 +1026,22 @@ Minimum scenarios include:
 15. Upgrade a released database with v1 history and pending candidates; restart, read, write v2, export/restore,
     and verify incompatible old writers are rejected.
 16. Measure token input/output and model attempts separately from database reads; ordinary label clicks do not call a model.
+    When four calls exceed the budget but the first two fit, the proposal cites only those two. The cursor remains
+    unchanged during review. Approval moves it to the second call and the next window processes the remaining two.
+    If one call still exceeds the budget, create no proposal and leave the cursor in place. A budget failure
+    after dispatch must never trigger a retry with a smaller window.
 17. Change the Schema while the first Candidate is pending and no Profile exists: invalidate it without advancing
     the cursor, then generate from the same window under the new Schema without requiring a new Source.
 18. Configure structured Prompt demonstrations before binding; text-only demonstrations remain independently valid.
+    The new key works independently when the deployment entry configures only the old key. If the entire entry
+    is missing, explicit flush returns HTTP 503 before inference.
+    Change only the effective deployment guidance, keeping the Scope customization revision fixed. The old proposal
+    cannot be approved and a new Dream request cannot reuse the old result.
 19. A changed assessment cannot cite inherited text that was not supplied for reassessment; selected historical
     evidence counts against the direct-input budget, while pure carry-forward preserves its original references.
-20. At expiry, active-value filtering excludes the saved value and prepared context warns about its historical
-    status without changing the stored revision or calling a model.
+20. Context omits Profile by default. Active-value filtering excludes an expired label value. If the paragraph
+    remains valid, explicitly selecting Profile in a new preparation flags the expired label. This requires no
+    model call and leaves the stored revision and previously delivered text intact.
 21. Create the first Profile from external fields: one captured receipt and one complete revision, unknown analysis,
     deterministic notice, and no model call, including when automatic generation is enabled.
 22. Click an external field: see the exact authorized event, record, JSON field, upstream version, and recording time;
@@ -1013,8 +1057,8 @@ Minimum scenarios include:
     accepted external values, subject bindings, or ordering state.
 28. An external update races with normal generation or pending review: atomically invalidate the pending normal
     Candidate without advancing its cursor; stale workers and Dream Candidates cannot publish against the new head.
-29. An import changes a fact used in old prose: UI and prepared context exclude the affected stale results; no-op or
-    internal-only processing or echoing an obsolete external dependency cannot clear freshness. Validated fresh
+29. When an import changes a fact used in old prose, the UI and newly prepared context exclude affected stale
+    results. A no-op, processing only internal Sources or echoing an obsolete dependency cannot clear the stale flag. Validated fresh
     analysis restores current status. Natural external-fact expiry excludes dependent analysis and the old narrative
     at use time without a new event or model call; an approval after that expiry cannot publish a current result.
 30. An external fact projection with an invalid target binding, wrong adopting value, changed digest, missing source,
@@ -1023,9 +1067,10 @@ Minimum scenarios include:
     erase adopted external state. A new ordered event can explicitly reinstate an old value.
 32. A storage failure rolls back both event receipt and Profile. Real restart/recovery preserves field origins,
     withdrawal and ordering state, and historical event replay without a complete history scan.
-33. Import replay creates no analysis work; later analysis counts projected external facts against its budgets.
+33. Neither import nor replay creates analysis work. Pending calls remain eligible for processing and later
+    analysis counts projected external facts against its budgets.
     Readiness includes measured lookup/storage cost and verification that stale analysis is absent from current
-    text projections and downstream prepared context. A field excluded from external model context cannot re-enter
+    text projections and newly prepared context. A field excluded from external model context cannot re-enter
     through the previous complete Profile, raw receipt, Dream target rendering, or Prompt demonstrations.
 34. Bind a fresh Scope directly. Existing material requires explicit attribution confirmation and keeps its cursor.
     A conflicting subject route writes neither Source. Direct Source ingestion needs no routing binding.
@@ -1041,6 +1086,8 @@ Minimum scenarios include:
 38. Exercise natural dependency expiry during review through flush, review edits, and decisions. Invalidate the
     original proposal without cursor advance. Retry the same window without a new call. Concurrent decisions record
     one invalidation. An unrelated sync cannot permit approval across revisions.
+    Even with the same target revision, a new Dream request cannot reuse the expired proposal or return
+    `no_change` because of its invalidation.
 39. Manually edited prose depends on all external fields. A relevant correction makes it stale. Excluded content
     cannot enter the model through the previous view. A permitted restore preserves dependency keys, expiry and order.
 40. Process a call with unchanged output so that only the policy counter advances. Submit the next event without
@@ -1054,6 +1101,9 @@ Minimum scenarios include:
     The receipt alone resolves both fields of a multi-field event to the same adopting revision and distinct paths.
 43. Reject out-of-range integers and strings exceeding `max_bytes`, including multibyte boundary cases.
     A rejected patch leaves the Profile, sequence and receipts unchanged.
+    Round-trip both endpoints of the signed 64-bit range. Keep `2^53` and `2^53 + 1` distinct across demonstrations,
+    review, digests, replay and revision reads. Substituting the second for the first under the same event ID
+    must return HTTP 409. Supplying a string for an integer in a new event must return HTTP 422.
 
 Run focused behavior tests and HTTP/Dashboard acceptance, then real SQLite and OceanBase persistence/upgrade paths;
 include seekDB for its supported deployment contract. Mock model outputs establish validation behavior, not extraction
