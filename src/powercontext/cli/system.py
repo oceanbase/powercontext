@@ -1868,12 +1868,41 @@ def _restore_claude_plugin_config(plugin_id: str, saved_config: Any) -> None:
     write_bytes(settings_file, (json.dumps(settings, indent=2) + "\n").encode())
 
 
+def _claude_marketplace_used_in_registry() -> bool:
+    """Check Claude Code's global plugin registry across all projects; fail safe if unreadable."""
+    registry_file = _claude_config_dir() / "plugins" / "installed_plugins.json"
+    try:
+        registry = json.loads(registry_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return registry_file.is_symlink()
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return True
+    if not isinstance(registry, dict):
+        return True
+    version = registry.get("version")
+    plugins = registry.get("plugins")
+    if (version is not None and (isinstance(version, bool) or version not in (1, 2))) or not isinstance(plugins, dict):
+        return True
+    suffix = f"@{CLAUDE_MARKETPLACE_NAME}"
+    return any(
+        not isinstance(plugin_id, str)
+        or (plugin_id.endswith(suffix) and (not isinstance(entries, (list, dict)) or bool(entries)))
+        for plugin_id, entries in plugins.items()
+    )
+
+
 def _claude_marketplace_used(plugins: object) -> bool:
     if not isinstance(plugins, list):
         return True
-    return any(
-        isinstance(item, dict) and str(item.get("id", "")).endswith(f"@{CLAUDE_MARKETPLACE_NAME}") for item in plugins
-    )
+    for item in plugins:
+        if not isinstance(item, dict):
+            return True
+        plugin_id = item.get("id")
+        if not isinstance(plugin_id, str):
+            return True
+        if plugin_id.endswith(f"@{CLAUDE_MARKETPLACE_NAME}"):
+            return True
+    return _claude_marketplace_used_in_registry()
 
 
 def _rollback_claude_plugin(
@@ -1926,10 +1955,10 @@ def _rollback_claude_install(
         plugin_install_attempted=plugin_install_attempted,
     )
     if marketplace_added:
-        if marketplace_used_before:
+        if marketplace_used_before or _claude_marketplace_used_in_registry():
             error.add_note(
                 f"Skipped removing Claude Code marketplace `{CLAUDE_MARKETPLACE_NAME}` during rollback because "
-                "a preexisting plugin installation depends on it."
+                "a preexisting plugin installation depends on it or could not be ruled out."
             )
         elif not plugin_uninstalled:
             error.add_note(

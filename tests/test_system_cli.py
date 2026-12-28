@@ -2154,6 +2154,189 @@ def test_setup_claude_code_rollback_keeps_recreated_marketplace_for_preexisting_
     )
 
 
+def test_setup_claude_code_rollback_keeps_recreated_marketplace_for_plugin_in_another_project(
+    tmp_path: Path, monkeypatch, installed_agent_checks
+) -> None:
+    config_dir = tmp_path / "claude"
+    registry_file = config_dir / "plugins" / "installed_plugins.json"
+    registry_file.parent.mkdir(parents=True)
+    registry_file.write_text(
+        json.dumps({
+            "version": 2,
+            "plugins": {
+                "powercontext@powercontext": [
+                    {
+                        "scope": "project",
+                        "projectPath": str(tmp_path / "other-project"),
+                        "version": "0.1.0",
+                    }
+                ]
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
+    marketplaces: list[dict[str, str]] = []
+    # Simulate `claude plugin list --json` omitting installations that belong only to another project.
+    visible_plugins: list[dict[str, object]] = []
+    commands: list[tuple[str, ...]] = []
+
+    def run_claude_json(*args: str):
+        if args[:3] == ("plugin", "marketplace", "list"):
+            return list(marketplaces)
+        return list(visible_plugins)
+
+    def run_claude(*args: str):
+        commands.append(args)
+        if args[:3] == ("plugin", "marketplace", "add"):
+            marketplaces.append({
+                "name": "powercontext",
+                "source": "github",
+                "repo": "oceanbase/powercontext",
+                "ref": "master",
+            })
+        elif args[:2] == ("plugin", "install"):
+            message = "plugin install failed"
+            raise system_cli.SetupError(message)
+        elif args == ("plugin", "marketplace", "remove", "powercontext"):
+            marketplaces.clear()
+
+    monkeypatch.setattr(system_cli, "_run_claude_json", Mock(side_effect=run_claude_json))
+    monkeypatch.setattr(system_cli, "_run_claude", Mock(side_effect=run_claude))
+
+    with pytest.raises(system_cli.SetupError, match="plugin install failed") as exc_info:
+        install_plugin(
+            "claude-code",
+            source="oceanbase/powercontext",
+            ref="master",
+            server_url="http://127.0.0.1:8000",
+        )
+
+    assert ("plugin", "marketplace", "remove", "powercontext") not in commands
+    assert len(marketplaces) == 1
+    assert any(
+        "preexisting plugin installation depends on it" in note for note in getattr(exc_info.value, "__notes__", ())
+    )
+
+
+@pytest.mark.parametrize(
+    "registry_content",
+    [
+        "{not valid json",
+        json.dumps(["unexpected-list"]),
+        json.dumps({"version": 99, "plugins": {}}),
+        json.dumps({"version": 2, "plugins": []}),
+        json.dumps({"version": 2, "plugins": {"powercontext@powercontext": "unexpected"}}),
+    ],
+    ids=["invalid-json", "non-object-root", "unknown-version", "non-dict-plugins", "unexpected-entry"],
+)
+def test_setup_claude_code_rollback_keeps_recreated_marketplace_when_registry_cannot_confirm_unused(
+    registry_content: str, tmp_path: Path, monkeypatch, installed_agent_checks
+) -> None:
+    config_dir = tmp_path / "claude"
+    registry_file = config_dir / "plugins" / "installed_plugins.json"
+    registry_file.parent.mkdir(parents=True)
+    registry_file.write_text(registry_content, encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
+    marketplaces: list[dict[str, str]] = []
+    commands: list[tuple[str, ...]] = []
+
+    def run_claude_json(*args: str):
+        if args[:3] == ("plugin", "marketplace", "list"):
+            return list(marketplaces)
+        return []
+
+    def run_claude(*args: str):
+        commands.append(args)
+        if args[:3] == ("plugin", "marketplace", "add"):
+            marketplaces.append({
+                "name": "powercontext",
+                "source": "github",
+                "repo": "oceanbase/powercontext",
+                "ref": "master",
+            })
+        elif args[:2] == ("plugin", "install"):
+            message = "plugin install failed"
+            raise system_cli.SetupError(message)
+        elif args == ("plugin", "marketplace", "remove", "powercontext"):
+            marketplaces.clear()
+
+    monkeypatch.setattr(system_cli, "_run_claude_json", Mock(side_effect=run_claude_json))
+    monkeypatch.setattr(system_cli, "_run_claude", Mock(side_effect=run_claude))
+
+    with pytest.raises(system_cli.SetupError, match="plugin install failed") as exc_info:
+        install_plugin(
+            "claude-code",
+            source="oceanbase/powercontext",
+            ref="master",
+            server_url="http://127.0.0.1:8000",
+        )
+
+    assert ("plugin", "marketplace", "remove", "powercontext") not in commands
+    assert len(marketplaces) == 1
+    assert any(
+        "preexisting plugin installation depends on it" in note for note in getattr(exc_info.value, "__notes__", ())
+    )
+
+
+def test_setup_claude_code_rollback_removes_recreated_marketplace_when_registry_has_only_other_marketplaces(
+    tmp_path: Path, monkeypatch, installed_agent_checks
+) -> None:
+    config_dir = tmp_path / "claude"
+    registry_file = config_dir / "plugins" / "installed_plugins.json"
+    registry_file.parent.mkdir(parents=True)
+    registry_file.write_text(
+        json.dumps({
+            "version": 2,
+            "plugins": {
+                "other-plugin@other-marketplace": [{"scope": "project", "projectPath": str(tmp_path / "other")}],
+                "powercontext@powercontext": [],
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
+    marketplaces: list[dict[str, str]] = []
+    commands: list[tuple[str, ...]] = []
+
+    def run_claude_json(*args: str):
+        if args[:3] == ("plugin", "marketplace", "list"):
+            return list(marketplaces)
+        return []
+
+    def run_claude(*args: str):
+        commands.append(args)
+        if args[:3] == ("plugin", "marketplace", "add"):
+            marketplaces.append({
+                "name": "powercontext",
+                "source": "github",
+                "repo": "oceanbase/powercontext",
+                "ref": "master",
+            })
+        elif args[:2] == ("plugin", "install"):
+            message = "plugin install failed"
+            raise system_cli.SetupError(message)
+        elif args == ("plugin", "marketplace", "remove", "powercontext"):
+            marketplaces.clear()
+
+    monkeypatch.setattr(system_cli, "_run_claude_json", Mock(side_effect=run_claude_json))
+    monkeypatch.setattr(system_cli, "_run_claude", Mock(side_effect=run_claude))
+
+    with pytest.raises(system_cli.SetupError, match="plugin install failed"):
+        install_plugin(
+            "claude-code",
+            source="oceanbase/powercontext",
+            ref="master",
+            server_url="http://127.0.0.1:8000",
+        )
+
+    assert ("plugin", "marketplace", "remove", "powercontext") in commands
+    assert marketplaces == []
+
+
 def test_setup_claude_code_rollback_uninstalls_partially_registered_plugin_before_removing_marketplace(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:
