@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import tempfile
+from bisect import bisect_right
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -35,7 +36,7 @@ if str(_PLUGIN_ROOT) not in sys.path:
 
 from antigravity_host import ANTIGRAVITY, debug_log, resolve_cwd, resolve_session_id  # noqa: E402
 from antigravity_settings import AntigravityPluginSettings, host_bounded_http_budget  # noqa: E402
-from powercontext_lifecycle.prompt_privacy import scrub_secrets  # noqa: E402
+from powercontext_lifecycle.prompt_privacy import _PATTERNS, scrub_secrets  # noqa: E402
 from powercontext_lifecycle.scope_binding import read_error_code, resolve_scope_id  # noqa: E402
 from powercontext_lifecycle.session_start import (  # noqa: E402
     BootstrapConnection,
@@ -66,6 +67,7 @@ _QUOTE_MAX_BYTES = 2048
 _QUOTES_TOTAL_MAX_BYTES = 4096
 _QUOTE_PREFIX = "> "
 _QUOTE_ELLIPSIS = "\u2026"
+_REDACTED = "[REDACTED]"
 _QUOTE_MIN_RENDERED_BYTES = len(f"{_QUOTE_PREFIX}{_QUOTE_ELLIPSIS}".encode())
 _SETTINGS_ONLY_TAIL_RE = re.compile(r"^(?:(?:\r?\n)*<USER_SETTINGS_CHANGE>[\s\S]*?</USER_SETTINGS_CHANGE>)*(?:\r?\n)*$")
 _TRAILING_METADATA_RE = re.compile(
@@ -348,12 +350,104 @@ def _select_quote_blocks(
     return quotes if len(quotes) == expected_count else None
 
 
-def _join_inline(parts: list[str], quotes: list[str]) -> str:
-    out = [parts[0]]
-    for idx, quote in enumerate(quotes):
-        out.append(quote)
-        out.append(parts[idx + 1])
-    return "".join(out)
+def _slice_segments(
+    segments: list[tuple[int, int, int, int, bool]], seg_starts: list[int], start: int, end: int
+) -> list[tuple[int, int, int, bool]]:
+    out: list[tuple[int, int, int, bool]] = []
+    for seg_start, seg_end, lo, hi, hidden in segments[max(bisect_right(seg_starts, start) - 1, 0) :]:
+        if seg_start >= end:
+            break
+        a, b = max(seg_start, start), min(seg_end, end)
+        if a < b:
+            out.append((b - a, lo, hi, True) if hidden else (b - a, lo + a - seg_start, lo + b - seg_start, False))
+    return out
+
+
+def _redacted_spans(text: str, authorization: str | None) -> list[tuple[int, int]] | None:
+    """Locate in ``text`` the spans that ``scrub_secrets`` replaced, or ``None`` when they cannot be located."""
+
+    scrubbed = scrub_secrets(text, authorization)
+    if scrubbed == text:
+        return []
+    # Replay scrub_secrets while tracking which source range each segment came from; a drifting replay fails closed.
+    credential = authorization.partition(" ")[2] if authorization else ""
+    steps = ([re.compile(re.escape(credential))] if credential else []) + list(_PATTERNS)
+    current = text
+    segments = [(0, len(text), 0, len(text), False)]
+    for pattern in steps:
+        matches = [match.span() for match in pattern.finditer(current)]
+        if not matches:
+            continue
+        if any(start == end for start, end in matches):
+            return None
+        seg_starts = [segment[0] for segment in segments]
+        pieces: list[tuple[int, int, int, bool]] = []
+        text_out: list[str] = []
+        last = 0
+        for start, end in matches:
+            pieces += _slice_segments(segments, seg_starts, last, start)
+            covered = _slice_segments(segments, seg_starts, start, end)
+            pieces.append((len(_REDACTED), min(p[1] for p in covered), max(p[2] for p in covered), True))
+            text_out += [current[last:start], _REDACTED]
+            last = end
+        pieces += _slice_segments(segments, seg_starts, last, len(current))
+        text_out.append(current[last:])
+        current = "".join(text_out)
+        segments = []
+        pos = 0
+        for length, lo, hi, hidden in pieces:
+            segments.append((pos, pos + length, lo, hi, hidden))
+            pos += length
+    if current != scrubbed:
+        return None
+    return [(lo, hi) for _, _, lo, hi, hidden in segments if hidden]
+
+
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for lo, hi in sorted(spans):
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _redact_pieces(pieces: list[str], authorization: str | None) -> tuple[list[str], str | None] | None:
+    """Redact what is found in each quote alone or with every quote typed in place, piece by piece."""
+
+    inline = "".join(pieces)
+    starts: list[int] = []
+    offset = 0
+    for piece in pieces:
+        starts.append(offset)
+        offset += len(piece)
+    hidden: list[tuple[int, int]] = []
+    probe: str | None = None
+    views = [(inline, 0)] + [(pieces[idx], starts[idx]) for idx in range(1, len(pieces), 2)]
+    for text, start in views:
+        spans = _redacted_spans(text, authorization)
+        if spans is None:
+            return None
+        if spans and probe is None:
+            probe = text
+        hidden += [(start + lo, start + hi) for lo, hi in spans]
+    if probe is None:
+        return pieces, None
+
+    merged = _merge_spans(hidden)
+    redacted: list[str] = []
+    for piece, start in zip(pieces, starts):
+        end = start + len(piece)
+        out: list[str] = []
+        cursor = start
+        for lo, hi in merged:
+            if start < end and lo < end and hi > start:
+                out += [inline[cursor : max(lo, start)], _REDACTED]
+                cursor = min(hi, end)
+        out.append(inline[cursor:end])
+        redacted.append("".join(out))
+    return redacted, probe
 
 
 def _resolve_prompt_quotes(
@@ -370,28 +464,20 @@ def _resolve_prompt_quotes(
     if quotes is None:
         return last_user_input, None
 
-    # Scrub before '> ' prefixing or clipping so multiline indentation rules and split tokens still match.
-    scrubbed_quotes: list[str] = []
-    sensitive_probe: str | None = None
-    for quote in quotes:
-        scrubbed = scrub_secrets(quote, authorization)
-        if scrubbed != quote and sensitive_probe is None:
-            sensitive_probe = quote
-        scrubbed_quotes.append(scrubbed)
-
-    parts = last_user_input.split(_QUOTE_PLACEHOLDER)
-    inline_text = _join_inline(parts, scrubbed_quotes)
-    scrubbed_inline = scrub_secrets(inline_text, authorization)
-    if scrubbed_inline != inline_text:
-        scrubbed_parts = [scrub_secrets(part, authorization) for part in parts]
-        if scrubbed_inline != _join_inline(scrubbed_parts, scrubbed_quotes):
-            return scrubbed_inline, sensitive_probe or inline_text
+    raw_parts = last_user_input.split(_QUOTE_PLACEHOLDER)
+    pieces = [raw_parts[0]]
+    for quote, part in zip(quotes, raw_parts[1:]):
+        pieces += [quote, part]
+    redacted = _redact_pieces(pieces, authorization)
+    if redacted is None:
+        return last_user_input, None
+    pieces, sensitive_probe = redacted
+    parts, quotes = pieces[0::2], pieces[1::2]
 
     before_seps, after_seps, inserted_bytes = _build_quote_separators(parts)
     remaining = _QUOTES_TOTAL_MAX_BYTES - inserted_bytes
     full_sizes = [
-        len("\n".join(f"{_QUOTE_PREFIX}{line}" for line in quote.split("\n")).encode("utf-8"))
-        for quote in scrubbed_quotes
+        len("\n".join(f"{_QUOTE_PREFIX}{line}" for line in quote.split("\n")).encode("utf-8")) for quote in quotes
     ]
     if remaining < sum(min(size, _QUOTE_MIN_RENDERED_BYTES) for size in full_sizes):
         return last_user_input, None
@@ -401,7 +487,7 @@ def _resolve_prompt_quotes(
     for offset, idx in enumerate(order):
         pending = expected_count - offset
         cap = min(_QUOTE_MAX_BYTES, remaining // pending)
-        block = _render_quote_block(scrubbed_quotes[idx], cap)
+        block = _render_quote_block(quotes[idx], cap)
         rendered[idx] = block
         remaining -= len(block.encode("utf-8"))
 

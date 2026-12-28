@@ -2625,17 +2625,22 @@ def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_p
     known_value = known_auth.split(" ", 1)[1]
     clipped_known_quote = ("z" * 2030) + known_value + "tail"
 
+    log_quote = "\n".join(f"2026-12-28 INFO worker {i} handled request ok" for i in range(600))
     scenarios = [
-        ("yaml", "@[Quote] explain this config", cases["yaml-continuation-value"]["prompt"], "synthetic-value-2084"),
-        ("clipped-known", "@[Quote] explain this config", clipped_known_quote, known_value[:10]),
-        ("req-key-colon", "Here is the db password: @[Quote]", "tr0ub4dor-7Qx", "tr0ub4dor-7Qx"),
+        ("yaml", "@[Quote] explain this config", [cases["yaml-continuation-value"]["prompt"]], "synthetic-value-2084"),
+        ("clipped-known", "@[Quote] explain this config", [clipped_known_quote], known_value[:10]),
+        ("req-key-colon", "Here is the db password: @[Quote]", ["tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
         (
             "req-key-eq",
             "New SERVICE_API_KEY=@[Quote] please update the deploy script",
-            "tr0ub4dor-7Qx",
+            ["tr0ub4dor-7Qx"],
             "tr0ub4dor-7Qx",
         ),
-        ("req-auth-hdr", "Authorization: Bearer @[Quote]", "tr0ub4dor-7Qx", "tr0ub4dor-7Qx"),
+        ("req-auth-hdr", "Authorization: Bearer @[Quote]", ["tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("quote-hdr-quote-value", "@[Quote] @[Quote]", ["Authorization: Bearer", "tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("glued-cookie", "see@[Quote] ok", ["Cookie: a=1; sid=tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("split-adjacent-quotes", "db password: @[Quote]@[Quote]", ["tr0ub4", "dor-7Qx"], "dor-7Qx"),
+        ("long-quote-after-key", "MY QUESTION: why do I get invalid token: @[Quote]", [log_quote], "worker 599 "),
     ]
 
     workspace = tmp_path / "workspace"
@@ -2645,9 +2650,10 @@ def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_p
     plugin_copy, env = _copy_plugin_and_env(tmp_path, server.server_port, auth=known_auth)
 
     try:
-        for cid, user_req, secret_quote, leak_fragment in scenarios:
+        for cid, user_req, secret_quotes, leak_fragment in scenarios:
             requests.clear()
-            raw = _wrap_quote_meta(user_req, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\n{secret_quote}")
+            items = "\n".join(f"@[Quote] is a [Text Block]:\n{q}" for q in secret_quotes)
+            raw = _wrap_quote_meta(user_req, f"{_QUOTE_META_INTRO}{items}")
             completed = _run_pre_invocation_stdlib(
                 plugin_copy,
                 {
@@ -2663,6 +2669,7 @@ def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_p
             query = str(requests[1][1]["query"])
             assert "[REDACTED]" in query
             assert leak_fragment not in query
+            assert len(query.encode("utf-8")) <= 4096 + len(user_req.encode("utf-8"))
             diag_lines = [json.loads(line) for line in completed.stderr.splitlines() if line.strip()]
             sensitive_events = [d for d in diag_lines if d.get("reason") == "sensitive_content"]
             assert len(sensitive_events) == 1
