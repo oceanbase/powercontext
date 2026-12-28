@@ -1271,7 +1271,12 @@ class ReviewService:
         try:
             validate_allowed_tools(declaration)
         except InvalidAllowedToolsError:
-            previous = None if target is None else await self._artifacts.get(connection, self._scope_id, target)
+            if target is None:
+                raise
+            try:
+                previous = await self._artifacts.get(connection, self._scope_id, target)
+            except RepositoryNotFoundError:
+                raise InvalidCandidateError("target", "Artifact is not available in this scope") from None
             if not isinstance(previous, Skill) or declaration != previous.content.allowed_tools:
                 raise
 

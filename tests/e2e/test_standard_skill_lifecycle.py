@@ -307,6 +307,7 @@ def test_skill_new_writes_validate_declarations(
     historical_skill: SkillContent,
     declaration: str,
     expected: int,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     client, database, lineage = skill_write_api
     scope = lineage["scope_id"]
@@ -328,8 +329,43 @@ def test_skill_new_writes_validate_declarations(
             assert details["field"] == "allowed_tools"
             assert f": {declaration!r}; unparsed=({declaration!r},)" in details["reason"]
     if expected == 422:
+        assert any(getattr(record, "event", None) == "application.operation.completed" for record in caplog.records)
+        assert declaration not in caplog.text
         with sqlite3.connect(database) as connection:
             assert connection.execute("SELECT count(*) FROM pc_skill_packages").fetchone()[0] == 0
+
+
+def test_skill_proposals_with_missing_target_keep_validation_error(
+    skill_write_api: tuple[TestClient, Path, dict[str, Any]], historical_skill: SkillContent
+) -> None:
+    client, _, lineage = skill_write_api
+    target = {"family": "skill", "artifact_id": "missing", "revision": 1}
+    archive = build_instruction_skill_package(historical_skill).archive_bytes
+    proposed = client.post(
+        "/v1/skill/propose",
+        json={**lineage, "artifact_refs": [target], "target": target, "proposal": historical_skill.model_dump()},
+    )
+    uploaded = client.post(
+        "/v1/skill/package/propose",
+        json={"scope_id": lineage["scope_id"], "target": target, "archive_base64": base64.b64encode(archive).decode()},
+    )
+    assert (proposed.status_code, uploaded.status_code) == (422, 422)
+
+
+def test_invalid_model_declaration_is_not_a_caller_error(
+    skill_write_api: tuple[TestClient, Path, dict[str, Any]], historical_skill: SkillContent
+) -> None:
+    client, _, lineage = skill_write_api
+    created = client.post(
+        f"/v1/scopes/{lineage['scope_id']}/artifacts",
+        json={"family": "skill", "content": {**historical_skill.model_dump(), "allowed_tools": "Read"}},
+    )
+    assert created.status_code == 201, created.text
+    target = {"family": "skill", "artifact_id": created.json()["artifact_id"], "revision": 1}
+    for request in ({"origin": "source"}, {"origin": "usage", "artifact_refs": [target], "target": target}):
+        result = client.post("/v1/skill/generate", json={**lineage, **request})
+        assert result.status_code == 503, result.text
+        assert result.json()["error"]["code"] == "invalid_model_output"
 
 
 @pytest.mark.parametrize("package_backed", [False, True])
@@ -385,9 +421,6 @@ def test_historical_tool_declarations_support_reads_and_exact_restore(
     generated = client.post("/v1/skill/generate", json={**targeted_lineage, "origin": "usage"})
     assert generated.status_code == 200, generated.text
     assert generated.json()["candidate"]["proposal"]["allowed_tools"] == old.allowed_tools
-    fresh_generation = client.post("/v1/skill/generate", json={**lineage, "origin": "source"})
-    assert fresh_generation.status_code == 422, fresh_generation.text
-    assert fresh_generation.json()["error"]["details"]["field"] == "allowed_tools"
 
     review = {**targeted_lineage, "proposal": body}
     proposed = client.post("/v1/skill/propose", json=review)

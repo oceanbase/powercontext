@@ -16,14 +16,22 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Protocol
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from powercontext.builtin.artifacts.generation import ArtifactGenerationInput
-from powercontext.builtin.artifacts.skill.models import SkillContent
-from powercontext.builtin.artifacts.skill.package import SKILL_NAME_PATTERN, build_instruction_skill_package
+from powercontext.builtin.artifacts.generation import ArtifactGenerationInput, GenerationEvidenceKind
+from powercontext.builtin.artifacts.skill.models import Skill, SkillContent
+from powercontext.builtin.artifacts.skill.package import (
+    SKILL_NAME_PATTERN,
+    build_instruction_skill_package,
+    validate_allowed_tools,
+)
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, StructuredGenerator
+
+# Only the exact target can supply an unchanged legacy declaration during model retries.
+_TARGET_ALLOWED_TOOLS: ContextVar[str | None] = ContextVar("skill_target_allowed_tools", default=None)
 
 
 class _GeneratedSkillContent(SkillContent):
@@ -35,6 +43,8 @@ class _GeneratedSkillContent(SkillContent):
     @model_validator(mode="after")
     def require_standard_package(self) -> _GeneratedSkillContent:
         # Reject invalid names/frontmatter while model retries are still available, before proposing a write.
+        if self.allowed_tools != _TARGET_ALLOWED_TOOLS.get():
+            validate_allowed_tools(self.allowed_tools)
         build_instruction_skill_package(self)
         return self
 
@@ -61,8 +71,17 @@ class LLMSkillGenerator:
         self._generator = generator
 
     async def generate(self, value: ArtifactGenerationInput, /) -> SkillContent | None:
-        result = await self._generator.generate(value)
-        return _validated_output(result).proposal
+        inherited = None
+        for item in value.evidence:
+            if item.evidence_id == value.target_evidence_id and item.kind == GenerationEvidenceKind.ARTIFACT:
+                inherited = Skill.model_validate_json(item.content).content.allowed_tools
+                break
+        token = _TARGET_ALLOWED_TOOLS.set(inherited)
+        try:
+            result = await self._generator.generate(value)
+            return _validated_output(result).proposal
+        finally:
+            _TARGET_ALLOWED_TOOLS.reset(token)
 
 
 def _validated_output(result: GenerationResult[SkillGenerationOutput]) -> SkillGenerationOutput:

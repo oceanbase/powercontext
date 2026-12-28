@@ -55,7 +55,7 @@ class AllowedToolsDeclaration:
 
 
 def parse_allowed_tools(value: str | None, /) -> AllowedToolsDeclaration:
-    """Parse a declaration, retaining malformed fragments without repairing them."""
+    """Retain malformed fragments. Quotes and escapes do not affect parenthesis matching."""
 
     rules: list[AllowedToolRule] = []
     unparsed: list[str] = []

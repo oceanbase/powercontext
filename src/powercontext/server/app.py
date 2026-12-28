@@ -7390,6 +7390,7 @@ def _sensitive_operation_error(error: Exception) -> bool:
         (
             InferencePrivacyError,
             InvalidInferenceOutputError,
+            InvalidAllowedToolsError,
             AccessControlError,
             RemoteSkillDistributionError,
         ),
