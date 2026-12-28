@@ -1,0 +1,21 @@
+docs/en/rfcs/0000-server-startup-migrations.md
+  s_0775e71aa8f89c::t_6c4330aa5003a4 1-175
+docs/zh/rfcs/0000-server-startup-migrations.md
+  s_0775e71aa8f89c::t_fc362471106f58 1-175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "4e970bfbb74b29b9317c0228e31ec83f774f2d0c",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
