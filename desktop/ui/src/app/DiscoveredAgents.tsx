@@ -31,6 +31,7 @@ type Props = {
   state: DesktopState | null;
   discovery?: AgentDiscovery;
   stoppedEndpoint?: string;
+  onRefreshService?: () => void;
   // Omitted until a reviewed authenticated capability can supply this source.
   usageSource?: VerifiedUsageSource;
 };
@@ -170,6 +171,7 @@ export function DiscoveredAgents(props: Props) {
           discovery
             ? () => {
                 discovery.refresh();
+                props.onRefreshService?.();
                 usage.refresh();
               }
             : undefined

@@ -101,36 +101,86 @@ test("Home and Services & Agents keep the same local results when Server state a
   ).toEqual([false, false, true]);
 });
 
-test("Home rechecks local service status after an external restart without revisiting Services", async () => {
+const managedService = {
+  resourceId: "managed-runtime",
+  installationId: "managed-installation",
+  registration: "installed",
+  support: "supported",
+  managerOwnership: "owned",
+  endpoint: host.configuredEndpoint!,
+} as const;
+const stopped: OpsInspectionReply = {
+  outcome: "succeeded",
+  components: {
+    ...managedService,
+    manager: "inactive",
+    liveness: "unreachable",
+  },
+};
+const running: OpsInspectionReply = {
+  outcome: "succeeded",
+  components: { ...managedService, manager: "active", liveness: "live" },
+};
+
+async function openStoppedService() {
   localStorage.setItem("desktop-language", "en");
   vi.spyOn(desktopApi, "state").mockRejectedValue({ code: "storage" });
   vi.spyOn(opsApi, "agentDiscover").mockResolvedValue(reply);
-  const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
-    outcome: "succeeded",
-    components: {
-      manager: "inactive",
-      liveness: "unreachable",
-      endpoint: host.configuredEndpoint!,
-    },
-  });
+  const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue(stopped);
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "Services & Agents" }));
   expect(await screen.findByText(/Local service stopped/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Home" }));
-  expect(await screen.findByText(/Local service stopped/)).toBeTruthy();
-  inspect.mockResolvedValue({
-    outcome: "succeeded",
-    components: {
-      manager: "active",
-      liveness: "live",
-      endpoint: host.configuredEndpoint!,
-    },
-  });
+  return inspect;
+}
+
+test.each(["Services & Agents", "Home"])(
+  "Refresh on %s detects an external restart and stop without waiting for a poll",
+  async (page) => {
+    const inspect = await openStoppedService();
+    if (page === "Home") {
+      fireEvent.click(screen.getByRole("button", { name: "Home" }));
+      expect(await screen.findByText(/Local service stopped/)).toBeTruthy();
+    }
+    inspect.mockResolvedValue(running);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    });
+    expect(screen.queryByText(/Local service stopped/)).toBeNull();
+    expect(screen.getByText(/Enabled · Usage unconfirmed/)).toBeTruthy();
+    inspect.mockResolvedValue(stopped);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText(/Local service stopped/)).toBeTruthy();
+  },
+);
+
+test("a late focus inspection cannot restore a stale stop after Services & Agents refresh", async () => {
+  const inspect = await openStoppedService();
+  let finishFocus!: (report: OpsInspectionReply) => void;
+  let finishRefresh!: (report: OpsInspectionReply) => void;
+  inspect
+    .mockReturnValueOnce(new Promise((resolve) => (finishFocus = resolve)))
+    .mockReturnValueOnce(new Promise((resolve) => (finishRefresh = resolve)));
+  fireEvent.focus(window);
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   });
   expect(screen.queryByText(/Local service stopped/)).toBeNull();
   expect(screen.getByText(/Enabled · Usage unconfirmed/)).toBeTruthy();
+  await act(async () => finishRefresh(running));
+  await act(async () => finishFocus(stopped));
+  expect(screen.queryByText(/Local service stopped/)).toBeNull();
+  expect(screen.getByText("Running")).toBeTruthy();
+});
+
+test("a failed manual inspection clears the Agent stop until focus confirms it again", async () => {
+  const inspect = await openStoppedService();
+  inspect.mockRejectedValueOnce("timeout");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByText("Status unavailable")).toBeTruthy();
+  expect(screen.queryByText(/Local service stopped/)).toBeNull();
+  expect(screen.getByText(/Enabled · Usage unconfirmed/)).toBeTruthy();
+  fireEvent.focus(window);
+  expect(await screen.findByText(/Local service stopped/)).toBeTruthy();
 });
 
 test("a late Home inspection cannot overwrite a newer service observation", async () => {

@@ -179,7 +179,7 @@ fn agent_host(v: &Value) -> Result<AgentHostStatus> {
         install_state: parse(&v["install_state"])?,
         credential_status: parse(&v["credential_status"])?,
         binding_scope_kind: parse(&v["binding_scope_kind"])?,
-        capture_prompts: boolean(&v["capture_prompts"])?,
+        capture_prompts: optional(&v["capture_prompts"], boolean)?,
         host_version: optional(&v["host_version"], agent_version)?,
         plugin_version: optional(&v["plugin_version"], agent_version)?,
         bundled_plugin_version: optional(&v["bundled_plugin_version"], agent_version)?,
