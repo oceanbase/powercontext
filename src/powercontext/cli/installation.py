@@ -174,13 +174,11 @@ def setup(
                 dsh_target=options.get("dsh_target"),
                 **native,
             )
-            if host == "opencode":
-                options["connection"] = connection  # Its install saves the connection before the plugin can load.
             if installer is None:
                 installer = installers()[host](**options)
             if host == "minimax":
                 report = installer.install(source_package, connection=connection, package=package)
-            elif getattr(installer, "checks_shared_server_url", False):
+            elif host == "opencode" or getattr(installer, "checks_shared_server_url", False):
                 report = installer.install(source_package, connection=connection)
             else:
                 report = installer.install(source_package)

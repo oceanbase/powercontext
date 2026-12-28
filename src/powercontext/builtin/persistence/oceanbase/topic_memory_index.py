@@ -147,7 +147,9 @@ class OceanBaseTopicMemoryFTSIndex:
     capabilities = TopicMemoryCapabilities(fts=True)
     tables: tuple[Table, ...] = ()
 
-    async def validate_current(self, _connection: AsyncConnection, /) -> None:
+    async def validate_current(
+        self, _connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None
+    ) -> None:
         pass
 
     async def initialize(self, connection: AsyncConnection, /) -> None:
@@ -421,8 +423,10 @@ class OceanBaseTopicMemoryVectorIndex:
             else:
                 return
 
-    async def validate_current(self, connection: AsyncConnection, /) -> None:
-        await validate_current_topic_vectors(connection, self.topic_table, self.chunk_table, self._fingerprint)
+    async def validate_current(self, connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None) -> None:
+        await validate_current_topic_vectors(
+            connection, self.topic_table, self.chunk_table, self._fingerprint, scope_ids=scope_ids
+        )
 
     async def replace(
         self,
