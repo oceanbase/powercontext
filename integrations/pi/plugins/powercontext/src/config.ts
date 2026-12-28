@@ -16,6 +16,7 @@
 
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { contextAssembly, envBoolean, envInteger, envString } from './host-config.ts'
 import { resolveTransport, storedAuthorization } from './transport.ts'
 
 export interface ResolvedConfig {
@@ -54,49 +55,6 @@ const DEFAULTS: ResolvedConfig = {
   flushOnCapture: false,
   flushMaxCalls: 4,
   diagnostics: 'off',
-}
-
-function envString(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const value = env[name]?.trim()
-  return value || undefined
-}
-
-function contextAssembly(raw: string | undefined): Record<string, unknown> | undefined {
-  if (raw === undefined) return undefined
-  let value: unknown
-  try {
-    value = JSON.parse(raw)
-  } catch {
-    throw new Error('PowerContext context assembly must be a JSON object')
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('PowerContext context assembly must be a JSON object')
-  }
-  return value as Record<string, unknown>
-}
-
-function envBoolean(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
-  const value = envString(env, name)?.toLowerCase()
-  if (!value) return undefined
-  if (['1', 'true', 'yes', 'on'].includes(value)) return true
-  if (['0', 'false', 'no', 'off'].includes(value)) return false
-  throw new Error(`${name} must be a boolean`)
-}
-
-function envInteger(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  defaultValue: number,
-  minimum: number,
-  maximum: number,
-): number {
-  const raw = envString(env, name)
-  if (!raw) return defaultValue
-  const value = Number(raw)
-  if (!Number.isInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`)
-  }
-  return value
 }
 
 export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
