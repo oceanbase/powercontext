@@ -1,5 +1,5 @@
 ---
-title: "RFC 0000: Sharing, querying, and maintaining Artifacts across Scopes"
+title: "RFC 2611: Sharing, querying, and maintaining Artifacts across Scopes"
 description: "Define how applications can keep using authorized material across Scopes, maintain a target Artifact, and manage business data with cascading lifecycles."
 ---
 
