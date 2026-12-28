@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -52,6 +54,12 @@ def _server_request(args: argparse.Namespace, request: dict[str, Any]) -> dict[s
     return ops.handle(request, emit=_emit)
 
 
+def _interrupt_verifier(signum: int, _frame: object) -> None:
+    # Unwind the group guard immediately. On KeyboardInterrupt, Popen.wait()
+    # first waits for a child that never received SIGINT in its separate session.
+    raise SystemExit(128 + signum)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Explicitly authorized local PowerContext service operations")
     binding = parser.add_mutually_exclusive_group(required=True)
@@ -80,6 +88,11 @@ def main() -> int:
         request = protocol.request(value)
         request_id = request["request_id"]
         if version == protocol.AGENT_PROTOCOL_VERSION:
+            if os.name == "posix" and request["action"] == "agent_verify":
+                # A launcher may ignore or block SIGINT. Install the handler before
+                # unblocking pending cancellation and before any native probe.
+                signal.signal(signal.SIGINT, _interrupt_verifier)
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
             from powercontext.ops import agents
 
             result = agents.handle(request)

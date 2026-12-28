@@ -54,6 +54,22 @@ pub(super) fn run(
         .stdin(Stdio::from(input))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    if guard.verification.is_some() {
+        use std::os::unix::process::CommandExt;
+        // SIG_IGN survives exec for background jobs. Restore the default in the
+        // child before spawn returns so even an interrupt during Python startup
+        // takes effect, before Ops can create a separate native process group.
+        // SAFETY: the post-fork callback only uses async-signal-safe operations.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

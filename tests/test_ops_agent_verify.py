@@ -18,10 +18,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import signal
 import sqlite3
+import subprocess
 import sys
-from contextlib import closing, contextmanager
+import time
+from contextlib import closing, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -244,21 +248,26 @@ for line in sys.stdin:
             assert any(check["code"] == "tools_discovered" for check in result["checks"])
 
 
-def test_minimax_wal_preserves_private_mcp_and_verifies_only_snapshot(home):
+def _installed_minimax(home: Path, endpoint: str) -> Path:
     root = _minimax(home)
     plugin = root / "plugins/powercontext"
     shutil.copytree(Path(__file__).parents[1] / "integrations/minimax/plugins/powercontext", plugin, dirs_exist_ok=True)
+    entry = {"type": "streamable-http", "url": endpoint + "/mcp"}
+    _write(root / "mcp.json", {"mcpServers": {"powercontext": entry}})
+    _write(plugin / "powercontext.mcp.json", {"schemaVersion": 1, "mcpServers": {"powercontext": entry}})
+    record = next((powercontext_data_dir() / "installations/minimax").glob("*.json"))
+    files = {
+        p.relative_to(plugin).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in plugin.rglob("*")
+        if p.is_file()
+    }
+    _write(record, {"version": 1, "data_dir": str(root), "files": files})
+    return root
+
+
+def test_minimax_wal_preserves_private_mcp_and_verifies_only_snapshot(home):
     with _service() as (endpoint, requests):
-        entry = {"type": "streamable-http", "url": endpoint + "/mcp"}
-        _write(root / "mcp.json", {"mcpServers": {"powercontext": entry}})
-        _write(plugin / "powercontext.mcp.json", {"schemaVersion": 1, "mcpServers": {"powercontext": entry}})
-        record = next((powercontext_data_dir() / "installations/minimax").glob("*.json"))
-        files = {
-            p.relative_to(plugin).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in plugin.rglob("*")
-            if p.is_file()
-        }
-        _write(record, {"version": 1, "data_dir": str(root), "files": files})
+        root = _installed_minimax(home, endpoint)
         _write(
             home / ".local/bin/mcode",
             f"""#!{sys.executable} -S
@@ -285,34 +294,81 @@ print(json.dumps({{"installed":[{{"name":"powercontext","marketplaceName":"local
             assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
 
 
-def test_interrupted_verifier_terminates_host_and_ignoring_grandchild(home):
-    import os
-    import signal
-    import subprocess
-    import time
+def _verifier_command(inherited: str) -> list[str]:
+    command = [sys.executable, "-I", "-B", "-m", "powercontext.ops", "--host-only"]
+    if inherited == "default":
+        return command
+    # Reproduce the launcher's signal state across exec without changing pytest's.
+    launcher = """
+import os, signal, sys
+if sys.argv[1] == "ignored":
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+else:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    if sys.argv[1] == "pending":
+        os.kill(os.getpid(), signal.SIGINT)
+os.execv(sys.executable, sys.argv[2:])
+"""
+    return [sys.executable, "-I", "-S", "-c", launcher, inherited, *command]
 
-    _codex(home)
+
+def test_pending_interrupt_stops_verifier_before_native_launch(home):
+    config = next(_codex(home).rglob(".mcp.json"))
+    marker = home / "launched"
+    _write(home / ".local/bin/codex", f"#!{sys.executable} -S\nopen({str(marker)!r}, 'w').close()\n")
+    with _service() as (endpoint, requests):
+        _write(config, {"mcpServers": {"powercontext": {"type": "http", "url": endpoint + "/mcp/"}}})
+        result = subprocess.run(
+            _verifier_command("pending"),
+            cwd=home,
+            env={"HOME": str(home), "PATH": ""},
+            input=protocol.canonical(_verify_request()) + b"\n",
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 128 + signal.SIGINT
+        assert not marker.exists()
+        assert not requests
+
+
+@pytest.mark.parametrize(
+    ("host", "inherited"),
+    [("codex", "default"), ("codex", "ignored"), ("codex", "blocked"), ("minimax", "ignored")],
+)
+def test_interrupted_verifier_terminates_host_and_ignoring_grandchild(home, host, inherited):
+    if host == "codex":
+        _codex(home)
+        launcher = home / ".local/bin/codex"
+    else:
+        _installed_minimax(home, "http://127.0.0.1:8000")
+        launcher = home / ".local/bin/mcode"
     marker = home / "running"
     # The grandchild confirms that its SIGTERM handler is installed before the
     # bridge-style interrupt arrives. Its parent exits on SIGTERM.
     _write(
-        home / ".local/bin/codex",
+        launcher,
         f"""#!{sys.executable} -S
 import subprocess, sys, time
 subprocess.Popen([sys.executable, "-S", "-c", '''
-import os, pathlib, signal, time
+import json, os, pathlib, signal, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-pathlib.Path({str(marker)!r}).write_text(str(os.getpgrp()))
+marker = pathlib.Path({str(marker)!r})
+ready = marker.with_suffix(".tmp")
+ready.write_text(json.dumps([os.getpgrp(), os.getcwd()]))
+ready.rename(marker)
 time.sleep(30)
 '''])
 time.sleep(30)
 """,
     )
-    request = _verify_request()
+    request = _verify_request(host)
+    group = None
     with subprocess.Popen(
-        [sys.executable, "-I", "-B", "-m", "powercontext.ops", "--host-only"],
+        _verifier_command(inherited),
         cwd=home,
-        env={"HOME": str(home), "PATH": ""},
+        env={"HOME": str(home), "PATH": "", "TMPDIR": str(home)},
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -324,15 +380,20 @@ time.sleep(30)
             deadline = time.monotonic() + 10
             while not marker.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
-            group = int(marker.read_text())
+            group, profile = json.loads(marker.read_text())
+            assert group != os.getpgrp()
+            assert Path(profile).is_dir()
             process.send_signal(signal.SIGINT)
-            process.wait(timeout=3)
-            assert process.returncode != 0
+            # Desktop force-kills the worker after one second.
+            process.wait(timeout=1)
+            assert process.returncode == 128 + signal.SIGINT
+            assert not Path(profile).exists()
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
                 try:
                     os.killpg(group, 0)
                 except ProcessLookupError:
+                    group = None
                     break
                 time.sleep(0.02)
             else:
@@ -340,3 +401,6 @@ time.sleep(30)
         finally:
             if process.poll() is None:
                 process.kill()
+            if group is not None and group != os.getpgrp():
+                with suppress(ProcessLookupError):
+                    os.killpg(group, signal.SIGKILL)
