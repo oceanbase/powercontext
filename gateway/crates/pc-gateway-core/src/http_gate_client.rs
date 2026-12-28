@@ -14,6 +14,7 @@
 
 use crate::gate_client::Replay;
 use crate::{gate_rejection, CaptureFailure, GateClient, GateError};
+use bytes::Bytes;
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
@@ -112,6 +113,8 @@ impl HttpGateClient {
         mut replay: Replay<'_>,
         resolve_target: bool,
     ) -> Result<R, GateError> {
+        // Keep one serialized body for the transport and any permitted replay.
+        let body = body.map(Bytes::from);
         let url = format!("{}{}", self.base_url, path);
         tokio::time::timeout(Duration::from_secs(10), async {
             for attempt in 0..2 {

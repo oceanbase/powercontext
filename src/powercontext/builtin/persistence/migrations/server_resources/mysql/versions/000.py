@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add organization and account tables through the registered MySQL DDL executor."""
+"""Install the Dream history index, organization tables and optional Gateway and vector backfill state."""
 
 from alembic import context
 

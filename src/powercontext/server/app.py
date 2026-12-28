@@ -1764,7 +1764,7 @@ def create_app(
     _add_route(app, COMMIT_CONNECTOR_CHECKPOINT, commit_connector_checkpoint)
     _add_route(app, FLUSH_MEMORY, flush_memory)
     _add_route(app, REMEMBER_MEMORY, remember_memory)
-    _add_route(app, SEARCH_MEMORY, search_memory)
+    _add_route(app, SEARCH_MEMORY, search_memory, response_model_exclude_unset=True)
     _add_route(app, PREPARE_BOOTSTRAP_CONTEXT, prepare_bootstrap_context)
     _add_route(app, RECORD_BOOTSTRAP_DELIVERY, record_bootstrap_delivery)
     # Omit the optional Receipt unless it was requested and successfully built; Host validators
@@ -2164,7 +2164,7 @@ async def restore_artifact(
     )
 
 
-async def get_capabilities(request: Request) -> Capabilities:
+async def get_capabilities(request: Request, include_vector_backfill: bool = False) -> Capabilities | JSONResponse:
     capability_provider: CapabilityProvider | None = request.app.state.capability_provider
     value = capability_provider() if capability_provider is not None else request.app.state.capabilities
     # Only the families this Server's plugins provide; the process-wide family registry may hold others.
@@ -2172,6 +2172,9 @@ async def get_capabilities(request: Request) -> Capabilities:
     added = [] if manager is None else sorted(manager.families() - set(value.artifact_families))
     if added:
         value = value.model_copy(update={"artifact_families": [*value.artifact_families, *added]})
+    if not include_vector_backfill:
+        # Older clients reject unknown top-level keys, including a null vector_backfill.
+        return JSONResponse(content=value.model_dump(mode="json", by_alias=True, exclude={"vector_backfill"}))
     return value
 
 
@@ -8257,6 +8260,10 @@ def _observe_inference_budget_rejection(error: InferenceBudgetExceededError) -> 
 
 
 def _map_artifact_merge_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:
+    from powercontext.builtin.runtime.vector_readiness import VectorNotReadyError
+
+    if isinstance(error, VectorNotReadyError):
+        return 503, error.code, str(error), {"family": error.family}
     if isinstance(error, AtomicMemoryIndexError):
         return 503, error.code, str(error), None
     if isinstance(error, AtomicMemoryError):

@@ -526,6 +526,29 @@ impl ArtifactRevision {
     }
 }
 
+/// AtomicMemoryChannelScores : The values measured for each channel of one hit. Only the channels in matched_by are present.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryChannelScores {
+    #[ts(optional)]
+    #[serde(rename = "text", skip_serializing_if = "Option::is_none")]
+    pub text: Option<AtomicMemoryTextScore>,
+    #[ts(optional)]
+    #[serde(rename = "vector", skip_serializing_if = "Option::is_none")]
+    pub vector: Option<AtomicMemoryVectorScore>,
+}
+
+impl AtomicMemoryChannelScores {
+    /// The values measured for each channel of one hit. Only the channels in matched_by are present.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new() -> AtomicMemoryChannelScores {
+        AtomicMemoryChannelScores {
+            text: None,
+            vector: None,
+        }
+    }
+}
+
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
 )]
@@ -665,11 +688,14 @@ impl AtomicMemoryRecord {
 pub struct AtomicMemorySearchHit {
     #[serde(rename = "memory")]
     pub memory: AtomicMemoryRecord,
-    /// Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights.
+    /// Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits.
     #[serde(rename = "score")]
     pub score: f64,
     #[serde(rename = "matched_by")]
     pub matched_by: Vec<MatchedBy>,
+    #[ts(optional)]
+    #[serde(rename = "scores", skip_serializing_if = "Option::is_none")]
+    pub scores: Option<AtomicMemoryChannelScores>,
 }
 
 impl AtomicMemorySearchHit {
@@ -683,6 +709,7 @@ impl AtomicMemorySearchHit {
             memory,
             score,
             matched_by,
+            scores: None,
         }
     }
 }
@@ -773,6 +800,52 @@ impl AtomicMemoryStateResponse {
             state,
             state_version,
             merged_into_id,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryTextScore {
+    /// The lexical score normalized to 0 to 1, where higher is a stronger match.
+    #[serde(rename = "relevance")]
+    pub relevance: f64,
+    /// The score as the lexical backend reported it. Its range depends on the backend.
+    #[serde(rename = "raw")]
+    pub raw: f64,
+    /// The lexical backend that produced raw.
+    #[serde(rename = "metric")]
+    pub metric: String,
+}
+
+impl AtomicMemoryTextScore {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(relevance: f64, raw: f64, metric: String) -> AtomicMemoryTextScore {
+        AtomicMemoryTextScore {
+            relevance,
+            raw,
+            metric,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryVectorScore {
+    /// Cosine similarity between the query and the memory vectors. Higher is a stronger match.
+    #[serde(rename = "similarity")]
+    pub similarity: f64,
+    /// The Euclidean distance between the unit vectors, as the index reported it.
+    #[serde(rename = "distance")]
+    pub distance: f64,
+}
+
+impl AtomicMemoryVectorScore {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(similarity: f64, distance: f64) -> AtomicMemoryVectorScore {
+        AtomicMemoryVectorScore {
+            similarity,
+            distance,
         }
     }
 }
@@ -1072,6 +1145,16 @@ pub struct Capabilities {
     pub handoff_generation: bool,
     #[serde(rename = "search_modes")]
     pub search_modes: Vec<MemorySearchMode>,
+    /// In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness.
+    #[ts(optional)]
+    #[ts(as = "_")]
+    #[serde(
+        rename = "vector_backfill",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vector_backfill: Option<Option<std::collections::HashMap<String, FamilyVectorBackfill>>>,
     #[serde(rename = "context_versions")]
     pub context_versions: Vec<PreparedContextSchema>,
     #[ts(optional)]
@@ -1102,6 +1185,7 @@ impl Capabilities {
             external_skill_registry: None,
             handoff_generation,
             search_modes,
+            vector_backfill: None,
             context_versions,
             context_protection: None,
         }
@@ -1265,6 +1349,49 @@ impl ContractVersion {
     #[allow(clippy::too_many_arguments)]
     pub fn new(major: i64, minor: i64) -> ContractVersion {
         ContractVersion { major, minor }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CreateScopeRequest {
+    #[serde(rename = "title")]
+    pub title: String,
+    #[serde(rename = "summary")]
+    pub summary: String,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "parent_scope_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_scope_id: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "context_references", skip_serializing_if = "Option::is_none")]
+    pub context_references: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(
+        rename = "external_references",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub external_references: Option<Vec<ScopeExternalReference>>,
+    #[serde(rename = "idempotency_key")]
+    pub idempotency_key: String,
+}
+
+impl CreateScopeRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(title: String, summary: String, idempotency_key: String) -> CreateScopeRequest {
+        CreateScopeRequest {
+            title,
+            summary,
+            parent_scope_id: None,
+            context_references: None,
+            external_references: None,
+            idempotency_key,
+        }
     }
 }
 
@@ -1702,6 +1829,46 @@ impl FamilyCount {
     pub fn new(family: String, total: i64) -> FamilyCount {
         FamilyCount { family, total }
     }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyVectorBackfill {
+    #[serde(rename = "status")]
+    pub status: FamilyVectorBackfillStatus,
+    /// Sanitized failure category when status is failed, otherwise null.
+    #[ts(type = "string | null")]
+    #[serde(rename = "last_error_code", deserialize_with = "Option::deserialize")]
+    pub last_error_code: Option<String>,
+}
+
+impl FamilyVectorBackfill {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        status: FamilyVectorBackfillStatus,
+        last_error_code: Option<String>,
+    ) -> FamilyVectorBackfill {
+        FamilyVectorBackfill {
+            status,
+            last_error_code,
+        }
+    }
+}
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum FamilyVectorBackfillStatus {
+    #[serde(rename = "absent")]
+    #[default]
+    Absent,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "verifying")]
+    Verifying,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "ready")]
+    Ready,
 }
 
 /// FeatureContract : Compatibility version for exactly the listed OpenAPI operation IDs. Adding operations or compatible semantics increments minor; removing, renaming or incompatibly changing a listed operation increments major.
@@ -4227,6 +4394,49 @@ impl TopicMemoryWriteContent {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateScopeRequest {
+    #[serde(rename = "expected_version")]
+    pub expected_version: i64,
+    #[serde(rename = "title")]
+    pub title: String,
+    #[serde(rename = "summary")]
+    pub summary: String,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "parent_scope_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_scope_id: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "context_references", skip_serializing_if = "Option::is_none")]
+    pub context_references: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(
+        rename = "external_references",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub external_references: Option<Vec<ScopeExternalReference>>,
+}
+
+impl UpdateScopeRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(expected_version: i64, title: String, summary: String) -> UpdateScopeRequest {
+        UpdateScopeRequest {
+            expected_version,
+            title,
+            summary,
+            parent_scope_id: None,
+            context_references: None,
+            external_references: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct UsageStatistics {
     #[serde(rename = "period")]
     pub period: ResolvedUsagePeriod,
@@ -4274,6 +4484,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         format!("type ArtifactReadFamily = {};", <String as ts_rs::TS>::name(config)),
         <ArtifactReference as ts_rs::TS>::decl(config),
         <ArtifactRevision as ts_rs::TS>::decl(config),
+        <AtomicMemoryChannelScores as ts_rs::TS>::decl(config),
         <AtomicMemoryContentSchema as ts_rs::TS>::decl(config),
         <AtomicMemoryInput as ts_rs::TS>::decl(config),
         <AtomicMemoryLifecycleRequest as ts_rs::TS>::decl(config),
@@ -4284,6 +4495,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <AtomicMemorySearchMode as ts_rs::TS>::decl(config),
         <AtomicMemoryState as ts_rs::TS>::decl(config),
         <AtomicMemoryStateResponse as ts_rs::TS>::decl(config),
+        <AtomicMemoryTextScore as ts_rs::TS>::decl(config),
+        <AtomicMemoryVectorScore as ts_rs::TS>::decl(config),
         <AtomicMemoryWriteContent as ts_rs::TS>::decl(config),
         <BootstrapDeliveryReading as ts_rs::TS>::decl(config),
         <BootstrapDeliveryStatistics as ts_rs::TS>::decl(config),
@@ -4299,6 +4512,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ContextProtectionCapabilities as ts_rs::TS>::decl(config),
         <ContextProtectionCapabilitiesLimits as ts_rs::TS>::decl(config),
         <ContractVersion as ts_rs::TS>::decl(config),
+        <CreateScopeRequest as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),
         <EditStatus as ts_rs::TS>::decl(config),
         <Effect as ts_rs::TS>::decl(config),
@@ -4316,6 +4530,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <FailureSignature as ts_rs::TS>::decl(config),
         <FailureVerification as ts_rs::TS>::decl(config),
         <FamilyCount as ts_rs::TS>::decl(config),
+        <FamilyVectorBackfill as ts_rs::TS>::decl(config),
+        <FamilyVectorBackfillStatus as ts_rs::TS>::decl(config),
         <FeatureContract as ts_rs::TS>::decl(config),
         <GetStatsRequest as ts_rs::TS>::decl(config),
         <HandoffArtifactCitation as ts_rs::TS>::decl(config),
@@ -4416,6 +4632,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <TokenEstimatorProfile as ts_rs::TS>::decl(config),
         <TopicMemoryWriteContent as ts_rs::TS>::decl(config),
         <Type as ts_rs::TS>::decl(config),
+        <UpdateScopeRequest as ts_rs::TS>::decl(config),
         <UsageStatistics as ts_rs::TS>::decl(config),
     ]
 }
