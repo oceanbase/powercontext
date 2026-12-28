@@ -1,0 +1,75 @@
+README.md
+  s_0775e71aa8f89c::t_54ac3c6db9b143 126-127
+README_CN.md
+  s_0775e71aa8f89c::t_a95cee804dbeb1 126-127
+README_JP.md
+  s_0775e71aa8f89c::t_0093f53096c312 125-126
+deploy/helm/powercontext/README.md
+  s_0775e71aa8f89c::t_56561d5a8459b8 64-71
+docker/README.md
+  s_0775e71aa8f89c::t_4fa05969d8cc48 257-264
+docs/en/docs/get-started/agent-install.md
+  s_0775e71aa8f89c::t_0df7c75a01236a 8-9
+docs/en/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_2ee5e2def36833 8-9
+docs/en/docs/operate/database-backup-recovery.md
+  s_0775e71aa8f89c::t_3c944870e642b6 1-134
+docs/en/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_5c872ffb2982d2 8-9
+docs/en/docs/operate/index.md
+  s_0775e71aa8f89c::t_9e40a982383deb 8-9
+docs/en/docs/operate/kubernetes.md
+  s_0775e71aa8f89c::t_d57abe0481c396 8-9
+docs/en/docs/operate/managed-local-server.md
+  s_0775e71aa8f89c::t_168fe34bf0f376 8-9
+docs/en/docs/operate/meta.json
+  s_0775e71aa8f89c::t_8bef890e7f0d93 11-12
+docs/en/docs/operate/troubleshoot.md
+  s_0775e71aa8f89c::t_9af4e4cf666235 8-9
+docs/en/docs/operate/upgrade.md
+  s_0775e71aa8f89c::t_bddb09cfd54d89 1-60
+docs/en/docs/operate/vector-backfill.md
+  s_0775e71aa8f89c::t_561e1cf55125ff 8-9
+docs/zh/docs/get-started/agent-install.md
+  s_0775e71aa8f89c::t_5551697dacb0ed 8-9
+docs/zh/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_7d4b6f48a64372 8-9
+docs/zh/docs/operate/database-backup-recovery.md
+  s_0775e71aa8f89c::t_f88b9b64f449ce 1-134
+docs/zh/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_48efae2b50db5a 8-9
+docs/zh/docs/operate/index.md
+  s_0775e71aa8f89c::t_adf9040654298e 8-9
+docs/zh/docs/operate/kubernetes.md
+  s_0775e71aa8f89c::t_73d3b8e5a35538 8-9
+docs/zh/docs/operate/managed-local-server.md
+  s_0775e71aa8f89c::t_a2911e85d846e7 8-9
+docs/zh/docs/operate/meta.json
+  s_0775e71aa8f89c::t_9231cf63c77fbb 11-12
+docs/zh/docs/operate/troubleshoot.md
+  s_0775e71aa8f89c::t_054ef240f12c6d 8-9
+docs/zh/docs/operate/upgrade.md
+  s_0775e71aa8f89c::t_83df1a1fe7800c 1-60
+docs/zh/docs/operate/vector-backfill.md
+  s_0775e71aa8f89c::t_8095489dd9e355 8-9
+e2e/bub/README.md
+  s_0775e71aa8f89c::t_594621f5f8d346 129-132
+tests/release_upgrades/README.md
+  s_0775e71aa8f89c::t_716b884bf03bf1 38-39,42,45,49,123-125,239-240
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "fd48ca195851dc7e86f72be393839a20b158ba86",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
