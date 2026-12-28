@@ -167,6 +167,7 @@ def test_evidence_upgrade_accepts_upstream_history_and_preserves_data(tmp_path, 
         "atomic_memory_evidence_projection",
         "plugin_artifacts",
         "source_collection",
+        "vector_backfill",
     )
     assert upgraded.evidence_path.read_bytes() == old_evidence_bytes
     result = upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
@@ -236,7 +237,12 @@ def test_evidence_projection_upgrade_preserves_registered_evidence_revision(tmp_
     plan = upgraded.plan()
     assert plan.revisions[0] == PROJECTION_REVISION
     assert previous.revisions + plan.revisions == current.revisions
-    assert plan.domain_steps == ("atomic_memory_evidence_projection", "plugin_artifacts", "source_collection")
+    assert plan.domain_steps == (
+        "atomic_memory_evidence_projection",
+        "plugin_artifacts",
+        "source_collection",
+        "vector_backfill",
+    )
     assert old.evidence_path.read_bytes() == before
     assert upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True).revision == current.head
     assert upgraded.verify().state == "ready"

@@ -35,6 +35,9 @@ importers:
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@types/node@24.13.3)(vite@7.3.8(@types/node@24.13.3)(yaml@2.9.0))
+      zod:
+        specifier: 4.1.8
+        version: 4.1.8
 
 packages:
 
