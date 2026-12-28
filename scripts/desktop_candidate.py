@@ -23,19 +23,22 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = {
+REQUIRED_TARGETS = {
     "windows-x86_64": ("windows", "x86_64", "nsis", "x64-setup.exe"),
     "macos-arm64": ("macos", "arm64", "dmg", "aarch64.dmg"),
     "macos-x86_64": ("macos", "x86_64", "dmg", "x64.dmg"),
 }
+OPTIONAL_TARGETS = {
+    "linux-x86_64": ("linux", "x86_64", "deb", "amd64.deb"),
+}
+TARGETS = {**REQUIRED_TARGETS, **OPTIONAL_TARGETS}
 CONTRACT_FILES = {
     "operations.json": "desktop/src-tauri/src/transport/operations.json",
-    "compatibility.json": "desktop/src-tauri/src/connections/compatibility.json",
 }
 PRODUCT_NAME = "PowerContext Desktop"
 PRODUCT_ID = "com.powercontext.desktop"
@@ -135,7 +138,7 @@ def create(path: Path, content: bytes) -> None:
 
 
 def package_name(release: dict[str, str], target: str) -> str:
-    ext = "exe" if target.startswith("windows-") else "dmg"
+    ext = "exe" if target.startswith("windows-") else "deb" if target.startswith("linux-") else "dmg"
     return f"powercontext-desktop-{release['version']}-{target}.{ext}"
 
 
@@ -181,7 +184,14 @@ def project_wheel(inputs: dict[str, Any]) -> dict[str, Any]:
 
 
 def stage_target(
-    output: Path, bundles: Path, resources: Path, inputs: Path, smoke: Path, release: dict[str, str], target: str
+    output: Path,
+    bundles: Path,
+    resources: Path,
+    inputs: Path,
+    smoke: Path,
+    release: dict[str, str],
+    target: str,
+    package_evidence: Path | None = None,
 ) -> None:
     """Collect the package for the requested release version and target."""
     _, _, bundle_dir, suffix = TARGETS[target]
@@ -211,6 +221,9 @@ def stage_target(
         "resource-smoke.json": smoke,
         wheel: inputs / "wheels" / wheel,
     }
+    if target == "linux-x86_64":
+        require(package_evidence is not None, "linux candidate requires Debian package evidence")
+        files["linux-package-evidence.json"] = cast(Path, package_evidence)
     for name, source in files.items():
         shutil.copyfile(regular(source), output / name)
     # Confirm the exact resource pins passed to the builder were the ones staged for handoff.
@@ -224,9 +237,7 @@ def stage_target(
         )
 
 
-def validate_target(
-    root: Path, target: str, release: dict[str, str], contract: dict[str, Any], profiles: list[dict[str, Any]]
-) -> dict[str, Any]:
+def validate_target(root: Path, target: str, release: dict[str, str]) -> dict[str, Any]:
     path = root / target
     directory(path)
     inputs = read(path / "inputs.json")
@@ -243,10 +254,21 @@ def validate_target(
         "upstream_requirements": "upstream-requirements.lock",
         "resource_smoke": "resource-smoke.json",
     }
+    if target == "linux-x86_64":
+        names["package_evidence"] = "linux-package-evidence.json"
     expect_entries(path, set(names.values()))
     assets = {key: asset(root, path / name) for key, name in names.items()}
     hashes = {key: item["sha256"] for key, item in assets.items()}
     require(all(item["size"] > 0 for item in assets.values()), f"{target}: empty asset")
+    if target == "linux-x86_64":
+        evidence = read(path / names["package_evidence"])
+        require(
+            evidence["format_version"] == 1
+            and evidence["status"] == "debian_package_contract_passed"
+            and evidence["package"]["architecture"] == "amd64"
+            and evidence["package_sha256"] == hashes["desktop"],
+            f"{target}: Debian package evidence does not bind to the staged package",
+        )
     producer = read(path / names["producer_candidate"])
     binding = producer["binding"]
     platform, architecture, _, _ = TARGETS[target]
@@ -328,20 +350,11 @@ def validate_target(
         and smoke["server"]["launcher"] == "passed",
         f"{target}: native resource smoke missing or mismatched",
     )
-    records = [
-        {"id": profile["id"]}
-        for profile in profiles
-        if not profile["id"].startswith("ci-")
-        and profile["serverCommit"] == release["server_source_sha"]
-        and profile["artifactSha256"] == hashes["server_wheel"]
-        and profile["contractSha256"] == contract["contractSha256"]
-        and set(contract["operations"]).issubset(profile["operations"])
-    ]
     return {
         "build_kind": "product",
         "assets": {key: assets.pop(key) for key in ("desktop", "server_archive", "server_catalog", "ops_archive")},
         "provenance": assets,
-        "qualification": {"producer_ref": expected_ref, "matching_product_records": records, "status": UNQUALIFIED},
+        "qualification": {"producer_ref": expected_ref, "status": UNQUALIFIED},
         "runtime": {
             "server_version": server["server_version"],
             "python_version": server["python_version"],
@@ -351,12 +364,22 @@ def validate_target(
     }
 
 
+def selected_targets(root: Path) -> set[str]:
+    names = {path.name for path in root.iterdir()}
+    required = set(REQUIRED_TARGETS)
+    optional = set(OPTIONAL_TARGETS)
+    require(names >= required, "candidate is missing a required platform")
+    selected = required | (optional & names)
+    require(names <= selected | {"contract", MANIFEST}, "candidate contains an unknown platform")
+    return selected
+
+
 def manifest(root: Path, release: dict[str, str], *, verifying: bool) -> dict[str, Any]:
-    expect_entries(root, {*TARGETS, "contract"} | ({MANIFEST} if verifying else set()))
+    targets = selected_targets(root)
+    expect_entries(root, {*targets, "contract"} | ({MANIFEST} if verifying else set()))
     contract_path = root / "contract"
     expect_entries(contract_path, set(CONTRACT_FILES))
     operations = read(contract_path / "operations.json")
-    profiles = read(contract_path / "compatibility.json")
     return {
         "schema_version": 1,
         "kind": "desktop-product-candidate",
@@ -368,12 +391,12 @@ def manifest(root: Path, release: dict[str, str], *, verifying: bool) -> dict[st
             "operations": sorted(operations["operations"]),
             "assets": {name: asset(root, contract_path / name) for name in CONTRACT_FILES},
         },
-        "targets": {target: validate_target(root, target, release, operations, profiles) for target in TARGETS},
+        "targets": {target: validate_target(root, target, release) for target in sorted(targets)},
     }
 
 
 def assemble(root: Path, release: dict[str, str]) -> None:
-    expect_entries(root, set(TARGETS))
+    selected_targets(root)
     path = root / "contract"
     path.mkdir()
     for name, source in CONTRACT_FILES.items():
@@ -406,6 +429,7 @@ def argument_parser() -> argparse.ArgumentParser:
             for name in ("output", "bundles", "inputs", "smoke"):
                 sub.add_argument(f"--{name}", type=Path, required=True)
             sub.add_argument("--target", choices=TARGETS, required=True)
+            sub.add_argument("--package-evidence", type=Path)
         if command == "verify":
             sub.add_argument("--manifest-sha256", required=True)
     return parser
@@ -425,7 +449,16 @@ def main() -> None:
             elif args.command == "prepare":
                 prepare_desktop(args.resources, ROOT / "desktop", release)
             elif args.command == "stage":
-                stage_target(args.output, args.bundles, args.resources, args.inputs, args.smoke, release, args.target)
+                stage_target(
+                    args.output,
+                    args.bundles,
+                    args.resources,
+                    args.inputs,
+                    args.smoke,
+                    release,
+                    args.target,
+                    args.package_evidence,
+                )
             else:
                 assemble(args.root, release)
                 print(f"candidate_manifest_sha256={digest(args.root / MANIFEST)}")

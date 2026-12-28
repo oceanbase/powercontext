@@ -15,8 +15,20 @@
  */
 
 // Generated from openapi/powercontext.yaml. Do not edit.
-export const contractSha256 = "179a2d669c75611c23b19401e5f9f65a387bbd9a73518d23622c2fcd1dd7bf24";
+export const contractSha256 = "2ab8f3c97d5f98ec3398d0068af90dcc4d68cf5615721040dbe6fff1da5a6cc4";
 export const operations = {
+  "list_atomic_memories": {
+    "method": "POST",
+    "path": "/v1/atomic-memory/list"
+  },
+  "change_atomic_memory_lifecycle": {
+    "method": "POST",
+    "path": "/v1/atomic-memory/lifecycle"
+  },
+  "get_atomic_memory_state": {
+    "method": "GET",
+    "path": "/v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/state"
+  },
   "get_liveness": {
     "method": "GET",
     "path": "/health/live"
@@ -37,8 +49,16 @@ export const operations = {
     "method": "GET",
     "path": "/v1/scopes"
   },
+  "create_scope": {
+    "method": "POST",
+    "path": "/v1/scopes"
+  },
   "get_scope": {
     "method": "GET",
+    "path": "/v1/scopes/{scope_id}"
+  },
+  "update_scope": {
+    "method": "PUT",
     "path": "/v1/scopes/{scope_id}"
   },
   "get_default_scope": {
@@ -56,6 +76,10 @@ export const operations = {
   "get_stats": {
     "method": "POST",
     "path": "/v1/stats"
+  },
+  "replace_artifact": {
+    "method": "PUT",
+    "path": "/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}"
   },
   "get_artifact_revision": {
     "method": "GET",

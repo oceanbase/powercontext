@@ -27,7 +27,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from pymysql.err import OperationalError as MySQLError
 from sqlalchemy import Connection, create_engine
+from sqlalchemy.exc import OperationalError
 
 from powercontext.builtin.persistence.migrations import SQLiteMigrationRunner
 from powercontext.builtin.persistence.migrations.bundle import MigrationBundle, sqlite_inventory
@@ -410,6 +412,31 @@ def _inventory(database: _ReflectedDatabase) -> dict[str, Any]:
     return mysql_inventory(cast(Connection, database))
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (2013, "storage_connection_unavailable"),
+        (1205, "storage_lock_contention"),
+        (1142, "database_access_denied"),
+        (1146, "schema_reflection_failed"),
+    ],
+)
+def test_show_create_table_failure_preserves_storage_classification(code, expected):
+    failure = OperationalError(None, None, MySQLError(code, "private driver details"))
+
+    class FailingReflection(_ReflectedDatabase):
+        def exec_driver_sql(self, statement: str) -> _Rows:
+            if statement.startswith("SHOW CREATE TABLE "):
+                raise failure
+            return super().exec_driver_sql(statement)
+
+    with pytest.raises(MigrationError) as raised:
+        _inventory(FailingReflection({"items": ""}))
+    assert raised.value.code == expected
+    assert raised.value.__cause__ is failure
+    assert "private driver details" not in str(raised.value)
+
+
 def _released_fulltext_tables() -> dict[str, str]:
     path = Path(__file__).parents[2] / "fixtures/database_migrations/schemas/seekdb_v1_3_0_fulltext.json"
     tables = json.loads(path.read_text(encoding="utf-8"))["tables"]
@@ -473,6 +500,35 @@ def test_oceanbase_fulltext_reflection_preserves_server_baseline_and_recovery(op
     assert recovery.revision == "s1300"
     assert recovery.completed_revision is None
     assert recovery.pending_statements == tuple(statements[17:])
+
+
+# SHOW CREATE TABLE of the queue table on OceanBase CE 4.3.5.6, replayed here; not live acceptance.
+_REFLECTED_QUEUE_TABLE = (
+    "CREATE TABLE `pc_artifact_processing_queue` (\n"
+    "  `binding_name` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n"
+    "  `scope_id` varchar(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n"
+    "  `put_at` datetime(6) NOT NULL,\n"
+    "  `report_generation` bigint(20) NOT NULL,\n"
+    "  PRIMARY KEY (`binding_name`, `scope_id`),\n"
+    "  KEY `ix_pc_processing_queue_put` (`binding_name`, `put_at`) BLOCK_SIZE 16384 LOCAL\n"
+    ") ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd_1.3.8' REPLICA_NUM = 1 "
+    "BLOCK_SIZE = 16384 USE_BLOOM_FILTER = FALSE ENABLE_MACRO_BLOCK_BLOOM_FILTER = FALSE TABLET_SIZE = 134217728 "
+    "PCTFREE = 0"
+)
+
+
+@pytest.mark.parametrize("mode", ["", " TABLE_MODE = 'EXTREME'", " TABLE_MODE = 'NORMAL'", " table_mode = 'queuing'"])
+def test_queue_table_layout_does_not_depend_on_its_compaction_mode(server_schema: MySQLSchema, mode: str) -> None:
+    # An operator may change how eagerly the server compacts the table; that is not a schema change.
+    expected = server_schema.required("v1_6_4")["tables"]["pc_artifact_processing_queue"]
+    inventory = _inventory(_ReflectedDatabase({"pc_artifact_processing_queue": _REFLECTED_QUEUE_TABLE + mode}))
+    assert inventory["tables"]["pc_artifact_processing_queue"] == expected
+
+
+def test_unknown_compaction_mode_is_rejected() -> None:
+    table = {"pc_artifact_processing_queue": _REFLECTED_QUEUE_TABLE + " TABLE_MODE = 'FASTEST'"}
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        _inventory(_ReflectedDatabase(table))
 
 
 @pytest.mark.parametrize(

@@ -14,17 +14,193 @@
 
 //! 会话内复用准备结果（RFC 2199：新用户消息最多触发一次准备，工具续写精确重放）。
 //!
-//! 状态按 Scope + 重放会话 ID 分区；没有会话 ID 的请求
+//! 状态按 Scope、重放会话 ID 和启用协调时的 Epoch 句柄分区；没有会话 ID 的请求
 //! 不读也不写这里，不会继承任何旧注入。会话内用"消息锚点"（截至最后一条用户消息的原始消息摘要）
 //! 区分工具续写（锚点相同 → 重放同一内容与绑定）和新的用户消息（锚点变化 → 准备一次）。
 //! 锚点只在同一重放会话内比较，不用作会话身份。
 
 use crate::turn_message::last_user_index;
+use crate::{EpochGuard, ExecutionObservation, LocalDeliveryState};
 use pc_gateway_protocol::CanonicalRequest;
+use pc_gateway_transport::LiveProgress;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::sync::Mutex as AsyncMutex;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct TurnKey {
+    scope_id: String,
+    conversation_id: String,
+    anchor: u64,
+    epoch_handle: Option<String>,
+}
+
+impl TurnKey {
+    pub(crate) fn new(
+        scope_id: &str,
+        conversation_id: &str,
+        anchor: u64,
+        epoch: Option<&EpochGuard>,
+    ) -> Self {
+        Self {
+            scope_id: scope_id.into(),
+            conversation_id: conversation_id.into(),
+            anchor,
+            epoch_handle: epoch.map(|guard| guard.handle().to_owned()),
+        }
+    }
+}
+
+struct ActiveStream {
+    progress: LiveProgress,
+    observation: ExecutionObservation,
+    parent: Option<u64>,
+}
+
+impl ActiveStream {
+    fn delivered(&self) -> bool {
+        self.observation.snapshot().local_delivery == LocalDeliveryState::Completed
+    }
+}
+
+// Only preparation is serialized. Concurrent model requests share the snapshot
+// until all have returned and no sibling is waiting for a tool continuation.
+#[derive(Default)]
+struct ActiveTurn {
+    preparing: Arc<AsyncMutex<()>>,
+    calls: usize,
+    streams: Vec<ActiveStream>,
+    answered: bool,
+    forked: bool,
+    pending: HashSet<Option<u64>>,
+    // A client can consume a streamed tool call while its HTTP body is still open.
+    consumed: HashSet<Option<u64>>,
+}
+
+impl ActiveTurn {
+    fn finished(&mut self) -> bool {
+        if self.calls != self.streams.len() {
+            return false;
+        }
+        // A client can finish several tool steps before the first HTTP EOF.
+        // Walk children before parents. Only a tool consumed by a completed
+        // continuation can release its own parent here.
+        for stream in self.streams.iter().rev() {
+            // A completed stream can leave several choices waiting for tools.
+            let answered = stream.progress.terminal_answer() && stream.delivered();
+            let tools = stream.progress.replay_tools();
+            if (!answered && tools.is_empty())
+                || tools.iter().any(|tool| !self.consumed.contains(tool))
+            {
+                return false;
+            }
+            self.answered |= answered;
+            if stream.parent.is_some() {
+                self.consumed.insert(stream.parent);
+                self.pending.remove(&stream.parent);
+            }
+        }
+        self.answered && self.pending.is_empty()
+    }
+}
+
+enum BranchCompletion {
+    Answer,
+    Tools(Vec<Option<u64>>),
+}
+
+pub(crate) struct ReplayBranch<'a> {
+    cache: &'a ReplayCache,
+    key: &'a TurnKey,
+    pub preparing: Arc<AsyncMutex<()>>,
+    continuing: bool,
+    completed: Option<BranchCompletion>,
+    parent: Option<u64>,
+    stream: Option<LiveProgress>,
+}
+
+impl ReplayBranch<'_> {
+    pub fn finish(&mut self, terminal: bool, mut tools: Vec<Option<u64>>) {
+        self.completed = Some(if terminal && tools.is_empty() {
+            BranchCompletion::Answer
+        } else {
+            if tools.is_empty() {
+                tools.push(None);
+            }
+            BranchCompletion::Tools(tools)
+        });
+    }
+}
+
+impl Drop for ReplayBranch<'_> {
+    fn drop(&mut self) {
+        let mut active = lock(&self.cache.active);
+        let Some(turn) = active.get_mut(self.key) else {
+            return;
+        };
+        // A consumed parent may reach HTTP EOF after another turn has already
+        // reused the same anchor. Its old registration no longer owns that key.
+        if !Arc::ptr_eq(&turn.preparing, &self.preparing) {
+            return;
+        }
+        if let Some(index) = self.stream.as_ref().and_then(|stream| {
+            turn.streams
+                .iter()
+                .position(|s| s.progress.same_stream(stream))
+        }) {
+            // A transport error after the terminal flush prevents capture but
+            // cannot undo the answer or discard tool choices the client saw.
+            let stream = turn.streams.remove(index);
+            if self.completed.is_none() && stream.delivered() {
+                let answered = stream.progress.terminal_answer();
+                let tools = stream.progress.replay_tools();
+                if answered || !tools.is_empty() {
+                    self.finish(answered, tools.to_vec());
+                }
+            }
+        }
+        if let Some(completion) = self.completed.take() {
+            if self.continuing {
+                if !turn.pending.remove(&self.parent) {
+                    // A projection omitted under memory pressure may have no ID.
+                    turn.pending.remove(&None);
+                }
+                if turn.calls > 1 {
+                    turn.consumed.insert(self.parent);
+                }
+            }
+            match completion {
+                BranchCompletion::Answer => turn.answered = true,
+                BranchCompletion::Tools(tools) => {
+                    turn.pending.extend(
+                        tools
+                            .into_iter()
+                            .filter(|tool| !turn.consumed.contains(tool)),
+                    );
+                }
+            }
+        }
+        turn.calls -= 1;
+        let finished = turn.finished();
+        if turn.calls == 0 || finished {
+            // Persist distinct forks with the bounded snapshot, not in the in-flight map.
+            if finished {
+                self.cache.forget(self.key);
+            } else if !turn.pending.is_empty() && (turn.forked || turn.pending.len() > 1) {
+                // Guidance-only turns have no prepared entry until the first
+                // omission. Save just the fork IDs across gaps in that case.
+                // Linear tool loops still tolerate rewritten IDs.
+                let mut entries = lock(&self.cache.entries);
+                let entry = ReplayCache::entry(&mut entries, self.key, None, u64::MAX);
+                entry.pending = std::mem::take(&mut turn.pending);
+            }
+            active.remove(self.key);
+        }
+    }
+}
 
 /// 条目总上限与每个会话的锚点上限：超出后按写入顺序淘汰最旧的条目。
 const MAX_ENTRIES: usize = 1024;
@@ -41,72 +217,180 @@ pub(crate) struct PreparedBlock {
 }
 
 struct Entry {
-    scope_id: String,
-    conversation_id: String,
-    anchor: u64,
+    key: TurnKey,
     /// `None` 表示 Core 返回空上下文：同样复用，不重复检索。
     prepared: Option<PreparedBlock>,
     expires_ms: u64,
+    pending: HashSet<Option<u64>>,
+    omitted_model: Option<u64>,
 }
 
 #[derive(Default)]
 pub(crate) struct ReplayCache {
+    active: Mutex<HashMap<TurnKey, ActiveTurn>>,
     entries: Mutex<VecDeque<Entry>>,
+    has_omissions: AtomicBool,
 }
 
 /// 消息锚点：截至最后一条用户消息（含）的原始消息摘要；没有用户消息时为 `None`。
-pub(crate) fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
+pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
     let last_user = last_user_index(request)?;
-    let prefix = serde_json::to_string(&request.messages[..=last_user]).ok()?;
-    let mut hasher = DefaultHasher::new();
-    prefix.hash(&mut hasher);
-    Some(hasher.finish())
+    // Stream the canonical representation into the digest. A second copy of
+    // every data URI or tool result would be retained just to hash the prefix.
+    struct Digest(DefaultHasher);
+    impl std::io::Write for Digest {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut digest = Digest(DefaultHasher::new());
+    serde_json::to_writer(&mut digest, &request.messages[..=last_user]).ok()?;
+    Some(digest.0.finish())
+}
+
+fn fingerprint(id: &str) -> u64 {
+    let mut digest = DefaultHasher::new();
+    id.hash(&mut digest);
+    digest.finish()
 }
 
 impl ReplayCache {
-    /// 同一会话、同一锚点、未过期的结果：`Some(None)` 表示已知为空，`None` 表示需要准备。
-    pub(crate) fn get(
+    // Upstream HTTP EOF can lag behind a locally flushed SSE answer. Retire
+    // that generation before either the guidance or the memory lookup.
+    fn retire_delivered(&self, active: &mut HashMap<TurnKey, ActiveTurn>, key: &TurnKey) {
+        if active.get_mut(key).is_some_and(ActiveTurn::finished) {
+            active.remove(key);
+            self.forget(key);
+        }
+    }
+
+    pub(crate) fn omit_guidance(
         &self,
-        scope_id: &str,
-        conversation_id: &str,
-        anchor: u64,
-        now_ms: u64,
-    ) -> Option<Option<PreparedBlock>> {
+        turn_key: impl FnOnce() -> TurnKey,
+        model: &str,
+        exceeds: bool,
+    ) -> bool {
+        if !exceeds && !self.has_omissions.load(Ordering::Acquire) {
+            return false;
+        }
+        let model = fingerprint(model);
+        let key = turn_key();
+        let mut active = lock(&self.active);
+        self.retire_delivered(&mut active, &key);
+        let mut entries = lock(&self.entries);
+        if exceeds {
+            let entry = Self::entry(&mut entries, &key, None, u64::MAX);
+            entry.omitted_model = Some(model);
+            self.has_omissions.store(true, Ordering::Release);
+            return true;
+        }
+        let mut any_omitted = false;
+        for entry in entries.iter().filter(|e| e.omitted_model.is_some()) {
+            any_omitted = true;
+            if entry.key == key && entry.omitted_model == Some(model) {
+                return true;
+            }
+        }
+        self.has_omissions.store(any_omitted, Ordering::Release);
+        false
+    }
+
+    pub(crate) fn branch<'a>(
+        &'a self,
+        key: &'a TurnKey,
+        continuation: Option<&CanonicalRequest>,
+        stream: Option<(LiveProgress, ExecutionObservation)>,
+    ) -> ReplayBranch<'a> {
+        let parent = continuation.and_then(crate::transcript::parent_tool);
+        let mut active = lock(&self.active);
+        self.retire_delivered(&mut active, key);
+        let turn = active.entry(key.clone()).or_default();
+        if turn.calls == 0 {
+            if let Some(entry) = lock(&self.entries)
+                .iter_mut()
+                .find(|entry| entry.key == *key)
+            {
+                turn.pending = std::mem::take(&mut entry.pending);
+                turn.forked = !turn.pending.is_empty();
+            }
+        }
+        turn.calls += 1;
+        let stream = stream.map(|(progress, observation)| {
+            turn.streams.push(ActiveStream {
+                progress: progress.clone(),
+                observation,
+                parent,
+            });
+            progress
+        });
+        ReplayBranch {
+            stream,
+            cache: self,
+            key,
+            preparing: turn.preparing.clone(),
+            continuing: continuation.is_some(),
+            parent,
+            completed: None,
+        }
+    }
+
+    /// 同一会话、同一锚点、未过期的结果：`Some(None)` 表示已知为空，`None` 表示需要准备。
+    pub(crate) fn get(&self, key: &TurnKey, now_ms: u64) -> Option<Option<PreparedBlock>> {
         let mut entries = lock(&self.entries);
         entries.retain(|e| e.expires_ms > now_ms);
         entries
             .iter()
-            .find(|e| {
-                e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
-            })
+            .find(|entry| entry.key == *key)
             .map(|e| e.prepared.clone())
     }
 
+    pub(crate) fn omit(&self, key: &TurnKey) {
+        if let Some(entry) = lock(&self.entries)
+            .iter_mut()
+            .find(|entry| entry.key == *key)
+        {
+            entry.prepared = None;
+        }
+    }
+
+    pub(crate) fn forget_scope(&self, scope: &str) {
+        lock(&self.entries).retain(|entry| entry.key.scope_id != scope);
+    }
+
     /// 丢弃一个锚点的结果，例如它的复用证明已不能通过 check；下一次请求重新准备。
-    pub(crate) fn forget(&self, scope_id: &str, conversation_id: &str, anchor: u64) {
-        lock(&self.entries).retain(|e| {
-            !(e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor)
-        });
+    pub(crate) fn forget(&self, key: &TurnKey) {
+        lock(&self.entries).retain(|entry| entry.key != *key);
     }
 
     /// 写入一个锚点的结果（put-if-absent）：已有同一锚点时保留先写入的值并返回它，保证同一锚点只有
     /// 一种注入内容。同一会话的不同锚点并存、不互相替换，上一回合迟到完成的准备不会挤掉当前回合。
     pub(crate) fn put_if_absent(
         &self,
-        scope_id: &str,
-        conversation_id: &str,
-        anchor: u64,
+        key: &TurnKey,
         prepared: Option<PreparedBlock>,
         expires_ms: u64,
     ) -> Option<PreparedBlock> {
-        let mut entries = lock(&self.entries);
-        if let Some(existing) = entries.iter().find(|e| {
-            e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
-        }) {
-            return existing.prepared.clone();
+        Self::entry(&mut lock(&self.entries), key, prepared, expires_ms)
+            .prepared
+            .clone()
+    }
+
+    fn entry<'a>(
+        entries: &'a mut VecDeque<Entry>,
+        key: &TurnKey,
+        prepared: Option<PreparedBlock>,
+        expires_ms: u64,
+    ) -> &'a mut Entry {
+        if let Some(index) = entries.iter().position(|entry| entry.key == *key) {
+            return &mut entries[index];
         }
-        let same_conversation =
-            |e: &Entry| e.scope_id == scope_id && e.conversation_id == conversation_id;
+        let same_conversation = |entry: &Entry| {
+            entry.key.scope_id == key.scope_id && entry.key.conversation_id == key.conversation_id
+        };
         if entries.iter().filter(|e| same_conversation(e)).count() >= MAX_ANCHORS_PER_CONVERSATION {
             if let Some(oldest) = entries.iter().position(same_conversation) {
                 entries.remove(oldest);
@@ -116,13 +400,13 @@ impl ReplayCache {
             entries.pop_front();
         }
         entries.push_back(Entry {
-            scope_id: scope_id.into(),
-            conversation_id: conversation_id.into(),
-            anchor,
-            prepared: prepared.clone(),
+            key: key.clone(),
+            prepared,
             expires_ms,
+            pending: HashSet::new(),
+            omitted_model: None,
         });
-        prepared
+        entries.back_mut().expect("an entry was just inserted")
     }
 }
 
@@ -145,29 +429,32 @@ mod tests {
     #[test]
     fn entries_expire_and_are_bounded() {
         let cache = ReplayCache::default();
-        cache.put_if_absent("s", "c", 1, block("x"), 100);
-        assert_eq!(cache.get("s", "c", 1, 50), Some(block("x")));
-        assert_eq!(cache.get("s", "c", 1, 100), None);
-        for i in 0..=MAX_ENTRIES {
-            cache.put_if_absent("s", &format!("c{i}"), 1, None, 1_000);
+        let key = TurnKey::new("s", "c", 1, None);
+        cache.put_if_absent(&key, block("x"), 100);
+        assert_eq!(cache.get(&key, 50), Some(block("x")));
+        assert_eq!(cache.get(&key, 100), None);
+        let conversation = |index| TurnKey::new("s", &format!("c{index}"), 1, None);
+        for index in 0..=MAX_ENTRIES {
+            cache.put_if_absent(&conversation(index), None, 1_000);
         }
         assert_eq!(
-            cache.get("s", "c0", 1, 0),
+            cache.get(&conversation(0), 0),
             None,
             "the oldest entry is evicted"
         );
-        assert_eq!(cache.get("s", &format!("c{MAX_ENTRIES}"), 1, 0), Some(None));
+        assert_eq!(cache.get(&conversation(MAX_ENTRIES), 0), Some(None));
     }
 
     #[test]
     fn the_first_value_for_an_anchor_wins() {
         let cache = ReplayCache::default();
+        let key = TurnKey::new("s", "c", 1, None);
         assert_eq!(
-            cache.put_if_absent("s", "c", 1, block("first"), 1_000),
+            cache.put_if_absent(&key, block("first"), 1_000),
             block("first")
         );
         assert_eq!(
-            cache.put_if_absent("s", "c", 1, block("second"), 1_000),
+            cache.put_if_absent(&key, block("second"), 1_000),
             block("first")
         );
     }
@@ -175,24 +462,25 @@ mod tests {
     #[test]
     fn conversations_and_scopes_are_isolated() {
         let cache = ReplayCache::default();
-        cache.put_if_absent("s", "a", 1, block("a"), 1_000);
-        assert_eq!(cache.get("s", "b", 1, 0), None);
-        assert_eq!(cache.get("other", "a", 1, 0), None);
+        cache.put_if_absent(&TurnKey::new("s", "a", 1, None), block("a"), 1_000);
+        assert_eq!(cache.get(&TurnKey::new("s", "b", 1, None), 0), None);
+        assert_eq!(cache.get(&TurnKey::new("other", "a", 1, None), 0), None);
     }
 
     #[test]
     fn anchors_of_one_conversation_coexist_within_a_bound() {
         let cache = ReplayCache::default();
-        cache.put_if_absent("s", "c", 2, block("current"), 1_000);
+        let turn = |anchor| TurnKey::new("s", "c", anchor, None);
+        cache.put_if_absent(&turn(2), block("current"), 1_000);
         // A late completion for an earlier anchor must not replace the current one.
-        cache.put_if_absent("s", "c", 1, block("late"), 1_000);
-        assert_eq!(cache.get("s", "c", 2, 0), Some(block("current")));
-        assert_eq!(cache.get("s", "c", 1, 0), Some(block("late")));
+        cache.put_if_absent(&turn(1), block("late"), 1_000);
+        assert_eq!(cache.get(&turn(2), 0), Some(block("current")));
+        assert_eq!(cache.get(&turn(1), 0), Some(block("late")));
         for anchor in 10..(10 + MAX_ANCHORS_PER_CONVERSATION as u64) {
-            cache.put_if_absent("s", "c", anchor, None, 1_000);
+            cache.put_if_absent(&turn(anchor), None, 1_000);
         }
         assert_eq!(
-            cache.get("s", "c", 2, 0),
+            cache.get(&turn(2), 0),
             None,
             "the conversation keeps its newest anchors"
         );

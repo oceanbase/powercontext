@@ -39,6 +39,12 @@ import {
 const DEFAULT_MEMORY_READ_LINES = 120;
 const DEFAULT_MEMORY_READ_MAX_CHARS = 12_000;
 
+function splitsSurrogatePair(text: string, offset: number): boolean {
+  const before = text.charCodeAt(offset - 1);
+  const after = text.charCodeAt(offset);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+}
+
 export class PowerContextMemoryManager implements MemorySearchManager {
   private readonly citationScopes = new Map<string, string>();
 
@@ -127,7 +133,13 @@ export class PowerContextMemoryManager implements MemorySearchManager {
       });
   }
 
-  async readFile(params: { relPath: string; from?: number; lines?: number; scopeId?: string }): Promise<MemoryReadResult> {
+  async readFile(params: {
+    relPath: string;
+    from?: number;
+    lines?: number;
+    offset?: number;
+    scopeId?: string;
+  }): Promise<MemoryReadResult & { nextOffset?: number }> {
     const citation = decodeCitation(params.relPath);
     const scopeId =
       params.scopeId ??
@@ -147,33 +159,39 @@ export class PowerContextMemoryManager implements MemorySearchManager {
     }
     const from = Math.max(1, params.from ?? 1);
     const count = Math.max(1, params.lines ?? DEFAULT_MEMORY_READ_LINES);
-    const selected = allLines.slice(from - 1, from - 1 + count);
-    let includedLines = selected.length;
-    let text = selected.join("\n");
-    while (includedLines > 1 && text.length > DEFAULT_MEMORY_READ_MAX_CHARS) {
-      includedLines -= 1;
-      text = selected.slice(0, includedLines).join("\n");
+    const firstLine = allLines[from - 1] ?? "";
+    const offset = params.offset ?? 0;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > firstLine.length ||
+        splitsSurrogatePair(firstLine, offset)) {
+      throw new Error("offset must be a UTF-16 boundary within the requested starting line");
     }
-    const hardTruncated = text.length > DEFAULT_MEMORY_READ_MAX_CHARS;
-    if (hardTruncated) {
-      text = text.slice(0, DEFAULT_MEMORY_READ_MAX_CHARS);
+    const endOffset = offset + DEFAULT_MEMORY_READ_MAX_CHARS;
+    if (endOffset < firstLine.length) {
+      const nextOffset = splitsSurrogatePair(firstLine, endOffset) ? endOffset - 1 : endOffset;
+      return {
+        text: firstLine.slice(offset, nextOffset),
+        path: params.relPath,
+        from,
+        lines: 1,
+        truncated: true,
+        nextOffset,
+      };
     }
-    const moreSourceLinesRemain = from - 1 + selected.length < allLines.length;
-    const truncated = hardTruncated || includedLines < selected.length || moreSourceLinesRemain;
-    const nextFrom =
-      !hardTruncated && truncated ? from + includedLines : undefined;
-    if (truncated && (text || hardTruncated)) {
-      text += nextFrom
-        ? `\n\n[More content available. Use from=${nextFrom} to continue.]`
-        : "\n\n[More content available. Requested excerpt exceeded the default maxChars budget.]";
+
+    let text = firstLine.slice(offset);
+    let nextLine = from + 1;
+    while (nextLine <= allLines.length && nextLine < from + count) {
+      const line = allLines[nextLine - 1];
+      if (text.length + 1 + line.length > DEFAULT_MEMORY_READ_MAX_CHARS) break;
+      text += "\n" + line;
+      nextLine += 1;
     }
     return {
       text,
       path: params.relPath,
       from,
-      lines: includedLines,
-      ...(truncated ? { truncated: true } : {}),
-      ...(nextFrom !== undefined ? { nextFrom } : {}),
+      lines: from <= allLines.length ? nextLine - from : 0,
+      ...(nextLine <= allLines.length ? { truncated: true, nextFrom: nextLine } : {}),
     };
   }
 

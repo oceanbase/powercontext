@@ -33,7 +33,7 @@ from shutil import which
 from threading import Thread
 from time import monotonic
 from typing import Annotated, Any, cast
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
@@ -47,7 +47,7 @@ from powercontext.cli.installation import SetupError, setup
 from powercontext.cli.transport import is_remote_http
 from powercontext.client.settings import normalize_server_url
 from powercontext.client.transport_policy import resolve_client_transport
-from powercontext.http import HealthResponse, ReadinessResponse, ReadinessStatus
+from powercontext.http import ErrorResponse, HealthResponse, ReadinessResponse, ReadinessStatus
 from powercontext.paths import powercontext_data_dir
 from powercontext.transport import canonical_loopback_endpoint, is_loopback_host
 
@@ -58,6 +58,8 @@ DEFAULT_CLAUDE_CODE_SERVER_URL = "http://127.0.0.1:8000"
 DEFAULT_OPENCLAW_SERVER_URL = "http://127.0.0.1:8000"
 PLUGIN_NAME = "powercontext"
 CLAUDE_MARKETPLACE_NAME = "powercontext"
+# Allow the database probe and both sequential five-second security checks to finish.
+_DOCTOR_READINESS_TIMEOUT_SECONDS = 15
 _GITHUB_REPOSITORY = re.compile(r"^[^/\s]+/[^/\s]+$")
 _CODEX_REQUIRED_MCP_TOOLS = frozenset({"remember_memory", "search_memory"})
 # Keep the packaged checklist aligned with capability-bearing server-mcp tools in
@@ -182,7 +184,7 @@ CaptureOption = Annotated[
     bool | None,
     typer.Option(
         "--capture-prompts/--no-capture-prompts",
-        help="Claude Code, Kimi Code and ZCode only; omission preserves the capture preference.",
+        help="Antigravity, Claude Code, Kimi Code and ZCode only; omission preserves the capture preference.",
     ),
 ]
 AgentsArgument = Annotated[list[str] | None, typer.Argument(help="Agent names; select interactively when omitted.")]
@@ -219,8 +221,8 @@ def _remove_agents(
     dsh_command: Path | None,
     json_output: bool,
 ) -> None:
-    from powercontext.cli.dsh_runtime import DshTarget
-    from powercontext.cli.hosts import report_agents, select_hosts
+    from powercontext.cli.dsh_runtime import DshTarget, dsh_profile_name, saved_dsh_target
+    from powercontext.cli.hosts import report_agents, select_hosts, validate_native_options
     from powercontext.cli.installation import remove
     from powercontext.client.transport_policy import load_client_settings
 
@@ -237,17 +239,13 @@ def _remove_agents(
     selected = select_hosts(agents, json_output=json_output)
     if (profile is not None or dsh_command is not None) and "dsh" not in selected:
         raise typer.BadParameter("--profile and --dsh-command with --remove select a DSH profile; select dsh")  # noqa: TRY003
-    try:
-        dsh_profile = DshProfile(profile) if profile is not None else None
-    except ValueError as error:
-        choices = ", ".join(item.value for item in DshProfile)
-        raise typer.BadParameter(f"dsh profile must be one of: {choices}", param_hint="--profile") from error  # noqa: TRY003
+    validate_native_options(("dsh",) if profile is not None else (), profile=profile)
 
     def complete(host: str) -> dict[str, Any]:
         if host != "dsh":
             return remove(host)
-        saved = load_client_settings("dsh").get("profile", DshProfile.WEB)
-        target = DshTarget(dsh_profile or DshProfile(saved), str(dsh_command) if dsh_command is not None else None)
+        saved = saved_dsh_target(load_client_settings("dsh")).get("profile", DshProfile.WEB)
+        target = DshTarget(dsh_profile_name(profile or saved), str(dsh_command) if dsh_command is not None else None)
         return remove(host, dsh_target=target)
 
     report_agents(selected, complete, json_output=json_output)
@@ -331,7 +329,7 @@ def setup_agents(
         native = native_options(host, **options)
         pet_setup: dict[str, Any] = {}
         if host == "dsh":
-            native["dsh_target"] = resolve_dsh_target(DshProfile(profile) if profile is not None else None, dsh_command)
+            native["dsh_target"] = resolve_dsh_target(profile, dsh_command)
             if dsh_pet_memory == "off":
                 from powercontext.cli.dsh_pet import disable_pet_memory
 
@@ -371,7 +369,7 @@ def doctor(
     allow_insecure_http: HttpOption = None,
     json_output: JsonOption = False,
     profile: Annotated[
-        DshProfile | None, typer.Option(help="DSH profile; defaults to the saved profile or web.")
+        str | None, typer.Option(help="DSH profile; defaults to the profile saved for this DSH home, or web.")
     ] = None,
     dsh_command: Annotated[Path | None, typer.Option(help="DSH launcher path.")] = None,
     minimax_data_dir: Annotated[
@@ -406,7 +404,15 @@ def doctor(
             configured = saved.get("hosts") if isinstance(saved, dict) else None
             if not isinstance(saved, dict) or saved.get("version") != 1 or not isinstance(configured, dict):
                 raise ValueError  # noqa: TRY301 - invalid saved connections.
-            agents = [name for name in configured if name in installers()]
+            from powercontext.cli.dsh_runtime import dsh_home_recorded
+
+            # Another DSH home's record is that home's connection; check it by running doctor with its DSH_HOME.
+            agents = [
+                name
+                for name in configured
+                if name in installers()
+                and (name != "dsh" or not isinstance(configured[name], dict) or dsh_home_recorded(configured[name]))
+            ]
         except (OSError, ValueError) as error:
             raise typer.BadParameter("Cannot read saved agent connections") from error  # noqa: TRY003 - CLI input validation.
     options = {
@@ -424,6 +430,7 @@ def doctor(
     validate_native_options(selected, **options)
     if profile is not None and "dsh" not in selected:
         raise typer.BadParameter("Doctor --profile requires selecting dsh")  # noqa: TRY003
+    validate_native_options(("dsh",) if profile is not None else (), profile=profile)
     if not selected:
         checks = run_diagnostics(server_url=server_url, allow_insecure_http=allow_insecure_http)
         _write_diagnostics(checks, json_output=json_output)
@@ -1151,14 +1158,23 @@ def _server_liveness_diagnostic(server_url: str) -> Diagnostic:
 
 def _server_readiness_diagnostic(server_url: str) -> Diagnostic:
     try:
-        status_code, payload = _request_json(server_url, "/health/ready")
-    except OSError:
+        status_code, payload = _request_json(server_url, "/health/ready", timeout=_DOCTOR_READINESS_TIMEOUT_SECONDS)
+    except OSError as error:
+        reason = error.reason if isinstance(error, URLError) else error
+        if isinstance(reason, TimeoutError):
+            return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"{server_url} readiness request timed out")
         return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"cannot reach {server_url}")
     if status_code not in {200, 503}:
         return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"readiness returned HTTP {status_code}")
     try:
         readiness = ReadinessResponse.model_validate(payload)
     except ValidationError:
+        if status_code == 503:
+            with suppress(ValidationError):
+                code = ErrorResponse.model_validate(payload).error.code
+                if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", code):
+                    return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"{server_url} error={code}")
+                return Diagnostic(status=DiagnosticStatus.FAILED, detail="readiness returned HTTP 503")
         return Diagnostic(status=DiagnosticStatus.FAILED, detail="readiness returned an invalid response")
     if status_code == 200 and readiness.status is ReadinessStatus.READY:
         diagnostic_status = DiagnosticStatus.OK
@@ -1180,7 +1196,9 @@ class _NoDiagnosticRedirects(HTTPRedirectHandler):
         return None
 
 
-def _request_json(server_url: str, path: str, *, authorization: str | None = None) -> tuple[int, object]:
+def _request_json(
+    server_url: str, path: str, *, authorization: str | None = None, timeout: float = 3
+) -> tuple[int, object]:
     request = Request(  # noqa: S310 - a user-selected diagnostics endpoint is expected.
         f"{server_url.rstrip('/')}{path}",
         headers={"Accept": "application/json", "User-Agent": "powercontext-doctor"},
@@ -1190,7 +1208,7 @@ def _request_json(server_url: str, path: str, *, authorization: str | None = Non
         request.add_header("Authorization", authorization)
         open_request = build_opener(_NoDiagnosticRedirects()).open
     try:
-        with open_request(request, timeout=3) as response:
+        with open_request(request, timeout=timeout) as response:
             return response.getcode(), _load_json(response)
     except HTTPError as error:
         try:

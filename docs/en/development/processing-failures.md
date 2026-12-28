@@ -17,7 +17,7 @@ Every processing failure keeps the existing identity and outcome fields (`family
 | Field | Meaning | Values |
 |---|---|---|
 | `processing_stage` | The stage that owned the failure | `generation`, `embedding`, `output_parsing`, `business_validation`, `persistence`, `usage_accounting` (model usage reporting and recording) |
-| `failure_reason` | A bounded reason, only when evidence supports it | `context_overflow`, `output_truncated`, `rate_limit`, `timeout`, `schema_invalid`, `provider_unavailable`, `configuration`, `invalid_output`, `storage_failure`, `usage_limit` |
+| `failure_reason` | A bounded reason, only when evidence supports it | `context_overflow`, `output_truncated`, `rate_limit`, `timeout`, `schema_invalid`, `json_invalid`, `provider_unavailable`, `configuration`, `invalid_output`, `storage_failure`, `usage_limit` |
 | `input_item_count` | Number of input items in the failing call | Non-negative integer |
 | `estimated_input_tokens` | Estimated input tokens; for a window token ceiling, the charged or reserved token count | Non-negative integer |
 | `token_estimator_id` | Identity of the estimator that produced the estimate | Bounded string |
@@ -25,6 +25,8 @@ Every processing failure keeps the existing identity and outcome fields (`family
 | `provider_request_id` | Provider request identity, when reported | Bounded string |
 | `finish_reason` | Provider finish reason, when reported | Bounded string |
 | `failure_location` | Stable internal location or operation identifier | Bounded string |
+| `validation_rule` | First rejected schema rule or business rule code | Bounded identifier |
+| `invalid_fields` | Comma-separated declared top-level output fields. Unknown locations appear as `<unknown>`. | Bounded string |
 | `cause_exception_type` | Original provider or library exception type before mapping | Bounded string |
 
 `processing_stage` is distinct from the existing `stage` field. `stage` names the emitting boundary or
@@ -138,10 +140,14 @@ retryable within the existing Run budget.
 
 For structured generation, an error at the end of the Agent's output parsing uses metadata from
 the final provider response. A supported length finish reason yields `generation / output_truncated`;
-a response with no such evidence retains its original classification. Starting another provider
-request clears the previous response evidence. This preserves the configured retry and continuation
-policy and the precedence of business validation, usage limits, and provider errors. A stream that
-ends without a terminal signal remains a failure with an unknown reason.
+a response with no such evidence retains its original classification. Malformed JSON yields
+`output_parsing / json_invalid`; a decoded value that does not match the schema yields
+`output_parsing / schema_invalid` with bounded `validation_rule` and `invalid_fields`; a model-level
+business rule rejection inside output validation yields `business_validation / invalid_output` with
+the rule code. Starting another provider request clears the previous response evidence. This preserves
+the configured retry and continuation policy and the precedence of business validation, usage limits,
+and provider errors. A stream that ends without a terminal signal remains a failure with an unknown
+reason.
 
 Only recognized finish values and bounded, identifier-shaped provider response IDs enter
 diagnostics. Context overflow requires a typed provider error, a recognized context-limit code,
@@ -184,6 +190,18 @@ and reason. Recorder counters still count all drops and failed records. No usage
 exception messages are logged. Separate recall-token measurements and family-specific model budget
 accounting are outside this coverage. Prompt demonstration generation currently bypasses the shared
 recorder.
+
+## Recall token accounting
+
+A preparation that cannot be counted leaves the prepared context unaffected. The Runtime emits
+`statistics.recall_tokens.estimation_failed` when it cannot read or estimate the evidence, and
+`statistics.recall_tokens.failed` for every other failure. The unit is `statistics`.
+
+`input_item_count` is the number of preparations that the failure leaves out of the recall statistics.
+Add it up over both events to get what a process has lost; work that is unfinished when the process
+ends is not reported. If the outcome of a commit is unknown, the write is not repeated and the count
+covers its whole batch, although the database may have stored it. A flush or shutdown wait that times
+out drops nothing by itself and carries no count.
 
 ## Rollout
 

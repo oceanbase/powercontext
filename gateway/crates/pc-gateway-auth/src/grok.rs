@@ -15,6 +15,7 @@
 // CLI format and principal-aware refresh follow republic; see LICENSES/oauth.md.
 use crate::{
     http::{self, bearer, TokenHttp},
+    oauth::now_seconds,
     store::{expiry, lock_file, read_store, text, write_store},
     AuthError,
 };
@@ -27,6 +28,7 @@ pub const GROK_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 pub const GROK_SCOPE: &str = "https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828";
 pub(super) const CHAT_TARGET: &str = "https://api.x.ai/v1/chat/completions";
 pub(super) const RESPONSES_TARGET: &str = "https://api.x.ai/v1/responses";
+const PRINCIPAL_FIELDS: [&str; 2] = ["principal_type", "principal_id"];
 
 pub(super) fn validate_target(target: &str) -> Result<(), AuthError> {
     http::validate_target(target, &[CHAT_TARGET, RESPONSES_TARGET])
@@ -34,6 +36,28 @@ pub(super) fn validate_target(target: &str) -> Result<(), AuthError> {
 
 pub(super) struct Grok {
     pub(super) token_url: String,
+}
+
+fn needs_refresh(stored: &Value, now: i64) -> Result<bool, AuthError> {
+    Ok(expiry(stored)? <= now.saturating_add(60))
+}
+
+fn refresh_grant(stored: &Value) -> Result<&str, AuthError> {
+    for key in PRINCIPAL_FIELDS {
+        if stored.get(key).is_some() {
+            text(stored, key)?;
+        }
+    }
+    text(stored, "refresh_token")
+}
+
+pub(super) fn check_credentials(path: &Path) -> Result<(), AuthError> {
+    let data = read_store(path)?;
+    let stored = grok_token(&data)?;
+    if needs_refresh(stored, now_seconds()?)? {
+        refresh_grant(stored)?;
+    }
+    Ok(())
 }
 
 impl Grok {
@@ -50,7 +74,7 @@ impl Grok {
     ) -> Result<Vec<(String, String)>, AuthError> {
         let data = read_store(path)?;
         let stored = grok_token(&data)?;
-        if expiry(stored)? > now.saturating_add(60) {
+        if !needs_refresh(stored, now)? {
             return Ok(vec![bearer(text(stored, "key")?)?]);
         }
         let _lock = tokio::time::timeout(
@@ -62,21 +86,17 @@ impl Grok {
         // Another process or instance may have rotated the refresh token while we waited.
         let mut data = read_store(path)?;
         let stored = grok_token(&data)?;
-        if expiry(stored)? > now.saturating_add(60) {
+        if !needs_refresh(stored, now)? {
             return Ok(vec![bearer(text(stored, "key")?)?]);
         }
-        let refresh = text(stored, "refresh_token")?;
+        let refresh = refresh_grant(stored)?;
         let client = BasicClient::new(ClientId::new(GROK_CLIENT_ID.into()))
             .set_auth_type(AuthType::RequestBody)
             .set_token_uri(TokenUrl::new(self.token_url.clone()).map_err(|_| AuthError::Refresh)?);
         let refresh_token = RefreshToken::new(refresh.into());
         let mut exchange = client.exchange_refresh_token(&refresh_token);
-        for key in ["principal_type", "principal_id"] {
-            if let Some(value) = stored.get(key) {
-                let value = value
-                    .as_str()
-                    .filter(|v| !v.is_empty())
-                    .ok_or(AuthError::Credentials)?;
+        for key in PRINCIPAL_FIELDS {
+            if let Some(value) = stored.get(key).and_then(Value::as_str) {
                 exchange = exchange.add_extra_param(key, value);
             }
         }
@@ -133,6 +153,5 @@ fn grok_token(data: &Value) -> Result<&Value, AuthError> {
         return Err(AuthError::Credentials);
     }
     bearer(text(token, "key")?)?;
-    expiry(token)?;
     Ok(token)
 }

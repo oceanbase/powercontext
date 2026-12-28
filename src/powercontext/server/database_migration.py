@@ -28,6 +28,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from powercontext.builtin.persistence.migrations import MigrationError, MigrationPlan, MigrationResult
 from powercontext.builtin.persistence.migrations.deployment import MigrationRunner, deployment_runner
+from powercontext.builtin.persistence.migrations.models import migration_storage_error
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
 from powercontext.builtin.persistence.migrations.revision_names import describe_revision
 from powercontext.server.configuration import (
@@ -429,7 +430,9 @@ def _operator_errors() -> Iterator[None]:
         _fail(error.code, str(error))
     except ServerConfigurationError:
         _fail("configuration_invalid", "The Server configuration is invalid; check the environment file and settings.")
-    except SQLAlchemyError:
+    except SQLAlchemyError as error:
+        if (storage := migration_storage_error(error)) is not None:
+            _fail(storage.code, str(storage))
         _fail("invalid_target", "The database cannot be inspected; check its format, access and availability.")
     except OSError:
         _fail("target_unavailable", "The maintenance target or its recovery storage cannot be accessed.")

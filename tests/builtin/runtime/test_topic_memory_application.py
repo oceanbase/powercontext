@@ -53,6 +53,7 @@ from powercontext.builtin.runtime import (
     TopicMemoryProcessingUnavailableError,
 )
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
+from powercontext.builtin.scope import ScopeDescriptor
 from powercontext.server.logging import JsonFormatter
 
 P = ParamSpec("P")
@@ -72,8 +73,8 @@ class _UnusedProvider:
 
 
 class _RegisteredScopes:
-    async def get(self, scope_id: str, /) -> Any:
-        return object()
+    async def get(self, scope_id: str, /) -> ScopeDescriptor:
+        return ScopeDescriptor(scope_id=scope_id, title="Test", summary="Test scope", version=1)
 
 
 class _Embedding:
@@ -263,6 +264,37 @@ async def test_topic_search_observably_falls_back_only_for_transient_embedding_f
     )
     assert getattr(fallback, "mode", None) == "fts"
     assert "supervisor recovery" not in fallback.getMessage()
+
+
+@_async_test
+async def test_topic_search_answers_an_overlong_query_from_fts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[str] = []
+
+    async def search(_scope: str, _query: str, **kwargs: Any) -> TopicMemorySearchResult:
+        calls.append(kwargs["mode"])
+        return TopicMemorySearchResult(mode="fts")
+
+    too_long = {"message": "Input validation error: `inputs` must have less than 512 tokens. Given: 785"}
+    application = _runtime(
+        topic_memory_search=search,
+        topic_memory_embedding_model=PydanticAIEmbeddingModel(
+            embedder=Embedder(_FailingProviderEmbeddingModel(ModelHTTPError(413, "failing-model", too_long))),
+            profile=EmbeddingProfile(profile_id="topic-v1", model="test", dimension=2),
+        ),
+    ).topic_memory.for_scope("scope-a")
+
+    result = await application.search(SearchTopicMemoryRequest(query="supervisor recovery"))
+
+    assert result.mode == "fts"
+    assert calls == ["fts"]
+    (fallback,) = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "topic_memory.search.embedding_fallback"
+    ]
+    assert getattr(fallback, "failure_reason", None) == "context_overflow"
 
 
 @_async_test

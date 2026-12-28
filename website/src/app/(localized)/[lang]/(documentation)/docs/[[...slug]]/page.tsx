@@ -17,7 +17,8 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from 'fumadocs-ui/layouts/docs/page';
-import { createPageLink, getMDXComponents } from '@/components/mdx';
+import { createPageLink, createPageTitle, getMDXComponents } from '@/components/mdx';
+import { PageIcon } from '@/components/page-icon';
 import { isLanguage, languages } from '@/lib/i18n';
 import { source } from '@/lib/source';
 import { contentMetadata } from '@/lib/content-seo';
@@ -42,11 +43,16 @@ export default async function DocumentationPage({ params }: PageProps) {
   const hasBodyTitle = page.data.toc.some((item) => item.depth === 1);
   return (
     <DocsPage full={page.data.full} toc={page.data.toc} {...pageActionOptions(page)}>
-      {!hasBodyTitle ? <DocsTitle>{page.data.title}</DocsTitle> : null}
+      {!hasBodyTitle ? (
+        <DocsTitle>
+          {page.data.icon ? <PageIcon className="pc-icon-title" name={page.data.icon} /> : null}
+          {page.data.title}
+        </DocsTitle>
+      ) : null}
       {isOverview ? <DocsDescription>{page.data.description}</DocsDescription> : null}
       <ContentPageActions page={page} />
       <DocsBody>
-        <MDX components={getMDXComponents({ a: createPageLink(page) })} />
+        <MDX components={getMDXComponents({ a: createPageLink(page), h1: createPageTitle(page) })} />
       </DocsBody>
     </DocsPage>
   );

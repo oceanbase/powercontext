@@ -20,7 +20,7 @@ import asyncio
 import copy
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -43,7 +43,7 @@ from powercontext.server.factory import create_server_app
 from powercontext.server.logging import JsonFormatter, OperationalContextFilter, _HumanContextFilter
 from powercontext.server.settings import McpConfig, ServerSettings
 from powercontext.server.tracing import ServerTracing
-from tests.builtin.runtime.test_processing_scheduler import _Launcher, _profile, _request, _wait
+from tests.builtin.runtime.test_processing_scheduler import _elapse, _Launcher, _profile, _request, _wait
 
 # Real spawn observations include cold Server imports on shared CI runners.
 _SPAWN_OBSERVATION_TIMEOUT_SECONDS = 60
@@ -197,8 +197,9 @@ def test_retry_causes_are_scoped_and_cleared_after_acknowledgement(tmp_path):
                     ),
                 ),
                 lease_mode="single-process",
-                retry_base_seconds=1,
-                retry_jitter=lambda: 1,
+                scan_interval_seconds=0.01,
+                retry_base_seconds=3600,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["failed"] == 2)
                 group = ArtifactProcessingSupervisors((supervisor,))
@@ -209,10 +210,15 @@ def test_retry_causes_are_scoped_and_cleared_after_acknowledgement(tmp_path):
                 assert rows["healthy"][0].last_error_code is None
                 remote = (await observe_processing(profile.database, ("denied",), None))["denied"][0]
                 assert remote.last_error_code is None and remote.last_error_at is None
+                for scope in ("denied", "timeout"):
+                    await _elapse(profile.database, "memory-source-window", scope, 3600)
                 await _wait(lambda: attempts.get("denied", 0) >= 3)
                 retrying = (await observe_processing(profile.database, ("denied",), group))["denied"][0]
                 assert retrying.state == "running" and retrying.last_error_code == "access_denied"
-                assert retrying.last_error_at == rows["denied"][0].last_error_at
+                # The same report, an hour older since the backoff was made to elapse.
+                first_failed_at = rows["denied"][0].last_error_at
+                assert first_failed_at is not None
+                assert retrying.last_error_at == first_failed_at - timedelta(seconds=3600)
                 assert retrying.last_error_worker_id == rows["denied"][0].last_error_worker_id
                 release_recovery.set()
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 3)
@@ -232,6 +238,7 @@ def failure_block_recovery(tmp_path, caplog):
     async def scenario():
         async with _profile(tmp_path, "failure-block-recovery") as profile:
             await _request(profile.database, "memory-source-window", "blocked")
+            blocked_check_seconds = 3600
             policy_blocked = False
             block_checks = 0
             release_recovery = asyncio.Event()
@@ -257,9 +264,10 @@ def failure_block_recovery(tmp_path, caplog):
                     database=profile.database,
                     bindings=(ArtifactProcessingBinding("memory-source-window", "memory", launcher, work_block=check),),
                     lease_mode="single-process",
-                    retry_base_seconds=1,
-                    retry_jitter=lambda: 1,
-                    blocked_check_seconds=0.05,
+                    scan_interval_seconds=0.01,
+                    retry_base_seconds=3600,
+                    retry_jitter=lambda *_: 1,
+                    blocked_check_seconds=blocked_check_seconds,
                     tracing=tracing,
                 ) as supervisor:
                     group = ArtifactProcessingSupervisors((supervisor,))
@@ -269,9 +277,15 @@ def failure_block_recovery(tmp_path, caplog):
 
                     await _wait(lambda: supervisor.family_status["memory"]["failed"] == 1)
                     failed = await observation()
-                    await _wait(lambda: block_checks >= 2)
+                    # The backoff ends; the retry is stopped by the block check before a Worker starts.
+                    await _elapse(profile.database, "memory-source-window", "blocked", 3600)
+                    await _wait(lambda: supervisor.family_status["memory"]["blocked"] == 1)
+                    assert block_checks == 1
                     blocked = await observation()
                     policy_blocked = False
+                    await _request(profile.database, "memory-source-window", "blocked", dirty=False)
+                    # A new request keeps the block in place until its recheck interval has elapsed.
+                    await _elapse(profile.database, "memory-source-window", "blocked", blocked_check_seconds)
                     await _wait(lambda: len(launcher.assignments) == 2)
                     running = await observation()
                     release_recovery.set()
@@ -285,16 +299,20 @@ def failure_block_recovery(tmp_path, caplog):
     ]
 
 
-def test_policy_blocks_retain_failure_evidence_until_acknowledgement(failure_block_recovery):
+def test_status_follows_the_report_on_the_intent_row_through_failure_block_and_recovery(failure_block_recovery):
     (failed, blocked, running, recovered), _records = failure_block_recovery
     assert failed.last_error_code == "access_denied"
     assert failed.last_error_stage == "authorization"
     assert isinstance(failed.last_error_at, datetime)
     assert failed.last_error_worker_id and failed.last_error_trace_id
+    assert (failed.state, failed.retry_failures) == ("retry_wait", 1)
+    # The intent row holds one report. The block that replaces the failure there keeps it, so the
+    # failure stays visible until the Scope succeeds.
     assert blocked.state == "blocked" and blocked.block_code == "window_attempt_limit"
+    assert blocked.retry_failures == 1
     assert running.state == "running" and running.block_code is None
     assert running.worker_id != failed.last_error_worker_id
-    assert recovered.state == "acknowledged"
+    assert recovered.state == "acknowledged" and recovered.retry_failures is None
     for field in (
         "last_error_code",
         "last_error_stage",
@@ -302,8 +320,12 @@ def test_policy_blocks_retain_failure_evidence_until_acknowledgement(failure_blo
         "last_error_worker_id",
         "last_error_trace_id",
     ):
-        assert getattr(blocked, field) == getattr(failed, field)
-        assert getattr(running, field) == getattr(failed, field)
+        # The fixture made the backoff of one hour elapse on the stored report before the block was found.
+        expected = getattr(failed, field)
+        if field == "last_error_at":
+            expected -= timedelta(seconds=3600)
+        assert getattr(blocked, field) == expected
+        assert getattr(running, field) == expected
         assert getattr(recovered, field) is None
 
 
@@ -330,7 +352,8 @@ def test_policy_block_logs_render_retained_failure_evidence(failure_block_recove
                     "last_error_trace_id",
                 )
             }
-        assert payload["last_error_at"] == failed.last_error_at.isoformat()
+        # The fixture made the backoff of one hour elapse on the stored report before the block was found.
+        assert payload["last_error_at"] == (failed.last_error_at - timedelta(seconds=3600)).isoformat()
         for field in ("last_error_code", "last_error_stage", "last_error_worker_id", "last_error_trace_id"):
             assert payload[field] == getattr(failed, field)
             assert getattr(failed, field) in rendered
@@ -355,10 +378,10 @@ def test_processing_explains_block_and_retry_without_inventing_remote_state(tmp_
                 bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, work_block=check),),
                 lease_mode="single-process",
                 retry_base_seconds=60,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["topic-memory"]["blocked"] == 2)
-                await _wait(lambda: supervisor.family_status["topic-memory"]["retry_wait"] == 3)
+                await _wait(lambda: supervisor.family_status["topic-memory"]["retry_wait"] == 1)
                 scopes = ("blocked", "retry")
                 rows = await observe_processing(profile.database, scopes, ArtifactProcessingSupervisors((supervisor,)))
                 assert set(rows) == set(scopes)
@@ -375,10 +398,29 @@ def test_processing_explains_block_and_retry_without_inventing_remote_state(tmp_
                 assert retry.last_error_stage == "work_admission"
                 assert retry.next_check_seconds is not None and retry.next_check_seconds > 0
                 assert not launcher.assignments
-                remote = (await observe_processing(profile.database, ("blocked",), None))["blocked"][0]
-                assert remote.state == "pending"
-                assert not remote.scheduler_observed and remote.reason == "unobserved"
-                assert remote.next_check_seconds is None and remote.block_code is None
+                # Another node that runs background processing reads the same state from the intent row.
+                # Only when the request was first seen stays with the node that scans.
+                other_node = ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher),),
+                    lease_mode="single-process",
+                )
+                elsewhere = await observe_processing(
+                    profile.database, scopes, ArtifactProcessingSupervisors((other_node,))
+                )
+                assert elsewhere["blocked"][0] == blocked.model_copy(
+                    update={
+                        "pending_since": None,
+                        "observed_at": elsewhere["blocked"][0].observed_at,
+                        "next_check_seconds": elsewhere["blocked"][0].next_check_seconds,
+                    }
+                )
+                assert (elsewhere["retry"][0].state, elsewhere["retry"][0].retry_failures) == ("retry_wait", 1)
+                # A process without background processing reports durable progress only.
+                api_only = (await observe_processing(profile.database, ("blocked",), None))["blocked"][0]
+                assert api_only.state == "pending"
+                assert not api_only.scheduler_observed and api_only.reason == "unobserved"
+                assert api_only.next_check_seconds is None and api_only.block_code is None
 
     asyncio.run(scenario())
 

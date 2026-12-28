@@ -55,14 +55,32 @@ For diagnostics, set `"include_receipt": true`. A successful receipt adds `recei
 injection fields. It identifies selected exact Artifact revisions and code line ranges in injection order,
 summarizes retrieval modes, rerank configuration, omissions and stage timings, and hashes the normalized
 query and final UTF-8 content. For example, `receipt.retrieval.searches` distinguishes ordinary `fts`
-from `fts` after `inference_timeout` or `inference_unavailable`; `receipt.omitted` distinguishes a
-zero-hit search from an item dropped by the byte budget. An empty context has `content_digest: null`.
+from `fts` after `inference_timeout` or `inference_unavailable`, which also covers a query that is too
+long for the Embedding model; `receipt.omitted` distinguishes a zero-hit search from an item dropped by
+the byte budget. An empty context has `content_digest: null`.
 The receipt never contains the query or evidence bodies. It is an ephemeral diagnostic, not model
 input or a durable read key: inspect selected revisions through the existing authorized exact-read
 APIs. If assembly cannot provide complete evidence or exceeds 8192 serialized UTF-8 bytes, the
 response still delivers the original context without `receipt` and records a content-free diagnostic.
 Omitting `include_receipt`, setting it to `false`, or sending `null` keeps the four-field response
 that official host validators expect; automatic host recall never requests the receipt.
+
+## Interpret citations during concurrent writes
+
+Atomic Memory and Topic Memory read independent snapshots within a single `prepare` call. If writes commit
+between the reads, the evidence can reflect different points in time. For example, Topic Memory reads
+revision 1 of a rollback policy. A writer then publishes revision 2 and records an Atomic Memory stating
+that the new policy is in effect. If Atomic Memory reads after those commits, the same context can include
+both the new fact and revision 1 of the policy.
+
+When recall expands across rounds and admits several revisions of the same Topic Memory or Experience
+in one Scope, only the highest admitted revision competes for context space. Its text and citation stay
+together. This rule cannot recover a revision that no round retrieved. Explicit reads of a historical
+revision still return the requested version.
+
+Each citation identifies the revision used for that item's text. Revision numbers from different Artifacts
+do not establish chronology. If the evidence conflicts, use the citations to inspect the original text.
+If an action depends on the current policy, read its latest published revision before acting.
 
 ## Migrate from `explain` and `reason`
 

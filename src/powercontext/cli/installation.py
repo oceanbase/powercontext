@@ -117,6 +117,7 @@ class PluginSource:
 
 
 def installers():
+    from powercontext.cli.antigravity import AntigravityInstaller
     from powercontext.cli.dsh import DshInstaller
     from powercontext.cli.hermes import HermesInstaller
     from powercontext.cli.kimi_code import KimiInstaller
@@ -129,6 +130,7 @@ def installers():
     from powercontext.cli.zcode import ZCodeInstaller
 
     return {
+        "antigravity": AntigravityInstaller,
         "codex": CodexInstaller,
         "claude-code": ClaudeInstaller,
         "dsh": DshInstaller,
@@ -174,11 +176,12 @@ def setup(
             )
             if installer is None:
                 installer = installers()[host](**options)
-            report = (
-                installer.install(source_package, connection=connection, package=package)
-                if host == "minimax"
-                else installer.install(source_package)
-            )
+            if host == "minimax":
+                report = installer.install(source_package, connection=connection, package=package)
+            elif getattr(installer, "checks_shared_server_url", False):
+                report = installer.install(source_package, connection=connection)
+            else:
+                report = installer.install(source_package)
         try:
             report.update(installer.configure(connection))
         except Exception as error:

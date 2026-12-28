@@ -15,15 +15,14 @@
 """Accepted commands retain their input and batches preserve per-file receipts."""
 
 import asyncio
-import shutil
 
 from tests.e2e.plugin_server import running_server, wait_for
-from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P
+from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
 
 def test_reprocess_replay_keeps_the_accepted_snapshot_after_head_changes(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + INTERRUPTED_SUBMISSION)
 
@@ -141,7 +140,7 @@ def test_reprocess_replay_keeps_the_accepted_snapshot_after_head_changes(tmp_pat
 
 def test_batch_conflicts_preserve_receipts_and_continue_with_later_files(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
     for name in ("a", "b", "c"):
@@ -205,7 +204,7 @@ def test_batch_conflicts_preserve_receipts_and_continue_with_later_files(tmp_pat
 
 def test_batch_invalid_paths_preserve_receipts_and_do_not_create_documents(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
     for name in ("a", "c"):
@@ -294,7 +293,7 @@ Definition.resolve = _interrupted_resolve
 
 def test_reprocess_cannot_replace_an_upload_published_while_reading_its_snapshot(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + GATED_SNAPSHOT_READ)
 
@@ -401,7 +400,7 @@ Snapshots.read = _gated_read
 
 def test_conflict_status_survives_observation_failure_after_cursor_commit(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + LOST_CONFLICT_OBSERVATION)
     environment = {"POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "data"), "KB_CONFLICT_GATE": str(tmp_path)}
@@ -437,7 +436,7 @@ def test_conflict_status_survives_observation_failure_after_cursor_commit(tmp_pa
             )
             assert (await settled(first))["state"] == "completed"
             chunks = await call("GET", base + "/documents/" + first["document_id"] + "/revisions/1/chunks")
-            (tmp_path / "pause-embedding").touch()
+            (tmp_path / "pause-preparation").touch()
             command = {"idempotency_key": "reprocess"}
             path = base + "/documents/" + first["document_id"] + "/reprocess"
             pending = await call("POST", path, json=command)
@@ -489,22 +488,22 @@ LOST_CONFLICT_OBSERVATION = """
 import asyncio, os
 from pathlib import Path
 from pc_knowledge_base.store import Store
-_previous_embed = _FixtureEmbedding.embed
+_previous_prepare = _service.KnowledgeBase.prepare
 _previous_observation = Store.observation
-async def _pause_embedding(self, values, query=False):
+async def _pause_preparation(self, scope, document, manifest, blocks, **kwargs):
     gate = Path(os.environ['KB_CONFLICT_GATE'])
-    if (gate / 'pause-embedding').exists() and 'ORIGINAL_GATE_TEXT' in values:
-        (gate / 'pause-embedding').unlink()
+    if (gate / 'pause-preparation').exists() and any(block['text'] == 'ORIGINAL_GATE_TEXT' for block in blocks):
+        (gate / 'pause-preparation').unlink()
         (gate / 'waiting').touch()
         async with asyncio.timeout(60):
             while not (gate / 'release').exists():
                 await asyncio.sleep(0.02)
-    return await _previous_embed(self, values, query=query)
+    return await _previous_prepare(self, scope, document, manifest, blocks, **kwargs)
 async def _lose_conflict(self, scope, key, **fields):
     if fields.get('error') == 'Document changed during processing':
         (Path(os.environ['KB_CONFLICT_GATE']) / 'observation-failed').touch()
         raise RuntimeError('injected failure after cursor commit')
     return await _previous_observation(self, scope, key, **fields)
-_FixtureEmbedding.embed = _pause_embedding
+_service.KnowledgeBase.prepare = _pause_preparation
 Store.observation = _lose_conflict
 """

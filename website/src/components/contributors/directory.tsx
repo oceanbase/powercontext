@@ -17,10 +17,15 @@
 'use client';
 
 import Link from 'next/link';
-import { ArrowUpRight, ChevronLeft, ChevronRight, FlipHorizontal2, Layers, Search, Shuffle, X } from 'lucide-react';
+import { ArrowUpRight, ChevronLeft, ChevronRight, FlipHorizontal2, Layers, Search, Shuffle, Snowflake, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Card } from './card';
 import { ThemedCardFace } from './card-face';
+import { AnnualBadge } from './festive/annual-badge';
+import { FESTIVE_ONLY } from './festive/card-details';
+import { HAT_SYMBOL, PixelHatSprite } from './festive/pixel-art';
+import { useFestive } from './festive/use-festive';
+import { useRosterGlow } from './festive/use-roster-glow';
 import {
   CONTRIBUTOR_ROLES,
   evidenceLabel,
@@ -130,6 +135,7 @@ function pageList(current: number, last: number) {
 
 export function Directory({ people, lang }: { people: Contributor[]; lang: LanguageKey }) {
   const zh = lang === 'zh';
+  const festive = useFestive();
   const [query, setQuery] = useState('');
   const [role, setRole] = useState<Role>('All');
   const [focus, setFocus] = useState(people[0]?.login);
@@ -158,6 +164,7 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
   const index = Math.max(0, found.findIndex((p) => p.login === focus));
   const pages = Math.max(1, Math.ceil(count / PAGE_SIZE));
   const shown = found.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  useRosterGlow(list, festive && count > 0);
   const live = useRef({ count, found });
   live.current = { count, found };
 
@@ -256,9 +263,9 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
   // When the focus changes from outside the deck (a filter, a search, the first visit), go there at once.
   useLayoutEffect(() => {
     const state = deck.current;
-    if (Math.round(state.to) !== index || state.to > count - 1) [state.at, state.to, state.speed] = [index, index, 0];
-    arrange();
-  }, [index, count, found, center, arrange]);
+    if (Math.round(state.to) !== index || state.to > found.length - 1) [state.at, state.to, state.speed] = [index, index, 0];
+  }, [index, found]);
+  useLayoutEffect(arrange, [index, found, center, arrange]);
 
   useLayoutEffect(() => {
     const place = () => {
@@ -350,6 +357,9 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
   };
 
   const label = (r: Role) => (r === 'All' ? (zh ? '全部' : 'All') : r);
+  const flipFront = zh ? '翻面' : 'Flip card';
+  const flipBack = zh ? '查看正面' : 'Show front';
+  const flipLabel = back ? flipBack : flipFront;
   const window_ = found
     .map((person, i) => ({ person, i }))
     .filter(({ i }) => Math.abs(i - center) <= REACH);
@@ -473,7 +483,7 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
                     aria-label={person.login}
                     onClick={() => aim(i)}
                   >
-                    <ThemedCardFace person={person} lang={lang} />
+                    <ThemedCardFace person={person} lang={lang} festive={festive} />
                   </button>
                 )}
                 <span className={styles.depthScrim} aria-hidden />
@@ -502,22 +512,36 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
               <button type="button" disabled={count < 2} onClick={() => step(-1)} aria-label={zh ? '上一张' : 'Previous card'}>
                 <ChevronLeft aria-hidden size={16} strokeWidth={1.75} />
               </button>
-              <button type="button" onClick={() => setBack(!back)}>
-                <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
-                {back ? (zh ? '查看正面' : 'Show front') : zh ? '翻面' : 'Flip card'}
+              <button
+                type="button"
+                className={styles.flipButton}
+                onClick={() => setBack(!back)}
+                aria-pressed={back}
+                aria-label={flipLabel}
+              >
+                <span className={styles.flipFace} aria-hidden={back} data-hidden={back || undefined}>
+                  <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
+                  {flipFront}
+                </span>
+                <span className={styles.flipFace} aria-hidden={!back} data-hidden={!back || undefined}>
+                  <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
+                  {flipBack}
+                </span>
               </button>
               <button type="button" disabled={count < 2} onClick={() => step(1)} aria-label={zh ? '下一张' : 'Next card'}>
                 <ChevronRight aria-hidden size={16} strokeWidth={1.75} />
               </button>
             </div>
-            <button type="button" className={styles.accent} disabled={count < 2} onClick={draw}>
-              <Shuffle aria-hidden size={15} strokeWidth={1.75} />
-              {zh ? '抽一张卡' : 'Draw a card'}
-            </button>
-            <Link href={profilePath(lang, found[index].login)}>
-              {zh ? '查看个人页' : 'Open profile'}
-              <ArrowUpRight aria-hidden size={15} strokeWidth={1.75} />
-            </Link>
+            <div className={styles.controlPair}>
+              <button type="button" className={styles.accent} disabled={count < 2} onClick={draw}>
+                <Shuffle aria-hidden size={15} strokeWidth={1.75} />
+                {zh ? '抽一张卡' : 'Draw a card'}
+              </button>
+              <Link href={profilePath(lang, found[index].login)}>
+                {zh ? '查看个人页' : 'Open profile'}
+                <ArrowUpRight aria-hidden size={15} strokeWidth={1.75} />
+              </Link>
+            </div>
           </div>
         </section>
       ) : (
@@ -539,28 +563,44 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
 
       {count > 0 && (
         <>
-          <div ref={list} className={styles.roster}>
+          {festive && <PixelHatSprite />}
+          <div ref={list} className={festive ? `${styles.roster} ${styles.winter}` : styles.roster}>
             {shown.map((p) => (
-              <article key={p.login} data-login={p.login}>
+              <article key={p.login} data-login={p.login} data-appointed={p.role !== 'Contributor' || undefined}>
+                {festive && (
+                  <span className={`${styles.frost} ${FESTIVE_ONLY}`} aria-hidden>
+                    <Snowflake strokeWidth={1} />
+                  </span>
+                )}
                 <header>
-                  {p.github ? (
-                    <img
-                      src={withBasePath('/contributor-art/avatars/' + p.serial + '.webp')}
-                      alt=""
-                      loading="lazy"
-                      width="44"
-                      height="44"
-                    />
-                  ) : (
-                    <span className={styles.initial}>{p.login.slice(0, 1)}</span>
-                  )}
+                  <span className={styles.portrait}>
+                    {p.github ? (
+                      <img
+                        src={withBasePath('/contributor-art/avatars/' + p.serial + '.webp')}
+                        alt=""
+                        loading="lazy"
+                        width="44"
+                        height="44"
+                      />
+                    ) : (
+                      <span className={styles.initial}>{p.login.slice(0, 1)}</span>
+                    )}
+                    {festive && (
+                      <svg className={`${styles.hat} ${FESTIVE_ONLY}`} viewBox="0 0 19 16" aria-hidden focusable="false">
+                        <use href={`#${HAT_SYMBOL}`} />
+                      </svg>
+                    )}
+                  </span>
                   <div>
                     <small>No. {p.serial}</small>
                     <strong>{p.login}</strong>
                   </div>
                   {p.role !== 'Contributor' && <em>{p.role}</em>}
                 </header>
-                <p className={styles.title}>{p.nickname[lang]}</p>
+                <div className={styles.titleRow}>
+                  <p className={styles.title}>{p.nickname[lang]}</p>
+                  {festive && p.annual && <AnnualBadge annual={p.annual} lang={lang} />}
+                </div>
                 <ul>
                   {p.latest.slice(0, 2).map((r) => (
                     <li key={r.id}>

@@ -15,9 +15,11 @@
  */
 import { TuiPlugin } from "@opencode-ai/plugin/tui";
 
+//#region src/request-construction.d.ts
+type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
+//#endregion
 //#region src/client.d.ts
 type JsonObject = Record<string, unknown>;
-type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
 type ClientSuccess = {
   kind: 'json';
   value: unknown;
@@ -53,6 +55,8 @@ interface ResolvedConfig {
   gatewayProvider: string | undefined;
   capturePrompts: boolean;
   requestTimeoutMs: number;
+  /** Generation calls run a Server-side model and need a longer bound than ordinary operations. */
+  generationTimeoutMs: number;
   httpBudgetMs: number;
   maxBytes: number;
   flushOnCapture: boolean;

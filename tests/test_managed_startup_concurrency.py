@@ -40,11 +40,19 @@ def test_managed_runtime_startup_allows_an_existing_runtime_to_commit(tmp_path, 
         resume = asyncio.Event()
         config = BuiltinConfig(database=database)
 
+        async def pause():
+            validating.set()
+            await resume.wait()
+
         class PausedTopicValidation(TopicMemoryRepository):
             async def initialize(self, connection, /, **options):
                 await super().initialize(connection, **options)
-                validating.set()
-                await resume.wait()
+                await pause()
+
+            async def check_retrieval_shape(self, connection):
+                await super().check_retrieval_shape(connection)
+                if topic_worker:
+                    await pause()
 
         async def open_runtime():
             async with open_builtin_contexts(config, _topic_memory_worker=topic_worker):

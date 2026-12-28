@@ -588,7 +588,7 @@ impl GithubSource {
         Ok((comments, high_water))
     }
 
-    /// Create an issue. Only reachable after a maintainer approved the exact text and version.
+    /// Create an issue. The caller must authorize the exact target and text before calling.
     pub async fn create_issue(&self, repository: &str, title: &str, body: &str) -> WriteOutcome {
         if let Err(error) = self.ensure_repository(repository) {
             return WriteOutcome::Failed {

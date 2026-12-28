@@ -105,7 +105,9 @@ powercontext server run
 ```
 
 The job processes bounded Content Source windows and considers only Sources whose metadata contains
-`"kind": "task-outcome"`. Each activation inspects at most 32 Sources. Ordinary prompt Sources are ignored.
+`"kind": "task-outcome"`. Each activation inspects at most 100 Sources. If the waiting Task Outcomes do not fit into one
+model request, it handles the first ones that fit, and the next activation continues with the rest. Ordinary prompt
+Sources are ignored.
 
 Scheduled incubation follows the same Scope setting for automatic Experience approval. By default, candidates enter the Review Inbox.
 

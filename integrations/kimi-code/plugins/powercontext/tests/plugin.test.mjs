@@ -82,6 +82,7 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
   const installed = join(root, 'plugin')
   const home = join(root, 'home')
   const workspace = join(root, 'workspace')
+  await mkdir(workspace, { recursive: true })
   await cp(plugin, installed, { recursive: true, filter: path => !path.includes('tests') })
   const captures = []
   const requests = []
@@ -113,6 +114,7 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
     environment = {}) {
     const env = { ...process.env, KIMI_CODE_HOME: home, ...environment }
     if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_TOKEN')) delete env.POWERCONTEXT_KIMI_TOKEN
+    if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_PROMPT_RECALL')) delete env.POWERCONTEXT_KIMI_PROMPT_RECALL
     const child = spawn(process.execPath, [join(installed, 'hooks/user_prompt_submit.mjs')], { cwd: installed,
       env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = '', stderr = ''
@@ -124,11 +126,17 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
     // No stdout is no hook result; Kimi would add even `{}` to the conversation.
     return { output: stdout ? JSON.parse(stdout) : {}, stdout, stderr }
   }
-  async function status(session = 'session-test', cwd = workspace) {
+  // Diagnostics, like the Hook, see only the prompt recall setting a test passes.
+  function scriptEnvironment(environment = {}) {
+    const env = { ...process.env, KIMI_CODE_HOME: home, ...environment }
+    if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_PROMPT_RECALL')) delete env.POWERCONTEXT_KIMI_PROMPT_RECALL
+    return env
+  }
+  async function status(session = 'session-test', cwd = workspace, environment = {}) {
     const args = [join(installed, 'scripts/status.mjs'), '--cwd', cwd]
     if (session !== undefined) args.push('--session-id', session)
     const result = await promisify(execFile)(process.execPath, args,
-      { env: { ...process.env, KIMI_CODE_HOME: home }, windowsHide: true }).catch(error => error)
+      { env: scriptEnvironment(environment), windowsHide: true }).catch(error => error)
     return { exit_code: result.code ?? 0, ...JSON.parse(result.stdout) }
   }
   async function scope(action, scopeId, cwd = workspace) {
@@ -136,12 +144,12 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
     if (cwd !== null) args.push('--cwd', cwd)
     if (scopeId !== undefined) args.push('--scope-id', scopeId)
     const result = await promisify(execFile)(process.execPath, args,
-      { env: { ...process.env, KIMI_CODE_HOME: home }, windowsHide: true }).catch(error => error)
+      { env: scriptEnvironment(), windowsHide: true }).catch(error => error)
     return { exit_code: result.code ?? 0, ...JSON.parse(result.stdout) }
   }
-  async function doctor(cwd = workspace, mcp = false) {
-    const result = await promisify(execFile)(process.execPath, [join(installed, 'scripts/doctor.mjs'), '--cwd', cwd, ...(mcp ? ['--mcp'] : [])],
-      { env: { ...process.env, KIMI_CODE_HOME: home }, windowsHide: true })
+  async function doctor(cwd = workspace, mcp = false, environment = {}, runtime = false) {
+    const result = await promisify(execFile)(process.execPath, [join(installed, 'scripts/doctor.mjs'), '--cwd', cwd,
+      ...(mcp ? ['--mcp'] : []), ...(runtime ? ['--runtime'] : [])], { env: scriptEnvironment(environment), windowsHide: true })
     return JSON.parse(result.stdout)
   }
   return { captures, requests, invoke, installed, home, workspace, status, scope, doctor }
@@ -195,6 +203,84 @@ test('disabled capture still supplies context', async t => {
   const f = await fixture(t, {}, { capture_prompts: false })
   assert.match((await f.invoke()).output.message, /Historical context/)
   assert.deepEqual(f.captures, [])
+})
+
+test('prompt recall off prepares and injects nothing while capture keeps its setting', async t => {
+  const f = await fixture(t)
+  const { stdout, stderr } = await f.invoke(undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' })
+  // Not even the binding note: the gateway that carries the model traffic injects context instead.
+  assert.equal(stdout, '')
+  assert.equal(stderr, '')
+  assert.deepEqual(f.requests.map(item => item.path), ['/v1/scope-bindings/resolve', '/v1/sources/content'])
+  assert.equal(f.captures[0].content, prompt)
+  const observed = await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' })
+  assert.deepEqual(observed.stages.prepare, { state: 'skipped', reason: 'disabled' })
+  assert.equal(observed.stages.capture.state, 'accepted')
+  assert.deepEqual(observed.stages.injection, { state: 'skipped', reason: 'disabled' })
+  for (const value of ['0', 'no', ' OFF ']) {
+    assert.equal((await f.invoke(undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: value })).stdout, '')
+  }
+  assert.ok(f.requests.every(item => item.path !== '/v1/context/prepare'))
+  for (const value of ['true', '1', '']) {
+    assert.match((await f.invoke(undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: value })).output.message, /Historical context/)
+  }
+})
+
+test('prompt recall and capture both off send no request for a prompt', async t => {
+  const f = await fixture(t, {}, { capture_prompts: false, scope_id: null })
+  const { stdout, stderr } = await f.invoke(undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' })
+  assert.equal(stdout, '')
+  assert.equal(stderr, '')
+  assert.deepEqual(f.requests, [])
+  const observed = await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' })
+  for (const name of ['scope', 'prepare', 'capture', 'injection']) {
+    assert.deepEqual(observed.stages[name], { state: 'skipped', reason: 'disabled' }, name)
+  }
+})
+
+test('runtime status reports a prompt recall setting that differs from the Hook', async t => {
+  const f = await fixture(t)
+  const off = { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' }
+  await f.invoke()
+  assert.equal((await f.status()).status, 'observed')
+  assert.equal((await f.status(undefined, undefined, off)).status, 'configuration_mismatch')
+  assert.equal((await f.doctor(undefined, false, off, true)).runtime.status, 'configuration_mismatch')
+  await f.invoke(undefined, off)
+  assert.equal((await f.status()).status, 'configuration_mismatch')
+  assert.equal((await f.doctor(undefined, false, {}, true)).runtime.status, 'configuration_mismatch')
+  // Every false spelling is the same setting.
+  assert.equal((await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: ' OFF ' })).status, 'observed')
+  assert.equal((await f.doctor(undefined, false, off, true)).runtime.status, 'observed')
+})
+
+test('runtime status still matches a record written before prompt recall was part of the configuration', async t => {
+  const f = await fixture(t)
+  await f.invoke()
+  const directory = join(f.home, 'powercontext/runtime')
+  const [name] = await readdir(directory)
+  const stored = JSON.parse(await readFile(join(directory, name), 'utf8'))
+  const settings = JSON.parse(await readFile(join(f.installed, 'powercontext.json'), 'utf8'))
+  // The fingerprint those Hooks wrote, which only ever ran with recall on.
+  const legacy = createHash('sha256').update(JSON.stringify([
+    new URL(settings.server_url).origin, settings.scope_id, settings.capture_prompts, settings.use_token,
+  ])).digest('hex')
+  await writeFile(join(directory, name), JSON.stringify({ ...stored, identity: { ...stored.identity, configuration: legacy } }))
+  assert.equal((await f.status()).status, 'observed')
+  assert.equal((await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'true' })).status, 'observed')
+  assert.equal((await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' })).status,
+    'configuration_mismatch')
+})
+
+test('an invalid prompt recall value sends nothing and reports the setting', async t => {
+  const f = await fixture(t)
+  const { stdout, stderr } = await f.invoke(undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'sometimes' })
+  assert.equal(stdout, '')
+  assert.deepEqual(f.requests, [])
+  assert.equal(JSON.parse(stderr).outcome, 'invalid_settings')
+  const status = await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'sometimes' })
+  assert.deepEqual([status.status, status.code], ['failed', 'invalid_settings'])
+  const report = await f.doctor(undefined, false, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'sometimes' })
+  assert.deepEqual(report.checks.settings, { status: 'failed', detail: 'invalid_settings' })
 })
 
 test('doctor discovers paginated MCP tools without domain operations and reports missing tools', async t => {
@@ -591,34 +677,48 @@ async function gitLayout(parent) {
   await git('-C', checkout, 'worktree', 'add', '-q', worktree)
   await mkdir(join(checkout, 'sub'))
   await mkdir(join(worktree, 'sub'))
-  return { checkout: join(checkout, 'sub'), worktree: join(worktree, 'sub') }
+  return { checkoutRoot: checkout, worktreeRoot: worktree, checkout: join(checkout, 'sub'), worktree: join(worktree, 'sub') }
 }
 
 test('a linked Git worktree uses its checkout binding until it binds its own', async t => {
   const bindings = new Map()
+  const keyOf = key => `${key.integration}:${key.external_id}`
   function reply(res, value) { res.writeHead(200); res.end(JSON.stringify(value)) }
   const f = await fixture(t, {
-    '/v1/scope-bindings': (_req, res, body) => { bindings.set(body.key.external_id, body.scope_id); reply(res, body) },
-    '/v1/scope-bindings/clear': (_req, res, body) => reply(res, { cleared: bindings.delete(body.key.external_id) }),
-    '/v1/scope-bindings/resolve': (_req, res, body) => reply(res, { scope_id: body.explicit_scope_id ??
-      body.binding_keys.map(key => bindings.get(key.external_id)).find(Boolean) ?? 'scope-default' }),
+    '/v1/scope-bindings': (_req, res, body) => { bindings.set(keyOf(body.key), body.scope_id); reply(res, body) },
+    '/v1/scope-bindings/clear': (_req, res, body) => reply(res, { cleared: bindings.delete(keyOf(body.key)) }),
+    '/v1/scope-bindings/resolve': (_req, res, body) => {
+      const scopeId = body.explicit_scope_id ?? body.binding_keys.map(key => bindings.get(keyOf(key))).find(Boolean)
+      if (!scopeId && body.allow_default === false) { res.writeHead(404); res.end('{"error":{"code":"scope_not_found"}}'); return }
+      reply(res, { scope_id: scopeId ?? 'scope-default' })
+    },
   }, { scope_id: null })
-  const { checkout, worktree } = await gitLayout(join(f.workspace, '..', 'git'))
+  const { checkoutRoot, worktreeRoot, checkout, worktree } = await gitLayout(join(f.workspace, '..', 'git'))
   const hash = path => createHash('sha256').update(path).digest('hex')
+  bindings.set(`kimi-code:${hash(checkout)}`, 'legacy-checkout-scope')
+  assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'legacy-checkout-scope')
+  assert.equal((await f.doctor(worktree)).checks.scope.checks.matched_key, `kimi-code:workspace:${hash(checkout)}`)
   assert.equal((await f.scope('bind', 'scope-checkout', checkout)).binding.status, 'saved')
   assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-checkout')
+  assert.equal((await f.doctor(worktree)).checks.scope.checks.matched_key, `shared:workspace:${hash(checkoutRoot)}`)
   const result = await f.invoke({ cwd: worktree, session_id: 'session-test', hook_event_name: 'UserPromptSubmit', prompt })
   assert.equal(result.stderr, '')
   assert.equal(f.captures.at(-1).scope_id, 'scope-checkout')
-  // The first key is still the hash of the real working directory, so bindings made before keep matching.
   const resolved = f.requests.filter(item => item.path === '/v1/scope-bindings/resolve').at(-1)
-  assert.deepEqual(resolved.body.binding_keys.map(key => key.external_id), [hash(worktree), hash(checkout)])
+  assert.deepEqual(resolved.body.binding_keys, [
+    { integration: 'shared', kind: 'workspace', external_id: hash(worktreeRoot) },
+    { integration: 'kimi-code', kind: 'workspace', external_id: hash(worktree) },
+    { integration: 'shared', kind: 'workspace', external_id: hash(checkoutRoot) },
+    { integration: 'kimi-code', kind: 'workspace', external_id: hash(checkout) },
+  ])
   assert.equal((await f.scope('bind', 'scope-worktree', worktree)).binding.status, 'saved')
   assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-worktree')
   assert.equal((await f.scope('resolve', undefined, checkout)).scope_id, 'scope-checkout')
   assert.equal((await f.scope('unbind', undefined, worktree)).binding.status, 'cleared')
   assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-checkout')
   assert.equal((await f.scope('resolve', undefined, checkout)).scope_id, 'scope-checkout')
+  assert.equal((await f.scope('unbind', undefined, checkout)).binding.status, 'cleared')
+  assert.equal((await f.scope('resolve', undefined, checkout)).scope_id, 'scope-default')
 })
 
 test('a confirmed binding survives later resolution failure and failed resolution never captures', async t => {

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
 from typing_extensions import override
 
+from powercontext.builtin.artifacts.prompt.models import SYSTEM_PROMPT_ID_PATTERN, SystemPromptEntry
 from powercontext.builtin.artifacts.skill import AgentSkillTarget
 from powercontext.builtin.code.models import CodeConfig
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
@@ -247,9 +248,14 @@ class ServerSettings(BaseSettings):
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
     cursor_signing_secret: SecretStr | None = Field(default=None, repr=False)
+    gateway_state_token: SecretStr | None = Field(default=None, min_length=1, repr=False)
     handoff_generation_verification_secrets: tuple[SecretStr, ...] = Field(default=(), max_length=8, repr=False)
     code: CodeConfig = Field(default_factory=CodeConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    # Deployment-owned complete system prompts that Scopes may bind by stable identifier; fixed at startup.
+    system_prompts: dict[Annotated[str, Field(pattern=SYSTEM_PROMPT_ID_PATTERN)], SystemPromptEntry] = Field(
+        default_factory=dict, repr=False
+    )
     plugins_dir: Path | None = None
     # How often each Server process rescans plugins_dir for added, changed, and removed plugins; 0 turns it off.
     plugins_rescan_seconds: float = Field(default=60, ge=0)
@@ -393,6 +399,8 @@ class ServerSettings(BaseSettings):
             raise ValueError("ACCESS_BACKGROUND_PRINCIPAL_DESCRIPTION requires BACKGROUND_PRINCIPAL_ID")  # noqa: TRY003
         if self.auth.enabled:
             self.access.mode = "enforced"
+        if self.gateway_state_token is not None and (self.http.uds is None or self.access.mode != "enforced"):
+            raise ValueError("GATEWAY_STATE_TOKEN requires an authenticated UDS listener")  # noqa: TRY003
         if self.auth.identities_file is not None:
             if self.auth.token is not None:
                 raise ValueError("Configure either the identity map or the legacy token")  # noqa: TRY003

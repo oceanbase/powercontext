@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -61,7 +61,7 @@ from powercontext.builtin.artifacts.atomic_memory.models import (
 from powercontext.builtin.artifacts.atomic_memory.restoration import AtomicMemoryPreviewSigner
 from powercontext.builtin.artifacts.atomic_memory.search import AtomicArtifactSearchRequest, plan_atomic_search
 from powercontext.builtin.artifacts.atomic_memory.service import AtomicMemoryService
-from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_json, normalize_query
+from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_model_json, normalize_query
 from powercontext.builtin.artifacts.memory.models import MemoryQueryEmbedding
 from powercontext.builtin.artifacts.memory.reranking import MemoryReranker
 from powercontext.builtin.artifacts.search import (
@@ -69,10 +69,10 @@ from powercontext.builtin.artifacts.search import (
     AdmissionCounts,
     AdmissionFloor,
     RecallChannelWeights,
-    analyze_text,
     unit_l2_cosine_similarity,
 )
 from powercontext.builtin.inference import (
+    InferenceError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     InferenceUsage,
@@ -94,7 +94,6 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     AtomicMemoryProjectionPublisher,
     AtomicMemorySearchMode,
     AtomicMemorySearchRequest,
-    atomic_memory_embedding_input,
     atomic_memory_embedding_input_hash,
     combine_atomic_memory_channels,
 )
@@ -104,6 +103,11 @@ from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, Asyn
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE, MYSQL_IDENTITY_COLLATION
 from powercontext.builtin.persistence.tags import tag_predicate
+from powercontext.builtin.processing_diagnostics import (
+    is_context_overflow,
+    safe_classify_processing_error,
+    safe_log_fields,
+)
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, merge_artifact_tags
 from powercontext.builtin.runtime.diagnostic_text import memory_text
@@ -140,7 +144,6 @@ _SEARCH_HIT_COLUMNS = (
     "kind",
     "text",
     "content_hash",
-    "searchable_text",
     "embedding_input_hash",
     "profile_fingerprint",
     "projection_format",
@@ -211,7 +214,8 @@ def _fallback_reason(error: Exception) -> str:
 
     This is RFC 1435's ``fallback_reason`` vocabulary and the ``memory.search.embedding_fallback``
     ``error_code`` at once: one classification, one spelling, so the event and the response cannot
-    describe the same lost channel differently.
+    describe the same lost channel differently. A query too long to embed is ``inference_unavailable``
+    here; the event's ``failure_reason`` tells it from an outage.
     """
 
     return "inference_timeout" if isinstance(error, (InferenceTimeoutError, TimeoutError)) else "inference_unavailable"
@@ -230,6 +234,7 @@ def _log_embedding_fallback(error: Exception) -> None:
             "mode": "text",
             "error_code": _fallback_reason(error),
             "unit": "memory",
+            **safe_log_fields(safe_classify_processing_error(error)),
         },
     )
 
@@ -886,6 +891,7 @@ class ScopedAtomicMemory:
         embedding_timeout_seconds: float | None = None,
         allow_embedding: bool = True,
         artifact_request: AtomicArtifactSearchRequest | None = None,
+        _on_query_embedding: Callable[[MemoryQueryEmbedding], None] | None = None,
     ) -> AtomicMemorySearchPage:
         application = self.application
         plan = None
@@ -921,6 +927,8 @@ class ScopedAtomicMemory:
             public_search=artifact_request is not None,
         )
         embedding_wait_seconds = asyncio.get_running_loop().time() - started
+        if _on_query_embedding is not None and query_embedding is not None:
+            _on_query_embedding(query_embedding)
         channel_weights = application.recall_channel_weights if mode == "hybrid" else None
         profile = application.index.capabilities.embedding_profile if vector is not None else None
         # Inference finishes before the business snapshot opens. Builtin policy
@@ -1021,6 +1029,7 @@ class ScopedAtomicMemory:
         The current projection still supplies the body and filters before LIMIT.
         An inconsistent candidate fails the search; it is never silently dropped
         or replaced with authority content. Every authority read is batched.
+        Lexical text is maintained by projection publication and analyzer upgrades.
         """
         if not hits:
             return ()
@@ -1063,7 +1072,7 @@ class ScopedAtomicMemory:
                 raise ArtifactSearchContractError("atomic-memory", "Selected result has another Artifact Family")
             projection = projected[hit.artifact_ref.artifact_id]
             content = artifact.content
-            payload_hash = sha256(canonical_json(content.model_dump(mode="json", by_alias=True))).hexdigest()
+            payload_hash = sha256(canonical_model_json(content)).hexdigest()
             input_hash = (
                 None if profile_fingerprint is None else atomic_memory_embedding_input_hash(content.kind, content.text)
             )
@@ -1073,8 +1082,6 @@ class ScopedAtomicMemory:
                 or projection["kind"] != content.kind
                 or projection["text"] != content.text
                 or projection["content_hash"] != payload_hash
-                or projection["searchable_text"]
-                != analyze_text(atomic_memory_embedding_input(content.kind, content.text))
                 or (verify_vectors and projection["embedding_input_hash"] != input_hash)
                 or (verify_vectors and projection["profile_fingerprint"] != profile_fingerprint)
                 or projection["projection_format"] != ATOMIC_MEMORY_PROJECTION_FORMAT
@@ -1106,10 +1113,12 @@ class ScopedAtomicMemory:
         try:
             async with asyncio.timeout(embedding_timeout_seconds):
                 result = await embed_query(model, (query,))
-        except (InferenceUnavailableError, InferenceTimeoutError, TimeoutError) as exc:
+        except (InferenceError, TimeoutError) as exc:
             if public_search and isinstance(exc, TimeoutError) and not isinstance(exc, InferenceTimeoutError):
                 raise InferenceUnavailableError("embedding", "Atomic query embedding timed out") from exc
-            if requested_mode != "auto" or not capabilities.fts:
+            # Text search still answers when the provider is away or the query is too long to embed.
+            only_vectors_lost = isinstance(exc, (InferenceUnavailableError, TimeoutError)) or is_context_overflow(exc)
+            if requested_mode != "auto" or not capabilities.fts or not only_vectors_lost:
                 raise
             _log_embedding_fallback(exc)
             return "text", None, None, 1, _fallback_reason(exc)

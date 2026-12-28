@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -231,6 +232,34 @@ def run_process(
     return completed
 
 
+def installed_plugin_files(path: Path) -> dict[str, str] | None:
+    """Digest the installed plugin files, leaving out the dependencies OpenClaw installs under node_modules."""
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    files = {}
+    try:
+        for directory, subdirectories, names in os.walk(path, onerror=unreadable):
+            subdirectories[:] = [name for name in subdirectories if name != "node_modules"]
+            for name in names:
+                file = Path(directory, name)
+                files[file.relative_to(path).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return files
+
+
+def read_install_path(executable: str) -> str:
+    """Return the plugin directory OpenClaw records for its installation of the plugin."""
+
+    record = json.loads(run_openclaw(executable, "plugins", "inspect", OPENCLAW_PLUGIN_NAME, "--json").stdout)
+    path = record["install"]["installPath"]
+    if not isinstance(path, str) or not Path(path).is_dir():
+        raise ValueError(path)
+    return path
+
+
 def openclaw_plugin_installed(output: str, *, active_memory_plugin: object | None = None) -> bool:
     """Return whether OpenClaw reports the PowerContext plugin as the active memory plugin."""
 
@@ -272,6 +301,9 @@ class OpenClawInstaller:
     # the first activation or selected the slot, which decide the tool grants, `plugins enable` and the restart;
     # every other decision reads the current policy.
     _plugins_before_install: dict[str, Any] | None = None
+    # A running Gateway keeps the plugin code it loaded until it restarts, so a reinstall that replaced the installed
+    # files needs a restart even when the activation settings are already in place.
+    _plugin_files_replaced = False
 
     def install(self, source):
         executable = openclaw_executable()
@@ -295,17 +327,17 @@ class OpenClawInstaller:
                     # The policy may have changed while the plugin was building.
                     plugins = read_plugins_policy(executable)
                     require_activating_install_preserves_policy(version_text, plugins)
+                try:
+                    previous_files = installed_plugin_files(Path(read_install_path(executable)))
+                except (SetupError, ValueError, KeyError, TypeError):
+                    previous_files = None  # Unknown or absent counts as a replacement.
                 run_openclaw(executable, "plugins", "install", *flags, str(archive))
                 self._plugins_before_install = plugins if activating else None
             try:
-                record = json.loads(
-                    run_openclaw(executable, "plugins", "inspect", OPENCLAW_PLUGIN_NAME, "--json").stdout
-                )
-                path = record["install"]["installPath"]
-                if not isinstance(path, str) or not Path(path).is_dir():
-                    raise ValueError  # noqa: TRY301
+                path = read_install_path(executable)
             except (ValueError, KeyError, TypeError) as error:
                 raise SetupError("OpenClaw managed installation path could not be read back") from error  # noqa: TRY003
+            self._plugin_files_replaced = previous_files is None or previous_files != installed_plugin_files(Path(path))
             return {
                 "plugin": OPENCLAW_PLUGIN_NAME,
                 "plugin_path": path,
@@ -372,7 +404,7 @@ class OpenClawInstaller:
             run_openclaw(executable, "config", "set", "--batch-json", json.dumps(settings, separators=(",", ":")))
         if activate:
             run_openclaw(executable, "plugins", "enable", OPENCLAW_PLUGIN_NAME)
-        if activate or settings or installed_into_slot:
+        if activate or settings or installed_into_slot or self._plugin_files_replaced:
             run_openclaw(executable, "gateway", "restart")
 
     def verify(self) -> dict[str, Diagnostic]:

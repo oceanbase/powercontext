@@ -24,6 +24,10 @@ class ScopeBindingError(RuntimeError):
     """Raised when the integration cannot establish one current Scope."""
 
 
+class ScopeBindingResponseError(ScopeBindingError):
+    """A Scope response could not be decoded or did not contain a valid Scope ID."""
+
+
 class ScopeBindingUnavailableError(ScopeBindingError):
     """Transport failure, timeout, exhausted budget, or HTTP 503, whose status it keeps."""
 

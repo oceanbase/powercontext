@@ -15,24 +15,26 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 from unittest.mock import AsyncMock
 
+import fakeredis
 import pytest
 from pydantic import SecretStr
+from redis.asyncio import Redis
 from sqlalchemy import insert, select
 
-from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.processing_migration import (
     ProcessingSchemaNotReadyError,
     apply_processing_migration,
     bootstrap_processing_schema,
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_PENDING_TABLE,
     ARTIFACT_PROCESSING_SCHEMA_TABLE,
@@ -46,11 +48,15 @@ from powercontext.builtin.runtime.artifact_processing import (
 )
 from powercontext.builtin.runtime.composition import (
     BuiltinConfigurationError,
+    artifact_processing_queue_options,
     open_builtin_contexts,
     open_builtin_runtime,
 )
 from powercontext.builtin.runtime.family_processing import FamilyWorkerSpec, run_family_worker
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest, processing_capabilities
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWorkerSpec, run_topic_memory_worker
@@ -95,9 +101,6 @@ def _assignment(family: str) -> ArtifactProcessingWorkAssignment:
         scope_id="project",
         artifact_family=family,
         claimed_request_generation=1,
-        fence=ArtifactProcessingFence(
-            supervisor_group="global", holder_id="stopped-parent", supervisor_generation=1, lease_mode="single-process"
-        ),
         worker_id="composition-worker",
     )
 
@@ -194,11 +197,13 @@ def test_partial_migration_refuses_split_role_startup(
         # Exercise the OceanBase role's real startup gate against a real SQLite
         # transaction. A failed gate must run before dialect-specific indexes.
         @asynccontextmanager
-        async def local_profile(_config, *, tables, _archive_recovery=False):
-            async with SQLiteProfile.open(database, tables=tables, _archive_recovery=_archive_recovery) as profile:
+        async def local_profile(_config, *, tables, _archive_recovery=False, _spawned_worker=False):
+            async with SQLiteProfile.open(
+                database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+            ) as profile:
                 yield profile
 
-        monkeypatch.setattr(composition.OceanBaseProfile, "open", local_profile)
+        monkeypatch.setattr(OceanBaseProfile, "open", local_profile)
         config = BuiltinConfig(database=_OCEANBASE, runtime=RuntimeConfig(artifact_processing_role=role))
         with pytest.raises(ProcessingSchemaNotReadyError, match="not ready"):
             async with open_builtin_runtime(config):
@@ -357,6 +362,60 @@ def test_composition_opens_one_global_or_four_dedicated_controllers(
         launch.assert_not_called()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("queue", "implementation"),
+    [
+        ("memory", InMemoryArtifactProcessingQueue),
+        ("database", DatabaseArtifactProcessingQueue),
+        ("redis", RedisArtifactProcessingQueue),
+    ],
+)
+def test_configured_queue_limit_and_intervals_reach_every_supervisor(
+    tmp_path: Path, monkeypatch, queue, implementation
+) -> None:
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
+    async def scenario() -> None:
+        config = BuiltinConfig(
+            database=_sqlite(tmp_path / "queue-settings.db"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(
+                artifact_processing_supervisor_mode="dedicated",
+                artifact_processing_queue=queue,
+                artifact_processing_queue_redis_url=SecretStr("redis://queue.test:6379/0"),
+                artifact_processing_queue_limit=7,
+                artifact_processing_scan_interval_seconds=3,
+                artifact_processing_pop_interval_seconds=0.5,
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            group = runtime.artifact_processing_supervisor
+            assert group is not None and len(group.supervisors) == 4
+            assert {
+                (controller._queue_limit, controller._scan_interval, controller._pop_interval)
+                for controller in group.supervisors
+            } == {(7, 3, 0.5)}
+            assert all(type(controller._queue) is implementation for controller in group.supervisors)
+
+    asyncio.run(scenario())
+
+
+def test_the_redis_queue_without_its_extra_names_the_extra(monkeypatch) -> None:
+    # As in an installation without powercontext[redis].
+    for name in [name for name in sys.modules if name == "redis" or name.startswith("redis.")]:
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "powercontext.builtin.runtime.processing_redis_queue", raising=False)
+    runtime = RuntimeConfig(
+        artifact_processing_queue="redis", artifact_processing_queue_redis_url=SecretStr("redis://queue.test")
+    )
+
+    with pytest.raises(BuiltinConfigurationError, match=r"powercontext\[redis\]"):
+        artifact_processing_queue_options(runtime, cast(Any, None))
 
 
 @pytest.mark.parametrize("missing_profile", [False, True])

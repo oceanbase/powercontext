@@ -14,16 +14,21 @@
 
 """OceanBase async relational profile."""
 
+from typing import TYPE_CHECKING
+
 from powercontext.builtin.persistence.oceanbase.profile import (
     IncompatibleOceanBaseSchemaError,
     OceanBaseConfig,
     OceanBaseProfile,
     UnsupportedOceanBaseTenantError,
 )
-from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
-    OceanBaseTopicMemoryFTSIndex,
-    OceanBaseTopicMemoryVectorIndex,
-)
+
+if TYPE_CHECKING:
+    from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
+        OceanBaseTopicMemoryFTSIndex,
+        OceanBaseTopicMemoryVectorIndex,
+    )
+
 
 __all__ = (
     "IncompatibleOceanBaseSchemaError",
@@ -33,3 +38,20 @@ __all__ = (
     "OceanBaseTopicMemoryVectorIndex",
     "UnsupportedOceanBaseTenantError",
 )
+
+
+_LAZY_INDEXES = frozenset({"OceanBaseTopicMemoryFTSIndex", "OceanBaseTopicMemoryVectorIndex"})
+
+
+def __getattr__(name: str) -> object:
+    if name not in _LAZY_INDEXES:
+        raise AttributeError(name)
+    from powercontext.builtin.persistence.oceanbase import topic_memory_index
+
+    value = getattr(topic_memory_index, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | _LAZY_INDEXES)

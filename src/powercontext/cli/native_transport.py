@@ -92,6 +92,10 @@ def _codex_url() -> str | None:
 
 
 def _native_settings(host: str, dsh_target: DshTarget | None = None) -> tuple[dict[str, Any], str, str]:
+    if host == "antigravity":
+        from powercontext.cli.antigravity import antigravity_plugin_dir
+
+        return _read(antigravity_plugin_dir() / "powercontext.json"), "server_url", "allow_insecure_http"
     if host == "dsh":
         from powercontext.cli.dsh_transport import read_dsh_settings
 
@@ -152,6 +156,15 @@ def _workbuddy_mcp_url() -> str | None:
     return _url(raw)
 
 
+def _antigravity_mcp_url() -> str | None:
+    from powercontext.cli.antigravity import antigravity_plugin_dir
+
+    entry = _object_at(_read(antigravity_plugin_dir() / "mcp_config.json"), "mcpServers", "powercontext")
+    if not entry:
+        return None
+    return _url(entry.get("url"))
+
+
 def _selected_url(host: str, prefix: str, native_url: str | None) -> str:
     common_url = _environment_url("POWERCONTEXT_CLIENT_SERVER_URL")
     saved_url = load_client_settings(host).get("server_url")
@@ -164,11 +177,23 @@ def _selected_url(host: str, prefix: str, native_url: str | None) -> str:
     if host == "claude-code":
         return _environment_url(prefix + "_SERVER_URL") or native_url or common_url or fallback
     if host == "hermes":
-        return _environment_url(prefix + "_BASE_URL") or native_url or common_url or fallback
+        from powercontext.cli.hermes import plugin_reads_server_url_aliases
+
+        if not plugin_reads_server_url_aliases():
+            environment_url = _environment_url(prefix + "_BASE_URL")
+        return environment_url or native_url or common_url or fallback
     if host == "workbuddy":
         return _environment_url(prefix + "_SERVER_URL") or common_url or fallback
     if host in {"zcode", "kimi-code"}:
         return native_url or _environment_url(prefix + "_SERVER_URL") or _DEFAULT_URL
+    if host == "antigravity":
+        from powercontext.cli.antigravity import antigravity_plugin_dir, saved_server_comes_first
+
+        hook_url = _environment_url(prefix + "_SERVER_URL")
+        configured_url = native_url or saved_url or _antigravity_mcp_url()
+        if saved_server_comes_first(antigravity_plugin_dir()):
+            return hook_url or configured_url or common_url or _DEFAULT_URL
+        return hook_url or common_url or configured_url or _DEFAULT_URL
     return environment_url or common_url or native_url or fallback
 
 
@@ -226,6 +251,10 @@ def resolve_host_transport(host: str, *, dsh_target: DshTarget | None = None) ->
         mcp_url = _workbuddy_mcp_url()
         if mcp_url is not None and mcp_url != endpoint:
             raise ValueError("Cannot determine a single PowerContext transport: WorkBuddy Hook and MCP URLs differ")  # noqa: TRY003
+    if host == "antigravity":
+        mcp_url = _antigravity_mcp_url()
+        if mcp_url is not None and mcp_url != endpoint:
+            raise ValueError("Cannot determine a single PowerContext transport: Antigravity Hook and MCP URLs differ")  # noqa: TRY003
     _, allowed = resolve_client_transport(host, server_url=endpoint)
     native_consent = native.get(consent_key, _MISSING)
     if native_consent is not _MISSING:
@@ -235,7 +264,9 @@ def resolve_host_transport(host: str, *, dsh_target: DshTarget | None = None) ->
         environment_consent = any(
             name in os.environ for name in (prefix + "_ALLOW_INSECURE_HTTP", "POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP")
         )
-        if not environment_consent and (host in {"claude-code", "hermes"} or not consent or native_url == endpoint):
+        if not environment_consent and (
+            host in {"antigravity", "claude-code", "hermes"} or not consent or native_url == endpoint
+        ):
             allowed = consent and native_url == endpoint
     return endpoint, allowed
 

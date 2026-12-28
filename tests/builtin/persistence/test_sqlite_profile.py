@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import sys
 from functools import partial
+from importlib.machinery import ModuleSpec
 from threading import Event as ThreadEvent
+from types import SimpleNamespace
 from typing import cast
 
 import aiosqlite
@@ -25,13 +28,14 @@ import anyio
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import Connection as SyncConnection
-from sqlalchemy import event, func, insert, select
+from sqlalchemy import create_engine, event, func, insert, select
 from sqlalchemy.exc import IntegrityError, OperationalError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import QueuePool
 
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import PersistenceError
+from powercontext.builtin.persistence.migrations.vector_profile import load_sqlite_vector_extension
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.sqlite import profile as sqlite_profile
 from powercontext.builtin.persistence.tables import (
@@ -39,6 +43,64 @@ from powercontext.builtin.persistence.tables import (
     ARTIFACTS_TABLE,
     SHARED_TABLES,
 )
+
+
+@pytest.mark.parametrize("connection_kind", ["profile", "migration-sync", "migration-async"])
+def test_sqlite_vector_extension_loads_from_package(monkeypatch, connection_kind) -> None:
+    import sqlite_vec
+
+    expected_path = sqlite_vec.loadable_path()
+    monkeypatch.delitem(sys.modules, "sqlite_vec")
+    assert sqlite_profile.sqlite_vec_loadable_path() == expected_path
+
+    create = "CREATE VIRTUAL TABLE vectors USING vec0(embedding float[2])"
+    insert_vector = "INSERT INTO vectors(rowid, embedding) VALUES (1, '[1, 0]')"
+    nearest = "SELECT rowid FROM vectors WHERE embedding MATCH '[1, 0]' AND k = 1"
+
+    def check_vectors(connection: SyncConnection) -> None:
+        connection.exec_driver_sql(create)
+        connection.exec_driver_sql(insert_vector)
+        assert connection.exec_driver_sql(nearest).scalar_one() == 1
+        with pytest.raises(OperationalError, match="not authorized"):
+            connection.exec_driver_sql("SELECT load_extension(?)", (expected_path,))
+
+    if connection_kind == "migration-sync":
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection:
+                load_sqlite_vector_extension(connection)
+                check_vectors(connection)
+        finally:
+            engine.dispose()
+        return
+
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(
+                SQLiteConfig(), tables=(), load_vector_extension=connection_kind == "profile"
+            ) as profile,
+            profile.database.transaction() as connection,
+        ):
+            if connection_kind == "migration-async":
+                await connection.run_sync(load_sqlite_vector_extension)
+            await connection.run_sync(check_vectors)
+
+    asyncio.run(scenario())
+
+
+def test_sqlite_vector_extension_honors_already_loaded_path(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "sqlite_vec", SimpleNamespace(loadable_path=lambda: "custom-vec0"))
+
+    assert sqlite_profile.sqlite_vec_loadable_path() == "custom-vec0"
+
+
+def test_sqlite_vector_extension_without_filesystem_spec_uses_package(monkeypatch) -> None:
+    import sqlite_vec
+
+    monkeypatch.delitem(sys.modules, "sqlite_vec")
+    monkeypatch.setattr(sqlite_profile, "find_spec", lambda name: ModuleSpec(name, loader=None))
+
+    assert sqlite_profile.sqlite_vec_loadable_path() == sqlite_vec.loadable_path()
 
 
 @pytest.mark.parametrize("existing", (False, True))

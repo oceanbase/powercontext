@@ -113,22 +113,27 @@ class AtomicMemoryEvidenceRepository:
         for reference, refs in revisions:
             reference = self._reference(scope_id, reference)
             unique.setdefault((reference.artifact_id, reference.revision), (reference, refs))
+        for batch in self._revision_batches(unique.values()):
+            await self._capture_batch(connection, scope_id, batch, sources)
+
+    @staticmethod
+    def _revision_batches(revisions):
+        """Bound both the revision page and the distinct material it references."""
         batch = []
         source_ids = set()
-        for reference, refs in unique.values():
+        for reference, refs in revisions:
             identifiers = {(ref.source_type, ref.source_id) for ref in refs}
             if batch and (len(batch) == _EVIDENCE_BATCH_SIZE or len(source_ids | identifiers) > _EVIDENCE_BATCH_SIZE):
-                await self._capture_batch(connection, scope_id, batch, sources)
+                yield batch
                 batch = []
                 source_ids.clear()
             batch.append((reference, refs))
             source_ids.update(identifiers)
         if batch:
-            await self._capture_batch(connection, scope_id, batch, sources)
+            yield batch
 
     @staticmethod
-    async def _payloads(connection, scope_id, references, *, current=False):
-        table = ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE
+    async def _payloads(connection, scope_id, references, *, current=False, table=ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE):
         statement = select(table.c.artifact_id, table.c.revision, table.c.sources).where(
             table.c.scope_id == scope_id,
             tuple_(table.c.artifact_id, table.c.revision).in_(
@@ -203,16 +208,20 @@ class AtomicMemoryEvidenceRepository:
     async def read_projection(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef
     ) -> AtomicMemoryEvidenceAnnotation | None:
-        artifact_ref = self._reference(scope_id, artifact_ref)
-        table = ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE
-        payload = await connection.scalar(
-            select(table.c.sources).where(
-                table.c.scope_id == scope_id,
-                table.c.artifact_id == artifact_ref.artifact_id,
-                table.c.revision == artifact_ref.revision,
-            )
+        return (await self.read_projections(connection, scope_id, (artifact_ref,)))[0]
+
+    async def read_projections(
+        self, connection: AsyncConnection, scope_id: str, references: Sequence[ArtifactRef]
+    ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]:
+        """Read a bounded page of projections, keeping missing revisions in position."""
+        refs = tuple(self._reference(scope_id, ref) for ref in references)
+        payloads = await self._payloads(connection, scope_id, refs, table=ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE)
+        return tuple(
+            self._decode(scope_id, ref, payload)
+            if (payload := payloads.get((ref.artifact_id, ref.revision))) is not None
+            else None
+            for ref in refs
         )
-        return None if payload is None else self._decode(scope_id, artifact_ref, payload)
 
     async def replace_projection(self, connection: AsyncConnection, annotation: AtomicMemoryEvidenceAnnotation) -> None:
         await self._replace_projections(connection, (annotation,))
@@ -288,12 +297,44 @@ class AtomicMemoryEvidenceRepository:
         No accepted snapshot is saved or repaired by this operation.
         """
 
+        return (await self.verify_many(connection, scope_id, ((artifact_ref, source_refs),), sources=sources))[0]
+
+    async def verify_many(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        revisions: Sequence[tuple[ArtifactRef, Sequence[SourceRef]]],
+        *,
+        sources: SourceRepository | None = None,
+    ) -> tuple[AtomicMemoryEvidenceAnnotation, ...]:
+        """Resolve shared Sources once per batch, preserving each revision's own citation order."""
         from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 
-        artifact_ref = self._reference(scope_id, artifact_ref)
         repository = SourceRepository(BUILTIN_SOURCE_REGISTRY) if sources is None else sources
-        materials = await repository.historical_evidence(connection, scope_id, source_refs)
-        annotation = await self.read(connection, scope_id, artifact_ref)
+        result = []
+        for batch in self._revision_batches(revisions):
+            references = tuple(self._reference(scope_id, ref) for ref, _ in batch)
+            materials = await repository.historical_evidence(
+                connection, scope_id, tuple(source for _, refs in batch for source in refs)
+            )
+            by_source = {(item.source_ref.source_type, item.source_ref.source_id): item for item in materials}
+            payloads = await self._payloads(connection, scope_id, references)
+            for reference, (_, refs) in zip(references, batch, strict=True):
+                identities = dict.fromkeys((source.source_type, source.source_id) for source in refs)
+                retained = tuple(by_source[key] for key in identities if key in by_source)
+                payload = payloads.get((reference.artifact_id, reference.revision))
+                annotation = None if payload is None else self._decode(scope_id, reference, payload)
+                result.append(self._verify_material(scope_id, reference, retained, annotation))
+        return tuple(result)
+
+    @classmethod
+    def _verify_material(
+        cls,
+        scope_id: str,
+        artifact_ref: ArtifactRef,
+        materials: Sequence[SourceEvidence],
+        annotation: AtomicMemoryEvidenceAnnotation | None,
+    ) -> AtomicMemoryEvidenceAnnotation:
         if annotation is not None:
             by_ref = {(item.source_ref.source_type, item.source_ref.source_id): item for item in materials}
             for accepted in annotation.sources:
@@ -304,7 +345,7 @@ class AtomicMemoryEvidenceRepository:
             item.source_ref for item in materials
         ):
             log_evidence_neutralized("evidence_mismatch", unit="revision")
-            return self._neutral(scope_id, artifact_ref, materials)
+            return cls._neutral(scope_id, artifact_ref, materials)
         verified = []
         for accepted, material in zip(annotation.sources, materials, strict=True):
             if (

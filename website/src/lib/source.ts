@@ -19,6 +19,7 @@ import { metaSchema, pageSchema } from 'fumadocs-core/source/schema';
 import { statusBadgesPlugin } from 'fumadocs-core/source/status-badges';
 import { defineDocs } from 'fumadocs-mdx/macro';
 import { createElement } from 'react';
+import { PageIcon } from '@/components/page-icon';
 import { i18n } from './i18n';
 
 export const docs = defineDocs({
@@ -38,9 +39,10 @@ export const source = loader({
   baseUrl: '/',
   i18n,
   source: docs.toFumadocsSource(),
+  icon: (name) => (name ? createElement(PageIcon, { name }) : undefined),
   plugins: [statusBadgesPlugin({
     renderBadge: (status) => createElement('span', {
-      className: 'ms-auto rounded border px-1 text-[10px] font-normal text-fd-muted-foreground',
+      className: 'ms-auto shrink-0 whitespace-nowrap rounded border px-1 text-[10px] font-normal text-fd-muted-foreground',
       'data-status': status,
     }, status),
   })],

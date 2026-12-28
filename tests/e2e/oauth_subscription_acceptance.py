@@ -46,7 +46,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.responses import Response as OpenAIResponse
 from openai.types.responses import ResponseStreamEvent
 
-from powercontext.client import PowerContextClient
+from powercontext.client import PowerContextClient, ServerResponseError
 from powercontext.http import ApproveCandidateRequest, CaptureContentSourceRequest, GenerateExperienceRequest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -104,7 +104,8 @@ async def wait_ready(child: subprocess.Popen[bytes], client: httpx.AsyncClient, 
     while time.monotonic() < deadline:
         require(child.poll() is None, "service-exited-before-ready")
         try:
-            if (await client.get(path)).status_code == 200:
+            response = await client.get(path)
+            if response.status_code == 200 and (path != "/healthz" or response.json().get("model_ready") is not False):
                 return
         except httpx.TransportError:
             pass
@@ -206,6 +207,36 @@ async def create_scope(bootstrap: httpx.AsyncClient) -> str:
     return scope
 
 
+def check_recalled_reply(response: httpx.Response, route: str, marker: str, result: dict[str, Any]) -> None:
+    result["gateway_http_status"] = response.status_code
+    if response.status_code != 200:
+        diagnostic = response.json()
+        result["gateway_decision"] = diagnostic.get("decision")
+        code = diagnostic.get("error")
+        if isinstance(code, str) and code.replace("_", "").isalnum():
+            result["gateway_error"] = code
+    require(response.status_code == 200, "gateway-model-request-failed")
+    value = response.json()
+    usage = value.get("usage") or {}
+    result["gateway_usage"] = {
+        key: usage[key]
+        for key in [
+            "input_tokens",
+            "output_tokens",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+        ]
+        if key in usage
+    }
+    text = (
+        value["choices"][0]["message"]["content"]
+        if route != "responses"
+        else "".join(part.get("text", "") for item in value.get("output", []) for part in item.get("content", []))
+    )
+    require(marker in text, "gateway-recall-marker-missing")
+
+
 async def exercise(directory: Path, channel: str, credentials: Path, github_token: str, result: dict[str, Any]) -> None:
     model, _, route, _ = CHANNELS[channel]
     core_token, gateway_token = secrets.token_hex(24), secrets.token_hex(24)
@@ -218,11 +249,13 @@ async def exercise(directory: Path, channel: str, credentials: Path, github_toke
     command = [sys.executable, "-c", "from powercontext.cli.app import main; main()", "server", "run", "--no-env-file"]
     scope = None
     source = None
+    native_error: ServerResponseError | None = None
     for via_gateway in [False, True]:
         phase = "powercontext-via-gateway" if via_gateway else "native-and-combined"
         result["phase"] = phase
         env = core_environment(directory, channel, core_token, gateway_token, port, via_gateway)
-        env["GITHUB_COPILOT_API_KEY"] = github_token
+        if channel == "copilot" and not via_gateway:
+            env["GITHUB_COPILOT_API_KEY"] = github_token
         with process(command, env, directory, f"core-{phase}") as core:
             async with httpx.AsyncClient(
                 transport=transport, base_url="http://localhost", headers=headers, trust_env=False, timeout=5
@@ -277,11 +310,16 @@ async def exercise(directory: Path, channel: str, credentials: Path, github_toke
                                     )
                                 )
                                 source = captured.source
-                            before = await client.list_sources(scope)
-                            await generate(client, scope, source, phase)
-                            result["powercontext-via-gateway" if via_gateway else "powercontext-native"] = "passed"
                             if not via_gateway:
-                                before = await client.list_sources(scope)
+                                try:
+                                    await generate(client, scope, source, phase)
+                                except ServerResponseError as error:
+                                    # Native SDK admission can fail before any Gateway call.
+                                    # Exercise both Gateway paths and keep the original failure.
+                                    result["powercontext-native"] = "failed"
+                                    native_error = error
+                                else:
+                                    result["powercontext-native"] = "passed"
                                 marker = "PC_OAUTH_" + secrets.token_hex(6)
                                 remembered = await http.post(
                                     "/v1/memory/remember",
@@ -307,37 +345,7 @@ async def exercise(directory: Path, channel: str, credentials: Path, github_toke
                                     },
                                     json=body,
                                 )
-                                result["gateway_http_status"] = response.status_code
-                                if response.status_code != 200:
-                                    diagnostic = response.json()
-                                    result["gateway_decision"] = diagnostic.get("decision")
-                                    code = diagnostic.get("error")
-                                    if isinstance(code, str) and code.replace("_", "").isalnum():
-                                        result["gateway_error"] = code
-                                require(response.status_code == 200, "gateway-model-request-failed")
-                                value = response.json()
-                                usage = value.get("usage") or {}
-                                result["gateway_usage"] = {
-                                    key: usage[key]
-                                    for key in [
-                                        "input_tokens",
-                                        "output_tokens",
-                                        "prompt_tokens",
-                                        "completion_tokens",
-                                        "total_tokens",
-                                    ]
-                                    if key in usage
-                                }
-                                text = (
-                                    value["choices"][0]["message"]["content"]
-                                    if route != "responses"
-                                    else "".join(
-                                        part.get("text", "")
-                                        for item in value.get("output", [])
-                                        for part in item.get("content", [])
-                                    )
-                                )
-                                require(marker in text, "gateway-recall-marker-missing")
+                                check_recalled_reply(response, route, marker, result)
                                 after = await client.list_sources(scope)
                                 captured_turns = [item for item in after.items if item.source_id.startswith("gw-turn-")]
                                 require(
@@ -353,6 +361,9 @@ async def exercise(directory: Path, channel: str, credentials: Path, github_toke
                                 )
                                 result["gateway-recall-and-capture"] = "passed"
                             else:
+                                before = await client.list_sources(scope)
+                                await generate(client, scope, source, phase)
+                                result["powercontext-via-gateway"] = "passed"
                                 after = await client.list_sources(scope)
                                 require(
                                     {item.source_id for item in after.items if item.source_id.startswith("gw-turn-")}
@@ -368,6 +379,9 @@ async def exercise(directory: Path, channel: str, credentials: Path, github_toke
                                 )
         # Each bootstrap client owns and closes its transport.
         transport = httpx.AsyncHTTPTransport(uds=str(directory / "core.sock"), retries=0)
+    if native_error is not None:
+        result["phase"] = "powercontext-native"
+        raise native_error
     result["phase"] = "completed"
 
 
@@ -521,10 +535,7 @@ async def exercise_routes(
                     require(all(case["status"] == "passed" for case in cases.values()), "protocol-route-check-failed")
 
 
-async def main(report: dict[str, Any], channels: Sequence[str], *, routes_only: bool = False) -> None:
-    require(BINARY.is_file(), "build-gateway-first")
-    codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
-    original_codex = hashlib.sha256(codex.read_bytes()).digest() if "codex" in channels else None
+async def github_token() -> str:
     gh = shutil.which("gh")
     if gh is None:
         raise AcceptanceFailure("github-cli-unavailable")
@@ -541,24 +552,37 @@ async def main(report: dict[str, Any], channels: Sequence[str], *, routes_only: 
     require(cli.returncode == 0, "existing-github-login-unavailable")
     github = stdout.decode().strip()
     require(bool(github), "existing-github-token-unavailable")
+    return github
+
+
+async def main(report: dict[str, Any], channels: Sequence[str], *, routes_only: bool = False) -> None:
+    require(BINARY.is_file(), "build-gateway-first")
+    run = exercise_routes if routes_only else exercise
     with tempfile.TemporaryDirectory(prefix="pc-oauth-live-") as temporary:
         root = Path(temporary)
-        copilot = root / "copilot.json"
-        copilot.touch(mode=0o600, exist_ok=False)
-        copilot.write_text(json.dumps({"oauth_token": github}))
-        original_copilot = copilot.read_bytes()
         for channel in channels:
             directory = root / channel
             directory.mkdir(mode=0o700)
             result = report["channels"][channel] = {"model": CHANNELS[channel][0]}
-            run = exercise_routes if routes_only else exercise
-            await run(directory, channel, codex if channel == "codex" else copilot, github, result)
+            github = ""
+            if channel == "copilot":
+                github = await github_token()
+                credentials = directory / "copilot.json"
+                credentials.touch(mode=0o600, exist_ok=False)
+                credentials.write_text(json.dumps({"oauth_token": github}))
+            else:
+                credentials = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+            original = hashlib.sha256(credentials.read_bytes()).digest()
+            try:
+                await run(directory, channel, credentials, github, result)
+            finally:
+                unchanged = hashlib.sha256(credentials.read_bytes()).digest() == original
+                if channel == "codex":
+                    report["codex_credentials_unchanged_during_test"] = unchanged
+                else:
+                    report["copilot_credentials_unchanged"] = unchanged
+                    require(unchanged, "copilot-credentials-modified")
             print(json.dumps({"channel": channel, "result": result}), flush=True)
-        require(copilot.read_bytes() == original_copilot, "copilot-credentials-modified")
-    report["codex_credentials_unchanged_during_test"] = (
-        original_codex is None or hashlib.sha256(codex.read_bytes()).digest() == original_codex
-    )
-    report["copilot_credentials_unchanged"] = True
 
 
 if __name__ == "__main__":

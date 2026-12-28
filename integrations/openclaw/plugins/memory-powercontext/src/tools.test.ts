@@ -140,6 +140,56 @@ describe("PowerContext tools", () => {
     expect(result.details).toMatchObject({ path: "", unavailable: true });
   });
 
+  it.each([
+    ["ASCII", "a".repeat(24_005)],
+    ["Chinese", "中".repeat(12_001)],
+    ["emoji across the excerpt boundary", "a" + "🙂".repeat(6_001)],
+  ])("resumes a long %s line without dropping content", async (_name, line) => {
+    const reference = { family: "atomic-memory" as const, artifact_id: "artifact-1", revision: 1 };
+    const path = encodeCitation(reference);
+    const context = {
+      agentId: "main",
+      sessionKey: "agent:main:telegram:direct:user-1",
+    } as OpenClawPluginToolContext;
+    const client = {
+      async post() {
+        return { scope_id: "scp_default" };
+      },
+      async get() {
+        return { ...reference, scope_id: "scp_default", content: { text: line + "\nline 2" } };
+      },
+    } as unknown as PowerContextClient;
+    const tool = createMemoryGetTool(context, {
+      client,
+      getConfig: () => resolvePowerContextConfig(undefined, { endpoint: "https://powercontext.test" }),
+      isPrivateSession: () => true,
+    })!;
+    const read = async (from: number, offset?: number) => {
+      const result = await tool.execute("read", { path, from, lines: 1, offset });
+      return result.details as { text: string; from: number; nextFrom?: number; nextOffset?: number; truncated?: boolean };
+    };
+
+    let page = await read(1);
+    let text = "";
+    expect(page.truncated).toBe(true);
+    expect(page.nextOffset).toBeGreaterThan(0);
+    for (let i = 0; i < 3; i++) {
+      expect(page.text.length).toBeLessThanOrEqual(12_000);
+      expect(page.text).not.toMatch(/[\uD800-\uDFFF]/u);
+      text += page.text;
+      if (page.nextOffset === undefined) break;
+      expect(page.nextOffset).toBe(text.length);
+      expect(page.nextFrom).toBeUndefined();
+      page = await read(page.from, page.nextOffset);
+    }
+    expect(text).toBe(line);
+    expect(page.nextOffset).toBeUndefined();
+    expect(page.nextFrom).toBe(2);
+    const last = await read(page.nextFrom!);
+    expect(text + "\n" + last.text).toBe(line + "\nline 2");
+    expect(last.truncated).toBeUndefined();
+  });
+
   it("preserves direct 404, 409, and 422 domain results", async () => {
     const context = {
       agentId: "main",

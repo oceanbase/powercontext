@@ -261,6 +261,9 @@ class _VectorMemoryIndex:
     async def project_evidence(self, connection, annotation, /):
         await self._evidence.replace_projection(connection, annotation)
 
+    async def read_evidence_projections(self, connection, scope_id, references, /):
+        return await self._evidence.read_projections(connection, scope_id, references)
+
     async def read_evidence_projection(self, connection, scope_id, artifact_ref, /):
         return await self._evidence.read_projection(connection, scope_id, artifact_ref)
 

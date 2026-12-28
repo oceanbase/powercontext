@@ -46,11 +46,12 @@ pub struct ExecutionSnapshot {
 }
 
 struct Shared {
-    deadline: Instant,
+    deadline: Option<Instant>,
     request_id: Option<String>,
     call_id: String,
     started: std::time::Instant,
     snapshot: Mutex<ExecutionSnapshot>,
+    delivery_epoch: Mutex<Option<crate::EpochGuard>>,
 }
 
 impl Shared {
@@ -68,6 +69,15 @@ pub struct RequestControl {
 
 impl RequestControl {
     pub fn new(deadline: Instant, request_id: Option<String>) -> Self {
+        Self::from_deadline(Some(deadline), request_id)
+    }
+
+    /// Independent streams use per-stage idle timers. Cancellation still owns every stage.
+    pub fn without_deadline(request_id: Option<String>) -> Self {
+        Self::from_deadline(None, request_id)
+    }
+
+    fn from_deadline(deadline: Option<Instant>, request_id: Option<String>) -> Self {
         Self {
             lifecycle: RequestLifecycle {
                 shared: Arc::new(Shared {
@@ -81,6 +91,7 @@ impl RequestControl {
                         stop_reason: None,
                         local_delivery: LocalDeliveryState::NotStarted,
                     }),
+                    delivery_epoch: Mutex::new(None),
                 }),
                 cancellation: RequestCancellation {
                     signal: watch::channel(None).0,
@@ -104,7 +115,11 @@ impl RequestControl {
 
     pub(crate) fn start(self) -> Execution {
         self.lifecycle.shared.snapshot().execution = ExecutionState::Running;
-        Execution { control: self }
+        Execution {
+            control: self,
+            epoch: None,
+            release_deadline_ms: None,
+        }
     }
 }
 
@@ -121,7 +136,11 @@ impl RequestLifecycle {
     /// retaining its own sending facts, call ID and evidence.
     pub(crate) fn auxiliary_control(&self, budget: std::time::Duration) -> RequestControl {
         let mut control = RequestControl::new(
-            self.shared.deadline.min(Instant::now() + budget),
+            self.shared
+                .deadline
+                .map_or(Instant::now() + budget, |deadline| {
+                    deadline.min(Instant::now() + budget)
+                }),
             self.shared.request_id.clone(),
         );
         control.lifecycle.cancellation = self.cancellation();
@@ -136,22 +155,59 @@ impl RequestLifecycle {
         }
     }
 
-    /// Call only after normal completion of the model's closing HTTP/1 connection.
+    /// Retain the epoch owner until local delivery completes or is interrupted.
+    pub fn retain_epoch_until_delivery(&self, epoch: crate::EpochGuard) {
+        self.shared
+            .delivery_epoch
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .replace(epoch);
+    }
+
+    /// Call after normal HTTP completion, or after flushing the complete independent protocol terminator to the local socket.
     /// This does not claim the client application read or accepted the response.
     pub fn complete_local_delivery(&self) {
-        let mut snapshot = self.shared.snapshot();
-        if snapshot.local_delivery == LocalDeliveryState::InProgress {
-            snapshot.local_delivery = LocalDeliveryState::Completed;
+        let completed = {
+            let mut snapshot = self.shared.snapshot();
+            if snapshot.local_delivery == LocalDeliveryState::InProgress {
+                snapshot.local_delivery = LocalDeliveryState::Completed;
+                true
+            } else {
+                false
+            }
+        };
+        if completed {
+            if let Some(epoch) = self
+                .shared
+                .delivery_epoch
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+            {
+                epoch.complete_after_delivery();
+            }
         }
     }
 
     /// The delivery owner stopped unfinished output. Execution/send facts are preserved.
     pub fn interrupt_local_delivery(&self, reason: LifecycleStopReason) {
-        let mut snapshot = self.shared.snapshot();
-        if snapshot.local_delivery == LocalDeliveryState::InProgress {
-            snapshot.stop_reason = Some(snapshot.stop_reason.unwrap_or(reason));
-            snapshot.local_delivery =
-                LocalDeliveryState::Interrupted(snapshot.stop_reason.unwrap());
+        let interrupted = {
+            let mut snapshot = self.shared.snapshot();
+            if snapshot.local_delivery == LocalDeliveryState::InProgress {
+                snapshot.stop_reason = Some(snapshot.stop_reason.unwrap_or(reason));
+                snapshot.local_delivery =
+                    LocalDeliveryState::Interrupted(snapshot.stop_reason.unwrap());
+                true
+            } else {
+                false
+            }
+        };
+        if interrupted {
+            self.shared
+                .delivery_epoch
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
         }
     }
 
@@ -170,7 +226,11 @@ impl RequestLifecycle {
     pub fn checkpoint(&self) -> Result<(), LifecycleStopReason> {
         let mut snapshot = self.shared.snapshot();
         let reason = snapshot.stop_reason.or_else(|| {
-            if Instant::now() >= self.shared.deadline {
+            if self
+                .shared
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
                 Some(LifecycleStopReason::DeadlineExceeded)
             } else {
                 *self.cancellation.signal.borrow()
@@ -195,7 +255,12 @@ impl RequestLifecycle {
         let result = tokio::select! {
             biased;
             _ = self.cancellation.cancelled() => Err(self.checkpoint().unwrap_err()),
-            _ = tokio::time::sleep_until(self.shared.deadline) => Err(self.checkpoint().unwrap_err()),
+            _ = async {
+                match self.shared.deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => Err(self.checkpoint().unwrap_err()),
             result = work => Ok(result),
         };
         self.checkpoint()?;
@@ -269,8 +334,16 @@ impl ExecutionObservation {
         self.shared.started.elapsed().as_millis() as u64
     }
 
-    pub fn deadline(&self) -> Instant {
+    pub fn absolute_deadline(&self) -> Option<Instant> {
         self.shared.deadline
+    }
+
+    /// Compatibility for observers of bounded calls. Use absolute_deadline for streams.
+    pub fn deadline(&self) -> Instant {
+        self.absolute_deadline().unwrap_or_else(|| {
+            Instant::from_std(self.shared.started)
+                + std::time::Duration::from_secs(86400 * 365 * 30)
+        })
     }
 
     pub fn request_id(&self) -> Option<&str> {
@@ -284,6 +357,8 @@ impl ExecutionObservation {
 
 pub(crate) struct Execution {
     control: RequestControl,
+    pub(crate) epoch: Option<crate::EpochGuard>,
+    pub(crate) release_deadline_ms: Option<u64>,
 }
 
 impl Execution {

@@ -113,33 +113,38 @@ def test_a_linked_worktree_falls_back_to_the_same_directory_in_its_checkout(monk
     (worktree / "sub").mkdir()
 
     git_calls: list[str] = []
-    workspace_paths = scope_module.workspace_paths
+    workspace_locations = scope_module.workspace_locations
 
-    def recording_workspace_paths(cwd: str, **options: Any) -> list[str]:
+    def recording_workspace_locations(cwd: str, **options: Any) -> list[tuple[str, str | None]]:
         git_calls.append(cwd)
-        return workspace_paths(cwd, **options)
+        return workspace_locations(cwd, **options)
 
-    monkeypatch.setattr(scope_module, "workspace_paths", recording_workspace_paths)
+    monkeypatch.setattr(scope_module, "workspace_locations", recording_workspace_locations)
 
-    def external_ids(plugin: PowerContextPlugin) -> list[str]:
+    def key_pairs(plugin: PowerContextPlugin) -> list[tuple[str, str]]:
         state = plugin.load_state(message=None, session_id="session-1")
-        return [key.external_id for key in state[STATE_KEY]["binding_keys"]]
+        return [(key.integration, key.external_id) for key in state[STATE_KEY]["binding_keys"]]
 
-    worktree_ids = [
-        hashlib.sha256(str(worktree / "sub").encode()).hexdigest(),
-        hashlib.sha256(str(checkout / "sub").encode()).hexdigest(),
+    worktree_root_id = hashlib.sha256(str(worktree).encode()).hexdigest()
+    worktree_sub_id = hashlib.sha256(str(worktree / "sub").encode()).hexdigest()
+    checkout_root_id = hashlib.sha256(str(checkout).encode()).hexdigest()
+    checkout_sub_id = hashlib.sha256(str(checkout / "sub").encode()).hexdigest()
+    expected_worktree = [
+        ("shared", worktree_root_id),
+        ("bub", worktree_sub_id),
+        ("shared", checkout_root_id),
+        ("bub", checkout_sub_id),
     ]
-    # The worktree's own key is still the hash of its resolved directory, so it wins over the checkout's key.
     in_worktree = _plugin(monkeypatch, worktree / "sub", scope_id=None)
-    assert external_ids(in_worktree) == worktree_ids
-    assert external_ids(in_worktree) == worktree_ids
-    assert external_ids(_plugin(monkeypatch, checkout / "sub", scope_id=None)) == [worktree_ids[1]]
+    assert key_pairs(in_worktree) == expected_worktree
+    assert key_pairs(in_worktree) == expected_worktree
+    assert key_pairs(_plugin(monkeypatch, checkout / "sub", scope_id=None)) == expected_worktree[2:]
     # Later turns in the same workspace reuse the keys rather than ask Git again.
     assert git_calls == [str(worktree / "sub"), str(checkout / "sub")]
 
     # With an explicit Scope, the Server ignores the keys, so the plugin asks Git nothing.
     git_calls.clear()
-    assert external_ids(_plugin(monkeypatch, worktree / "sub")) == worktree_ids[:1]
+    assert key_pairs(_plugin(monkeypatch, worktree / "sub")) == [("bub", worktree_sub_id)]
     assert git_calls == []
 
 

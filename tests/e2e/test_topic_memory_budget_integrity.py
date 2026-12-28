@@ -31,7 +31,6 @@ from powercontext.builtin.persistence.processing import ArtifactProcessingPendin
 from powercontext.builtin.persistence.seekdb import SeekDBProfile
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES, TOPIC_MEMORY_WORK_BUDGETS_TABLE
 from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_REQUESTS,
@@ -43,6 +42,7 @@ from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryAtom
 from powercontext.builtin.sources import CONTENT_SOURCE_ADAPTER, ContentCapture
 from tests.builtin.persistence.test_topic_memory_integrity import _OB, _SEEKDB, _concurrent_revision, _open_store
 from tests.builtin.runtime.test_topic_memory_processing import _assignment
+from tests.processing_claims import hold_claim
 
 
 class _FailAfterCursorSave(SourceCursorRepository):
@@ -57,7 +57,6 @@ def test_budget_reopen_supersession_and_publication_with_concurrent_integrity(tm
     async def scenario():
         async with _open_store(tmp_path, backend, vector=False) as store:
             sources = SourceRepository((CONTENT_SOURCE_ADAPTER,))
-            leases = ArtifactProcessingLeaseRepository()
             async with store.database.transaction() as connection:
                 first, tail, healthy = [
                     await sources.add(
@@ -70,14 +69,11 @@ def test_budget_reopen_supersession_and_publication_with_concurrent_integrity(tm
                 await ArtifactProcessingPendingRepository().raise_source(
                     connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, 2
                 )
-                if backend == "oceanbase":
-                    term = await leases.try_acquire(connection, "budget-holder", 300)
-                    assert term is not None
-                    fence = term.fence("oceanbase")
-                else:
-                    term = await leases.start_single_process_term(connection, "budget-holder")
-                    fence = term.fence("single-process")
-            assignment = _assignment(fence)
+            assignment = _assignment()
+            # Both Scopes are run by the invocation that holds their claims.
+            async with store.database.transaction() as connection:
+                for scope in ("scope-a", "scope-b"):
+                    await hold_claim(connection, scope, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, assignment.worker_id)
 
             def budget(database, work=assignment):
                 return TopicMemoryWorkBudget(
@@ -87,7 +83,7 @@ def test_budget_reopen_supersession_and_publication_with_concurrent_integrity(tm
                     source_after=work.source_after,
                     source_through=work.source_through,
                     cursor_generation=work.cursor_generation,
-                    fence=work.fence,
+                    claim_token=work.worker_id,
                 )
 
             async def budget_row(database):

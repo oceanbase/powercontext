@@ -101,6 +101,15 @@ selects usable vectors and validates selected results rather than auditing the w
 threshold enumeration used by generation and exact recovery probes still reject incomplete eligible vectors.
 Enumeration remains exact on every backend.
 
+`score` is an RRF rank value (at most 1/61 for one channel and 2/61 for hybrid), not a similarity. Each hit also has
+`scores` for the channels in its `matched_by`. `scores.vector.similarity` is the cosine similarity and
+`scores.vector.distance` is the Euclidean distance between the unit vectors. `scores.text.relevance` is the lexical
+score normalized to 0 to 1. The response has `fusion: "rrf"` and `reranked`, which is `true` when a reranker decided
+the order of `hits`; `score` is then still the value before the rerank. Set `mode` to `vector` or `hybrid` to
+apply `min_similarity` to vector matches. The threshold accepts values from 0 to 1 and defaults to 0.3 when
+omitted or set to `null`. The default `text` mode ignores it, and the text channel in `hybrid` is unaffected.
+OceanBase and seekdb apply the threshold to the candidates returned by ANN.
+
 For complete Artifact results and advanced retrieval controls, use
 `POST /v1/scopes/S/artifacts/atomic-memory/search`. This unified route requires `scope.read`, defaults to text,
 and accepts `filters`, admission, RRF rank constant/weights, `min_score`, and optional score metadata.
@@ -211,6 +220,21 @@ interprets the relationships current on each invocation; repeating it after anot
 Replaying a successful request with a token can return `preview_stale`. If the connection fails during commit, inspect
 current states before deciding to preview again. The Python SDK does not blindly retry writes with an unknown outcome.
 See [configuration](../operate/configuration.md#atomic-memory) for signing keys, TTL and direct restoration retries.
+
+### Restore from a second client
+
+Suppose a phone previews restoring revision 1 while revision 2 is current. Before the user confirms, a desktop
+client edits the memory or marks it `forgotten`. Both changes invalidate the preview. Forgetting leaves the
+content `ETag` unchanged, but restoring would now reactivate the memory.
+
+On `409 preview_stale`, read `/state` and request a new preview. Show the changed state and proposed effects to
+the user before submitting the new token. Do not drop the token or automatically confirm the new preview.
+
+For this single-memory restore, pair `restore[0].source_revision` from the approved preview with the new reference
+in `restored[0]` from the response. After an edit to revision 3, restoring revision 1 creates revision 4, not 1.
+Record the initiating client separately in the application; the source revision does not identify it.
+
+Run both cases from the repository root with `uv run --locked pytest -q tests/e2e/test_atomic_memory_stale_restore.py`.
 
 ## Legacy Memory API compatibility
 

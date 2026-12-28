@@ -19,6 +19,7 @@
 import { ArrowUpRight, Download, FlipHorizontal2, Link2 } from 'lucide-react';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { ThemedCardFace } from './card-face';
+import { useFestive } from './festive/use-festive';
 import { saveCard } from './save-card';
 import type { Contributor, LanguageKey } from '@/lib/contributor-types';
 import { absoluteSiteUrl } from '@/lib/urls';
@@ -79,6 +80,7 @@ export function Card({
   /** How far the plate rises in mid-turn, as a share of its width. */
   lift?: number;
 }) {
+  const festive = useFestive();
   const [localBack, setBack] = useState(false);
   const back = backOverride ?? localBack;
   const toggle = onFlip ?? (() => setBack((value) => !value));
@@ -104,7 +106,9 @@ export function Card({
     width: 0,
   });
   const zh = lang === 'zh';
-  const flip = back ? (zh ? '查看正面' : 'Show front') : zh ? '翻面' : 'Flip card';
+  const flipFront = zh ? '翻面' : 'Flip card';
+  const flipBack = zh ? '查看正面' : 'Show front';
+  const flip = back ? flipBack : flipFront;
   const url = absoluteSiteUrl(profilePath(lang, person.login));
   const text = zh
     ? `我是 PowerContext 的第 ${Number(person.serial)} 号贡献者：${person.nickname.zh}。`
@@ -285,7 +289,7 @@ export function Card({
               data-side={reverse ? 'back' : 'front'}
               aria-hidden={back !== reverse}
             >
-              <ThemedCardFace back={reverse} person={person} lang={lang} />
+              <ThemedCardFace back={reverse} person={person} lang={lang} festive={festive} />
               <span className={styles.shade} />
               <span className={styles.glare} />
             </span>
@@ -295,9 +299,21 @@ export function Card({
       {share && (
         <>
           <div className={styles.controls}>
-            <button type="button" onClick={toggle}>
-              <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
-              {flip}
+            <button
+              type="button"
+              className={styles.flipButton}
+              onClick={toggle}
+              aria-pressed={back}
+              aria-label={flip}
+            >
+              <span className={styles.flipFace} aria-hidden={back} data-hidden={back || undefined}>
+                <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
+                {flipFront}
+              </span>
+              <span className={styles.flipFace} aria-hidden={!back} data-hidden={!back || undefined}>
+                <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
+                {flipBack}
+              </span>
             </button>
             <div className={styles.group}>
               <button

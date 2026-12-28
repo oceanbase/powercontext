@@ -18,9 +18,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type {
   DesktopState,
+  OpsAgentModelCheckInput,
+  OpsAgentModelCheckReply,
   OpsApprovalInput,
   OpsCancelInput,
   OpsInspectionReply,
+  OpsLocalModelCheckInput,
+  OpsLocalModelCheckReply,
+  OpsLocalModelSaveInput,
+  OpsLocalModelSaveReply,
+  OpsLocalModelStatusReply,
   OpsOperationReply,
   OpsPreflightInput,
   OpsPreflightReply,
@@ -39,7 +46,9 @@ export const subscribeOpsProgress = (receive: (event: OpsProgress) => void) =>
 /** Fixed Ops v1 operations and explicit setup handoff; executable, binding and complete plans remain native. */
 export const opsApi = {
   connect: (generation: number) =>
-    invoke<DesktopState>("connect_local_server", { generation }),
+    invoke<DesktopState>("connect_local_server", {
+      generation,
+    }),
   references: () => invoke<OpsReferences>("ops_references"),
   inspect: () => invoke<OpsInspectionReply>("ops_inspect"),
   configValidate: () => invoke<OpsValidationReply>("ops_config_validate"),
@@ -53,4 +62,12 @@ export const opsApi = {
     invoke<OpsOperationReply>("ops_cancel", { input }),
   resume: (input: OpsApprovalInput) =>
     invoke<OpsOperationReply>("ops_resume", { input }),
+  localModelStatus: () =>
+    invoke<OpsLocalModelStatusReply>("ops_local_model_status"),
+  checkLocalModel: (input: OpsLocalModelCheckInput) =>
+    invoke<OpsLocalModelCheckReply>("ops_check_local_model", { input }),
+  saveLocalModelConfig: (input: OpsLocalModelSaveInput) =>
+    invoke<OpsLocalModelSaveReply>("ops_save_local_model_config", { input }),
+  checkAgentModelConfig: (input: OpsAgentModelCheckInput) =>
+    invoke<OpsAgentModelCheckReply>("ops_check_agent_model_config", { input }),
 };

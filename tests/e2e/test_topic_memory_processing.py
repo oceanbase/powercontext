@@ -70,6 +70,7 @@ from powercontext.sources import (
 )
 from powercontext.sources.observations import manifest_for_definition, project_source_for_transport
 from tests.builtin.persistence.contract import NoteAdapter, NoteSource
+from tests.processing_claims import hold_claim
 
 
 class _QueueGenerator:
@@ -170,9 +171,7 @@ def test_remote_observation_and_content_window_processes_after_restart(tmp_path,
             )
             assert await selector.select("scope-a", 0, 2) == 2
             async with contexts.database.transaction() as connection:
-                term = await contexts.repositories.processing_leases.start_single_process_term(
-                    connection, "remote-test"
-                )
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker")
             unexpected = _QueueGenerator()
             evidence_ids = ("evidence-0001", "evidence-0002")
             stages = TopicMemoryStageSet(
@@ -196,9 +195,7 @@ def test_remote_observation_and_content_window_processes_after_restart(tmp_path,
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(
-                    contexts.database, sources, topics, leases=contexts.repositories.processing_leases
-                ),
+                publisher=TopicMemoryAtomicPublisher(contexts.database, sources, topics),
                 id_factory=lambda: "remote-topic",
             )
             result = await processor.process(
@@ -211,7 +208,6 @@ def test_remote_observation_and_content_window_processes_after_restart(tmp_path,
                     claimed_flush_generation=1,
                     cursor_generation=None,
                     wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-                    fence=term.fence("single-process"),
                     worker_id="worker",
                 )
             )
@@ -296,7 +292,6 @@ def test_source_capture_to_multi_window_create_update_noop(tmp_path) -> None:
                     contexts.repositories.sources,
                     contexts.repositories.topic_memories,
                     cursors=contexts.repositories.cursors,
-                    leases=contexts.repositories.processing_leases,
                 ),
                 id_factory=lambda: "topic-e2e",
                 prompt_refs={
@@ -330,7 +325,7 @@ def test_source_capture_to_multi_window_create_update_noop(tmp_path) -> None:
                 binding_states=contexts.repositories.processing_binding_states,
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1.0,
+                retry_jitter=lambda *_: 1.0,
             ):
                 for _ in range(300):
                     async with contexts.database.transaction() as connection:
@@ -443,7 +438,6 @@ def test_secondary_retrieval_reconciles_a_create_into_an_exact_update(tmp_path) 
                     contexts.repositories.sources,
                     contexts.repositories.topic_memories,
                     cursors=contexts.repositories.cursors,
-                    leases=contexts.repositories.processing_leases,
                 ),
                 id_factory=lambda: "must-not-be-published",
             )
@@ -473,7 +467,7 @@ def test_secondary_retrieval_reconciles_a_create_into_an_exact_update(tmp_path) 
                 binding_states=contexts.repositories.processing_binding_states,
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1.0,
+                retry_jitter=lambda *_: 1.0,
             ):
                 for _ in range(300):
                     async with contexts.database.transaction() as connection:

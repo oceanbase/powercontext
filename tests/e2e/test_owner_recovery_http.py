@@ -33,6 +33,7 @@ from powercontext.builtin.authz import (
     PrincipalRef,
     RelationshipStore,
     ResourceRef,
+    bounded_idempotency_key,
 )
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.service import AccessRepository, BuiltinAuthorizationProvider
@@ -525,8 +526,13 @@ def test_idempotent_retry_requires_the_original_owner_audit_to_complete(tmp_path
                 pending = await app.state.owner_recovery.pending()
                 assert len(pending) == 1
                 resource = pending[0].resource
-                assert resource is not None
-                assert (await access.artifact_owner(resource)).owner == ALICE
+                assert resource is not None and resource.artifact_id is not None
+                stored_owner = await access.artifact_owner(resource)
+                assert stored_owner is not None
+                assert stored_owner.owner == ALICE
+                assert stored_owner.idempotency_key == bounded_idempotency_key(
+                    "handoff-owner", destination, resource.artifact_id
+                )
                 retried = await client.post(
                     path, json=payload, headers={"X-PowerContext-Request-ID": "retry-owner-request"}
                 )

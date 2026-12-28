@@ -17,7 +17,33 @@
 import pytest
 from pydantic import ValidationError
 
-from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryExtractionOutput
+from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    AtomicMemoryEvidence,
+    AtomicMemoryExtractionInput,
+    AtomicMemoryExtractionOutput,
+    validated_candidates,
+)
+from powercontext.builtin.inference import InvalidInferenceOutputError
+from powercontext.sources import SourceRef
+
+
+@pytest.mark.parametrize("citations", [{}, {"evidence_ids": []}])
+def test_sole_source_recovery_still_requires_its_time_qualifier(citations):
+    evidence = AtomicMemoryEvidence(
+        evidence_id="source:7",
+        source_ref=SourceRef(source_type="content", source_id="cedar"),
+        journal_position=7,
+        content={"statement": "Cedar uses gzip.", "effective_at": "2026-05-01"},
+        source_metadata={},
+    )
+    request = AtomicMemoryExtractionInput(evidence=(evidence,))
+    candidate = {"kind": "decision", "text": "Cedar uses gzip.", "description": "Cedar compression", **citations}
+    with pytest.raises(InvalidInferenceOutputError, match="time qualifiers"):
+        validated_candidates(request, {"candidates": [candidate]})
+
+    candidate["text"] = "Cedar uses gzip from 2026-05-01."
+    (recovered,) = validated_candidates(request, {"candidates": [candidate]})
+    assert recovered.evidence_ids == ("source:7",)
 
 
 @pytest.mark.parametrize("creation", [None, {"input_artifact_ids": ["art_existing_a", "art_existing_b"]}])

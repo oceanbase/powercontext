@@ -176,7 +176,7 @@ def test_discovery_failure_preserves_leadership_and_identifies_control_stage(tmp
                     ),
                 ),
                 lease_mode="single-process",
-                oceanbase_tick_seconds=0.05,
+                scan_interval_seconds=0.05,
             ) as supervisor:
                 supervisors = ArtifactProcessingSupervisors((supervisor,))
                 snapshot = diagnostics.snapshot(supervisors)
