@@ -82,13 +82,16 @@ def _file(database: SQLiteConfig) -> Path:
 def _environment(path: Path, database: SQLiteConfig, **inference: object) -> Path:
     """The new configuration as an environment file, which every step of the switch loads."""
     lines = ["POWERCONTEXT_SERVER_DATABASE_KIND=sqlite", f"POWERCONTEXT_SERVER_DATABASE_URL={database.url}"]
-    lines += [
+    path.write_text("\n".join([*lines, *_inference_lines(**inference)]) + "\n", encoding="utf-8")
+    return path
+
+
+def _inference_lines(**inference: object) -> list[str]:
+    return [
         f"POWERCONTEXT_SERVER_INFERENCE_{name.upper()}={value}"
         for name, value in inference.items()
         if value is not None
     ]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path
 
 
 def _switch(environment: Path, *arguments: str) -> dict[str, Any]:
@@ -465,6 +468,46 @@ def test_config_validate_refuses_what_a_start_would_refuse(tmp_path):
 
     for path in (model_free, valid):
         assert CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(path)]).exit_code == 0
+
+
+def _oceanbase(path: Path, role: str, *lines: str) -> Path:
+    """The configuration of one process of an OceanBase deployment, which is the only one that splits its roles."""
+
+    path.write_text(
+        "POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase\n"
+        "POWERCONTEXT_SERVER_DATABASE_URL=mysql+aoceanbase://root@localhost:2881/test?charset=utf8mb4\n"
+        f"POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE={role}\n" + "".join(f"{line}\n" for line in lines),
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize("role", ["api", "background"])
+def test_config_validate_accepts_the_roles_of_an_oceanbase_deployment(tmp_path, role):
+    # The Worker identity of a start was composed with the default SQLite database, whose role rule refuses
+    # both of these before any Worker could be disabled. The same check runs in a Server start.
+    for name, lines in (("model-free", ()), ("generation", _inference_lines(**_generation(GENERATION)))):
+        path = _oceanbase(tmp_path / f"{role}-{name}.env", role, *lines)
+
+        result = CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(path)])
+
+        assert result.exit_code == 0, result.output
+
+
+def test_an_oceanbase_api_role_needs_no_background_identity_and_the_background_role_does(tmp_path):
+    enforced = (
+        "POWERCONTEXT_SERVER_ACCESS_MODE=enforced",
+        f"POWERCONTEXT_SERVER_AUTH_IDENTITIES_FILE={_identities(tmp_path / 'identities.json', 'split-roles')}",
+    )
+    generation = _inference_lines(**_generation(GENERATION))
+    # The api process schedules nothing, so it needs no Worker identity. The background process declares the
+    # Families of the Generation model, and refuses these settings until it has one.
+    api = _oceanbase(tmp_path / "api.env", "api", *enforced, *generation)
+    background = _oceanbase(tmp_path / "background.env", "background", *enforced, *generation)
+
+    assert CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(api)]).exit_code == 0
+    result = CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(background)])
+    assert result.exit_code != 0 and "ACCESS_BACKGROUND_PRINCIPAL_ID" in result.output
 
 
 def test_a_missing_background_identity_is_refused_before_a_widening_is_adopted(tmp_path):

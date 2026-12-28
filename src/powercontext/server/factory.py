@@ -253,6 +253,7 @@ def create_server_app(  # noqa: C901
             worker_identity = partial(
                 _scheduled_worker_identity,
                 resolved,
+                config,
                 legacy_static_principal=static_principal if legacy_static_admin else None,
                 injected=configured_access_control is not None,
             )
@@ -644,6 +645,7 @@ def _legacy_static_admin(settings: ServerSettings, authentication_provider: Auth
 
 def _scheduled_worker_identity(
     settings: ServerSettings,
+    config: BuiltinConfig,
     access: AccessControlService | None,
     *,
     legacy_static_principal: PrincipalRef | None,
@@ -651,10 +653,12 @@ def _scheduled_worker_identity(
 ) -> dict[str, Any] | None:
     """The Worker identity of a Server start with these settings; refuse what that start refuses.
 
-    Only a configuration that declares a Family with a Worker needs one.
+    Only a configuration that declares a Family with a Worker needs one. The Families are read from the runtime
+    this start composes, database included: only OceanBase splits the roles, so a runtime left with the default
+    SQLite database refuses the ``api`` and ``background`` roles before any Worker could be disabled.
     """
 
-    capabilities = processing_capabilities(BuiltinConfig(inference=settings.inference, runtime=settings.runtime))
+    capabilities = processing_capabilities(config)
     return build_worker_security(
         settings,
         access,
@@ -672,12 +676,14 @@ async def check_configured_start(settings: ServerSettings) -> None:
     it, so they promise the start only for settings it accepts.
     """
 
+    config = _runtime_config(settings)
     await _check_adoption(
-        _runtime_config(settings),
+        config,
         access=None,
         worker_identity=partial(
             _scheduled_worker_identity,
             settings,
+            config,
             legacy_static_principal=_static_bearer_principal() if _legacy_static_admin(settings, None) else None,
         ),
     )
