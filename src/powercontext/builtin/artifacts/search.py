@@ -280,8 +280,10 @@ class AdmissionCounts:
     pass the floor. These are not collection totals. A Family may provide
     ``rejected`` when the two observations use different bounded pools; it counts
     actual rejection evidence, excluding candidate-pool truncation. Topic FTS
-    observes at most one rejected Topic per channel; Experience observes at most
-    one rejected match in its ranked prefix. Both support recovery planning without collection counts.
+    observes at most one rejected Topic per channel. Experience combines the lexical
+    rejection witness with the vector candidates it examined. A search that knows the
+    expansion floor can report whether any candidate could gain a channel, even
+    when every observed candidate already qualified in another channel.
 
     These are plain aggregate integers with no candidate identity, no query text and no
     per-entry attribution, so the value is safe to carry in a trace and safe to hand to the
@@ -298,6 +300,13 @@ class AdmissionCounts:
     retrieved: int = 0
     admitted: int = 0
     rejected: int | None = None
+    recoverable: bool | None = None
+
+    @property
+    def may_recover(self) -> bool:
+        if self.recoverable is not None:
+            return self.recoverable
+        return (self.rejected if self.rejected is not None else self.retrieved - self.admitted) > 0
 
 
 def analyze_text(value: str) -> str:

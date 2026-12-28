@@ -117,9 +117,9 @@ def _search_error(path: tuple[str | int, ...], message: str) -> ValidationError:
 class ExperienceSearchOutcome:
     """Experience hits and bounded admission observations for Recall recovery planning.
 
-    ``admission`` is ``None`` when the index did not measure candidates. Built-in
-    indexes observe selected qualified matches and at most one ranked-prefix rejection witness;
-    these counters do not represent the whole matching collection.
+    ``admission`` is ``None`` when the index did not measure candidates. Hybrid recall
+    counts distinct revisions across the lexical and vector results. A revision that
+    gains another channel at a lower floor can rise above the fused ranking cutoff.
     """
 
     hits: tuple[ExperienceSearchHit, ...] = ()

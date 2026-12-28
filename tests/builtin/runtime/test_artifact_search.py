@@ -623,6 +623,72 @@ def test_experience_reuses_query_across_scopes_while_atomic_vectors_are_pending(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(("alignment", "max_rounds", "expected_round"), [(0.0, 2, 0), (0.12, 1, 0), (0.12, 2, 2)])
+def test_prepare_only_expands_for_reachable_experience_hits(alignment, max_rounds, expected_round) -> None:
+    class QueryEmbedding(_ExperienceEmbedding):
+        async def embed_query(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+            return EmbeddingResult(vectors=((1.0, alignment, 0.0),))
+
+    async def scenario() -> None:
+        config = BuiltinConfig(runtime=RuntimeConfig(recall_gate_enabled=True, recall_gate_max_rounds=max_rounds))
+        async with open_builtin_runtime(config, embedding_model=QueryEmbedding()) as runtime:
+            scope = await _scope(runtime)
+            await _approve(runtime, scope, "experience", "ordinary bicycle")
+            result = await runtime.context.for_scope(scope).prepare(
+                PrepareContextRequest(query="rollback", include_receipt=True)
+            )
+            assert isinstance(result, PreparedContext) and result.receipt is not None
+            assert max(group.round for group in result.receipt.retrieval.searches) == expected_round
+            assert ("ordinary bicycle" in (result.content or "")) == (expected_round == 2)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("extra_channel", ["resolution_vector", "text"])
+def test_prepare_recovers_experience_that_can_gain_another_channel(extra_channel) -> None:
+    from powercontext.builtin.records import ArtifactWrite
+
+    class Embedding(_ExperienceEmbedding):
+        async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+            vectors = {
+                "ordinary": (1.0, 0.0, 0.0),
+                "hidden": (1.0, 2.0, 0.0),
+                "special": (1.0, 5.0, 0.0),
+            }
+            return EmbeddingResult(vectors=tuple(vectors.get(t.split()[0], (0.0, 1.0, 0.0)) for t in texts))
+
+    async def scenario() -> None:
+        embedding = Embedding()
+        config = BuiltinConfig(runtime=RuntimeConfig(recall_gate_enabled=True))
+        async with open_builtin_runtime(config, embedding_model=embedding) as runtime:
+            scope = await _scope(runtime)
+            writer = runtime.records.for_scope(scope)
+            # Eight trigger-only hits fill the initial window. The ninth can win on two channels.
+            for i in range(9):
+                situation = f"ordinary {i}" if i < 8 else "hidden"
+                if i == 8 and extra_channel == "text":
+                    situation += " rollback"
+                lesson = "special" if i == 8 and extra_channel == "resolution_vector" else "inspect"
+                await writer.create_artifact(
+                    "experience",
+                    ArtifactWrite(
+                        content={"situation": situation, "lesson": lesson, "action": "check", "outcome": "done"}
+                    ),
+                )
+            request = PrepareContextRequest(
+                query="rollback deployment migration",
+                assembly=ContextAssembly(sections=(ContextAssemblySection(family="experience", limit=2),)),
+                include_receipt=True,
+            )
+            result = await runtime.context.for_scope(scope).prepare(request)
+            assert isinstance(result, PreparedContext) and result.receipt is not None
+            assert [group.round for group in result.receipt.retrieval.searches] == [0, 1]
+            assert "hidden" in (result.content or "")
+            assert embedding.queries == [request.query]
+
+    asyncio.run(scenario())
+
+
 def test_prepare_shares_query_embedding_failure_only_within_one_request() -> None:
     async def scenario() -> None:
         embedding = _ExperienceEmbedding()

@@ -2714,6 +2714,7 @@ class ScopedContextApplication:
                 try:
                     hybrid = self._runtime._experience_hybrid_searcher
                     if hybrid is not None:
+                        policy = self._runtime.recall_sufficiency_policy
                         query = query.strip()
                         model = hybrid.embedding_model
                         reused_fallback = embedding_budget.reused_fallback("experience", model, query)
@@ -2726,6 +2727,7 @@ class ScopedContextApplication:
                                 query,
                                 limit,
                                 admission=admission,
+                                recovery_admission=None if policy is None else policy.recovery_admission,
                                 query_embedding=query_embedding,
                                 allow_embedding=allow_embedding and not reused_fallback,
                                 embedding_timeout_seconds=embedding_budget.remaining,
@@ -2960,7 +2962,9 @@ def _families_with_retrieved_candidates(
     """Count selected families with observed or recoverable candidates."""
 
     observed = {
-        admission.family for admission in admissions if admission.family in families and admission.retrieved > 0
+        admission.family
+        for admission in admissions
+        if admission.family in families and (admission.admitted > 0 or admission.may_recover)
     }
     if memory_present and MEMORY_FAMILY in families:
         observed.add(MEMORY_FAMILY)
@@ -2975,12 +2979,7 @@ def _families_with_recoverable_candidates(
 ) -> int:
     """Count selected families where a lower admission floor may recover candidates."""
 
-    observed = {
-        admission.family
-        for admission in admissions
-        if admission.family in families
-        and (admission.rejected if admission.rejected is not None else admission.retrieved - admission.admitted) > 0
-    }
+    observed = {item.family for item in admissions if item.family in families and item.may_recover}
     if memory_recoverable and MEMORY_FAMILY in families:
         observed.add(MEMORY_FAMILY)
     return len(observed)

@@ -52,6 +52,8 @@ from powercontext.builtin.artifacts.search import (
     AdmissionCounts,
     AdmissionFloor,
     RecallChannelWeights,
+    fts_query_requirements,
+    fts_required_matches,
     unit_l2_cosine_similarity,
 )
 from powercontext.builtin.authz import AccessDeniedError
@@ -195,6 +197,7 @@ class ExperienceArtifactSearcher:
         allow_embedding: bool,
         embedding_timeout_seconds: float,
         execution_context: ArtifactSearchExecutionContext | None,
+        recovery_admission: AdmissionFloor | None = None,
     ) -> ExperienceSearchOutcome:
         """Try bounded hybrid recall and read text when vectors or embedding are unavailable."""
         attempt = _EmbeddingAttempt(embedding_timeout_seconds, query=query_embedding)
@@ -210,7 +213,13 @@ class ExperienceArtifactSearcher:
             outcome = await self._text(scope_id, query, limit, admission, execution_context)
         else:
             outcome = await self._rank(
-                scope_id, query, vector, limit, admission or DEFAULT_ADMISSION_FLOOR, execution_context
+                scope_id,
+                query,
+                vector,
+                limit,
+                admission or DEFAULT_ADMISSION_FLOOR,
+                execution_context,
+                recovery_admission=recovery_admission,
             )
         return replace(
             outcome,
@@ -331,6 +340,7 @@ class ExperienceArtifactSearcher:
         context: ArtifactSearchExecutionContext | None,
         *,
         request: ExperienceSearchRequest | None = None,
+        recovery_admission: AdmissionFloor | None = None,
     ) -> ExperienceSearchOutcome:
         mode = "hybrid" if request is None else request.mode
         fusion = (
@@ -350,6 +360,7 @@ class ExperienceArtifactSearcher:
                     None if request is None else request.min_score,
                     mode=mode,
                     fusion=fusion,
+                    recovery_admission=recovery_admission,
                 )
         except RepositoryNotFoundError as error:
             raise ArtifactSearchContractError(self.family, "selected exact Artifact revision is missing") from error
@@ -366,6 +377,7 @@ class ExperienceArtifactSearcher:
         *,
         mode: str,
         fusion: RrfParameters,
+        recovery_admission: AdmissionFloor | None,
     ) -> ExperienceSearchOutcome:
         candidate_limit = max(32, limit * 4)
         if mode != "text":
@@ -388,6 +400,16 @@ class ExperienceArtifactSearcher:
                 FusionCandidate(_identity(hit.artifact_ref), rank) for rank, hit in enumerate(lexical.hits, 1)
             )
             rankings.append(FusionChannel("text", fusion.weights.get("text", 1.0), text_ranking))
+        # Gaining a second channel can lift an already admitted revision above the fused cutoff.
+        recoverable = False
+        if (
+            recovery_admission is not None
+            and fusion.weights.get("text", 1.0) > 0
+            and lexical.admission is not None
+            and lexical.admission.may_recover
+        ):
+            terms, required = fts_query_requirements(query, floor=admission)
+            recoverable = fts_required_matches(len(terms), floor=recovery_admission) < required
         semantic: dict[_Identity, float] = {}
         if self._vector_index is not None and query_vector is not None:
             for name, channel in EXPERIENCE_VECTOR_RANKINGS.items():
@@ -401,6 +423,12 @@ class ExperienceArtifactSearcher:
                     observed.add(key)
                     similarity = unit_l2_cosine_similarity(distance)
                     if similarity < admission.min_semantic_similarity:
+                        if (
+                            recovery_admission is not None
+                            and weight > 0
+                            and similarity >= recovery_admission.min_semantic_similarity
+                        ):
+                            recoverable = True
                         continue
                     ranking.append(FusionCandidate(key, len(ranking) + 1))
                     channels.setdefault(key, {})[name] = ChannelScore(distance, "l2_distance", False)
@@ -444,6 +472,7 @@ class ExperienceArtifactSearcher:
                 retrieved=len(channels) + rejected,
                 admitted=len(channels),
                 rejected=rejected,
+                recoverable=None if recovery_admission is None else recoverable,
             ),
         )
 

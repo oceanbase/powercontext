@@ -196,6 +196,13 @@ class RecallSufficiencyPolicy:
     rerank_enabled: bool = False
     allow_expansion_with_rerank: bool = False
 
+    @property
+    def recovery_admission(self) -> AdmissionFloor | None:
+        """Lowest admission floor reachable within the configured expansion budget."""
+        if self.max_rounds == 0:
+            return None
+        return self.round1_admission if self.max_rounds == 1 else self.round2_admission
+
     @classmethod
     def from_runtime_config(cls, runtime_config: RuntimeConfig) -> RecallSufficiencyPolicy | None:
         """Build the policy, or return ``None`` when the feature is disabled."""
