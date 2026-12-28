@@ -20,6 +20,7 @@ import hashlib
 import json
 import runpy
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import Connection, text
 from typing_extensions import override
@@ -42,7 +43,7 @@ def _registered_module_path(resources_dir: Path | None = None) -> Path:
     raise MigrationError("invalid_bundle", "Missing scope_descriptors domain registration.")
 
 
-def _load_frozen_module(resources_dir: Path | None = None) -> tuple[Path, dict]:
+def _load_frozen_module(resources_dir: Path | None = None) -> tuple[Path, dict[str, Any]]:
     module_path = _registered_module_path(resources_dir)
     return module_path, runpy.run_path(str(module_path))
 
