@@ -30,6 +30,7 @@ import powercontext.cli.config_wizard as wizard
 from powercontext.cli.app import create_cli
 from powercontext.cli.config import app
 from powercontext.cli.config_wizard_ui import WizardUI
+from powercontext.cli.native_transport import resolve_host_transport
 from powercontext.cli.system import setup_app
 from powercontext.env_file import parse_environment
 from tests.install_support import stub_installer
@@ -71,6 +72,40 @@ def test_mixed_ssh_agents_keep_their_endpoints_and_codex_client_checks(
     stub_installer(monkeypatch, "claude-code", lambda request: {})
     result = CliRunner().invoke(create_cli([setup_app]), shlex.split(args), env=client | parse_environment(prefix))
     assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    "agents",
+    [
+        "codex\nother\n\ndefault\nopenclaw\nserver\n\ndefault\n",
+        "openclaw\nserver\n\ndefault\ncodex\nother\n\ndefault\n",
+    ],
+)
+def test_mixed_ssh_openclaw_keeps_selected_endpoint_for_setup_and_diagnostics(
+    tmp_path, agents, monkeypatch, installed_agent_checks
+) -> None:
+    output = tmp_path / "server.env"
+    result = CliRunner().invoke(
+        app,
+        ["init", "--language", "en", "--output", str(output)],
+        input=f"sqlite\n{tmp_path / 'context.db'}\nremote\nbase\ny\nssh\n\nt1\n18000\n{agents}none\ny\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    client = parse_environment(output.read_text())
+    assert client["POWERCONTEXT_CLIENT_SERVER_URL"] == "http://127.0.0.1:18000"
+    assert client["POWERCONTEXT_OPENCLAW_BASE_URL"] == "http://127.0.0.1:17429"
+    steps = output.with_name("server.env.next-steps.md").read_text()
+
+    setup = next(line for line in steps.splitlines() if "powercontext setup openclaw --source " in line)
+    prefix, _, args = setup.partition("powercontext ")
+    stub_installer(monkeypatch, "openclaw", lambda request: {})
+    result = CliRunner().invoke(create_cli([setup_app]), shlex.split(args), env=client | parse_environment(prefix))
+    assert result.exit_code == 0, result.output
+
+    for key, value in client.items():
+        monkeypatch.setenv(key, value)
+    assert resolve_host_transport("openclaw")[0] == "http://127.0.0.1:17429"
 
 
 def _state() -> wizard.Wizard:
