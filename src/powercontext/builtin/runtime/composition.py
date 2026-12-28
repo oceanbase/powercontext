@@ -544,6 +544,7 @@ async def open_builtin_runtime(  # noqa: C901
     handoff_verification_keys: tuple[bytes, ...] = (),
     recall_effort_sink: RecallEffortSink | None = None,
     dispatch_processing: bool = True,
+    _run_vector_backfill: bool = False,
     _archive_recovery: bool = False,
 ) -> AsyncIterator[BuiltinRuntime]:
     """Open the selected database, inference adapters, and built-in runtime.
@@ -729,6 +730,35 @@ async def open_builtin_runtime(  # noqa: C901
                 handoff_verification_keys=handoff_verification_keys,
             )
         )
+        readiness = contexts.vector_readiness.snapshot
+        if (
+            configured_embedding is not None
+            and not _archive_recovery
+            and (readiness.atomic_memory.pending or readiness.topic_memory.pending)
+        ):
+            from .vector_backfill import VectorBackfillManager
+            from .vector_backfill_config import resolve_vector_backfill_config
+            from .vector_backfill_projection import BackfillProjections
+
+            backfill_config = resolve_vector_backfill_config(config.database.kind, config.runtime)
+            topic_index = contexts.topic_memory_index
+            if not isinstance(topic_index, CompositeTopicMemoryIndex):
+                raise BuiltinConfigurationError("database")
+            topic_vector = next(index for index in topic_index.indexes if index.capabilities.vector)
+            backfill = VectorBackfillManager(
+                contexts.database,
+                BackfillProjections(contexts.atomic_memory_index, topic_vector),
+                lambda: _backfill_embedding_model(configured_embedding),
+                contexts.vector_readiness,
+                config=backfill_config,
+                usage_reporter=contexts.model_usage_reporter,
+                embedding_batch_size=config.inference.embedding_batch_size,
+                embedding_budget=config.inference.embedding_budget,
+            )
+            if _run_vector_backfill:
+                await resources.enter_async_context(backfill.running())
+            else:
+                await backfill.prepare(read_only=True)
         contexts.experience_auto_approve_scopes = config.runtime.experience_auto_approve_scopes
         contexts.skill_auto_approve_scopes = config.runtime.skill_auto_approve_scopes
         contexts.approval_security = auto_approval_security
@@ -1262,6 +1292,7 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
         embedding_model=embedding_model,
         observer=observer,
         capabilities=contexts.topic_memory_index.capabilities,
+        vector_readiness=contexts.vector_readiness,
     )
     artifact_search.register(topic_memory_searcher, embedding_purpose=ModelUsagePurpose.TOPIC_MEMORY_RECALL)
     artifact_search.register(
@@ -1413,6 +1444,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                 cursor_secret=cursor_secret,
                 tracing=tracing,
             )
+            await _load_vector_readiness(contexts, managed=managed)
             async with _contexts_lifecycle(contexts, recovery=_archive_recovery):
                 yield contexts
         return
@@ -1514,8 +1546,37 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             cursor_secret=cursor_secret,
             tracing=tracing,
         )
+        await _load_vector_readiness(contexts, managed=managed)
         async with _contexts_lifecycle(contexts, recovery=_archive_recovery):
             yield contexts
+
+
+async def _load_vector_readiness(contexts, *, managed):
+    from powercontext.builtin.persistence.atomic_memory_index import atomic_memory_profile_fingerprint
+    from powercontext.builtin.persistence.topic_memory_index import topic_memory_embedding_profile_fingerprint
+    from powercontext.builtin.persistence.vector_backfill import (
+        VECTOR_FAMILIES,
+        BackfillState,
+        VectorBackfillError,
+        VectorBackfillRepository,
+    )
+
+    profile = contexts.atomic_memory_index.capabilities.embedding_profile
+    # Workers that only validate the storage profile never perform vector recall.
+    if not managed or profile is None or contexts.atomic_memory.embedding_model is None:
+        return
+    fingerprints = {
+        "atomic-memory": atomic_memory_profile_fingerprint(profile),
+        "topic-memory": topic_memory_embedding_profile_fingerprint(profile),
+    }
+    async with contexts.database.transaction() as connection:
+        for family in VECTOR_FAMILIES:
+            state = await VectorBackfillRepository().get(connection, family)
+            if state is not None and state.profile_fingerprint != fingerprints[family]:
+                raise VectorBackfillError("embedding_profile_mismatch")
+            contexts.vector_readiness.publish(
+                state or BackfillState(family=family, profile_fingerprint=fingerprints[family], status="running")
+            )
 
 
 @asynccontextmanager
@@ -1540,6 +1601,10 @@ async def _validate_managed_runtime_storage(
     recovery: bool,
 ) -> None:
     from powercontext.builtin.persistence.migrations.server_readiness import startup_data_validated
+    from powercontext.builtin.persistence.vector_backfill_admission import (
+        admit_pending_vectors,
+        pending_vector_families,
+    )
 
     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
     if worker:
@@ -1550,14 +1615,18 @@ async def _validate_managed_runtime_storage(
         embedding_profile=atomic_index.capabilities.embedding_profile,
     ):
         return
-    await atomic_index.validate_current(connection)
-    await _initialize_archive_aware_topics(
-        connection,
-        topic_index,
-        worker=worker,
-        recovery=recovery,
-        validate_only=True,
+    pending = await connection.run_sync(
+        lambda sync: pending_vector_families(sync, atomic_index.capabilities.embedding_profile)
     )
+    with admit_pending_vectors(pending):
+        await atomic_index.validate_current(connection)
+        await _initialize_archive_aware_topics(
+            connection,
+            topic_index,
+            worker=worker,
+            recovery=recovery,
+            validate_only=True,
+        )
 
 
 async def _initialize_archive_aware_topics(
@@ -2796,6 +2865,18 @@ def _usage_reporting_embedding_model(model: EmbeddingModel | None) -> EmbeddingM
     if model is None or isinstance(model, UsageReportingEmbeddingModel):
         return model
     return UsageReportingEmbeddingModel(model)
+
+
+def _backfill_embedding_model(model: EmbeddingModel) -> EmbeddingModel:
+    """Let the backfill manager own retries while retaining the online request limits."""
+
+    from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
+
+    if isinstance(model, UsageReportingEmbeddingModel):
+        return UsageReportingEmbeddingModel(_backfill_embedding_model(model._delegate))
+    if isinstance(model, PydanticAIEmbeddingModel):
+        return model._for_backfill()
+    return model
 
 
 def _embedding_provider_settings(settings: InferenceConfig, dimension: int) -> dict[str, JsonValue]:

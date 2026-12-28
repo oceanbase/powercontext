@@ -5,5 +5,8 @@
   "gateway_state": [
     "CREATE TABLE pc_gateway_conversations (\n\thandle VARCHAR(64) NOT NULL, \n\tsession_key VARCHAR(64) NOT NULL, \n\tactive_key VARCHAR(64), \n\testablishment_reference VARCHAR(128) NOT NULL, \n\tcompatibility VARCHAR(1024) NOT NULL, \n\tlifecycle VARCHAR(16) NOT NULL, \n\texpires_at BIGINT NOT NULL, \n\tupdated_at BIGINT NOT NULL, \n\texecution_state VARCHAR(24) NOT NULL, \n\towner VARCHAR(128), \n\tprocess_generation VARCHAR(64) NOT NULL, \n\tversion BIGINT NOT NULL, \n\tlast_transition_id VARCHAR(128), \n\trequest_hash VARCHAR(64), \n\tresult_version BIGINT, \n\tPRIMARY KEY (handle), \n\tUNIQUE (session_key, establishment_reference), \n\tUNIQUE (session_key, last_transition_id), \n\tUNIQUE (active_key)\n)",
     "CREATE INDEX ix_pc_gateway_expiry ON pc_gateway_conversations (owner, expires_at)"
+  ],
+  "vector_statements": [
+    "CREATE TABLE pc_vector_backfill_state (\n\tfamily VARCHAR(128) NOT NULL, \n\tprofile_fingerprint VARCHAR(64) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\tcursor_json TEXT, \n\tprogress_json TEXT NOT NULL, \n\tlast_error_code VARCHAR(64), \n\tverified_at DATETIME, \n\tupdated_at DATETIME NOT NULL, \n\tPRIMARY KEY (family), \n\tCONSTRAINT ck_pc_vector_backfill_family CHECK (family IN ('atomic-memory', 'topic-memory')), \n\tCONSTRAINT ck_pc_vector_backfill_status CHECK (status IN ('running', 'verifying', 'failed', 'completed')), \n\tCONSTRAINT ck_pc_vector_backfill_verified CHECK ((status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)), \n\tCONSTRAINT ck_pc_vector_backfill_error CHECK ((status = 'failed' AND last_error_code IS NOT NULL) OR (status <> 'failed' AND last_error_code IS NULL))\n)"
   ]
 }
