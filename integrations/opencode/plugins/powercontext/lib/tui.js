@@ -3042,7 +3042,7 @@ async function loadStatuslineStatus(runtime, sessionID, cwd, signal) {
 		};
 	}
 }
-function tokenSavingsView(host, runtime, sessionID) {
+function tokenSavingsView(host, connect, sessionID) {
 	const [state, setState] = createSignal({
 		connected: false,
 		label: "PC offline"
@@ -3053,7 +3053,7 @@ function tokenSavingsView(host, runtime, sessionID) {
 	setProp(root, "flexDirection", "row");
 	setProp(root, "gap", 1);
 	setProp(root, "alignItems", "center");
-	const loadStatus = () => loadStatuslineStatus(runtime, sessionID, host.directory(sessionID), combineSignals([host.signal, controller.signal]));
+	const loadStatus = async () => loadStatuslineStatus(connect(), sessionID, host.directory(sessionID), combineSignals([host.signal, controller.signal]));
 	const refresh = () => {
 		withTimeout(loadStatus(), STATUS_TIMEOUT_MS * 2 + 1e3).then((value) => {
 			if (!disposed) setState(value);
@@ -3086,7 +3086,17 @@ function tokenSavingsView(host, runtime, sessionID) {
 	});
 	return root;
 }
-async function runCommand(host, runtime, rawInput) {
+async function runCommand(host, connect, rawInput) {
+	let runtime;
+	try {
+		runtime = connect();
+	} catch (error) {
+		host.show({
+			kind: "error",
+			text: `PowerContext configuration rejected: ${String(error)}`
+		});
+		return;
+	}
 	try {
 		const sessionID = host.sessionID();
 		const cwd = host.directory(sessionID);
@@ -3110,7 +3120,7 @@ async function runCommand(host, runtime, rawInput) {
 		});
 	}
 }
-function showCommandPrompt(api, host, runtime) {
+function showCommandPrompt(api, host, connect) {
 	const DialogPrompt = api.ui.DialogPrompt;
 	api.ui.dialog.setSize("large");
 	api.ui.dialog.replace(() => DialogPrompt({
@@ -3118,7 +3128,7 @@ function showCommandPrompt(api, host, runtime) {
 		placeholder: PC_COMMAND_USAGE,
 		onConfirm: (value) => {
 			api.ui.dialog.clear();
-			runCommand(host, runtime, value);
+			runCommand(host, connect, value);
 		},
 		onCancel: () => api.ui.dialog.clear()
 	}));
@@ -3148,6 +3158,7 @@ const PowerContextTuiPlugin = async (api) => {
 		return;
 	}
 	const host = v1Host(api);
+	const connect = () => runtime;
 	api.keymap.registerLayer({ commands: [{
 		name: COMMAND_NAME,
 		title: "PowerContext command",
@@ -3155,19 +3166,18 @@ const PowerContextTuiPlugin = async (api) => {
 		namespace: "palette",
 		slashName: "pc",
 		slashAliases: ["powercontext"],
-		run: () => showCommandPrompt(api, host, runtime)
+		run: () => showCommandPrompt(api, host, connect)
 	}] });
 	api.slots.register({
 		order: 50,
 		slots: { session_prompt_right(_context, props) {
-			return tokenSavingsView(host, runtime, props.session_id);
+			return tokenSavingsView(host, connect, props.session_id);
 		} }
 	});
 };
 async function PowerContextTuiSetup(context) {
-	let runtime;
 	try {
-		runtime = createRuntime();
+		createRuntime();
 	} catch (error) {
 		context.ui.toast.show({
 			variant: "error",
@@ -3194,14 +3204,14 @@ async function PowerContextTuiSetup(context) {
 					title: "PowerContext /pc",
 					placeholder: PC_COMMAND_USAGE
 				}).then((value) => {
-					if (value !== void 0) runCommand(host, runtime, value);
+					if (value !== void 0) runCommand(host, createRuntime, value);
 				}, () => void 0);
 			}
 		}]
 	}));
 	const release = context.ui.slot({
 		append: "prompt.footer.status",
-		render: (input) => input.sessionID ? tokenSavingsView(host, runtime, input.sessionID) : null
+		render: (input) => input.sessionID ? tokenSavingsView(host, createRuntime, input.sessionID) : null
 	});
 	return () => {
 		release();
