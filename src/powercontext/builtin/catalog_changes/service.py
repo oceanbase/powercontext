@@ -285,26 +285,47 @@ class CatalogChangeService:
                 raise CandidateConflictError(candidate_id, expected_version, current.version)
             return await self._repository.save(connection, self._scope_id, current, revised)
 
+    async def _authorize_approval(self, target: TagDreamTarget) -> None:
+        if self.authorize_action is not None:
+            await self.authorize_action(self._scope_id, "approve", target)
+        await self._authorize_target(target)
+
     async def approve(self, candidate_id: str, expected_version: int) -> CatalogChangeCandidate:
         try:
             return await self._approve_once(candidate_id, expected_version)
-        except (ArtifactTargetConflictError, CandidateTerminalError, TagPreconditionError):
+        except (
+            ArtifactTargetConflictError,
+            CandidateTerminalError,
+            EvidenceResolutionError,
+            InvalidCandidateError,
+            TagPreconditionError,
+        ) as error:
+            if isinstance(error, CandidateTerminalError) and error.status == "rejected":
+                raise
             async with self._connection() as connection:
                 current = await self._repository.get(connection, self._scope_id, candidate_id, current=True)
-                if current.status != "approved" or current.version != expected_version:
-                    raise
-                if self.authorize_action is not None:
-                    await self.authorize_action(self._scope_id, "approve", current.proposal)
-                await self._authorize_target(current.proposal)
-                return current
+                if current.status == "rejected":
+                    await self._authorize_approval(current.proposal)
+                    raise CandidateTerminalError(candidate_id, current.status) from None
+                if current.status == "approved":
+                    await self._authorize_approval(current.proposal)
+                    if current.version != expected_version:
+                        raise CandidateConflictError(candidate_id, expected_version, current.version) from None
+                    return current
+                raise
 
     async def _approve_once(self, candidate_id: str, expected_version: int) -> CatalogChangeCandidate:
         async with self._connection() as connection:
             preview = await self._repository.get(connection, self._scope_id, candidate_id)
             if self.authorize_action is not None:
                 await self.authorize_action(self._scope_id, "approve", preview.proposal)
-            if preview.status == "approved" and preview.version == expected_version:
+            if preview.status == "rejected":
                 await self._authorize_target(preview.proposal)
+                raise CandidateTerminalError(candidate_id, preview.status)
+            if preview.status == "approved":
+                await self._authorize_target(preview.proposal)
+                if preview.version != expected_version:
+                    raise CandidateConflictError(candidate_id, expected_version, preview.version)
                 return preview
             await self._evidence_and_lock(connection, preview)
             current = await self._repository.lock_pending(connection, self._scope_id, candidate_id, expected_version)
