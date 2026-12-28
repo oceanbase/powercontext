@@ -30,6 +30,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.composition import open_builtin_access_control
+from powercontext.builtin.inference import EmbeddingModel
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import RuntimeConfig
 from powercontext.server.authentication import (
@@ -91,7 +92,9 @@ def _mcp_client(app: FastAPI, token: str) -> Client[StreamableHttpTransport]:
 
 
 @asynccontextmanager
-async def _review_server(tmp_path: Path) -> AsyncIterator[tuple[FastAPI, str]]:
+async def _review_server(
+    tmp_path: Path, *, embedding_model: EmbeddingModel | None = None
+) -> AsyncIterator[tuple[FastAPI, str]]:
     database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'review.db'}")
     settings = ServerSettings(
         database=database,
@@ -100,12 +103,15 @@ async def _review_server(tmp_path: Path) -> AsyncIterator[tuple[FastAPI, str]]:
         mcp=McpConfig(enabled=True),
         metrics=MetricsConfig(enabled=False),
     )
-    await asyncio.to_thread(prepare_server_database, settings)
+    await asyncio.to_thread(
+        prepare_server_database, settings, embedding_profile=embedding_model.profile if embedding_model else None
+    )
     async with open_builtin_access_control(database, bootstrap_administrators=(ADMIN,)) as access:
         app = create_server_app(
             settings=settings,
             authentication_provider=_Authentication(),
             access_control=access,
+            embedding_model=embedding_model,
         )
         async with app.router.lifespan_context(app), _http_client(app, "admin") as admin:
             scope = await admin.post(
@@ -314,11 +320,16 @@ def test_proposer_with_review_permission_can_approve_its_own_candidate(tmp_path:
     asyncio.run(scenario())
 
 
-def test_configured_reviewer_requires_its_own_grant_for_automatic_publication(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_embeddings", [False, True])
+def test_configured_reviewer_requires_its_own_grant_for_automatic_publication(
+    tmp_path: Path, with_embeddings: bool
+) -> None:
+    from tests.builtin.runtime.test_artifact_search import _ExperienceEmbedding
     from tests.e2e.test_reviewed_generation import _ExperienceGenerator
 
     async def scenario() -> None:
-        async with _review_server(tmp_path) as (_, scope_id):
+        embedding = _ExperienceEmbedding() if with_embeddings else None
+        async with _review_server(tmp_path, embedding_model=embedding) as (_, scope_id):
             pass
         database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'review.db'}")
         settings = ServerSettings(
@@ -333,6 +344,7 @@ def test_configured_reviewer_requires_its_own_grant_for_automatic_publication(tm
                 authentication_provider=_Authentication(),
                 access_control=access,
                 experience_generator=_ExperienceGenerator(),
+                embedding_model=embedding,
             )
             async with (
                 app.router.lifespan_context(app),
@@ -343,10 +355,14 @@ def test_configured_reviewer_requires_its_own_grant_for_automatic_publication(tm
                 assert manual["status"] == "pending"
                 assert "auto_approved_by" not in manual
                 payload = {"scope_id": scope_id, "source_refs": manual["source_refs"], "artifact_refs": []}
+                if embedding is not None:
+                    embedding.documents.clear()
                 denied = await agent.post("/v1/experience/generate", json=payload)
                 assert denied.is_success, denied.text
                 assert denied.json()["status"] == "pending"
                 assert "auto_approved_by" not in denied.json()["candidate"]
+                if embedding is not None:
+                    assert not embedding.documents
                 audit = await admin.post(
                     "/v1/access/audit/list",
                     json={"resource": {"type": "scope", "scope_id": scope_id}, "action": "scope.review"},
@@ -375,5 +391,7 @@ def test_configured_reviewer_requires_its_own_grant_for_automatic_publication(tm
                 assert candidate["status"] == "approved"
                 assert candidate["auto_approved_by"] == "service:automatic-reviewer"
                 assert candidate["result_artifact"]["revision"] == 1
+                if embedding is not None:
+                    assert len(embedding.documents) == 2
 
     asyncio.run(scenario())

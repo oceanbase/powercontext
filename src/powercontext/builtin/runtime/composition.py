@@ -1355,7 +1355,8 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
     embedding_profile = _storage_embedding_profile if embedding_model is None else embedding_model.profile
     if isinstance(database, SQLiteConfig):
         experience_index = SQLiteExperienceFTSIndex()
-        experience_vectors = None if embedding_profile is None else SQLiteExperienceVectorIndex(embedding_profile)
+        # Disabling embeddings must also detach vec0 triggers from the shared artifact heads.
+        experience_vectors = SQLiteExperienceVectorIndex(embedding_profile)
         topic_indexes: list[TopicMemoryIndex] = [SQLiteTopicMemoryFTSIndex()]
         if embedding_profile is not None:
             topic_indexes.append(SQLiteTopicMemoryVectorIndex(embedding_profile))
@@ -1418,7 +1419,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                 atomic_memory_restore_retry_budget=config.runtime.atomic_memory_restore_retry_budget,
                 atomic_memory_processing_config=AtomicMemoryProcessingConfig.from_runtime(config.runtime),
                 experience_index=experience_index,
-                experience_vectors=experience_vectors,
+                experience_vectors=experience_vectors if embedding_profile is not None else None,
                 experience_embedding_batch_size=config.inference.embedding_batch_size,
                 candidate_pipeline=candidate_pipeline,
                 experience_pipeline=experience_pipeline,
@@ -1582,7 +1583,9 @@ async def _initialize_unmanaged_projections(
         await experience.initialize(connection)
         if experience_vectors is not None:
             await experience_vectors.initialize(connection)
-    indexes = (atomic,) if experience_vectors is None else (atomic, experience_vectors)
+    indexes = (
+        (atomic,) if experience_vectors is None or experience_vectors.profile is None else (atomic, experience_vectors)
+    )
     await _validate_current_projections(connection, topic, *indexes, worker=worker, recovery=recovery, managed=False)
 
 

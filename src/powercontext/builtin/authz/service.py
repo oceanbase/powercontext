@@ -848,6 +848,23 @@ class AccessControlService:
             and relationship_engine is not engine
         )
 
+    async def can_prepare_automatic_review(self, principal: PrincipalRef, scope_id: str, engine: AsyncEngine) -> bool:
+        """Decide whether to spend inference work. Only the transaction authorizes and audits approval."""
+        if not self.supports_write_transaction(engine):
+            return False
+        request = AccessRequest(
+            principal,
+            AccessAction.SCOPE_REVIEW,
+            ResourceRef.scope(scope_id),
+            AccessAuditContext(transport="background", operation="auto_approve_candidate"),
+        )
+        try:
+            decision = await _access_call(self.provider.check(request))
+            _validate_provider_decision(decision)
+        except (AccessDeniedError, AccessUnavailableError):
+            return False
+        return decision.allowed
+
     def for_read(self, connection: AsyncConnection) -> AccessControlService:
         """Use a local policy snapshot when available, preserving external point decisions."""
         from powercontext.builtin.authz.repository import RelationalAccessRepository

@@ -431,6 +431,21 @@ class _ScopedServices:
             evidence=self.evidence(),
         )
 
+    async def prepare_generated_experiences(
+        self, contents: tuple[ExperienceContent, ...]
+    ) -> tuple[ExperienceProjection | None, ...]:
+        security = self.approval_security
+        if (
+            contents
+            and security is not None
+            and self.experience_publisher.vectors is not None
+            and not await security.access.can_prepare_automatic_review(
+                security.principal, self.scope_id, self.database.engine
+            )
+        ):
+            return (None,) * len(contents)
+        return await self.experience_publisher.prepare_many(contents, usage_scope_id=self.scope_id)
+
     async def approve_generated(
         self, connection: AsyncConnection, candidate: Candidate[Any], projection: ExperienceProjection | None
     ) -> Candidate[Any]:
@@ -456,6 +471,9 @@ class _ScopedServices:
                     owner = None
                     if security is not None:
                         owner, authorize = await security.automatic_reviewer(connection, self.scope_id, candidate)
+                        # A grant acquired after we skipped embedding must not start inference in the write transaction.
+                        if candidate.family == "experience" and projection is None:
+                            return candidate
                         review.configure_authorization(authorize, nullcontext)
                         actor = f"{security.principal.type}:{security.principal.id}"
                     approved = await review.approve(
@@ -473,6 +491,7 @@ class _ScopedServices:
         review = self.review()
         if self.auto_approve_experience:
             review.generated_approvers["experience"] = self.approve_generated
+            review.prepare_generated_experiences = self.prepare_generated_experiences
         if self.auto_approve_skill:
             review.generated_approvers["skill"] = self.approve_generated
         return ReviewedGenerationService(
@@ -2108,9 +2127,7 @@ class _RelationalExperienceIncubator:
             _validate_experience_plans(plans, incubated_rows)
             projections = ()
             if self._services.auto_approve_experience:
-                projections = await self._services.experience_publisher.prepare_many(
-                    tuple(plan.proposal for plan in plans), usage_scope_id=self._services.scope_id
-                )
+                projections = await self._services.prepare_generated_experiences(tuple(plan.proposal for plan in plans))
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:

@@ -146,6 +146,9 @@ class ReviewService:
         self.generated_approvers: dict[
             str, Callable[[AsyncConnection, Candidate[Any], ExperienceProjection | None], Awaitable[Candidate[Any]]]
         ] = {}
+        self.prepare_generated_experiences: (
+            Callable[[tuple[ExperienceContent, ...]], Awaitable[tuple[ExperienceProjection | None, ...]]] | None
+        ) = None
         self.authorize_action: Callable[[str, str, Candidate[Any]], Awaitable[None]] | None = None
 
     def configure_authorization(self, authorize: EvidenceAuthorizer, context: AuthorizationContext) -> None:
@@ -358,8 +361,12 @@ class ReviewService:
         canonical_artifacts = _unique_artifacts(artifacts)
         _validate_reason(reason)
         projection = None
-        if target is None and family in self.generated_approvers and isinstance(proposal, ExperienceContent):
-            projection = await self._experience_publisher.prepare(proposal, usage_scope_id=self._scope_id)
+        if (
+            target is None
+            and isinstance(proposal, ExperienceContent)
+            and self.prepare_generated_experiences is not None
+        ):
+            (projection,) = await self.prepare_generated_experiences((proposal,))
         async with self._connection() as connection:
             candidate = await self._propose_with_connection(
                 connection,

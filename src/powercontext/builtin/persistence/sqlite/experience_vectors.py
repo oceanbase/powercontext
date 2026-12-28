@@ -110,8 +110,9 @@ class SQLiteExperienceVectorIndex(ExperienceVectorIndex):
 
     @override
     async def initialize(self, connection: AsyncConnection) -> None:
-        for statement in EXPERIENCE_VECTOR_SCHEMA:
-            await connection.exec_driver_sql(statement)
+        if self.profile is not None:
+            for statement in EXPERIENCE_VECTOR_SCHEMA:
+                await connection.exec_driver_sql(statement)
         existing = await connection.scalar(text("SELECT sql FROM sqlite_master WHERE name='pc_experience_vec'"))
         statements = () if self.profile is None else experience_vector_schema(self.profile)
         if existing == (statements[0] if statements else None):

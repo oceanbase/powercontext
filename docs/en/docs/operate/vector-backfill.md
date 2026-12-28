@@ -72,7 +72,7 @@ The following `server.env` settings apply only to backfill.
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_BATCH_SIZE` | `20` | Artifact heads read per scan batch |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_CONCURRENCY` | `1` | Maximum concurrent backfill model requests (`1` runs serially; `> 1` uses a bounded pipeline) |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUESTS_PER_SECOND` | `1` | Maximum backfill request start rate |
-| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum vectors written per commit transaction (an oversized Topic still commits atomically) |
+| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum number of vectors per write transaction. All vectors for one Topic or both vectors for one Experience commit together even if they exceed this limit. |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_WRITE_PAUSE_MS` | `30` (SQLite) / `10` (seekDB, OceanBase) | Pause in milliseconds after each committed write slice (outside locks and transactions) |
 
 Each model request contains one Scope. Topic vectors may require several requests, but the topic and its saved chunks

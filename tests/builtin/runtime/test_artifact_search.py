@@ -383,6 +383,31 @@ def test_experience_archive_restore_is_vector_ready(tmp_path) -> None:
     asyncio.run(scenario())
 
 
+def test_unmanaged_sqlite_disabling_embeddings_keeps_other_families_writable(tmp_path) -> None:
+    async def scenario() -> None:
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'experience.db'}"))
+        async with open_builtin_runtime(config, embedding_model=_ExperienceEmbedding()) as runtime:
+            scope = await _scope(runtime)
+            original, _ = await _approve(runtime, scope, "experience", "undo deployment")
+
+        async with open_builtin_runtime(config) as runtime:
+            skill, _ = await _approve(runtime, scope, "skill", "initial instructions")
+        # Only the first text-only open loads vec0 to remove the old projections.
+        async with open_builtin_runtime(config) as runtime:
+            updated, _ = await _approve(runtime, scope, "skill", "revised instructions", target=skill)
+            assert updated.revision == 2
+
+        embedding = _ExperienceEmbedding()
+        async with open_builtin_runtime(config, embedding_model=embedding) as runtime:
+            result = await runtime.artifacts.for_scope(scope).search(
+                "experience", {"query": "rollback", "mode": "vector"}
+            )
+            assert [match.artifact_ref for match in result.matches] == [original]
+            assert not embedding.documents
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("history", ["text-only", "missing-channel"])
 def test_unmanaged_experience_requires_complete_vectors_at_startup(tmp_path, history) -> None:
     async def scenario() -> None:

@@ -70,7 +70,7 @@ Experience 补算覆盖数据库中的所有 Scope。`trigger` 或 `resolution` 
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_BATCH_SIZE` | `20` | 每批扫描读取的 Artifact head 数量 |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_CONCURRENCY` | `1` | 补算模型请求的最大并发数（`1` 为串行，`> 1` 启用有界流水线） |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUESTS_PER_SECOND` | `1` | 每秒最多发起的补算请求数量 |
-| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5`（SQLite）/ `20`（seekDB、OceanBase） | 单个回写事务最多提交的向量条数（超大 Topic 仍保持单事务原子提交） |
+| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5`（SQLite）/ `20`（seekDB、OceanBase） | 单个回写事务的向量条数上限。即使超过上限，同一 Topic 的全部向量或同一条 Experience 的两个向量也会在一个事务内提交。 |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_WRITE_PAUSE_MS` | `30`（SQLite）/ `10`（seekDB、OceanBase） | 每片写回事务提交后在锁外让出的毫秒数 |
 
 每次模型请求只包含一个 Scope。Topic 向量可以分多次请求计算，但主题及其原有分块的向量一起发布。
