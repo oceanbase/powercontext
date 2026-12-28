@@ -90,7 +90,7 @@ The operational field contract is documented in [Logs, metrics, and tracing](doc
 - Keep authoritative records distinct from derived projections. Rebuilding derived state must preserve exact identities and historical evidence rather than silently assigning today's interpretation to old data.
 - Account for work and storage costs at the expected scale. Identify whole-collection scans or rewrites on incremental operations, and measure their impact before claiming a performance improvement or acceptable cost.
 
-Use [REVIEW.md](REVIEW.md) when reviewing changes.
+Use [REVIEW.md](REVIEW.md) when reviewing changes or triaging review feedback. Address defects reachable through supported public interfaces, valid configuration, and supported deployment or upgrade modes; do not report or add defensive code for scenarios that require code injection or monkeypatching, mutate private state or internal invariants directly, or depend on contrived conditions virtually impossible in real usage—especially when a defensive fix would add hot-path cost, lock contention, or cross-boundary complexity.
 
 ## Database Migrations
 

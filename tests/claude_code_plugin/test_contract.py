@@ -285,6 +285,10 @@ def test_environment_override_controls_prompt_capture(
 
     assert settings_module.ClaudeCodePluginSettings.from_environment().capture_prompts is False
 
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_PROMPT_RECALL", "false")
+    monkeypatch.setenv("POWERCONTEXT_CLAUDE_PROMPT_RECALL", "true")
+    assert settings_module.ClaudeCodePluginSettings.from_environment().prompt_recall is True
+
 
 def test_saved_plugin_http_option_only_authorizes_its_own_endpoint(settings_module, monkeypatch, tmp_path):
     monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))

@@ -44,7 +44,8 @@ from powercontext.sources import SourceRef
 
 
 @pytest.mark.parametrize("action", ["revise", "merge"])
-def test_equal_content_can_still_consolidate_published_identities(action) -> None:
+@pytest.mark.parametrize("repeated_target", [False, True])
+def test_equal_content_can_still_consolidate_published_identities(action, repeated_target) -> None:
     content = AtomicMemoryContent(kind="fact", text="The project uses OceanBase.", description="Project database")
     evidence = AtomicMemoryEvidence(
         evidence_id="source:1",
@@ -75,16 +76,17 @@ def test_equal_content_can_still_consolidate_published_identities(action) -> Non
         AtomicMemoryReconciliationOutput(
             action=action,
             compared_ids=("target",),
-            target_ids=("target",),
+            target_ids=("target", "target") if repeated_target else ("target",),
             content=AtomicMemoryReconciliationContent(
                 kind=content.kind, text=content.text, description="Project database"
             ),
-            evidence_ids=(evidence.evidence_id,),
+            evidence_ids=() if repeated_target else (evidence.evidence_id,),
             reason="Keep the published identities while consolidating the same fact.",
         ),
     )
     (change,) = workset.changes()
     assert change.content == content
+    assert change.sources == (evidence.source_ref,)
     assert change.origins == (published if action == "merge" else published[:1])
 
 

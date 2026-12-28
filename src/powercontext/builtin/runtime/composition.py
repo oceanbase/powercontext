@@ -2005,6 +2005,7 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                 model_settings=generation_request_settings,
                 name="experience_incubation",
                 prompt_key="experience.incubate",
+                output_check=ExperienceIncubationInput.check_citations,
                 budget=settings.generation_budget("experience.incubate"),
                 operation="experience.incubate",
                 input_renderer=(

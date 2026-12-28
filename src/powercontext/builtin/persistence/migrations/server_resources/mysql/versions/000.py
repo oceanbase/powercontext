@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add processing claim/queue and organization schema through the registered MySQL DDL executor."""
+"""Add organization and account tables through the registered MySQL DDL executor."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_3"
+down_revision = "v1_6_4"
 
 
 def upgrade() -> None:

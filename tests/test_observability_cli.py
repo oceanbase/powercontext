@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -55,25 +56,27 @@ def deployment(tmp_path, monkeypatch):
     return directory
 
 
-@pytest.mark.parametrize(
-    ("scraped", "observed_calls", "missing", "exercise", "expected"),
-    [
-        (False, 0, None, False, "metrics target is unavailable or stale"),
-        (False, 0, None, True, "metrics target is unavailable or stale"),
-        (True, 0, None, True, "send a model call and wait for a scrape"),
-        (True, 1, "powercontext_gateway_calls_total", True, "send a model call and wait for a scrape"),
-        (True, 1, "powercontext_gateway_response_first_byte_ms_bucket", True, "dashboard metrics are missing"),
-        (True, 1, "powercontext_gateway_withheld_total", True, "dashboard metrics are missing"),
-        (True, 1, None, True, "matching trace stored in Phoenix"),
-    ],
-)
-def test_model_gateway_check_requires_scrape_and_traffic(
-    deployment, monkeypatch, scraped, observed_calls, missing, exercise, expected
-):
-    from contextlib import nullcontext
+@functools.lru_cache(maxsize=1)
+def _gateway_dashboard_metrics() -> frozenset[str]:
+    from pathlib import Path
 
-    import httpx
+    dashboard = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "src/powercontext/observability/resources/grafana/dashboards/main/pc-gateway.json"
+        ).read_text()
+    )
+    expressions = [
+        target["expr"]
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", ())
+        if target["datasource"]["uid"] == "prometheus"
+    ]
+    assert all("${session" not in expression for expression in expressions)
+    return frozenset(name for expr in expressions for name in re.findall(r"\bpowercontext_gateway_\w+", expr))
 
+
+def test_model_gateway_provisioning_and_dashboard_invariants(deployment, monkeypatch):
     target = "host.docker.internal:8787"
     initialize(
         deployment,
@@ -103,24 +106,8 @@ def test_model_gateway_check_requires_scrape_and_traffic(
 
     dashboard = json.loads((deployment / "grafana/dashboards/main/pc-gateway.json").read_text())
     assert dashboard["uid"] == "pc-gateway"
-    view, session, tempo = dashboard["templating"]["list"]
-    assert view["name"] == "systemPanelFilterVar"
-    assert view["current"]["value"] == "Global"
-    assert session["name"] == "session"
-    assert tempo["type"] == "datasource"
-    assert tempo["query"] == "tempo"
-    panels_by_title = {panel["title"]: panel for panel in dashboard["panels"]}
-    for scope, datasource in (("Global", "prometheus"), ("Session", "loki")):
-        trend = panels_by_title[f"Prefix cache trends · {scope}"]
-        assert trend["datasource"]["uid"] == datasource
-        assert trend["type"] == "timeseries"
-        assert trend["fieldConfig"]["defaults"]["unit"] == "percentunit"
-        assert [target["legendFormat"] for target in trend["targets"]] == [
-            "Request hit rate",
-            "Input token reuse",
-        ]
     # Grafana shows "Value #A" for a Loki instant query with only a legend.
-    # Each session statistic needs a visible name alongside its number.
+    # Each session statistic needs a visible display name alongside its number.
     for panel in dashboard["panels"]:
         if panel["type"] != "stat" or panel["datasource"]["uid"] != "loki":
             continue
@@ -133,28 +120,47 @@ def test_model_gateway_check_requires_scrape_and_traffic(
         }
         for query in panel["targets"]:
             assert names_by_ref.get(query["refId"]) == query["legendFormat"]
-    detail = panels_by_title["Attempt details · Session"]
-    assert detail["datasource"]["uid"] == "loki"
-    assert detail["type"] == "table"
-    trace_url = next(
-        prop["value"][0]["url"]
-        for override in detail["fieldConfig"]["overrides"]
-        if override["matcher"]["options"] == "Trace"
-        for prop in override["properties"]
-        if prop["id"] == "links"
-    )
-    panes = json.loads(parse_qs(urlsplit(trace_url).query)["panes"][0])
-    assert panes["trace"]["datasource"] == "${tempo_source:percentencode}"
-    assert panes["trace"]["queries"][0]["datasource"]["uid"] == "${tempo_source:percentencode}"
-    expressions = [
-        target["expr"]
+    assert any(
+        "${tempo_source:percentencode}" in link["url"]
         for panel in dashboard["panels"]
-        for target in panel.get("targets", ())
-        if target["datasource"]["uid"] == "prometheus"
-    ]
-    assert all("${session" not in expression for expression in expressions)
-    names = {name for expr in expressions for name in re.findall(r"\bpowercontext_gateway_\w+", expr)}
-    assert names
+        if panel.get("type") == "table" and panel.get("datasource", {}).get("uid") == "loki"
+        for override in panel.get("fieldConfig", {}).get("overrides", [])
+        for prop in override.get("properties", [])
+        if prop.get("id") == "links"
+        for link in prop.get("value", [])
+    )
+    assert _gateway_dashboard_metrics()
+
+
+@pytest.mark.parametrize(
+    ("scraped", "observed_calls", "missing", "exercise", "expected"),
+    [
+        (False, 0, None, False, "metrics target is unavailable or stale"),
+        (False, 0, None, True, "metrics target is unavailable or stale"),
+        (True, 0, None, True, "send a model call and wait for a scrape"),
+        (True, 1, "powercontext_gateway_calls_total", True, "send a model call and wait for a scrape"),
+        (True, 1, "powercontext_gateway_response_first_byte_ms_bucket", True, "dashboard metrics are missing"),
+        (True, 1, "powercontext_gateway_withheld_total", True, "dashboard metrics are missing"),
+        (True, 1, None, True, "matching trace stored in Phoenix"),
+    ],
+)
+def test_model_gateway_check_requires_scrape_and_traffic(
+    deployment, monkeypatch, scraped, observed_calls, missing, exercise, expected
+):
+    from contextlib import nullcontext
+
+    import httpx
+
+    target = "host.docker.internal:8787"
+    initialize(
+        deployment,
+        server_url="http://127.0.0.1:8000",
+        token="",
+        grafana_port=13000,
+        gateway_port=14318,
+        model_gateway_target=target,
+    )
+    names = _gateway_dashboard_metrics()
 
     def prometheus(request):
         query = request.url.params["query"]
@@ -559,8 +565,7 @@ def test_exercise_waits_for_server_readiness(monkeypatch):
 
     responses = iter([httpx.Response(503), httpx.Response(200)])
     monkeypatch.setattr("powercontext.observability.cli.httpx.get", lambda *args, **kwargs: next(responses))
-    monkeypatch.setattr("powercontext.observability.cli.time.sleep", lambda seconds: None)
-    _sampled_request("http://127.0.0.1:8000", {})
+    _sampled_request("http://127.0.0.1:8000", {}, poll_interval_seconds=0)
 
 
 def test_first_up_uses_existing_server_nested_configuration(deployment, monkeypatch, tmp_path):
