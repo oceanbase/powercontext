@@ -23,6 +23,7 @@ import { PC_COMMAND_USAGE, handlePcCommand, type PcCommandResult, type PcCommand
 import { resolveConfig } from './config.ts'
 import { PLUGIN_NAME, ServerResponseError, UnavailableError } from './errors.ts'
 import { scopedPayload } from './invoke.ts'
+import type { TuiContext } from './opencode-v2.ts'
 import { resolveScopeId } from './scope.ts'
 
 const COMMAND_NAME = 'powercontext.pc'
@@ -45,27 +46,72 @@ type StatuslineState = {
   monthReduction?: number
 }
 
-function sessionDirectory(api: TuiPluginApi, sessionID?: string): string | undefined {
-  if (sessionID) {
-    const directory = api.state.session.get(sessionID)?.directory?.trim()
-    if (directory) return directory
+// What the command and the status view need from the OpenCode version that loaded the plugin.
+interface TuiHost {
+  readonly signal: AbortSignal
+  colors(): { success: unknown; error: unknown; textMuted: unknown }
+  directory(sessionID?: string): string | undefined
+  sessionID(): string | undefined
+  show(result: PcCommandResult): void
+}
+
+function v1Host(api: TuiPluginApi): TuiHost {
+  return {
+    signal: api.lifecycle.signal,
+    colors: () => api.theme.current,
+    directory(sessionID) {
+      if (sessionID) {
+        const directory = api.state.session.get(sessionID)?.directory?.trim()
+        if (directory) return directory
+      }
+      return api.state.path.directory?.trim() || undefined
+    },
+    sessionID() {
+      const route = api.route.current
+      if (
+        route.name === 'session'
+        && 'params' in route
+        && route.params
+        && typeof route.params.sessionID === 'string'
+      ) return route.params.sessionID
+      return undefined
+    },
+    show(result) {
+      const DialogAlert = api.ui.DialogAlert
+      api.ui.dialog.setSize('large')
+      api.ui.dialog.replace(() => DialogAlert({
+        title: resultTitle(result),
+        message: result.text,
+        onConfirm: () => api.ui.dialog.clear(),
+      }))
+    },
   }
-  return api.state.path.directory?.trim() || undefined
 }
 
-function currentSessionID(api: TuiPluginApi): string | undefined {
-  const route = api.route.current
-  if (
-    route.name === 'session'
-    && 'params' in route
-    && route.params
-    && typeof route.params.sessionID === 'string'
-  ) return route.params.sessionID
-  return undefined
+function v2Host(context: TuiContext, signal: AbortSignal): TuiHost {
+  return {
+    signal,
+    colors: () => context.theme,
+    directory(sessionID) {
+      if (sessionID) {
+        const directory = context.data.session.get(sessionID)?.location?.directory?.trim()
+        if (directory) return directory
+      }
+      return context.location?.directory?.trim() || undefined
+    },
+    sessionID() {
+      const route = context.ui.router.current()
+      return route.type === 'session' && typeof route.sessionID === 'string' ? route.sessionID : undefined
+    },
+    show(result) {
+      // A dialog closed while the plugin unloads rejects; the command already ran.
+      context.ui.dialog.alert({ title: resultTitle(result), message: result.text }).catch(() => undefined)
+    },
+  }
 }
 
-function currentDirectory(api: TuiPluginApi): string | undefined {
-  return sessionDirectory(api, currentSessionID(api))
+function resultTitle(result: PcCommandResult): string {
+  return result.kind === 'success' ? 'PowerContext' : 'PowerContext error'
 }
 
 function compactTokens(value: number): string {
@@ -120,9 +166,9 @@ function savingsPhrase(reduction: number | undefined, suffix: string): string {
   return `${reduction >= 0 ? 'saved' : 'cost'} ${amount} ${suffix}`
 }
 
-function savingsColor(reduction: number | undefined, api: TuiPluginApi): unknown {
-  if (reduction === undefined || reduction === 0) return api.theme.current.textMuted
-  return reduction > 0 ? api.theme.current.success : api.theme.current.error
+function savingsColor(reduction: number | undefined, host: TuiHost): unknown {
+  if (reduction === undefined || reduction === 0) return host.colors().textMuted
+  return reduction > 0 ? host.colors().success : host.colors().error
 }
 
 export function formatPowerContextStatus(today: unknown, month: unknown): string {
@@ -235,7 +281,7 @@ export async function loadStatuslineStatus(
   }
 }
 
-function tokenSavingsView(api: TuiPluginApi, runtime: PcCommandRuntime, sessionID: string): any {
+function tokenSavingsView(host: TuiHost, runtime: PcCommandRuntime, sessionID: string): any {
   const [state, setState] = createSignal<StatuslineState>({ connected: false, label: 'PC offline' })
   const controller = new AbortController()
   let disposed = false
@@ -248,8 +294,8 @@ function tokenSavingsView(api: TuiPluginApi, runtime: PcCommandRuntime, sessionI
     loadStatuslineStatus(
       runtime,
       sessionID,
-      sessionDirectory(api, sessionID),
-      combineSignals([api.lifecycle.signal, controller.signal]),
+      host.directory(sessionID),
+      combineSignals([host.signal, controller.signal]),
     )
 
   const refresh = () => {
@@ -265,19 +311,20 @@ function tokenSavingsView(api: TuiPluginApi, runtime: PcCommandRuntime, sessionI
 
   insert(root, () => {
     const current = state()
-    const connectionColor = current.connected ? api.theme.current.success : api.theme.current.error
+    const colors = host.colors()
+    const connectionColor = current.connected ? colors.success : colors.error
     if (!current.connected) {
       return [
         textNode('●', connectionColor, () => void refresh()),
-        textNode(current.label, api.theme.current.textMuted),
+        textNode(current.label, colors.textMuted),
       ]
     }
     return [
       textNode('●', connectionColor, () => void refresh()),
-      textNode('PC online · ', api.theme.current.textMuted),
-      textNode(savingsPhrase(current.todayReduction, 'today'), savingsColor(current.todayReduction, api)),
-      textNode(' · ', api.theme.current.textMuted),
-      textNode(savingsPhrase(current.monthReduction, 'in 30d'), savingsColor(current.monthReduction, api)),
+      textNode('PC online · ', colors.textMuted),
+      textNode(savingsPhrase(current.todayReduction, 'today'), savingsColor(current.todayReduction, host)),
+      textNode(' · ', colors.textMuted),
+      textNode(savingsPhrase(current.monthReduction, 'in 30d'), savingsColor(current.monthReduction, host)),
     ]
   })
   void refresh()
@@ -292,59 +339,42 @@ function tokenSavingsView(api: TuiPluginApi, runtime: PcCommandRuntime, sessionI
   return root
 }
 
-function showResult(api: TuiPluginApi, result: PcCommandResult): void {
-  const DialogAlert = api.ui.DialogAlert
-  api.ui.dialog.setSize('large')
-  api.ui.dialog.replace(() => DialogAlert({
-    title: result.kind === 'success' ? 'PowerContext' : 'PowerContext error',
-    message: result.text,
-    onConfirm: () => api.ui.dialog.clear(),
-  }))
-}
-
-async function runCommand(api: TuiPluginApi, runtime: PcCommandRuntime, rawInput: string): Promise<void> {
-  api.ui.dialog.clear()
+async function runCommand(host: TuiHost, runtime: PcCommandRuntime, rawInput: string): Promise<void> {
   try {
-    const cwd = currentDirectory(api)
+    const sessionID = host.sessionID()
+    const cwd = host.directory(sessionID)
     if (!cwd && !runtime.config.scopeId) {
-      showResult(api, { kind: 'error', text: 'PowerContext could not resolve the current OpenCode project directory.' })
+      host.show({ kind: 'error', text: 'PowerContext could not resolve the current OpenCode project directory.' })
       return
     }
     const scopeId = await resolveScopeId(runtime.client, {
       cwd,
-      sessionID: currentSessionID(api),
+      sessionID,
       configuredScopeId: runtime.config.scopeId,
-    }, api.lifecycle.signal)
-    showResult(api, await handlePcCommand(rawInput, runtime, scopeId, api.lifecycle.signal))
+    }, host.signal)
+    host.show(await handlePcCommand(rawInput, runtime, scopeId, host.signal))
   } catch {
-    showResult(api, { kind: 'error', text: 'PowerContext is unavailable; continue normal work.' })
+    host.show({ kind: 'error', text: 'PowerContext is unavailable; continue normal work.' })
   }
 }
 
-function showCommandPrompt(api: TuiPluginApi, runtime: PcCommandRuntime): void {
+function showCommandPrompt(api: TuiPluginApi, host: TuiHost, runtime: PcCommandRuntime): void {
   const DialogPrompt = api.ui.DialogPrompt
   api.ui.dialog.setSize('large')
   api.ui.dialog.replace(() => DialogPrompt({
     title: 'PowerContext /pc',
     placeholder: PC_COMMAND_USAGE,
-    onConfirm: (value) => void runCommand(api, runtime, value),
+    onConfirm: (value) => {
+      api.ui.dialog.clear()
+      void runCommand(host, runtime, value)
+    },
     onCancel: () => api.ui.dialog.clear(),
   }))
 }
 
-export const PowerContextTuiPlugin: TuiPlugin = async (api) => {
-  let config
-  try {
-    config = resolveConfig()
-  } catch (error) {
-    api.ui.toast({
-      variant: 'error',
-      title: 'PowerContext',
-      message: `configuration rejected: ${String(error)}`,
-    })
-    return
-  }
-  const runtime: PcCommandRuntime = {
+function createRuntime(): PcCommandRuntime {
+  const config = resolveConfig()
+  return {
     config,
     client: new PowerContextClient({
       baseUrl: config.baseUrl,
@@ -353,6 +383,21 @@ export const PowerContextTuiPlugin: TuiPlugin = async (api) => {
       requestTimeoutMs: config.requestTimeoutMs,
     }),
   }
+}
+
+export const PowerContextTuiPlugin: TuiPlugin = async (api) => {
+  let runtime: PcCommandRuntime
+  try {
+    runtime = createRuntime()
+  } catch (error) {
+    api.ui.toast({
+      variant: 'error',
+      title: 'PowerContext',
+      message: `configuration rejected: ${String(error)}`,
+    })
+    return
+  }
+  const host = v1Host(api)
   api.keymap.registerLayer({
     commands: [{
       name: COMMAND_NAME,
@@ -361,18 +406,63 @@ export const PowerContextTuiPlugin: TuiPlugin = async (api) => {
       namespace: 'palette',
       slashName: 'pc',
       slashAliases: ['powercontext'],
-      run: () => showCommandPrompt(api, runtime),
+      run: () => showCommandPrompt(api, host, runtime),
     }],
   })
   api.slots.register({
     order: 50,
     slots: {
       session_prompt_right(_context, props) {
-        return tokenSavingsView(api, runtime, props.session_id)
+        return tokenSavingsView(host, runtime, props.session_id)
       },
     },
   })
 }
 
-const plugin = { id: `${PLUGIN_NAME}-tui`, tui: PowerContextTuiPlugin } satisfies TuiPluginModule
+export async function PowerContextTuiSetup(context: TuiContext): Promise<(() => void) | void> {
+  let runtime: PcCommandRuntime
+  try {
+    runtime = createRuntime()
+  } catch (error) {
+    context.ui.toast.show({
+      variant: 'error',
+      title: 'PowerContext',
+      message: `configuration rejected: ${String(error)}`,
+    })
+    return
+  }
+  const lifecycle = new AbortController()
+  const host = v2Host(context, lifecycle.signal)
+  // Without a mode, the layer's commands are not offered in the prompt's slash list.
+  context.keymap.layer(() => ({
+    mode: 'global',
+    commands: [{
+      id: COMMAND_NAME,
+      title: 'PowerContext command',
+      group: 'PowerContext',
+      palette: true,
+      slash: { name: 'pc', aliases: ['powercontext'] },
+      run: () => {
+        context.ui.dialog.prompt({ title: 'PowerContext /pc', placeholder: PC_COMMAND_USAGE }).then((value) => {
+          if (value !== undefined) void runCommand(host, runtime, value)
+        }, () => undefined)
+      },
+    }],
+  }))
+  const release = context.ui.slot({
+    append: 'prompt.footer.status',
+    render: (input) => input.sessionID ? tokenSavingsView(host, runtime, input.sessionID) : null,
+  })
+  return () => {
+    release()
+    lifecycle.abort()
+  }
+}
+
+// OpenCode 1 calls `tui` and OpenCode 2 calls `setup`; each ignores the other.
+const plugin: TuiPluginModule & { setup: typeof PowerContextTuiSetup } = {
+  id: `${PLUGIN_NAME}-tui`,
+  tui: PowerContextTuiPlugin,
+  setup: PowerContextTuiSetup,
+}
 export default plugin
