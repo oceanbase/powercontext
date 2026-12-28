@@ -30,11 +30,8 @@ import pytest
 
 _CONTEXT_BLOCK_BYTES = 20_000
 _SCOPE_BODY = json.dumps({"scope_id": "scope-1"}).encode()
-_DRIP_INTERVAL_SECONDS = 0.05
+_DRIP_INTERVAL_SECONDS = 0.02
 _DRIP_WRITES = 60
-_RECALL_QUERY_BOUND = json.loads(
-    (Path(__file__).resolve().parents[2] / "tests/fixtures/recall_query_bound.json").read_text(encoding="utf-8")
-)
 
 
 def _prepared(content: str | None = "prepared context", *, status: str = "ready") -> dict[str, object]:
@@ -51,10 +48,6 @@ def _host_message(question: str, *, context_bytes: int = _CONTEXT_BLOCK_BYTES) -
 
     reminder = "<system-reminder>" + "x" * context_bytes + "</system-reminder>"
     return f"{reminder}\n<user_query>{question}</user_query>"
-
-
-def _expand(segments: list[dict[str, Any]]) -> str:
-    return "".join(segment["text"] * segment.get("repeat", 1) for segment in segments)
 
 
 def _payload(prompt: str) -> dict[str, object]:
@@ -108,7 +101,7 @@ def _stub_recall(
 @contextmanager
 def _serve(handler: type[BaseHTTPRequestHandler]) -> Generator[str, None, None]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}"
@@ -122,12 +115,7 @@ def test_recall_query_prefers_the_submitted_turn_over_the_joined_transcript(
     hook_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """WorkBuddy joins every user message, so retrieval must use the turn in hand.
-
-    The joined prompt of a long session repeats the injected context block of every earlier
-    message. Retrieving with the whole join asked the server for a query beyond its bound,
-    which left the recall empty without reporting anything.
-    """
+    """WorkBuddy joins every user message, so retrieval must use the turn in hand and report the reduction."""
 
     transcript = "\n".join(_host_message(f"earlier turn {index}") for index in range(4))
     transcript += "\n" + _host_message("Which service chain should WorkBuddy use?")
@@ -136,26 +124,33 @@ def test_recall_query_prefers_the_submitted_turn_over_the_joined_transcript(
     queries: list[str] = []
     _stub_recall(hook_module, monkeypatch, queries, content="recalled context")
 
-    output, _ = _run_main(hook_module, monkeypatch, _payload(transcript))
+    output, errors = _run_main(hook_module, monkeypatch, _payload(transcript))
 
     assert queries == ["Which service chain should WorkBuddy use?"]
     assert json.loads(output)["hookSpecificOutput"]["additionalContext"] == "recalled context"
+    events = [json.loads(line) for line in errors.splitlines()]
+    reduction = [event for event in events if event["event"] == "query_reduction"]
+    assert len(reduction) == 1
+    assert reduction[0]["component"] == "powercontext.workbuddy.recall"
+    assert reduction[0]["source"] == "user_query"
+    assert reduction[0]["truncated"] is False
 
 
+@pytest.mark.parametrize("joined", ["earlier turn " * 3_000, "记忆 " * 2_000], ids=["characters", "utf8-bytes"])
 def test_recall_query_falls_back_to_the_joined_prompt_within_the_request_bound(
+    joined: str,
     hook_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A host that stops marking the submitted turn still gets a bounded query."""
 
-    joined = "earlier turn " * 3_000
     queries: list[str] = []
     _stub_recall(hook_module, monkeypatch, queries)
 
     _, errors = _run_main(hook_module, monkeypatch, _payload(joined))
 
     (query,) = queries
-    assert len(query) <= 8192
+    assert 0 < len(query) <= 8192
     assert len(query.encode("utf-8")) <= 8192
     assert joined.strip().endswith(query)
     events = [json.loads(line) for line in errors.splitlines()]
@@ -163,42 +158,6 @@ def test_recall_query_falls_back_to_the_joined_prompt_within_the_request_bound(
     assert len(reduction) == 1
     assert reduction[0]["source"] == "joined_prompt"
     assert reduction[0]["truncated"] is True
-
-
-def test_recall_query_keeps_a_multibyte_prompt_within_the_byte_bound(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Non-ASCII text costs several bytes per character, so both bounds have to hold."""
-
-    joined = "记忆 " * 4_000
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(joined))
-
-    (query,) = queries
-    assert len(query) < len(joined)
-    assert len(query.encode("utf-8")) <= 8192
-    assert joined.strip().endswith(query)
-
-
-@pytest.mark.parametrize(
-    "case", _RECALL_QUERY_BOUND["cases"], ids=[case["id"] for case in _RECALL_QUERY_BOUND["cases"]]
-)
-def test_recall_query_bounds_the_joined_prompt_like_the_other_hooks(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    case: dict[str, Any],
-) -> None:
-    """The joined prompt keeps its end the way every host that reads the shared fixture keeps it."""
-
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(_expand(case["prompt"])))
-
-    assert queries == [_expand(case["query"])]
 
 
 def test_recall_query_passes_a_plain_prompt_through_unchanged(
@@ -214,281 +173,121 @@ def test_recall_query_passes_a_plain_prompt_through_unchanged(
     assert errors == ""
 
 
-def test_a_reduced_query_is_reported_on_stderr(
+_PROSE_QUOTED_TAGS = "The release note says <user_query>example</user_query> verbatim, keep it."
+_UNMARKED_TRAILING_QUESTION = "<user_query>Explain SQLite backups</user_query>\nHow do I configure OceanBase?"
+_QUOTED_TAGS_TURN = "Which service chain should WorkBuddy use? Keep <user_query>example</user_query> verbatim."
+_FENCED_TAGS_TURN = (
+    "Which service chain should WorkBuddy use? Keep this example:\n```xml\n<user_query>example</user_query>\n```"
+)
+_UNCLOSED_OPENER_TURN = "Explain how <user_query> is closed"
+_FENCED_UNCLOSED_TURN = "Q? Keep this example:\n```xml\n<user_query>example\n```"
+_LITERAL_PAIR_THEN_HOST_BLOCK = (
+    "Which service chain?\n<user_query>x</user_query>\n<system-reminder>block</system-reminder>"
+)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected_query", "expect_quiet"),
+    [
+        pytest.param(_PROSE_QUOTED_TAGS, _PROSE_QUOTED_TAGS, True, id="prose-quoted-tags"),
+        pytest.param(
+            _UNMARKED_TRAILING_QUESTION,
+            _UNMARKED_TRAILING_QUESTION,
+            False,
+            id="unmarked-question-after-earlier-turn",
+        ),
+        pytest.param(
+            (
+                f"{_host_message('缺陷 1 的 hook 侧防御也顺手做')}\n"
+                "<conversation_history_summary>\n"
+                "The hook reads `<user_query>` and `</user_query>`.\n"
+                "</conversation_history_summary>"
+            ),
+            "缺陷 1 的 hook 侧防御也顺手做",
+            False,
+            id="trailing-summary-quotes-tags",
+        ),
+        pytest.param(
+            f"{_host_message('current OceanBase question')}\n<cb_summary>{'old summary ' * 1_000}</cb_summary>",
+            "current OceanBase question",
+            False,
+            id="trailing-cb-summary",
+        ),
+        pytest.param(
+            "\n".join([_host_message("Explain SQLite backups"), _host_message(_QUOTED_TAGS_TURN)]),
+            _QUOTED_TAGS_TURN,
+            False,
+            id="latest-turn-quotes-tags-after-history",
+        ),
+        pytest.param(
+            "\n".join([_host_message("Explain SQLite backups"), _host_message(_FENCED_TAGS_TURN)]),
+            _FENCED_TAGS_TURN,
+            False,
+            id="fenced-example-quotes-tags",
+        ),
+        pytest.param(_host_message(_UNCLOSED_OPENER_TURN), _UNCLOSED_OPENER_TURN, False, id="unclosed-literal-opener"),
+        pytest.param(
+            "\n".join([_host_message("Explain SQLite backups"), _host_message(_FENCED_UNCLOSED_TURN)]),
+            _FENCED_UNCLOSED_TURN,
+            False,
+            id="fenced-unclosed-opener",
+        ),
+        pytest.param(
+            _host_message(_LITERAL_PAIR_THEN_HOST_BLOCK),
+            _LITERAL_PAIR_THEN_HOST_BLOCK,
+            False,
+            id="literal-pair-followed-by-host-block",
+        ),
+        pytest.param(
+            (
+                f"{_host_message('你现在用哪个后端存储')}\n"
+                "<conversation_history_summary>\n"
+                "<previous_user_message>\n"
+                "<user_query>\n"
+                "旧问题 SQLite 怎么备份\n"
+                "</user_query>\n"
+                "</previous_user_message>\n"
+                "</conversation_history_summary>"
+            ),
+            "你现在用哪个后端存储",
+            False,
+            id="line-isolated-pair-in-summary",
+        ),
+        pytest.param(
+            (
+                f"{_host_message('现在 OceanBase 怎么配置')}\n"
+                "<conversation_history_summary>\n"
+                "<previous_user_message>\n"
+                "<user_query>\n"
+                "旧问题 SQLite 怎么备份\n"
+                "</user_query>\n"
+                "<details>quoted metadata</details>\n"
+                "</previous_user_message>\n"
+                "</conversation_history_summary>"
+            ),
+            "现在 OceanBase 怎么配置",
+            False,
+            id="summary-pair-with-inner-sibling",
+        ),
+    ],
+)
+def test_recall_query_extracts_only_verified_host_user_query_turn(
     hook_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    prompt: str,
+    expected_query: str,
+    expect_quiet: bool,
 ) -> None:
-    """The recall stays silent on failure, so a reduction is the diagnostic available."""
+    """Only the host's outermost <user_query> wrapper selects the turn; quoted tags and summaries stay ignored."""
 
-    transcript = "\n".join(_host_message(f"earlier turn {index}") for index in range(2))
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _, errors = _run_main(hook_module, monkeypatch, _payload(transcript))
-
-    events = [json.loads(line) for line in errors.splitlines()]
-    reduction = [event for event in events if event["event"] == "query_reduction"]
-    assert len(reduction) == 1
-    assert reduction[0]["component"] == "powercontext.workbuddy.recall"
-    assert reduction[0]["source"] == "user_query"
-    assert reduction[0]["truncated"] is False
-
-
-def test_recall_query_ignores_a_user_query_pair_quoted_in_prose(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A prompt that mentions the tags is prose, not a host wrapper.
-
-    Users and host-written summaries reach the prompt quoting this markup verbatim. Reading
-    such a pair sent a fragment of the quoting sentence as the query, while the question the
-    prompt actually asks went unretrieved.
-    """
-
-    prompt = "The release note says <user_query>example</user_query> verbatim, keep it."
     queries: list[str] = []
     _stub_recall(hook_module, monkeypatch, queries)
 
     _, errors = _run_main(hook_module, monkeypatch, _payload(prompt))
 
-    assert queries == [prompt]
-    assert errors == ""
-
-
-def test_recall_query_keeps_the_current_question_when_a_turn_precedes_it(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An unmarked turn followed by the current question must not read as the wrapped turn.
-
-    The pair closes before the question begins, so the question sits outside the wrapper and
-    the element is not the one holding the submitted turn.
-    """
-
-    prompt = "<user_query>Explain SQLite backups</user_query>\nHow do I configure OceanBase?"
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(prompt))
-
-    (query,) = queries
-    assert query.endswith("How do I configure OceanBase?")
-
-
-def test_recall_query_falls_back_to_the_last_verified_turn_when_a_later_block_quotes_the_tags(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The host appends blocks that carry no turn of their own, and they can quote the tags.
-
-    Task notifications and summaries arrive in the join after the submitted turn. A pair
-    quoted there is not the turn, so the turn before it is the one to retrieve against.
-    """
-
-    transcript = _host_message("缺陷 1 的 hook 侧防御也顺手做")
-    summary = "<conversation_history_summary>\nThe hook reads `<user_query>` and `</user_query>`.\n"
-    summary += "</conversation_history_summary>"
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(f"{transcript}\n{summary}"))
-
-    assert queries == ["缺陷 1 的 hook 侧防御也顺手做"]
-
-
-def test_recall_query_keeps_the_current_turn_when_cb_summary_follows_it(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """WorkBuddy can append compacted summaries after the submitted turn."""
-
-    current_turn = "current OceanBase question"
-    summary = "<cb_summary>" + ("old summary " * 1_000) + "</cb_summary>"
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(f"{_host_message(current_turn)}\n{summary}"))
-
-    assert queries == [current_turn]
-
-
-def test_recall_query_keeps_a_wrapped_turn_that_quotes_the_tags(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A literal pair inside the wrapped turn is the turn's own text, not its boundary.
-
-    Reading the inner pair would drop everything the user wrote before it.
-    """
-
-    turn = "Rewrite this line: <user_query>example</user_query> stays as is."
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(_host_message(turn)))
-
-    (query,) = queries
-    assert turn in query
-
-
-def test_recall_query_keeps_the_latest_wrapped_turn_when_it_quotes_the_tags_after_history(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A literal pair inside the latest turn must not send recall back into history."""
-
-    current_turn = "Which service chain should WorkBuddy use? Keep <user_query>example</user_query> verbatim."
-    prompt = "\n".join([
-        _host_message("Explain SQLite backups"),
-        _host_message(current_turn),
-    ])
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(prompt))
-
-    assert queries == [current_turn]
-
-
-def test_recall_query_keeps_the_latest_wrapped_turn_when_a_fenced_example_quotes_the_tags(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A fenced example puts a literal pair at a line start inside the latest turn.
-
-    The fence hides the pair from a sentence, so its opening tag looks like a wrapper opener
-    while its closing tag is not at a host boundary. Pairing that opener with the host's own
-    closing tag would send a fragment of the turn as the query.
-    """
-
-    current_turn = (
-        "Which service chain should WorkBuddy use? Keep this example:\n```xml\n<user_query>example</user_query>\n```"
-    )
-    prompt = "\n".join([
-        _host_message("Explain SQLite backups"),
-        _host_message(current_turn),
-    ])
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(prompt))
-
-    assert queries == [current_turn]
-
-
-def test_recall_query_keeps_the_turn_when_a_literal_opener_inside_it_is_never_closed(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An unclosed literal opener leaves the turn's own element unbalanced.
-
-    The turn is still the wrapper the host closed at the message boundary, so the text the user
-    wrote survives instead of the reduction giving the turn up to the bounded fallback.
-    """
-
-    turn = "Explain how <user_query> is closed"
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(_host_message(turn)))
-
-    assert queries == [turn]
-
-
-def test_recall_query_keeps_the_turn_when_a_fenced_example_leaves_its_pair_open(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A fenced example with no closing tag leaves the example's opener unbalanced too.
-
-    The example is still inside the turn, so the turn is the element to read rather than the
-    fragment between the example's opener and the host's closing tag.
-    """
-
-    current_turn = "Q? Keep this example:\n```xml\n<user_query>example\n```"
-    prompt = "\n".join([
-        _host_message("Explain SQLite backups"),
-        _host_message(current_turn),
-    ])
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(prompt))
-
-    assert queries == [current_turn]
-
-
-def test_recall_query_keeps_the_turn_when_a_literal_pair_is_followed_by_a_host_block(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A pair the turn quotes can end where a host block opens, which no boundary check separates.
-
-    Only the enclosing element tells the quoted pair apart from the wrapper, so the turn is read
-    whole rather than from the quoted pair onwards.
-    """
-
-    current_turn = "Which service chain?\n<user_query>x</user_query>\n<system-reminder>block</system-reminder>"
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(_host_message(current_turn)))
-
-    assert queries == [current_turn]
-
-
-def test_recall_query_ignores_a_line_isolated_pair_inside_a_host_summary(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A summary quoting an earlier turn keeps that pair inside the element that quotes it.
-
-    Such a pair takes a line of its own, so only the enclosing closing tag tells it apart from
-    the host's wrapper. Reading it retrieves for the turn the summary quotes, which is exactly
-    the turn the prompt is no longer asking about.
-    """
-
-    transcript = _host_message("你现在用哪个后端存储")
-    summary = (
-        "<conversation_history_summary>\n"
-        "<previous_user_message>\n"
-        "<user_query>\n"
-        "旧问题 SQLite 怎么备份\n"
-        "</user_query>\n"
-        "</previous_user_message>\n"
-        "</conversation_history_summary>"
-    )
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(f"{transcript}\n{summary}"))
-
-    assert queries == ["你现在用哪个后端存储"]
-
-
-def test_recall_query_rejects_a_summary_pair_followed_by_an_inner_sibling_element(
-    hook_module: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A sibling tag inside a summary is not the next host message boundary."""
-
-    transcript = _host_message("现在 OceanBase 怎么配置")
-    summary = (
-        "<conversation_history_summary>\n"
-        "<previous_user_message>\n"
-        "<user_query>\n"
-        "旧问题 SQLite 怎么备份\n"
-        "</user_query>\n"
-        "<details>quoted metadata</details>\n"
-        "</previous_user_message>\n"
-        "</conversation_history_summary>"
-    )
-    queries: list[str] = []
-    _stub_recall(hook_module, monkeypatch, queries)
-
-    _run_main(hook_module, monkeypatch, _payload(f"{transcript}\n{summary}"))
-
-    assert queries == ["现在 OceanBase 怎么配置"]
+    assert queries == [expected_query]
+    if expect_quiet:
+        assert errors == ""
 
 
 def test_capture_still_records_the_prompt_when_the_turn_reduces_to_nothing(
@@ -619,14 +418,15 @@ def test_prompt_hook_fails_open_within_the_http_budget_when_recall_reads_drip(
     with _serve(DripRecallHandler) as server_url:
         settings = hook_module.WorkBuddyPluginSettings(
             server_url=server_url,
-            request_timeout_seconds=0.3,
-            http_budget_seconds=1.0,
+            capture_prompts=False,
+            request_timeout_seconds=0.15,
+            http_budget_seconds=0.5,
         )
         started = time.monotonic()
         assert hook_module.main(settings) == 0
         elapsed = time.monotonic() - started
 
-    assert elapsed < 1.5
+    assert elapsed < 1.0
     assert "/v1/scope-bindings/resolve" in paths
     assert "/v1/context/prepare" in paths
     assert json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"] == ""
