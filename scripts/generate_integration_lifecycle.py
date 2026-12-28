@@ -96,6 +96,11 @@ TYPESCRIPT_COPIES = {
         f"{_OPENCODE}/src/git-worktree.ts",
         f"{_PI}/src/git-worktree.ts",
     ),
+    "host-config.ts": (
+        f"{_DSH}/src/host-config.ts",
+        f"{_OPENCODE}/src/host-config.ts",
+        f"{_PI}/src/host-config.ts",
+    ),
     "memory-compatibility.ts": (
         f"{_DSH}/src/memory-compatibility.ts",
         f"{_OPENCODE}/src/memory-compatibility.ts",
