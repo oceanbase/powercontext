@@ -23,6 +23,7 @@ from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from importlib.util import find_spec
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, unquote, urlsplit
 from weakref import WeakKeyDictionary, WeakSet
@@ -290,7 +291,17 @@ class _StatementCursor(Cursor):
 
     def __init__(self, connection: Connection) -> None:
         # Only the worker may use the native connection, so the first job opens the native cursor.
-        super().__init__(connection, cast(sqlite3.Cursor, None))
+        # Until then, a stand-in answers like an unused cursor and keeps the caller's settings.
+        native = connection._connection
+        unused = SimpleNamespace(
+            connection=native,
+            row_factory=getattr(native, "row_factory", None),
+            arraysize=1,
+            rowcount=-1,
+            lastrowid=None,
+            description=None,
+        )
+        super().__init__(connection, cast(sqlite3.Cursor, unused))
         self._open = False
         self._rows: list[Any] = []
 
@@ -301,6 +312,10 @@ class _StatementCursor(Cursor):
     @override
     async def executemany(self, sql: str, parameters: Iterable[Iterable[Any]]) -> Cursor:
         return await self._start(sqlite3.Cursor.executemany, sql, parameters)
+
+    @override
+    async def executescript(self, sql_script: str) -> Cursor:
+        return await self._start(sqlite3.Cursor.executescript, sql_script)
 
     @override
     async def fetchone(self) -> Any:
@@ -330,13 +345,15 @@ class _StatementCursor(Cursor):
             await self._read(list)
         self._rows = []
 
-    async def _start(self, run: Callable[..., Any], sql: str, parameters: Iterable[Any]) -> Cursor:
+    async def _start(self, run: Callable[..., Any], *arguments: Any) -> Cursor:
         # A closed driver raises here the error that SQLAlchemy recognizes as a lost connection.
         native = self._conn._conn
 
         def statement() -> list[Any]:
+            settings = self._cursor.arraysize, self._cursor.row_factory
             self._cursor = native.cursor()
-            run(self._cursor, sql, parameters)
+            self._cursor.arraysize, self._cursor.row_factory = settings
+            run(self._cursor, *arguments)
             return self._cursor.fetchmany(_FIRST_ROWS)
 
         self._open, self._rows = True, []

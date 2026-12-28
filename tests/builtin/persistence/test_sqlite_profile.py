@@ -895,6 +895,30 @@ def test_statements_report_every_row(count) -> None:
     asyncio.run(scenario())
 
 
+def test_raw_driver_cursor_keeps_the_driver_api() -> None:
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=()) as profile,
+            profile.database.engine.connect() as connection,
+        ):
+            driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
+            async with driver.cursor() as cursor:
+                assert (cursor.rowcount, cursor.lastrowid, cursor.description) == (-1, None, None)
+                assert await cursor.fetchmany() == []
+                await cursor.executescript(
+                    "CREATE TEMP TABLE probe (value INTEGER); INSERT INTO probe VALUES (1), (2), (3);"
+                )
+            async with driver.cursor() as cursor:
+                cursor.row_factory = sqlite3.Row
+                cursor.arraysize = 3
+                # Both settings belong to the cursor, not to one statement.
+                for _ in range(2):
+                    await cursor.execute("SELECT value FROM probe ORDER BY value")
+                    assert [row["value"] for row in await cursor.fetchmany()] == [1, 2, 3]
+
+    asyncio.run(scenario())
+
+
 def test_closing_a_stream_early_ends_its_statement() -> None:
     async def scenario() -> None:
         async with (
