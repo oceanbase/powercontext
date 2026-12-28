@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -326,56 +327,50 @@ class StatisticsRepository:
     async def record_recall(
         self,
         connection: AsyncConnection,
-        scope_id: str,
-        usage_date: date,
-        measurement: RecallTokenMeasurement,
+        records: Sequence[tuple[str, date, RecallTokenMeasurement]],
         /,
     ) -> None:
-        scope = validate_scope_id(scope_id)
-        values = {
-            "scope_id": scope,
-            "usage_date": usage_date,
-            "estimator_id": measurement.estimator.estimator_id,
-            "estimator_version": measurement.estimator.version,
-            "preparations": 1,
-            "ready_preparations": int(measurement.ready),
-            "comparable_preparations": int(measurement.comparable),
-            "baseline_tokens": measurement.baseline_tokens,
-            "recalled_tokens": measurement.recalled_tokens,
-        }
+        """Atomically add measurements, combined into one row per Scope, UTC day and estimator."""
+
+        keys = ("scope_id", "usage_date", "estimator_id", "estimator_version")
+        counters = (
+            "preparations",
+            "ready_preparations",
+            "comparable_preparations",
+            "baseline_tokens",
+            "recalled_tokens",
+        )
+        totals: defaultdict[tuple[str, date, str, str], Counter[str]] = defaultdict(Counter)
+        for scope_id, usage_date, measurement in records:
+            estimator = measurement.estimator
+            totals[validate_scope_id(scope_id), usage_date, estimator.estimator_id, estimator.version].update(
+                preparations=1,
+                ready_preparations=int(measurement.ready),
+                comparable_preparations=int(measurement.comparable),
+                baseline_tokens=measurement.baseline_tokens,
+                recalled_tokens=measurement.recalled_tokens,
+            )
+        if not totals:
+            return
+        rows = [
+            {**dict(zip(keys, key, strict=True)), **{name: total[name] for name in counters}}
+            for key, total in totals.items()
+        ]
         dialect = connection.dialect.name
         if dialect == "sqlite":
-            statement = sqlite_insert(RECALL_TOKEN_DAILY_TABLE).values(**values)
-            incoming = statement.excluded
+            statement = sqlite_insert(RECALL_TOKEN_DAILY_TABLE)
             statement = statement.on_conflict_do_update(
-                index_elements=["scope_id", "usage_date", "estimator_id", "estimator_version"],
-                set_={
-                    name: RECALL_TOKEN_DAILY_TABLE.c[name] + incoming[name]
-                    for name in (
-                        "preparations",
-                        "ready_preparations",
-                        "comparable_preparations",
-                        "baseline_tokens",
-                        "recalled_tokens",
-                    )
-                },
+                index_elements=keys,
+                set_={name: RECALL_TOKEN_DAILY_TABLE.c[name] + statement.excluded[name] for name in counters},
             )
         elif dialect == "mysql":
-            statement = mysql_insert(RECALL_TOKEN_DAILY_TABLE).values(**values)
-            incoming = statement.inserted
+            statement = mysql_insert(RECALL_TOKEN_DAILY_TABLE)
             statement = statement.on_duplicate_key_update(**{
-                name: RECALL_TOKEN_DAILY_TABLE.c[name] + incoming[name]
-                for name in (
-                    "preparations",
-                    "ready_preparations",
-                    "comparable_preparations",
-                    "baseline_tokens",
-                    "recalled_tokens",
-                )
+                name: RECALL_TOKEN_DAILY_TABLE.c[name] + statement.inserted[name] for name in counters
             })
         else:
             raise InvalidRepositoryArgumentError("dialect", f"unsupported database dialect: {dialect}")
-        await connection.execute(statement)
+        await connection.execute(statement, rows)
 
     async def record_recall_effort(
         self,

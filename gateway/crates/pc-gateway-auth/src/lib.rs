@@ -99,6 +99,16 @@ pub enum AuthError {
     Store,
 }
 
+/// Local file state only. A readable grant may still need renewal or lack provider access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialStatus {
+    Available,
+    Missing,
+    Unreadable,
+    CliManaged,
+}
+
 /// This value intentionally does not implement Debug or Serialize.
 pub struct SubscriptionAuth {
     path: PathBuf,
@@ -146,6 +156,39 @@ impl SubscriptionAuth {
             Provider::Kimi(_) => Subscription::Kimi,
             Provider::Gemini(_) => Subscription::Gemini,
             Provider::Claude => Subscription::Claude,
+        }
+    }
+
+    /// Reuse the provider's local checks without locking, refreshing, discovering a
+    /// remote project or invoking a CLI. Never return credential data or file errors.
+    pub fn credential_status(&self) -> CredentialStatus {
+        let path = &self.path;
+        if !matches!(self.provider, Provider::Claude) {
+            match path.metadata() {
+                Ok(meta) if meta.is_file() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return CredentialStatus::Missing;
+                }
+                _ => return CredentialStatus::Unreadable,
+            }
+        }
+        let readable = match &self.provider {
+            Provider::Claude => return CredentialStatus::CliManaged,
+            Provider::Codex => codex::headers(path).is_ok(),
+            Provider::Copilot(provider) => provider.headers(path).is_ok(),
+            Provider::Grok(_) => grok::check_credentials(path).is_ok(),
+            Provider::Qwen(_) => managed::load(path, "qwen").is_ok(),
+            Provider::Kimi(_) => managed::load(path, "kimi")
+                .and_then(|data| kimi::identity(&data))
+                .is_ok(),
+            Provider::Gemini(_) => oauth::now_seconds()
+                .and_then(|now| gemini::local_headers(path, now))
+                .is_ok(),
+        };
+        if readable {
+            CredentialStatus::Available
+        } else {
+            CredentialStatus::Unreadable
         }
     }
 

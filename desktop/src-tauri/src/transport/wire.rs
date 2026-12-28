@@ -526,6 +526,29 @@ impl ArtifactRevision {
     }
 }
 
+/// AtomicMemoryChannelScores : The values measured for each channel of one hit. Only the channels in matched_by are present.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryChannelScores {
+    #[ts(optional)]
+    #[serde(rename = "text", skip_serializing_if = "Option::is_none")]
+    pub text: Option<AtomicMemoryTextScore>,
+    #[ts(optional)]
+    #[serde(rename = "vector", skip_serializing_if = "Option::is_none")]
+    pub vector: Option<AtomicMemoryVectorScore>,
+}
+
+impl AtomicMemoryChannelScores {
+    /// The values measured for each channel of one hit. Only the channels in matched_by are present.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new() -> AtomicMemoryChannelScores {
+        AtomicMemoryChannelScores {
+            text: None,
+            vector: None,
+        }
+    }
+}
+
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
 )]
@@ -665,11 +688,14 @@ impl AtomicMemoryRecord {
 pub struct AtomicMemorySearchHit {
     #[serde(rename = "memory")]
     pub memory: AtomicMemoryRecord,
-    /// Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights.
+    /// Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits.
     #[serde(rename = "score")]
     pub score: f64,
     #[serde(rename = "matched_by")]
     pub matched_by: Vec<MatchedBy>,
+    #[ts(optional)]
+    #[serde(rename = "scores", skip_serializing_if = "Option::is_none")]
+    pub scores: Option<AtomicMemoryChannelScores>,
 }
 
 impl AtomicMemorySearchHit {
@@ -683,6 +709,7 @@ impl AtomicMemorySearchHit {
             memory,
             score,
             matched_by,
+            scores: None,
         }
     }
 }
@@ -773,6 +800,52 @@ impl AtomicMemoryStateResponse {
             state,
             state_version,
             merged_into_id,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryTextScore {
+    /// The lexical score normalized to 0 to 1, where higher is a stronger match.
+    #[serde(rename = "relevance")]
+    pub relevance: f64,
+    /// The score as the lexical backend reported it. Its range depends on the backend.
+    #[serde(rename = "raw")]
+    pub raw: f64,
+    /// The lexical backend that produced raw.
+    #[serde(rename = "metric")]
+    pub metric: String,
+}
+
+impl AtomicMemoryTextScore {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(relevance: f64, raw: f64, metric: String) -> AtomicMemoryTextScore {
+        AtomicMemoryTextScore {
+            relevance,
+            raw,
+            metric,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryVectorScore {
+    /// Cosine similarity between the query and the memory vectors. Higher is a stronger match.
+    #[serde(rename = "similarity")]
+    pub similarity: f64,
+    /// The Euclidean distance between the unit vectors, as the index reported it.
+    #[serde(rename = "distance")]
+    pub distance: f64,
+}
+
+impl AtomicMemoryVectorScore {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(similarity: f64, distance: f64) -> AtomicMemoryVectorScore {
+        AtomicMemoryVectorScore {
+            similarity,
+            distance,
         }
     }
 }
@@ -1268,6 +1341,49 @@ impl ContractVersion {
     }
 }
 
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CreateScopeRequest {
+    #[serde(rename = "title")]
+    pub title: String,
+    #[serde(rename = "summary")]
+    pub summary: String,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "parent_scope_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_scope_id: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "context_references", skip_serializing_if = "Option::is_none")]
+    pub context_references: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(
+        rename = "external_references",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub external_references: Option<Vec<ScopeExternalReference>>,
+    #[serde(rename = "idempotency_key")]
+    pub idempotency_key: String,
+}
+
+impl CreateScopeRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(title: String, summary: String, idempotency_key: String) -> CreateScopeRequest {
+        CreateScopeRequest {
+            title,
+            summary,
+            parent_scope_id: None,
+            context_references: None,
+            external_references: None,
+            idempotency_key,
+        }
+    }
+}
+
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
 )]
@@ -1732,7 +1848,7 @@ pub struct GetStatsRequest {
     #[ts(optional)]
     #[serde(rename = "period", skip_serializing_if = "Option::is_none")]
     pub period: Option<StatsPeriod>,
-    /// Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
+    /// Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history.
     #[ts(optional)]
     #[serde(rename = "include_processing", skip_serializing_if = "Option::is_none")]
     pub include_processing: Option<bool>,
@@ -2369,7 +2485,7 @@ impl std::fmt::Display for PreparedContextSchema {
     }
 }
 
-/// ProcessingObservation : Durable invocation counters plus an optional local scheduler sample. Acknowledgement is not artifact creation. Missing local coverage does not imply stopped work.
+/// ProcessingObservation : Durable invocation counters plus the scheduling state read from the Scope's processing intent, which only a process that runs background processing reports. Acknowledgement is not artifact creation. A missing scheduling state does not imply stopped work.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessingObservation {
@@ -2409,7 +2525,7 @@ pub struct ProcessingObservation {
     #[ts(optional)]
     #[serde(rename = "clean_generation", skip_serializing_if = "Option::is_none")]
     pub clean_generation: Option<i64>,
-    /// Local lower bound, not the durable age of all pending work.
+    /// When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2474,7 +2590,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub block_code: Option<Option<String>>,
-    /// Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message.
+    /// Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2494,7 +2610,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_error_stage: Option<Option<String>>,
-    /// UTC time the local supervisor observed this failure, not the child event time or a durable history.
+    /// UTC database time at which the failure was reported, not the child event time or a durable history.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2504,7 +2620,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_error_at: Option<Option<String>>,
-    /// Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label.
+    /// Existing execution identity of the invocation that reported the failure. Not a metric label.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2514,7 +2630,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_error_worker_id: Option<Option<String>>,
-    /// Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation.
+    /// Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2527,7 +2643,7 @@ pub struct ProcessingObservation {
 }
 
 impl ProcessingObservation {
-    /// Durable invocation counters plus an optional local scheduler sample. Acknowledgement is not artifact creation. Missing local coverage does not imply stopped work.
+    /// Durable invocation counters plus the scheduling state read from the Scope's processing intent, which only a process that runs background processing reports. Acknowledgement is not artifact creation. A missing scheduling state does not imply stopped work.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         binding: String,
@@ -4227,6 +4343,49 @@ impl TopicMemoryWriteContent {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateScopeRequest {
+    #[serde(rename = "expected_version")]
+    pub expected_version: i64,
+    #[serde(rename = "title")]
+    pub title: String,
+    #[serde(rename = "summary")]
+    pub summary: String,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "parent_scope_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_scope_id: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "context_references", skip_serializing_if = "Option::is_none")]
+    pub context_references: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(
+        rename = "external_references",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub external_references: Option<Vec<ScopeExternalReference>>,
+}
+
+impl UpdateScopeRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(expected_version: i64, title: String, summary: String) -> UpdateScopeRequest {
+        UpdateScopeRequest {
+            expected_version,
+            title,
+            summary,
+            parent_scope_id: None,
+            context_references: None,
+            external_references: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct UsageStatistics {
     #[serde(rename = "period")]
     pub period: ResolvedUsagePeriod,
@@ -4274,6 +4433,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         format!("type ArtifactReadFamily = {};", <String as ts_rs::TS>::name(config)),
         <ArtifactReference as ts_rs::TS>::decl(config),
         <ArtifactRevision as ts_rs::TS>::decl(config),
+        <AtomicMemoryChannelScores as ts_rs::TS>::decl(config),
         <AtomicMemoryContentSchema as ts_rs::TS>::decl(config),
         <AtomicMemoryInput as ts_rs::TS>::decl(config),
         <AtomicMemoryLifecycleRequest as ts_rs::TS>::decl(config),
@@ -4284,6 +4444,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <AtomicMemorySearchMode as ts_rs::TS>::decl(config),
         <AtomicMemoryState as ts_rs::TS>::decl(config),
         <AtomicMemoryStateResponse as ts_rs::TS>::decl(config),
+        <AtomicMemoryTextScore as ts_rs::TS>::decl(config),
+        <AtomicMemoryVectorScore as ts_rs::TS>::decl(config),
         <AtomicMemoryWriteContent as ts_rs::TS>::decl(config),
         <BootstrapDeliveryReading as ts_rs::TS>::decl(config),
         <BootstrapDeliveryStatistics as ts_rs::TS>::decl(config),
@@ -4299,6 +4461,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ContextProtectionCapabilities as ts_rs::TS>::decl(config),
         <ContextProtectionCapabilitiesLimits as ts_rs::TS>::decl(config),
         <ContractVersion as ts_rs::TS>::decl(config),
+        <CreateScopeRequest as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),
         <EditStatus as ts_rs::TS>::decl(config),
         <Effect as ts_rs::TS>::decl(config),
@@ -4416,6 +4579,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <TokenEstimatorProfile as ts_rs::TS>::decl(config),
         <TopicMemoryWriteContent as ts_rs::TS>::decl(config),
         <Type as ts_rs::TS>::decl(config),
+        <UpdateScopeRequest as ts_rs::TS>::decl(config),
         <UsageStatistics as ts_rs::TS>::decl(config),
     ]
 }

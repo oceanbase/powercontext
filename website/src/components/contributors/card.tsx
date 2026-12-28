@@ -19,6 +19,7 @@
 import { ArrowUpRight, Download, FlipHorizontal2, Link2 } from 'lucide-react';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { ThemedCardFace } from './card-face';
+import { useFestive } from './festive/use-festive';
 import { saveCard } from './save-card';
 import type { Contributor, LanguageKey } from '@/lib/contributor-types';
 import { absoluteSiteUrl } from '@/lib/urls';
@@ -79,6 +80,7 @@ export function Card({
   /** How far the plate rises in mid-turn, as a share of its width. */
   lift?: number;
 }) {
+  const festive = useFestive();
   const [localBack, setBack] = useState(false);
   const back = backOverride ?? localBack;
   const toggle = onFlip ?? (() => setBack((value) => !value));
@@ -287,7 +289,7 @@ export function Card({
               data-side={reverse ? 'back' : 'front'}
               aria-hidden={back !== reverse}
             >
-              <ThemedCardFace back={reverse} person={person} lang={lang} />
+              <ThemedCardFace back={reverse} person={person} lang={lang} festive={festive} />
               <span className={styles.shade} />
               <span className={styles.glare} />
             </span>

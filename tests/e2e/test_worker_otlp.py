@@ -85,7 +85,8 @@ def _receiver(timeout=False, *, log_events=None):
                 self.end_headers()
             else:
                 if timeout:
-                    time.sleep(0.5)
+                    # Longer than the generation timeout, which leaves the child time to send the request first.
+                    time.sleep(2)
                     self.send_response(503)
                     self.end_headers()
                 else:
@@ -195,19 +196,11 @@ def _report_pid(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProces
 
 
 def _assignment(i: int) -> ArtifactProcessingWorkAssignment:
-    from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
-
     return ArtifactProcessingWorkAssignment(
         binding_name="memory-source-window",
         scope_id=f"scope-{i}",
         artifact_family="memory",
         claimed_request_generation=1,
-        fence=ArtifactProcessingFence(
-            supervisor_group="global",
-            holder_id="owner",
-            supervisor_generation=1,
-            lease_mode="single-process",
-        ),
         worker_id=f"attempt-{i}",
     )
 
@@ -404,7 +397,7 @@ def test_builtin_spawned_worker_exports_model_and_execution_spans_to_otlp(
                 inference=InferenceConfig(
                     generation_model="openai-chat:fixture",
                     generation_base_url=endpoint + "/model",
-                    generation_timeout_seconds=0.1 if timeout else 30,
+                    generation_timeout_seconds=0.5 if timeout else 30,
                 ),
                 runtime=RuntimeConfig.model_validate({
                     "artifact_processing_families": (family,),

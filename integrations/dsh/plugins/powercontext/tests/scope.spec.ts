@@ -22,7 +22,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { formatScopeRouting, resolveScopeId } from '../src/scope.ts'
 
-type BindingInput = { binding_keys: { external_id: string }[] }
+type BindingInput = { binding_keys: { integration: string; kind: string; external_id: string }[] }
 
 // A checkout and a linked worktree of it, each with the same subdirectory, under a real temporary directory.
 function gitLayout(): { root: string; checkout: string; worktree: string } {
@@ -51,18 +51,24 @@ describe('Scope binding', () => {
   })
 
   it('delegates explicit, durable, and default precedence to the Server', async () => {
-    const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scp_00000000000000000000000000' } })
-    const client = { request } as never
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pc-dsh-scope-')))
+    try {
+      const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scp_00000000000000000000000000' } })
+      const client = { request } as never
 
-    await expect(resolveScopeId(client, '/workspace', 'explicit-scope')).resolves.toBe(
-      'scp_00000000000000000000000000',
-    )
-    const [operation, input] = request.mock.calls[0]
-    expect(operation).toBe('resolve_scope_binding')
-    expect(input.explicit_scope_id).toBe('explicit-scope')
-    expect(input.binding_keys).toHaveLength(1)
-    expect(input.binding_keys[0]).toMatchObject({ integration: 'dsh', kind: 'workspace' })
-    expect(input.binding_keys[0].external_id).not.toContain('/workspace')
+      await expect(resolveScopeId(client, dir, 'explicit-scope')).resolves.toBe(
+        'scp_00000000000000000000000000',
+      )
+      const [operation, input] = request.mock.calls[0]
+      expect(operation).toBe('resolve_scope_binding')
+      expect(input.explicit_scope_id).toBe('explicit-scope')
+      expect(input.binding_keys).toHaveLength(2)
+      expect(input.binding_keys[0]).toMatchObject({ integration: 'shared', kind: 'workspace' })
+      expect(input.binding_keys[1]).toMatchObject({ integration: 'dsh', kind: 'workspace' })
+      expect(input.binding_keys[0].external_id).not.toContain(dir)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('allows companion callers to refuse an implicit default Scope', async () => {
@@ -85,28 +91,34 @@ describe('Scope binding', () => {
     try {
       const checkoutSub = join(checkout, 'sub')
       const worktreeSub = join(worktree, 'sub')
-      const bindings = new Map<string, string>([[pathHash(checkoutSub), 'checkout-scope']])
+      const keyOf = (integration: string, id: string) => `${integration}:${id}`
+      const bindings = new Map<string, string>([[keyOf('dsh', pathHash(checkoutSub)), 'checkout-scope']])
       const request = vi.fn(async (_operation: string, input: BindingInput) => ({
-        value: { scope_id: input.binding_keys.map(key => bindings.get(key.external_id)).find(Boolean) ?? 'default' },
+        value: {
+          scope_id: input.binding_keys.map(key => bindings.get(keyOf(key.integration, key.external_id))).find(Boolean) ?? 'default',
+        },
       }))
       const resolveIn = (cwd: string) => resolveScopeId({ request } as never, cwd)
 
       await expect(resolveIn(worktreeSub)).resolves.toBe('checkout-scope')
-      // The first key is still the hash of path.resolve(cwd), so bindings made before keep matching.
       expect(request.mock.calls[0]?.[1].binding_keys).toEqual([
+        { integration: 'shared', kind: 'workspace', external_id: pathHash(worktree) },
         { integration: 'dsh', kind: 'workspace', external_id: pathHash(worktreeSub) },
+        { integration: 'shared', kind: 'workspace', external_id: pathHash(checkout) },
         { integration: 'dsh', kind: 'workspace', external_id: pathHash(checkoutSub) },
       ])
-      bindings.set(pathHash(worktreeSub), 'worktree-scope')
+      bindings.set(keyOf('dsh', pathHash(worktreeSub)), 'worktree-scope')
       await expect(resolveIn(worktreeSub)).resolves.toBe('worktree-scope')
+      bindings.set(keyOf('shared', pathHash(worktree)), 'shared-worktree-scope')
+      await expect(resolveIn(worktreeSub)).resolves.toBe('shared-worktree-scope')
       await expect(resolveIn(checkoutSub)).resolves.toBe('checkout-scope')
-      expect(request.mock.calls.at(-1)?.[1].binding_keys).toHaveLength(1)
+      expect(request.mock.calls.at(-1)?.[1].binding_keys).toHaveLength(2)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   })
 
-  it('sends only its own key from a checkout whose Git directory is separate', async () => {
+    it('sends only its own key from a checkout whose Git directory is separate', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'pc-separate-')))
     try {
       const checkout = join(root, 'checkout')
@@ -117,8 +129,62 @@ describe('Scope binding', () => {
       const request = vi.fn().mockResolvedValue({ value: { scope_id: 'default' } })
       await resolveScopeId({ request } as never, checkout)
       expect(request.mock.calls[0]?.[1].binding_keys).toEqual([
+        { integration: 'shared', kind: 'workspace', external_id: pathHash(checkout) },
         { integration: 'dsh', kind: 'workspace', external_id: pathHash(checkout) },
       ])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('caches the shared workspace key across repeated routing formatting for the same cwd', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'pc-dsh-git-cache-')))
+    try {
+      const checkout = join(root, 'checkout')
+      const cachedSub = join(checkout, 'cached-sub')
+      const uncachedSub = join(checkout, 'uncached-sub')
+      execFileSync('git', ['init', '-q', checkout], { stdio: 'ignore' })
+      mkdirSync(cachedSub)
+      mkdirSync(uncachedSub)
+
+      const first = formatScopeRouting('scope-a', cachedSub)
+      expect(first).toContain(pathHash(checkout))
+
+      rmSync(join(checkout, '.git'), { recursive: true, force: true })
+      const second = formatScopeRouting('scope-b', cachedSub)
+      const freshAfterRemoval = formatScopeRouting('scope-b', uncachedSub)
+      expect(second).toContain(pathHash(checkout))
+      expect(freshAfterRemoval).toContain(pathHash(uncachedSub))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('refreshes the advertised workspace key when resolution detects a new Git root', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'pc-dsh-git-init-')))
+    try {
+      const project = join(root, 'project')
+      const api = join(project, 'packages', 'api')
+      mkdirSync(api, { recursive: true })
+      const bindings = new Map<string, string>()
+      const keyOf = (key: { integration: string; external_id: string }) => `${key.integration}:${key.external_id}`
+      const request = vi.fn(async (_operation: string, input: BindingInput) => ({
+        value: {
+          scope_id: input.binding_keys.map(key => bindings.get(keyOf(key))).find(Boolean) ?? 'default',
+        },
+      }))
+
+      await expect(resolveScopeId({ request } as never, api)).resolves.toBe('default')
+      expect(formatScopeRouting('default', api)).toContain(pathHash(api))
+
+      execFileSync('git', ['init', '-q', project], { stdio: 'ignore' })
+      await expect(resolveScopeId({ request } as never, api)).resolves.toBe('default')
+      const refreshed = formatScopeRouting('default', api)
+      expect(refreshed).toContain(pathHash(project))
+      expect(refreshed).not.toContain(pathHash(api))
+
+      bindings.set(`shared:${pathHash(project)}`, 'project-scope')
+      await expect(resolveScopeId({ request } as never, api)).resolves.toBe('project-scope')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

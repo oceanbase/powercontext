@@ -349,6 +349,11 @@ plugin = ArtifactPlugin(
   - `scope.read` / `scope.contribute`：要求调用者对 `scope_param` 指定的路径参数中的 Scope 具备该权限。
 - **细粒度权限校验**：处理函数内用 `ctx.require(action, scope_id)` 检查权限（不足返回 403），`ctx.allowed(...)` 返回布尔值。若接口仅接收请求并交由后台 `generate` 修改已有 Artifact，需先用 `ctx.require("artifact.write", scope_id, artifact_id=...)` 校验调用者对本插件 family 下该 Artifact 的写权限。
 - **读写核心数据**：`ctx.reads(scope_id)` 按调用者权限读取；`ctx.writer(scope_id)` 和 `ctx.sources.submit(...)` 仅限已确认 `scope.contribute` 的 Scope。修改已有 Artifact（含标签、handle 和生命周期）另需 `artifact.write`，否则返回 403。
+- 按字段查同一 Scope 和本插件 family 中的活跃版本，可用
+  `ctx.reads(scope_id).active_content_values(integer_field="count", equals=0, string_field="result_id")`。
+  两个字段都须为顶层字段，且分别符合整数和字符串类型。结果按 Artifact ID 排序，每项包含 ID 和字符串值。
+  `integer_field` 和 `string_field` 都必须是匹配 `[a-zA-Z_][a-zA-Z0-9_]{0,127}` 的 ASCII 标识符，最多 128 个字符。
+  续页时将末项 ID 传为 `after`。每页默认 100 项，最多 500 项。
 - **操作出处**：接口中的直接写入不自动记录“谁做了什么”。需要出处时，可像上例一样将操作提交为 Source，再由 `generate` 写入新版本并引用。
 - **管理插件专属 Scope**：调用 `ctx.scopes.create(...)` 和 `ctx.scopes.update(scope_id, expected_version=..., ...)` 需具备 `server.admin`（更新不存在的 Scope 返回 404，非本插件创建返回 403）；`ctx.scopes.list()` 返回本插件创建且调用者可读的 Scope。
 - 插件创建的 Scope 只通过插件使用：`GET /v1/scopes` 的列表不包含它们，所以 Dashboard 的 Scope 选择器、桌面端和 Agent 的

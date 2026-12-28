@@ -19,10 +19,8 @@ use serde_json::{json, Value};
 pub fn buffered_subscription_response(bytes: &[u8]) -> Option<Vec<u8>> {
     std::str::from_utf8(bytes).ok()?;
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let mut framer = crate::SseFramer::default();
-    framer.push(bytes);
     let mut projection = ResponsesProjection::default();
-    for event in framer.take_events() {
+    for event in crate::sse::complete_events(bytes) {
         if event.data != "[DONE]" {
             projection.accept(crate::json::unambiguous_value(&event.data)?)?;
         }

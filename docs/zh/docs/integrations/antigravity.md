@@ -104,6 +104,18 @@ python3 "${HOME}/.gemini/config/plugins/powercontext/scripts/scope_binding.py" \
   --cwd "$PWD" --bind-scope "SCOPE_ID"
 ```
 
+- **绑定一次，所有宿主共用**：workspace 指向 Git 根目录，绑定写入跨宿主的 `shared` workspace 键（解析时优先于旧的 `antigravity` workspace 键），本机所有 PowerContext 宿主都会使用该 Scope。
+- **清除绑定**：`--clear-scope` 同时删除 `shared` 绑定与 Antigravity 的旧 workspace 绑定，其他宿主在该 checkout 上也随之解绑；仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+- **Linked worktree**：未单独绑定的 linked Git worktree 使用主仓库的绑定；在 worktree 内绑定或清除只改动该 worktree 自己的绑定。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
+
 ## 配置 Server 地址和提示词采集
 
 安装时设置 endpoint 或关闭提示词自动采集：
@@ -122,6 +134,31 @@ agy
 ```
 
 若要切换到不同的 Server URL，请重新运行 `powercontext setup antigravity --server-url …`，不要只单独设置 `POWERCONTEXT_ANTIGRAVITY_SERVER_URL`：`PreToolUse` 会在 Hook 的 URL 与 `mcp_config.json` 不一致时拒绝 PowerContext MCP 调用。
+
+Hook 与随附的 Scope resolver 依次采用以下来源中第一个已设置的 Server URL：
+
+1. `POWERCONTEXT_ANTIGRAVITY_SERVER_URL`，它不影响 MCP 工具；
+2. setup 保存在插件 `powercontext.json` 中的地址，其次是 `~/.config/powercontext/clients.json` 中的地址；
+3. 插件 `mcp_config.json` 中的地址；
+4. `POWERCONTEXT_CLIENT_SERVER_URL`；
+5. `http://127.0.0.1:8000`。
+
+因此，运行过 setup 后，`POWERCONTEXT_CLIENT_SERVER_URL` 不会让 Hook 改用其他 Server；但省略 `--server-url` 运行 setup 时，setup 仍会读取该变量。未经 setup 安装的插件副本使用自身 `mcp_config.json` 中的地址，未修改时为 `http://127.0.0.1:8000/mcp/`；如需连接其他 Server，请运行 setup。
+
+在更早的版本中，`POWERCONTEXT_CLIENT_SERVER_URL` 会让 Hook 离开 setup 保存的 Server，`PreToolUse` 随后拒绝所有 PowerContext MCP 调用。请重新运行 setup 更新这类安装，并用 `--server-url` 传入要使用的地址（Server 需要认证时还要提供 token），Hook 与 MCP 工具都会使用该 Server。若它不是该变量指向的 Server，新的提示词不会再采集到变量指向的 Server。
+
+### 关闭提示词召回
+
+每次提交提示词时，`PreInvocation` Hook 会准备上下文并注入当前轮次。若只想停止自动召回、保留提示词采集，可为单次启动设置：
+
+```bash
+export POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false
+agy
+```
+
+如需长期关闭，请在 `~/.gemini/config/plugins/powercontext/powercontext.json` 中加入 `"prompt_recall": false`；重新运行 setup 会保留该值。
+
+关闭后，Hook 不再发送准备请求，也不注入 Prepared Context，但仍会采集提示词，并添加简短的任务结果记录指引。若同时关闭采集，Hook 不发送任何请求，也不添加任何内容。启动上下文与 MCP 工具不受影响，模型仍可在需要时检索 Memory。
 
 ## 连接启用认证的 Server
 
@@ -150,13 +187,14 @@ setup 会以 `0600` 权限保存与 URL 绑定的凭据，并将规范化后的 
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
-| `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` | `http://127.0.0.1:8000` | Hook 使用的 Server base URL（`PreToolUse` 要求与 `mcp_config.json` 一致） |
+| `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` | setup 保存的地址 | Hook 使用的 Server base URL（`PreToolUse` 要求与 `mcp_config.json` 一致） |
 | `POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP` | `false` | 显式允许非环回明文 HTTP |
 | `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID` | 未设置 | 覆盖持久 binding 和 Server 默认 Scope |
 | `POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION` | 未设置 | 覆盖已保存 Hook 凭据的完整 `Bearer <token>` header |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT` | `false` | 在 `SessionStart` 事件中注入精选启动 profile |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` | `4096` | 启动上下文总预算（512 到 8192 bytes） |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` | 未设置 | 一个 exact committed Handoff 的 JSON 身份（如 `{"artifact_id":"...","revision":3}`） |
+| `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL` | `true` | 为每个提示词准备并注入上下文 |
 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` | `true` | 把用户 prompt 采集为普通 Source 证据 |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理（用于测试） |
 | `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Hook 单次请求超时。`PreToolUse` 的每次 Scope 查询最多用 3 秒。 |

@@ -160,6 +160,27 @@ pub(crate) fn unauthorized(state: &AppState, headers: &HeaderMap) -> Option<Resp
     })
 }
 
+fn output_token_ceiling_error(
+    channel: &crate::channels::Channel,
+    upstream_model: &str,
+    requested: Option<u32>,
+    field: &str,
+) -> Option<Response> {
+    let maximum = channel.output_token_ceilings.get(upstream_model)?.get();
+    (requested? > maximum).then(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "output_token_limit_exceeded",
+                "detail": format!("{field} must be at most {maximum}"),
+                "field": field,
+                "maximum": maximum
+            })),
+        )
+            .into_response()
+    })
+}
+
 /// Core 复用会话前缀抽取记忆的请求（#2413）。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,7 +248,7 @@ pub async fn extract(
             "input_capacity_unconfirmed",
         );
     };
-    if !routes.prefix_extraction {
+    if !routes.channels.any_prefix_extraction() {
         return error(StatusCode::NOT_FOUND, "prefix_extraction_disabled");
     }
     if let Some(rejected) = unauthorized(&state, &headers) {
@@ -242,29 +263,42 @@ pub async fn extract(
     {
         return error(StatusCode::BAD_REQUEST, "invalid_instruction");
     }
-    // Codex 订阅端点拒绝 `max_output_tokens`：调用方要求的上限无法生效，明确拒绝而不是忽略它。
+    let channels: Vec<_> = routes.channels.iter().cloned().collect();
+    // Preserve the explicit Codex output-limit rejection for the legacy
+    // one-channel layout even when the prefix handle is unknown.
     if request.max_output_tokens.is_some()
-        && state.subscription.as_ref().map(|auth| auth.kind())
-            == Some(pc_gateway_auth::Subscription::Codex)
+        && channels.len() == 1
+        && channels[0].subscription_kind() == Some(pc_gateway_auth::Subscription::Codex)
     {
         return error(StatusCode::BAD_REQUEST, "output_limit_unsupported");
     }
     if !valid_continuation(&request.continuation) {
         return error(StatusCode::BAD_REQUEST, "invalid_continuation");
     }
-    let Some(prefix) = routes.executor.prefix(&request.handle, scope_id) else {
+    let mut matches = channels.iter().filter_map(|channel| {
+        channel
+            .executor
+            .prefix(&request.handle, scope_id)
+            .map(|prefix| (channel.clone(), prefix))
+    });
+    let Some((channel, prefix)) = matches.next() else {
         return error(StatusCode::NOT_FOUND, "prefix_unavailable");
     };
-    let (format, profile, target_protocol) = match &prefix.response_output {
-        PrefixOutput::Chat(_) => (Format::Chat, &state.chat_profile_name, "openai-chat"),
-        PrefixOutput::Responses(_) => {
-            let Some(profile) = state.responses_profile_name.as_ref() else {
-                return error(StatusCode::NOT_IMPLEMENTED, "responses_route_disabled");
-            };
-            (Format::Responses, profile, "openai-responses")
-        }
+    if matches.next().is_some() {
+        return error(StatusCode::CONFLICT, "prefix_channel_ambiguous");
+    }
+    // Codex 订阅端点拒绝 `max_output_tokens`：调用方要求的上限无法生效，明确拒绝而不是忽略它。
+    if request.max_output_tokens.is_some()
+        && channel.subscription_kind() == Some(pc_gateway_auth::Subscription::Codex)
+    {
+        return error(StatusCode::BAD_REQUEST, "output_limit_unsupported");
+    }
+    let format = match &prefix.response_output {
+        PrefixOutput::Chat(_) => Format::Chat,
+        PrefixOutput::Responses(_) => Format::Responses,
     };
-    if prefix.target_profile != *profile {
+    let profile = channel_profile(&channel, &format);
+    if prefix.target_profile != profile {
         return error(StatusCode::CONFLICT, "target_mismatch");
     }
     let _reservation = match routes.budget.as_ref() {
@@ -283,26 +317,32 @@ pub async fn extract(
     let Some(canonical) = canonical else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "prefix_invalid");
     };
-    let Ok(channel) = upstream_channel(&state, &format, prefix.session_id.as_deref()).await else {
+    // The retained body already contains the provider model, not the client alias.
+    if let Some(rejected) = output_token_ceiling_error(
+        &channel,
+        &canonical.model,
+        request.max_output_tokens,
+        "max_output_tokens",
+    ) {
+        return rejected;
+    }
+    let Ok(upstream) = upstream_channel(&channel, &format, prefix.session_id.as_deref()).await
+    else {
         return subscription_auth_failed();
     };
     let call = ManagedCall {
         live: None,
+        epoch: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: scope_id.to_owned(),
-        target_profile: profile.clone(),
+        target_profile: profile.to_owned(),
         request: canonical,
-        target_protocol: target_protocol.into(),
-        target_url: if state.target_posture == TargetPosture::Compatible {
-            channel.target_url.clone()
-        } else {
-            String::new()
-        },
-        credential_target: state
-            .subscription
-            .as_ref()
-            .map(|_| channel.target_url.clone()),
-        headers: channel.headers,
+        target_protocol: channel_protocol(&channel, &format).into(),
+        credential_target: channel
+            .subscription_kind()
+            .map(|_| upstream.target_url.clone()),
+        target_url: configured_target(state.target_posture, upstream.target_url),
+        headers: upstream.headers,
         inject_context: false,
         include_code: false,
         capture_prefix: false,
@@ -319,12 +359,12 @@ pub async fn extract(
             None,
         ),
     };
-    match routes
+    match channel
         .executor
         .run(
             control,
             call,
-            &channel.renderer,
+            &upstream.renderer,
             &crate::telemetry::Extraction(&state),
         )
         .await
@@ -444,6 +484,13 @@ fn extraction_result(format: &Format, mut response: Value) -> Option<Value> {
     let text = match format {
         Format::Responses => responses_output_text(&response),
         Format::Chat => {
+            let cached_tokens = [
+                "/prompt_tokens_details/cached_tokens",
+                "/input_tokens_details/cached_tokens",
+                "/prompt_cache_hit_tokens",
+            ]
+            .into_iter()
+            .find_map(|path| usage.pointer(path).and_then(Value::as_u64));
             if let Some(fields) = usage.as_object_mut() {
                 for (chat, portable) in [
                     ("prompt_tokens", "input_tokens"),
@@ -454,6 +501,13 @@ fn extraction_result(format: &Format, mut response: Value) -> Option<Value> {
                     if let Some(value) = fields.remove(chat) {
                         fields.insert(portable.into(), value);
                     }
+                }
+                if let Some(cached_tokens) = cached_tokens {
+                    let details = fields.entry("input_tokens_details").or_insert(Value::Null);
+                    if !details.is_object() {
+                        *details = json!({});
+                    }
+                    details["cached_tokens"] = json!(cached_tokens);
                 }
             }
             response
@@ -616,7 +670,7 @@ async fn ingress_model(
             },
         );
     };
-    let independent = routes.executor.independent();
+    let independent = routes.independent;
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse().ok());
@@ -668,55 +722,90 @@ async fn ingress_model(
     }
     use pc_gateway_evidence::{CallStage, StageTimer};
     let classify = StageTimer::new(telemetry, CallStage::Classify);
-    let subscription_kind = state.subscription.as_ref().map(|auth| auth.kind());
-    let native_stream = subscription_kind.is_none()
-        || (matches!(format, Format::Responses)
-            && subscription_kind == Some(pc_gateway_auth::Subscription::Codex));
     let steering = state.steering.as_deref().filter(|_| !internal);
     let (mut canonical, client_stream, metadata) = match parse_request(&body, format, steering) {
         Ok(result) => result,
         Err(error) => return error.into_response(),
     };
-    if independent && native_stream {
-        canonical.stream = client_stream;
-    }
-    drop(classify);
-    // P1 review：未配置的上游禁用路由（不默认到任何第三方）。
-    let target_profile = match format {
-        Format::Chat => state.chat_profile_name.clone(),
-        Format::Responses => match &state.responses_profile_name {
-            Some(profile) => profile.clone(),
-            None => {
-                return (
-                    StatusCode::NOT_IMPLEMENTED,
-                    Json(serde_json::json!({
-                        "error": "responses_route_disabled",
-                        "hint": "set PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES to enable this route"
-                    })),
-                )
-                    .into_response()
-            }
-        },
+    let crate::channels::Resolved {
+        channel,
+        upstream_model,
+    } = match routes.channels.resolve(&headers, &canonical.model) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            return (
+                error.status(),
+                Json(serde_json::json!({"error": error.code(), "detail": error.detail()})),
+            )
+                .into_response();
+        }
     };
-    if (state.target_posture == TargetPosture::Compatible || state.subscription.is_some())
-        && ((matches!(format, Format::Responses) && state.upstream_responses.is_empty())
-            || (matches!(format, Format::Chat) && state.upstream_chat.is_empty()))
+    canonical.model.clone_from(&upstream_model);
+    drop(classify);
+
+    if channel.namespace_conversations && matches!(format, Format::Responses) {
+        use crate::channels::ProviderLink;
+        for (kind, id) in [
+            (
+                ProviderLink::Response,
+                canonical.previous_response_id.as_deref(),
+            ),
+            (
+                ProviderLink::Conversation,
+                canonical.conversation.as_deref(),
+            ),
+        ] {
+            if let Some(id) = id {
+                if !valid_id(id)
+                    || !routes
+                        .channels
+                        .owns_provider_link(&channel, scope_id, kind, id)
+                {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(serde_json::json!({"error": "continuation_channel_unverified"})),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+
+    // P1 review：未配置的上游禁用路由（不默认到任何第三方）。
+    if (state.target_posture == TargetPosture::Compatible || channel.subscription_kind().is_some())
+        && ((matches!(format, Format::Responses) && !channel.responses_enabled())
+            || (matches!(format, Format::Chat) && !channel.chat_enabled()))
     {
         return (
             StatusCode::NOT_IMPLEMENTED,
             Json(serde_json::json!({
                 "error": match format { Format::Chat => "chat_route_disabled", Format::Responses => "responses_route_disabled" },
+                "channel": channel.id,
                 "hint": "configure a provider-supported upstream endpoint for this route"
             })),
         )
             .into_response();
+    }
+    let subscription_kind = channel.subscription_kind();
+    // Managed subscription replies require a complete release check. Only
+    // adapters that speak the client's streaming protocol can forward live.
+    use pc_gateway_auth::Subscription;
+    let native_stream = match subscription_kind {
+        None => true,
+        Some(Subscription::Codex) => matches!(format, Format::Responses),
+        Some(Subscription::Kimi | Subscription::Copilot | Subscription::Grok) => independent,
+        Some(Subscription::Qwen) => independent && matches!(format, Format::Chat),
+        Some(Subscription::Gemini | Subscription::Claude) => false,
+    };
+    if independent && native_stream {
+        canonical.stream = client_stream;
     }
     if subscription_kind == Some(pc_gateway_auth::Subscription::Codex)
         && matches!(format, Format::Chat)
     {
         return (
             StatusCode::NOT_IMPLEMENTED,
-            Json(serde_json::json!({"error":"subscription_requires_responses"})),
+            Json(serde_json::json!({"error":"subscription_requires_responses", "channel": channel.id})),
         )
             .into_response();
     }
@@ -731,12 +820,31 @@ async fn ingress_model(
     {
         return (
             StatusCode::NOT_IMPLEMENTED,
-            Json(serde_json::json!({"error":"subscription_requires_chat"})),
+            Json(serde_json::json!({"error":"subscription_requires_chat", "channel": channel.id})),
         )
             .into_response();
     }
-    let Ok(mut channel) = upstream_channel(
-        &state,
+    let token_limit_field = match format {
+        Format::Chat => canonical
+            .token_limit_field
+            .as_deref()
+            .unwrap_or("max_tokens"),
+        Format::Responses => "max_output_tokens",
+    };
+    if let Some(rejected) = output_token_ceiling_error(
+        &channel,
+        &upstream_model,
+        canonical.output_limits.max_output_tokens,
+        token_limit_field,
+    ) {
+        return rejected;
+    }
+    let Ok(UpstreamChannel {
+        target_url,
+        renderer,
+        headers: mut upstream_headers,
+    }) = upstream_channel(
+        &channel,
         &format,
         // 只有 Codex 订阅端点用到它；其他上游不为它解析请求体。
         (subscription_kind == Some(pc_gateway_auth::Subscription::Codex))
@@ -750,16 +858,32 @@ async fn ingress_model(
     };
 
     if independent && !internal && subscription_kind == Some(pc_gateway_auth::Subscription::Codex) {
-        channel
-            .headers
-            .extend(codex_task_headers(&headers, metadata.as_ref()));
+        upstream_headers.extend(codex_task_headers(&headers, metadata.as_ref()));
     }
     drop(metadata);
-    let conversation = if internal {
-        None
-    } else {
-        header_conversation_id(&headers, &format)
+    let host_conversation = header_conversation_id(&headers, &format);
+    let epoch_session = match (&state.epochs, &host_conversation) {
+        (None, _) => None,
+        (Some(epochs), Some(identity)) => Some((epochs, epochs.session(scope_id, identity))),
+        (Some(_), None) => {
+            let has_session_carrier = [
+                CONVERSATION_ID_HEADER,
+                CLAUDE_CODE_SESSION_HEADER,
+                CLAUDE_CODE_AGENT_HEADER,
+                OPENCODE_SESSION_HEADER,
+                CODEX_THREAD_ID_HEADER,
+            ]
+            .iter()
+            .any(|name| headers.contains_key(*name));
+            if has_session_carrier {
+                return epoch_context_error_response(format);
+            }
+            return epoch_error_response(pc_gateway_core::EpochError::Conflict, format);
+        }
     };
+    let conversation = host_conversation
+        .filter(|_| !internal)
+        .map(|identity| channel.conversation_identity(identity));
     let injection = if internal || subscription_kind == Some(pc_gateway_auth::Subscription::Gemini)
     {
         Injection::Off
@@ -789,8 +913,7 @@ async fn ingress_model(
                     routes.max_body_bytes - with_guidance,
                 )
         })
-        && channel
-            .renderer
+        && renderer
             .render(&canonical, None)
             .is_ok_and(|payload| payload.bytes.len() > routes.max_body_bytes);
     let track_guidance = independent && steering.is_some();
@@ -800,6 +923,7 @@ async fn ingress_model(
         && (injection_enabled || track_guidance || (independent && sediment))
     {
         history_conversation_id(&canonical, &format)
+            .map(|identity| channel.conversation_identity(identity))
     } else {
         None
     };
@@ -809,17 +933,47 @@ async fn ingress_model(
     let guidance_anchor = identity
         .filter(|_| track_guidance)
         .and_then(|_| pc_gateway_core::message_anchor(&canonical));
+    let unguided_body = track_guidance.then_some(body);
+    if let Some(conversation_id) = &conversation {
+        telemetry.bind_session(scope_id, conversation_id);
+    }
+    let epoch = if let Some((epochs, session)) = epoch_session {
+        let compatibility = serde_json::json!([
+            channel_protocol(&channel, &format),
+            channel_profile(&channel, &format),
+            upstream_model,
+            "epoch-v1"
+        ])
+        .to_string();
+        let current = match epochs.resolve(&session).await {
+            Ok(epoch) if epoch.compatibility == compatibility => epoch,
+            Ok(_) => {
+                return epoch_error_response(pc_gateway_core::EpochError::Conflict, format);
+            }
+            Err(error) => return epoch_error_response(error, format),
+        };
+        match epochs
+            .acquire(session, &current, control.observation().call_id())
+            .await
+        {
+            Ok(epoch) => Some(epoch),
+            Err(error) => return epoch_error_response(error, format),
+        }
+    } else {
+        None
+    };
     let omitted = match identity.zip(guidance_anchor) {
-        Some((id, anchor)) => routes.executor.omit_turn_guidance(
+        Some((id, anchor)) => channel.executor.omit_turn_guidance_with_epoch(
             scope_id,
             id,
             anchor,
             &canonical.model,
             exceeds_limit,
+            epoch.as_ref(),
         ),
         None => exceeds_limit,
     };
-    if omitted {
+    if let Some(body) = unguided_body.filter(|_| omitted) {
         if exceeds_limit {
             tracing::warn!("optional guidance and memory omitted at the model input limit");
         }
@@ -828,12 +982,11 @@ async fn ingress_model(
             Ok((request, _, _)) => request,
             Err(error) => return error.into_response(),
         };
+        canonical.model = upstream_model.clone();
         if native_stream {
             canonical.stream = client_stream;
         }
     }
-    drop(body);
-
     let inject_context = !internal
         && !omitted
         && injects(
@@ -845,12 +998,11 @@ async fn ingress_model(
     if injection_enabled && !inject_context && !omitted {
         tracing::warn!("context injection skipped: no conversation identity");
     }
-    if let Some(conversation_id) = &conversation {
-        telemetry.bind_session(scope_id, conversation_id);
-    }
     let mut call = ManagedCall {
         live: None,
-        degrade_policy: if state.target_posture == TargetPosture::Compatible
+        epoch,
+        degrade_policy: if state.epochs.is_none()
+            && state.target_posture == TargetPosture::Compatible
             && routes.degradation_allowed
             && subscription_kind != Some(pc_gateway_auth::Subscription::Claude)
         {
@@ -859,28 +1011,15 @@ async fn ingress_model(
             pc_gateway_core::DegradePolicy::Pause
         },
         scope_id: scope_id.to_owned(),
-        target_profile,
+        target_profile: channel_profile(&channel, &format).to_owned(),
         request: canonical,
-        target_protocol: match format {
-            Format::Chat if subscription_kind == Some(pc_gateway_auth::Subscription::Gemini) => {
-                "google-codeassist-chat".into()
-            }
-            Format::Chat => "openai-chat".into(),
-            Format::Responses => "openai-responses".into(),
-        },
-        target_url: if state.target_posture == TargetPosture::Compatible {
-            channel.target_url.clone()
-        } else {
-            String::new()
-        },
-        credential_target: state
-            .subscription
-            .as_ref()
-            .map(|_| channel.target_url.clone()),
-        headers: channel.headers,
+        target_protocol: channel_protocol(&channel, &format).into(),
+        credential_target: channel.subscription_kind().map(|_| target_url.clone()),
+        target_url: configured_target(state.target_posture, target_url),
+        headers: upstream_headers,
         inject_context,
         include_code: state.inject_code,
-        capture_prefix: routes.prefix_extraction && !internal,
+        capture_prefix: channel.prefix_extraction && !internal,
         conversation_id: conversation,
         // An internal request is not a turn: it never prepares, replays or captures context.
         sediment,
@@ -903,24 +1042,56 @@ async fn ingress_model(
     // The connection owns a live execution until the last frame or cancellation.
     // A managed route may only forward a native Chat stream on Core's approval.
     if let Some(owner) = owner.filter(|_| {
-        call.request.stream && native_stream && (independent || matches!(format, Format::Chat))
+        call.epoch.is_none()
+            && call.request.stream
+            && native_stream
+            && (independent || matches!(format, Format::Chat))
     }) {
-        let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        let (mut output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        if subscription_kind == Some(Subscription::Grok) && matches!(format, Format::Responses) {
+            match pc_gateway_protocol::GrokToolNames::from_request(&call.request) {
+                Ok(Some(names)) => output = output.with_grok_tools(names),
+                Ok(None) => {}
+                Err(error) => {
+                    return respond(
+                        ManagedOutcome::Blocked {
+                            reason_codes: vec![format!("render_failed:{error}")],
+                        },
+                        OutputProtocol::OpenAiResponses,
+                    )
+                }
+            }
+        }
+        let track_links = channel.namespace_conversations && matches!(format, Format::Responses);
+        let output = if track_links {
+            let state = state.clone();
+            let channel = channel.clone();
+            let scope = scope_id.to_owned();
+            output.with_response_identity(move |response, conversation| {
+                if let Some(routes) = state.models.get() {
+                    remember_response_ids(
+                        &routes.channels,
+                        &channel,
+                        &scope,
+                        response,
+                        conversation,
+                    );
+                }
+            })
+        } else {
+            output
+        };
         call.live = Some(output);
         let (finished, outcome) = tokio::sync::oneshot::channel();
-        let execution = state.clone();
+        let executor = channel.executor.clone();
         // The execution outlives this request future, so it holds the call's telemetry itself.
         let telemetry = shared_telemetry.clone();
         owner.own(async move {
-            let Some(routes) = execution.models.get() else {
-                return;
-            };
-            let outcome = routes
-                .executor
+            let outcome = executor
                 .run_with_turn_replay(
                     control,
                     call,
-                    &channel.renderer,
+                    &renderer,
                     telemetry.as_ref(),
                     history_id.as_deref(),
                     guidance_anchor,
@@ -939,22 +1110,72 @@ async fn ingress_model(
                         .unwrap_or(LifecycleStopReason::RequestCancelled),
                     model_send: lifecycle.observation().snapshot().model_send,
                 });
+                if track_links {
+                    remember_provider_links(&routes.channels, &channel, scope_id, &result);
+                }
                 model_response(result, format, client_stream, independent, shared_telemetry)
             }
         };
     }
-    let outcome = routes
+    let outcome = channel
         .executor
         .run_with_turn_replay(
             control,
             call,
-            &channel.renderer,
+            &renderer,
             telemetry,
             history_id.as_deref(),
             guidance_anchor,
         )
         .await;
+    if channel.namespace_conversations && matches!(format, Format::Responses) {
+        remember_provider_links(&routes.channels, &channel, scope_id, &outcome);
+    }
     model_response(outcome, format, client_stream, independent, telemetry)
+}
+
+fn remember_provider_links(
+    channels: &crate::channels::ChannelRegistry,
+    channel: &crate::channels::Channel,
+    scope: &str,
+    outcome: &ManagedOutcome,
+) {
+    let ManagedOutcome::Released {
+        status: 200..=299,
+        body,
+        ..
+    } = outcome
+    else {
+        return;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return;
+    };
+    if body["object"] != "response" || body["status"] != "completed" {
+        return;
+    }
+    let conversation = body["conversation"]
+        .as_str()
+        .or_else(|| body["conversation"]["id"].as_str());
+    remember_response_ids(channels, channel, scope, body["id"].as_str(), conversation);
+}
+
+fn remember_response_ids(
+    channels: &crate::channels::ChannelRegistry,
+    channel: &crate::channels::Channel,
+    scope: &str,
+    response: Option<&str>,
+    conversation: Option<&str>,
+) {
+    use crate::channels::ProviderLink;
+    for (kind, id) in [
+        (ProviderLink::Response, response),
+        (ProviderLink::Conversation, conversation),
+    ] {
+        if let Some(id) = id.filter(|id| valid_id(id)) {
+            channels.remember_provider_link(channel, scope, kind, id);
+        }
+    }
 }
 
 /// Compact numbers such as `1e15` can become much longer on the wire.
@@ -1749,12 +1970,38 @@ struct UpstreamChannel {
     headers: Vec<(String, String)>,
 }
 
+fn channel_profile<'a>(channel: &'a crate::channels::Channel, format: &Format) -> &'a str {
+    match format {
+        Format::Chat => &channel.profile,
+        Format::Responses => &channel.responses_profile,
+    }
+}
+
+fn channel_protocol(channel: &crate::channels::Channel, format: &Format) -> &'static str {
+    match format {
+        Format::Chat
+            if channel.subscription_kind() == Some(pc_gateway_auth::Subscription::Gemini) =>
+        {
+            "google-codeassist-chat"
+        }
+        Format::Chat => "openai-chat",
+        Format::Responses => "openai-responses",
+    }
+}
+
+fn configured_target(posture: TargetPosture, target: String) -> String {
+    match posture {
+        TargetPosture::Compatible => target,
+        TargetPosture::Bound => String::new(),
+    }
+}
+
 async fn upstream_channel(
-    state: &AppState,
+    channel: &crate::channels::Channel,
     format: &Format,
     session: Option<&str>,
 ) -> Result<UpstreamChannel, pc_gateway_auth::AuthError> {
-    let subscription_kind = state.subscription.as_ref().map(|auth| auth.kind());
+    let subscription_kind = channel.subscription_kind();
     let mut renderer = pc_gateway_protocol::SubscriptionRenderer {
         inner: match format {
             Format::Chat => pc_gateway_protocol::GatewayRenderer::Chat(Default::default()),
@@ -1779,28 +2026,10 @@ async fn upstream_channel(
         },
     };
     let target_url = match format {
-        Format::Chat => state.upstream_chat.clone(),
-        Format::Responses => state.upstream_responses.clone(),
+        Format::Chat => channel.upstream_chat.clone(),
+        Format::Responses => channel.upstream_responses.clone(),
     };
-    let mut headers = if let Some(auth) = state.subscription.as_ref() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|v| v.as_secs() as i64)
-            .unwrap_or(0);
-        if auth.kind() == pc_gateway_auth::Subscription::Gemini {
-            let (headers, project) = auth.gemini_context(&target_url, now).await?;
-            renderer.subscription =
-                Some(pc_gateway_protocol::SubscriptionProtocol::Gemini { project });
-            headers
-        } else {
-            auth.headers(&target_url, now).await?
-        }
-    } else {
-        bearer_headers(match format {
-            Format::Chat => &state.upstream_chat_api_key,
-            Format::Responses => &state.upstream_responses_api_key,
-        })
-    };
+    let mut headers = channel_headers(channel, format, &target_url, &mut renderer).await?;
     if let (Some(pc_gateway_auth::Subscription::Codex), Some(session)) =
         (subscription_kind, session)
     {
@@ -1814,6 +2043,47 @@ async fn upstream_channel(
         renderer,
         headers,
     })
+}
+
+async fn channel_headers(
+    channel: &crate::channels::Channel,
+    format: &Format,
+    target_url: &str,
+    renderer: &mut pc_gateway_protocol::SubscriptionRenderer,
+) -> Result<Vec<(String, String)>, pc_gateway_auth::AuthError> {
+    // The unit fixture contains no credentials and validates the same
+    // provider target. It must never enter production builds.
+    #[cfg(test)]
+    if let Some(kind) = channel.fixture_subscription {
+        kind.validate_target(target_url)?;
+        if kind == pc_gateway_auth::Subscription::Gemini {
+            renderer.subscription = Some(pc_gateway_protocol::SubscriptionProtocol::Gemini {
+                project: "unit-fixture-project".into(),
+            });
+        }
+        return Ok(Vec::new());
+    }
+
+    let headers = if let Some(auth) = channel.subscription.as_ref() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|v| v.as_secs() as i64)
+            .unwrap_or(0);
+        if auth.kind() == pc_gateway_auth::Subscription::Gemini {
+            let (headers, project) = auth.gemini_context(target_url, now).await?;
+            renderer.subscription =
+                Some(pc_gateway_protocol::SubscriptionProtocol::Gemini { project });
+            headers
+        } else {
+            auth.headers(target_url, now).await?
+        }
+    } else {
+        bearer_headers(match format {
+            Format::Chat => &channel.upstream_chat_api_key,
+            Format::Responses => &channel.upstream_responses_api_key,
+        })
+    };
+    Ok(headers)
 }
 
 fn subscription_auth_failed() -> Response {
@@ -2031,7 +2301,7 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
 /// developer/system 消息保留原 role 与 type，function_call 等专有 item、以及
 /// Codex 放工具定义的 `additional_tools` 这类不在白名单里的 item 也不被改写。
 fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest, String> {
-    // Responses streaming replays one provider snapshot. It cannot follow a background job.
+    // A streaming request cannot follow a background job.
     if r.stream == Some(true)
         && r.extra
             .get("background")
@@ -2102,6 +2372,30 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
 }
 
 /// 结果映射：不存在静默成功；降级直通必须显式标记。
+fn epoch_error_response(error: pc_gateway_core::EpochError, format: Format) -> Response {
+    respond(
+        pc_gateway_core::epoch_outcome(error),
+        match format {
+            Format::Chat => OutputProtocol::OpenAiChat,
+            Format::Responses => OutputProtocol::OpenAiResponses,
+        },
+    )
+}
+
+fn epoch_context_error_response(format: Format) -> Response {
+    respond(
+        ManagedOutcome::GateRejected {
+            status: 400,
+            code: Some("invalid_epoch_context".into()),
+            reason_codes: vec!["invalid_epoch_context".into()],
+        },
+        match format {
+            Format::Chat => OutputProtocol::OpenAiChat,
+            Format::Responses => OutputProtocol::OpenAiResponses,
+        },
+    )
+}
+
 fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
     let first_content = match &outcome {
         ManagedOutcome::Released {
@@ -2218,14 +2512,21 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
         )
             .into_response(),
         ManagedOutcome::GateRejected {
-            code, reason_codes, ..
+            status,
+            code,
+            reason_codes,
         } => {
             let mut payload =
                 serde_json::json!({ "decision": "gate_rejected", "reason_codes": reason_codes });
             if let Some(code) = code {
                 payload["code"] = serde_json::Value::String(code);
             }
-            (StatusCode::BAD_REQUEST, Json(payload)).into_response()
+            let status = if status == 409 {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(payload)).into_response()
         }
     };
     response
@@ -2378,6 +2679,19 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn epoch_conflicts_remain_http_conflicts() {
+        let response = respond(
+            ManagedOutcome::GateRejected {
+                status: 409,
+                code: Some("epoch_conflict".into()),
+                reason_codes: vec!["epoch_conflict".into()],
+            },
+            OutputProtocol::OpenAiResponses,
+        );
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
     pub(crate) async fn lifecycle_router(
     ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
         lifecycle_router_with_evidence(Arc::new(pc_gateway_evidence::NoopEvidenceSink)).await
@@ -2509,36 +2823,41 @@ pub(crate) mod tests {
             );
         let mock = mock.with_state(received.clone());
         let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let executor = Arc::new(Executor::new(
+            crate::link::CoreLink::Http(HttpGateClient::with_token(&base, None)),
+            crate::channels::native_transport(pc_gateway_transport::GatewayTransport::new(
+                pc_gateway_transport::ReqwestTransport::new(std::time::Duration::from_secs(120)),
+            )),
+            std::num::NonZeroU32::new(2).unwrap(),
+        ));
+        let channel = Arc::new(crate::channels::Channel {
+            id: "test".into(),
+            profile: "test".into(),
+            responses_profile: "test-responses".into(),
+            namespace_conversations: false,
+            upstream_chat: format!("{base}/v1/chat/completions"),
+            upstream_responses: format!("{base}/v1/responses"),
+            upstream_chat_api_key: "SYNTHETIC_SENSITIVE_CREDENTIAL".into(),
+            upstream_responses_api_key: String::new(),
+            subscription: None,
+            fixture_subscription: None,
+            models: Default::default(),
+            output_token_ceilings: Default::default(),
+            prefix_extraction: false,
+            executor,
+        });
         let state = Arc::new(AppState {
-            models: std::sync::OnceLock::from(crate::ModelRoutes {
-                executor: Executor::new(
-                    crate::link::CoreLink::Http(HttpGateClient::with_token(&base, None)),
-                    pc_gateway_transport::GatewayTransport::new(
-                        pc_gateway_transport::ReqwestTransport::new(
-                            std::time::Duration::from_secs(120),
-                        ),
-                    ),
-                    std::num::NonZeroU32::new(2).unwrap(),
-                ),
-                max_body_bytes: 1024 * 1024,
-                prefix_extraction: false,
-                budget: None,
-                degradation_allowed: false,
-            }),
+            models: std::sync::OnceLock::from(crate::ModelRoutes::for_test(
+                crate::channels::ChannelRegistry::for_test(channel),
+            )),
             telemetry: Arc::new(crate::telemetry::Telemetry::new(
                 evidence.clone(),
                 exporter,
                 logs,
             )),
             evidence,
-            chat_profile_name: "test".into(),
-            responses_profile_name: Some("test-responses".into()),
-            upstream_chat: String::new(),
-            upstream_responses: String::new(),
-            upstream_chat_api_key: "SYNTHETIC_SENSITIVE_CREDENTIAL".into(),
-            upstream_responses_api_key: String::new(),
-            subscription: None,
             api_key: Some("gateway-key".into()),
+            epochs: None,
             models_upstream: None,
             injection: Injection::Off,
             inject_responses: false,
@@ -3122,40 +3441,42 @@ pub(crate) mod tests {
     /// 只用于取上游通道的网关状态，不连接 Core 或上游。
     fn channel_state(subscription: Option<pc_gateway_auth::SubscriptionAuth>) -> Arc<AppState> {
         use pc_gateway_core::{Executor, HttpGateClient};
+        let executor = Arc::new(Executor::new(
+            crate::link::CoreLink::Http(HttpGateClient::with_token("http://127.0.0.1:9", None)),
+            crate::channels::native_transport(pc_gateway_transport::GatewayTransport::new(
+                pc_gateway_transport::ReqwestTransport::new(std::time::Duration::from_secs(1)),
+            )),
+            std::num::NonZeroU32::new(1).unwrap(),
+        ));
+        let channel = Arc::new(crate::channels::Channel {
+            id: "test".into(),
+            profile: "test".into(),
+            responses_profile: "test-responses".into(),
+            namespace_conversations: false,
+            upstream_chat: String::new(),
+            upstream_responses: "https://chatgpt.com/backend-api/codex/responses".into(),
+            upstream_chat_api_key: String::new(),
+            upstream_responses_api_key: "SYNTHETIC_STATIC_KEY".into(),
+            subscription,
+            fixture_subscription: None,
+            models: Default::default(),
+            output_token_ceilings: Default::default(),
+            prefix_extraction: true,
+            executor,
+        });
         let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
         Arc::new(AppState {
-            models: std::sync::OnceLock::from(crate::ModelRoutes {
-                executor: Executor::new(
-                    crate::link::CoreLink::Http(HttpGateClient::with_token(
-                        "http://127.0.0.1:9",
-                        None,
-                    )),
-                    pc_gateway_transport::GatewayTransport::new(
-                        pc_gateway_transport::ReqwestTransport::new(
-                            std::time::Duration::from_secs(1),
-                        ),
-                    ),
-                    std::num::NonZeroU32::new(1).unwrap(),
-                ),
-                max_body_bytes: 1024 * 1024,
-                prefix_extraction: true,
-                budget: None,
-                degradation_allowed: false,
-            }),
+            models: std::sync::OnceLock::from(crate::ModelRoutes::for_test(
+                crate::channels::ChannelRegistry::for_test(channel),
+            )),
             telemetry: Arc::new(crate::telemetry::Telemetry::new(
                 evidence.clone(),
                 None,
                 None,
             )),
             evidence,
-            chat_profile_name: "test".into(),
-            responses_profile_name: Some("test-responses".into()),
-            upstream_chat: String::new(),
-            upstream_responses: "https://chatgpt.com/backend-api/codex/responses".into(),
-            upstream_chat_api_key: String::new(),
-            upstream_responses_api_key: "SYNTHETIC_STATIC_KEY".into(),
-            subscription,
             api_key: Some("gateway-key".into()),
+            epochs: None,
             models_upstream: None,
             injection: Injection::Off,
             inject_responses: false,
@@ -3172,7 +3493,18 @@ pub(crate) mod tests {
     async fn the_extraction_channel_of_a_codex_subscription_carries_its_credentials_and_form() {
         use pc_gateway_protocol::WireRenderer;
         let (state, path) = codex_subscription_state("channel");
-        let channel = upstream_channel(&state, &Format::Responses, Some("session-a")).await;
+        let channel = upstream_channel(
+            state
+                .models
+                .get()
+                .unwrap()
+                .channels
+                .default_channel()
+                .unwrap(),
+            &Format::Responses,
+            Some("session-a"),
+        )
+        .await;
         std::fs::remove_file(&path).unwrap();
         let channel = channel.unwrap();
 
@@ -3273,14 +3605,36 @@ pub(crate) mod tests {
                 .any(|(name, _)| name.eq_ignore_ascii_case("session-id"))
         };
         let (state, path) = codex_subscription_state("session");
-        let without = upstream_channel(&state, &Format::Responses, None).await;
+        let without = upstream_channel(
+            state
+                .models
+                .get()
+                .unwrap()
+                .channels
+                .default_channel()
+                .unwrap(),
+            &Format::Responses,
+            None,
+        )
+        .await;
         std::fs::remove_file(&path).unwrap();
         assert!(!has_session(&without.unwrap()));
 
         // 使用上游 API key 的部署不转发它。
-        let channel = upstream_channel(&channel_state(None), &Format::Responses, Some("session-a"))
-            .await
-            .unwrap();
+        let api_state = channel_state(None);
+        let channel = upstream_channel(
+            api_state
+                .models
+                .get()
+                .unwrap()
+                .channels
+                .default_channel()
+                .unwrap(),
+            &Format::Responses,
+            Some("session-a"),
+        )
+        .await
+        .unwrap();
         assert!(!has_session(&channel));
         assert_eq!(
             channel.headers,
@@ -3295,9 +3649,19 @@ pub(crate) mod tests {
     async fn unreadable_subscription_credentials_fail_the_extraction_channel() {
         let (state, path) = codex_subscription_state("missing");
         std::fs::remove_file(&path).unwrap();
-        assert!(upstream_channel(&state, &Format::Responses, None)
-            .await
-            .is_err());
+        assert!(upstream_channel(
+            state
+                .models
+                .get()
+                .unwrap()
+                .channels
+                .default_channel()
+                .unwrap(),
+            &Format::Responses,
+            None
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]

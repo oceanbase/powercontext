@@ -24,7 +24,7 @@ use oauth2::{RefreshToken, TokenResponse};
 use serde_json::Value;
 use std::path::Path;
 
-fn load(path: &Path, subscription: &str) -> Result<Value, AuthError> {
+pub(super) fn load(path: &Path, subscription: &str) -> Result<Value, AuthError> {
     let data = read_store(path)?;
     if data["schema"] != OWNED_SCHEMA
         || data["subscription"] != subscription

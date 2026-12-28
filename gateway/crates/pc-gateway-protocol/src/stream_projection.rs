@@ -16,7 +16,7 @@
 //! Keep only the state needed to recover a terminal response and usage.
 
 use crate::responses::ResponsesProjection;
-use serde::de::{IgnoredAny, SeqAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use std::collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet};
@@ -33,6 +33,7 @@ pub fn tool_fingerprint(id: &str) -> u64 {
 #[derive(Default)]
 pub struct StreamProjection {
     responses: ResponsesProjection,
+    response_ids: ResponseIds,
     chat: BTreeMap<u64, ChatChoice>,
     chat_header: Value,
     ended: bool,
@@ -171,7 +172,29 @@ pub fn valid_finish(reason: &str) -> bool {
     )
 }
 
+#[derive(Default)]
+struct ResponseIds {
+    id: Option<String>,
+    conversation: Option<String>,
+}
+
+fn bounded_id(id: &str) -> Option<String> {
+    (!id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic()))
+        .then(|| id.to_owned())
+}
+
 impl StreamProjection {
+    /// Only a successful, structurally complete Responses event proves ownership.
+    pub fn response_ids(&self) -> (Option<&str>, Option<&str>) {
+        if !self.completed() {
+            return (None, None);
+        }
+        (
+            self.response_ids.id.as_deref(),
+            self.response_ids.conversation.as_deref(),
+        )
+    }
+
     /// Fingerprint of the last client tool call in a completed primary choice.
     pub fn tool_fingerprint(&self) -> Option<u64> {
         self.tool
@@ -435,6 +458,15 @@ impl StreamProjection {
                         && value["response"]["status"]
                             .as_str()
                             .is_none_or(|s| s == "completed");
+                    if self.succeeded {
+                        self.response_ids = ResponseIds {
+                            id: value["response"]["id"].as_str().and_then(bounded_id),
+                            conversation: value["response"]["conversation"]
+                                .as_str()
+                                .or_else(|| value["response"]["conversation"]["id"].as_str())
+                                .and_then(bounded_id),
+                        };
+                    }
                     // Reconstructing text from deltas can hide pending tool calls
                     // that never supplied an output_item.done. Consult the wire
                     // output before ResponsesProjection fills an empty array.
@@ -468,14 +500,19 @@ impl StreamProjection {
         Some(())
     }
 
-    /// Preserve small protocol facts even when the event cannot be retained.
-    /// Deserialization skips the large model text and output fields in the reader.
-    pub fn metadata_only(&mut self, name: &str, mut input: impl Read) {
+    /// Release optional capture storage while keeping terminal and usage tracking.
+    pub fn omit_body(&mut self) {
         self.omitted = true;
         self.chat.clear();
         self.chat_header = Value::Null;
         self.responses = ResponsesProjection::default();
         self.retained = 0;
+    }
+
+    /// Preserve small protocol facts even when the event cannot be retained.
+    /// Deserialization skips the large model text and output fields in the reader.
+    pub fn metadata_only(&mut self, name: &str, mut input: impl Read) {
+        self.omit_body();
         if !self.accepts_data(name, &mut input) {
             return;
         }
@@ -521,6 +558,12 @@ impl StreamProjection {
                             .status
                             .as_deref()
                             .is_none_or(|v| v == "completed");
+                    if self.succeeded {
+                        self.response_ids = ResponseIds {
+                            id: fields.response.id,
+                            conversation: fields.response.conversation,
+                        };
+                    }
                     self.finish_output(output);
                 }
                 _ => {}
@@ -643,9 +686,91 @@ struct ToolFacts {
     id: Option<String>,
 }
 
+// Inspect only an ID string or the id field of a conversation object.
+// Ignore arbitrary nested fields without retaining provider output in the metadata path.
+fn optional_identity<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    parse_identity(deserializer, true)
+}
+
+fn optional_flat_identity<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    parse_identity(deserializer, false)
+}
+
+fn parse_identity<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    accept_object: bool,
+) -> Result<Option<String>, D::Error> {
+    struct Identity(bool);
+
+    impl<'de> Visitor<'de> for Identity {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a provider identity")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(bounded_id(value))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut id = None;
+            let mut seen = false;
+            let mut duplicate = false;
+            while let Some(key) = map.next_key::<String>()? {
+                if self.0 && key == "id" {
+                    duplicate |= std::mem::replace(&mut seen, true);
+                    id = map.next_value::<IdentityString>()?.0;
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(if duplicate { None } else { id })
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+
+    struct IdentityString(Option<String>);
+    impl<'de> Deserialize<'de> for IdentityString {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Identity(false)).map(Self)
+        }
+    }
+
+    deserializer.deserialize_any(Identity(accept_object))
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ResponseFacts {
+    #[serde(deserialize_with = "optional_flat_identity")]
+    id: Option<String>,
+    #[serde(deserialize_with = "optional_identity")]
+    conversation: Option<String>,
     status: Option<String>,
     usage: Option<Value>,
     output: Option<OutputFacts>,
@@ -769,5 +894,42 @@ impl<'de> Deserialize<'de> for OutputFacts {
             }
         }
         deserializer.deserialize_seq(Items)
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn completed_responses_keep_bounded_identities_without_retaining_output() {
+        for sparse in [false, true] {
+            let mut projection = StreamProjection::default();
+            let event = br#"{"type":"response.completed","response":{"id":"resp-a","status":"completed","conversation":{"ignored":[1,2,3],"id":"conv-a"},"output":[]}}"#;
+            if sparse {
+                projection.metadata_only("response.completed", &event[..]);
+            } else {
+                projection.event("response.completed", event);
+            }
+            assert_eq!(projection.response_ids(), (Some("resp-a"), Some("conv-a")));
+        }
+    }
+
+    #[test]
+    fn incomplete_and_malformed_identities_do_not_create_ownership() {
+        for sparse in [false, true] {
+            for event in [
+                &br#"{"type":"response.incomplete","response":{"id":"resp-a","conversation":"conv-a","output":[]}}"#[..],
+                &br#"{"type":"response.completed","response":{"id":{"id":"wrong-shape"},"conversation":{"id":"one","id":"two"},"output":[]}}"#[..],
+            ] {
+                let mut projection = StreamProjection::default();
+                if sparse {
+                    projection.metadata_only("message", event);
+                } else {
+                    projection.event("message", event);
+                }
+                assert_eq!(projection.response_ids(), (None, None));
+            }
+        }
     }
 }

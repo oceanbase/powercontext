@@ -7,7 +7,7 @@ description: 使用持久化数据、健康检查、鉴权和安全网络边界�
 
 本文面向自托管运维人员与平台工程师，说明如何以个人后台服务、Unix domain socket、Docker 容器或认证模式部署 PowerContext Server。远程客户端连接见[连接远程 Server](connect-remote-server.md)。
 
-Windows 平台目前处于 `experimental` 支持阶段。`powercontext server run` 在前台运行；个人工作站可注册为用户后台服务，生产与团队环境建议运行在容器或系统服务管理器中。
+Windows 平台目前处于 `experimental` 支持阶段。`powercontext server run` 在前台运行；个人工作站可注册为用户后台服务，生产与团队环境建议运行在容器或系统服务管理器中。在同一个 OceanBase 数据库上运行多个 Server 进程，见[部署形态](configuration.md#部署形态)。
 
 ## 运行持久个人 Server
 
@@ -173,7 +173,10 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 ```
 
 - `login` 命令同样支持 `copilot` 与 `kimi`，创建 `0600` 权限新文件（拒绝覆盖已有文件，重新授权请换新路径）。HTTP 渠道仅接受受支持的 HTTPS 端点，出错或投递不确定时不会自动重放请求。
+- 发送模型请求前，以 Gateway 服务用户身份，在相同的工作目录下使用相同的渠道配置运行 [`pc-gateway subscription-status`](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#check-local-credentials)。该命令逐个检查订阅渠道的本地凭据，不访问服务商，也不刷新令牌。看到 `missing` 时，完成登录或检查路径。看到 `unreadable` 时，检查文件权限、格式和登录状态。凭据写入配置的路径后，再次运行命令即可，无需重启 Gateway。`available` 只表示通过本地检查，尚未验证服务商访问权限、额度或模型使用权。Claude 显示为 `cli_managed`。`/healthz` 的 `model_ready` 单独表示路由是否就绪。
 - 各渠道约束：`gemini` 关闭 Gateway 上下文注入；`claude` CLI 仅支持单轮新文本请求且要求非 `enforcing` Core 部署；`codex` 端点不强制输出 Token 上限（若 Core 策略强制要求该上限可能会暂缓请求）。详见 [Gateway OAuth 订阅](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md)。
+- **多渠道配置**：一个 Gateway 进程也可同时服务多个 API-key 服务商和订阅渠道。将 `PC_GATEWAY_CHANNELS` 设为 JSON 数组，或将 `PC_GATEWAY_CHANNELS_FILE` 设为 JSON 文件。每一项包含 `id`、可选的 `profile`、endpoint、服务端凭据、可选的 `adapter`（默认 `api_key`，也可为订阅名称）以及可选的 `models` 列表或别名映射。通过 `X-PowerContext-Channel: <id>` 或 `channel/model` 形式的模型 ID 选择渠道；未显式选择时，先使用唯一匹配的别名，再使用 `PC_GATEWAY_DEFAULT_CHANNEL`。多个渠道映射同一模型名，或含斜杠的字面别名与渠道限定模型名指向不同上游时，返回 `ambiguous_model`；请用请求头显式选择渠道。会话标识按命名渠道隔离，同一会话的后续请求应继续使用原渠道。选中渠道的 endpoint、模型转换、adapter、凭据和 Core profile 同时用于两阶段检查与上游发送。旧的 `PC_GATEWAY_SUBSCRIPTION` 配置仍等价于单渠道配置。命名渠道不会向旧配置指定的上游查询模型列表。文档结构和优先级见 [多渠道](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#multiple-channels)。
+- **模型发现**：单订阅模式下，将 `PC_GATEWAY_SUBSCRIPTION_MODELS` 设为 JSON 格式的模型 ID 列表或客户端别名映射。例如，若 Kimi 账号支持 `kimi-for-coding`，可使用 `["kimi-for-coding"]` 或 `{"coding":"kimi-for-coding"}`。命名订阅渠道则分别配置各渠道的 `models`。路由就绪后，`GET /gateway/v1/models` 及其别名接口会返回可明确路由的订阅模型 ID。将返回的 ID 填入 `model`。若使用 `X-PowerContext-Channel` 指定了渠道，模型请求需保留该请求头。模型发现只读取本地配置，不验证账号权限，也不消耗生成额度。未配置模型 ID 时列表为空，可在客户端的 `model` 字段中手动填入已知的上游模型 ID。详见[模型发现](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#model-discovery)。
 - 独立路由中，符合条件的 Codex 流式 Responses 请求默认使用上游 WebSocket，客户端无需调整。Gateway 沿用现有线程或会话标识，按已知任务延续服务端路由状态，仅在完整历史匹配时发送增量。受管请求和前缀抽取沿用 HTTP。网络拒绝升级时，Gateway 可在发送模型消息前改用 HTTP。设置 `PC_GATEWAY_CODEX_WEBSOCKET=off` 可直接使用 HTTP。在[网关证据](gateway-evidence.md)中分别对比 `request_body_bytes` 与模型返回的缓存读取量。
 - 请勿在未设置递归隔离边界时，将 Core 内部模型生成流量导回自动召回或采集对话的 Gateway。
 
@@ -183,7 +186,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 
 - **启动与恢复。** 首次确认失败时模型请求返回 503，后台自动重试。`/healthz` 中的 `model_ready` 表示模型路由是否就绪，`last_recall_succeeded` 为最近一次召回结果，尚无结果时为 `null`。独立调用确认后不定时探测，Core 短暂离线不阻塞模型转发。变更策略、身份或上游时，应一同排空并重启 Gateway。仅修改 Core 不会即时撤回已生效的独立授权。
 - **记忆与缓存。** 独立路由按需调用一次 `/v1/context/prepare`，用 `include_reuse=false` 读取普通上下文。同一 Scope、会话与用户问题的工具续写复用原文或空结果，不受旧绑定的五分钟期限影响。新问题再按需召回。Codex 的 `session-id` 和 `prompt_cache_key` 用于维持上游缓存路由，不能代替线程身份。服务商决定实际缓存命中。
-- **传输。** 支持流式的 Chat、Responses 和 Codex 订阅上游可以实时返回 SSE。持续有进展时不使用 120 秒和 180 秒总时限。网关按可用内存分配共享预算，保留显式配置的输入限制。输入超出容量返回 413，暂时繁忙时可能返回 503。流式交付时若无法保留完整副本，仍跟踪终态和用量，继续转发并跳过本次沉淀。必须将 SSE 转成 JSON 而空间不足时返回 502，不重发。上游连接同时信任有效系统根和内置公共根，证书错误不会自动重试。
+- **传输。** 当请求设置 `stream: true` 时，网关会通过 SSE 实时转发上游模型的输出。API key 渠道和 Kimi、Copilot、Grok 订阅在 Chat Completions 和 Responses 两个接口上都支持流式输出。Qwen 订阅仅支持 Chat Completions，Codex 订阅仅支持 Responses。持续有进展时不使用 120 秒和 180 秒总时限。网关按可用内存分配共享预算，保留显式配置的输入限制。输入超出容量返回 413，暂时繁忙时可能返回 503。流式交付时若无法保留完整副本，仍跟踪终态和用量，继续转发并跳过本次沉淀。必须将 SSE 转成 JSON 而空间不足时返回 502，不重发。上游连接同时信任有效系统根和内置公共根，证书错误不会自动重试。
 - **沉淀。** 开启沉淀后，内存队列最多保留 128 个待写回合，含正在写入的回合。Gateway 按 Scope 和会话保序，异步批量写入。收到明确的容量拒绝后可查询并缓存 `/v1/source-limits`，重新分段。结果未知时仅用原分段、Source ID 和元数据补写。队列满时可能跳过，进程异常退出可能丢失待写回合。临时前缀保存最终模型请求和可重放输出，末段 Source 携带可用句柄，Source 正文排除注入块。句柄过期、被淘汰或估价不划算时，Core 回退普通抽取。写入和抽取都不阻塞用户收到回复。
 
 ### Gateway 请求 Scope
@@ -203,7 +206,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 | 配置项 | 默认行为 | 说明 |
 | --- | --- | --- |
 | 同机 UDS（`PC_GATEWAY_CORE_UDS`） | 默认开启 | 为可识别会话的请求注入上下文；每条新用户消息准备一次，工具循环后续请求精确重放。 |
-| 独立 HTTP（`PC_GATEWAY_CORE_BASE`） | 默认关闭 | 需显式设置 `PC_GATEWAY_INJECTION=on` 才会注入。 |
+| 独立 HTTP（`PC_GATEWAY_CORE_BASE`） | 默认关闭 | 需显式设置 `PC_GATEWAY_INJECTION=on` 或 `conversations` 才会注入；`conversations` 与组合部署的默认行为一致。 |
 | `PC_GATEWAY_INJECTION=off` | 关闭注入 | 全局禁用上下文注入。 |
 | `PC_GATEWAY_INJECTION_RESPONSES=off` | 仅关 Responses | 仅关闭 Responses 入口的上下文注入。 |
 
@@ -220,6 +223,9 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 
 - **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 使用 Anthropic Messages API，需前端代理先转换为 Chat/Responses 并转发上述头才生效。缺少请求头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
 - **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；准备为空或失败时直接放行）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
+- 启用 **Session Epoch 协调**（`PC_GATEWAY_STATE_TOKEN`）后，压缩、摘要等内部请求须携带与普通回合相同的会话 ID。可信 Session 适配器开启的 Epoch 同一时间只允许一个请求执行。缺少会话 ID、没有匹配的 Epoch 或 Epoch 已被其他请求占用时，网关在向上游发送请求前返回 `409 epoch_conflict`。若提供了会话请求头但无法解析出有效 ID，网关返回 `400 invalid_epoch_context`。
+- 网关按 Epoch 句柄分别缓存准备好的上下文和复用绑定。切换 Epoch 后，即使历史消息完全相同，也会使用独立的缓存。若 Core 在网关运行期间重启，模型请求会返回 HTTP 503 和 `detail: gateway_restart_required`。请停止旧网关并确认进程已退出，待 Core 就绪后重新启动网关。Session 适配器需通过 Epoch 私有接口的 `GET /process` 读取新的进程代次并解析会话，再继续执行。标记为 `unknown` 的中断发送需要显式恢复。
+- 网关收到上游完整响应后，若 Core 明确拒绝放行，网关会记录 `failed`。此时会话可以接受新请求或切换到另一个 Epoch。如果流式响应不完整，网关会保留 Core 的拒绝结果，但记录 `unknown`，需要显式恢复。网关不会自动重发被拒绝的请求。若 Core 暂时不可用，运行中的网关会沿用原执行身份重试释放所有权。Core 定期分批清理无人占用的 Epoch，每批最多 100 条，仅清理过期时间和最后更新时间均已过去至少 24 小时的记录。保留的 Epoch 记录（包括已关闭、已过期和前代记录）计入默认准入上限：每条 8 KiB、每个会话 64 条且 256 KiB、全局 16,384 条且 64 MiB。超过上限时，私有接口 `open` 和 `transition` 返回 HTTP 409，响应体为 `{"detail":"Gateway epoch conflict"}`。切换被拒绝后，原 Epoch 仍处于活跃状态，已有切换结果仍可读取。
 - **代码证据注入**：设置 `PC_GATEWAY_INJECTION_CODE=on`（默认关闭）后，在 Scope 已配置代码仓库的前提下附带代码证据；若重放时因引用文件变更导致校验失败，网关自动丢弃旧重放并重新准备一次，不直接向客户端返回 `withhold`。
 
 ### 网关追问消歧
@@ -252,7 +258,7 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 响应正文在上游正文结束时结束。
 
 - **提前断开**：客户端在上游结束之前断开时，调用以 `request_cancelled` 取消。对上游的请求被丢弃，回合不沉淀。
-- **已经收完**：客户端已经拿到流的结束标记（`data: [DONE]`）或上游的全部正文之后，再断开不再取消调用。放行记录与沉淀在连接结束后最多还有 20 秒，同时受原来的 180 秒期限和停机排空期限约束。模型并发许可保持到它们完成或被停止。
+- **已经收完**：客户端已经拿到流的结束标记（`data: [DONE]`）或上游的全部正文之后，再断开不再取消调用。放行记录与沉淀在连接结束后最多还有 20 秒，同时受原有的受管请求总期限（`PC_GATEWAY_REQUEST_TIMEOUT_SECONDS`，默认 180 秒）和停机排空期限（`PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS`，默认 25 秒）约束。模型并发许可保持到它们完成或被停止。
 - **上游中途停止**：Gateway 异常结束客户端连接，而不是正常结束这段流。残缺的回复不会被当成完整回复。
 
 转发中的回复超过响应缓冲上限时，仍然转发到结束，但不沉淀，也没有放行记录。调用记录为 `withheld`，并有一次 `buffer_limit_exceeded` 尝试。回复转发之后放行检查失败或 Core 不可用时，已交付的内容无法收回：调用记录保留这一结果和 `early_release`，回合不沉淀。
@@ -269,8 +275,8 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 - **并发、超时与停机排空**：
   - 透明 Core/MCP 转发继续使用部署正文上限，不占用模型输入额度。
   - `PC_GATEWAY_MAX_CONCURRENT`（默认 `64`）分别独立限制模型调用与 fallback 调用并发（活跃 fallback SSE 不占用模型名额，两类合计上限为配置值两倍；`/healthz` 豁免）。模型并发许可覆盖 HTTP/1 连接与本地交付直至响应缓冲写入完毕（响应声明 `Connection: close`）；fallback 许可随响应 body 持有直至 drop，保留认证、keep-alive 与流式转发。
-  - 受管模型调用受 `180 秒`单调总期限约束（覆盖入口、执行与本地交付）；到期直接终止连接并尽力返回错误 JSON（可能截断部分响应）。检测到客户端断连时以 `request_cancelled` 停止本地处理，转发中的回复已经完整之后除外（见[流式回复](#流式回复)）。静默断网由 180 秒期限兜底。已确认的终态与发送事实予以保留（如 `ReleaseAuthorized`、`ResponseReceived`），取消不触发重发。
-  - `ExecutionSnapshot::local_delivery` 以 `NotStarted`、`InProgress`、`Completed` 与 `Interrupted(reason)` 跟踪本地交付（拒绝与生命周期错误不触发交付）。provider 请求与 HTTP Core RPC 均使用新建 HTTP/1 连接，UDS Core 客户端保留有界空闲池。Gateway 收到停机信号后最多优雅排空 `25 秒`，总退出时限为 `30 秒`。
+  - 受管模型调用受单调总期限约束（`PC_GATEWAY_REQUEST_TIMEOUT_SECONDS`，默认 `180` 秒，`1..=86400` 整数，覆盖入口、执行与本地交付）；到期直接终止连接并尽力返回错误 JSON（可能截断部分响应）。检测到客户端断连时以 `request_cancelled` 停止本地处理，转发中的回复已经完整之后除外（见[流式回复](#流式回复)）。静默断网由该请求总期限兜底。已确认的终态与发送事实予以保留（如 `ReleaseAuthorized`、`ResponseReceived`），取消不触发重发。
+  - `ExecutionSnapshot::local_delivery` 以 `NotStarted`、`InProgress`、`Completed` 与 `Interrupted(reason)` 跟踪本地交付（拒绝与生命周期错误不触发交付）。provider 请求与 HTTP Core RPC 均使用新建 HTTP/1 连接，UDS Core 客户端保留有界空闲池。Gateway 收到停机信号后最多优雅排空 `PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS`（默认 `25` 秒，`1..=86400` 整数），总退出时限为 `PC_GATEWAY_SHUTDOWN_EXIT_SECONDS`（默认 `30` 秒，`1..=86400` 整数，且必须严格大于 `PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS`）；非法或非 UTF-8 超时值会导致启动失败并以退出码 2 退出。
   - fallback 入口对已知 `Content-Length` 超限返回 `413`；未知长度流超限在传输中途返回 `502`（前缀可能已到达 Core，Gateway 不会为统一状态码而整包缓冲 MCP 流）。上述配置均为逐正文上限与分类型并发限制，不构成进程总内存（RSS）硬上限。
 
 ### 复用缓存前缀抽取记忆
@@ -286,7 +292,7 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 #### 成本评估、回退与单次整理行为
 
 - **成本比较与执行**：命中缓存的输入仍按供应商缓存价计费。当窗口恰好包含一个完整回合时，Server 对比“前缀复用成本（Core 指令 + 终止响应输出 Token 全价 + 缓存输入 Token × `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` 默认 `0.1`）”与“普通抽取成本（指令 + Source 证据）”，仅当前者更低时向 `POST /gateway/v1/extract` 发起前缀抽取（网关在缓存请求/响应后追加一条用户消息发往 Agent 原目标，保留工具、`prompt_cache_key`、推理与格式设置，受管路由仍走 `before_send`/`before_release` 检查；指令明示跳过 `BEGIN_POWERCONTEXT_*` 注入块）。过长多段回合在首次超预算缩小窗口后会逐段走普通抽取。
-- **自动回退条件**：窗口非单完整回合、缺少句柄、复用不划算或规模未知、句柄过期、目标不一致、检查被暂扣/阻断（如 `enforcing` 下 Codex 加密推理）、上游/网关出错（超时阈值遵循 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_TIMEOUT_SECONDS` 默认 30 秒，网关 180 秒总期限）或输出校验失败，均自动回退到普通抽取（超时发出的前缀请求仍可能计费）。每次尝试记录 `atomic_memory.prefixed_extraction` 日志事件（见[日志、指标与追踪](observability.md#operational-fields-与关联)），缓存命中用量随正常生成上报。
+- **自动回退条件**：窗口非单完整回合、缺少句柄、复用不划算或规模未知、句柄过期、目标不一致、检查被暂扣/阻断（如 `enforcing` 下 Codex 加密推理）、上游/网关出错（超时阈值遵循 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_TIMEOUT_SECONDS` 默认 30 秒，网关受管请求总期限 `PC_GATEWAY_REQUEST_TIMEOUT_SECONDS` 默认 180 秒）或输出校验失败，均自动回退到普通抽取（超时发出的前缀请求仍可能计费）。每次尝试记录 `atomic_memory.prefixed_extraction` 日志事件（见[日志、指标与追踪](observability.md#operational-fields-与关联)），缓存命中用量随正常生成上报。
 - **`one_pass` 整理模式**：开启 `one_pass` 时，整段单次整理对话直接接在前缀后执行，后续每步通过 `continuation` 携带历史回复与新消息按序重发，以充分利用提示缓存（实际命中与用量以供应商上报为准）。成本估算按前两步缓存读取计价（划算前缀阈值约为单步抽取的一半）。若任意一步失败或纠正后仍校验不通过，则整段丢弃并退回普通单次整理对话（仅当复核阶段对多发布身份记忆选择 `revise` 时保留新建记忆）。升级时请保持网关与 Server 同步升级以支持 `continuation`。
 
 ## 使用 Docker 运行

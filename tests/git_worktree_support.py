@@ -165,3 +165,25 @@ def check_worktree_fallback(
     clear(worktree)
     assert resolve(worktree) == "checkout-scope"
     assert resolve(checkout) == "checkout-scope"
+
+
+def check_shared_workspace_precedence(
+    *,
+    bindings: ScopeBindings,
+    checkout: Path,
+    legacy_key: BindingKey,
+    resolve: Callable[[Path], str],
+    bind: Callable[[Path, str], object],
+    clear: Callable[[Path], object],
+) -> None:
+    """Verify legacy fallback before a shared bind, shared precedence after it, and dual-key clearing."""
+
+    bindings.set(legacy_key, "legacy-host-scope")
+    assert resolve(checkout) == "legacy-host-scope"
+
+    bind(checkout, "shared-scope")
+    assert resolve(checkout) == "shared-scope"
+
+    assert clear(checkout) is True
+    assert resolve(checkout) == "default"
+    assert clear(checkout) is False

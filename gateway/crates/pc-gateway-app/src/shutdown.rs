@@ -23,23 +23,62 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DRAIN: Duration = Duration::from_secs(25);
-const EXIT: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_DRAIN_SECONDS: u64 = 25;
+pub(crate) const DEFAULT_EXIT_SECONDS: u64 = 30;
 // Bound observation of earlier signal timestamps without millisecond wakeups.
 const SIGNAL_POLL: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShutdownBudgets {
+    pub drain: Duration,
+    pub exit: Duration,
+}
+
+impl Default for ShutdownBudgets {
+    fn default() -> Self {
+        Self {
+            drain: Duration::from_secs(DEFAULT_DRAIN_SECONDS),
+            exit: Duration::from_secs(DEFAULT_EXIT_SECONDS),
+        }
+    }
+}
+
+impl ShutdownBudgets {
+    pub(crate) fn new(drain: Duration, exit: Duration) -> Result<Self, &'static str> {
+        if drain.is_zero() || exit.is_zero() {
+            return Err("shutdown drain and exit timeouts must be positive");
+        }
+        if drain >= exit {
+            return Err(
+                "PC_GATEWAY_SHUTDOWN_EXIT_SECONDS must exceed PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS",
+            );
+        }
+        Ok(Self { drain, exit })
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Deadlines {
     pub drain: tokio::time::Instant,
     pub exit: tokio::time::Instant,
+    budgets: ShutdownBudgets,
     source: Option<Shutdown>,
 }
 
 impl Deadlines {
+    #[cfg(test)]
     pub(crate) fn from_signal(started: tokio::time::Instant) -> Self {
+        Self::from_signal_with_budgets(started, ShutdownBudgets::default())
+    }
+
+    pub(crate) fn from_signal_with_budgets(
+        started: tokio::time::Instant,
+        budgets: ShutdownBudgets,
+    ) -> Self {
         Self {
-            drain: started + DRAIN,
-            exit: started + EXIT,
+            drain: started + budgets.drain,
+            exit: started + budgets.exit,
+            budgets,
             source: None,
         }
     }
@@ -51,7 +90,7 @@ impl Deadlines {
             .as_ref()
             .and_then(Shutdown::started)
             .map_or(self.drain, |start| {
-                tokio::time::Instant::from_std(start) + DRAIN
+                tokio::time::Instant::from_std(start) + self.budgets.drain
             })
     }
 
@@ -60,7 +99,7 @@ impl Deadlines {
             .as_ref()
             .and_then(Shutdown::started)
             .map_or(self.exit, |start| {
-                tokio::time::Instant::from_std(start) + EXIT
+                tokio::time::Instant::from_std(start) + self.budgets.exit
             })
     }
 
@@ -96,18 +135,25 @@ struct Shared {
     // handler, before any runtime scheduling or potentially blocking operation.
     first_signal: AtomicU64,
     admission: ModelAdmission,
+    budgets: ShutdownBudgets,
 }
 
 #[derive(Clone)]
 pub(crate) struct Shutdown(Arc<Shared>);
 
 impl Shutdown {
-    fn unarmed(admission: ModelAdmission) -> Self {
+    fn unarmed_with_budgets(admission: ModelAdmission, budgets: ShutdownBudgets) -> Self {
         Self(Arc::new(Shared {
             origin: Instant::now(),
             first_signal: AtomicU64::new(u64::MAX),
             admission,
+            budgets,
         }))
+    }
+
+    #[cfg(test)]
+    fn unarmed(admission: ModelAdmission) -> Self {
+        Self::unarmed_with_budgets(admission, ShutdownBudgets::default())
     }
 
     fn record_signal(&self) {
@@ -133,12 +179,15 @@ impl Shutdown {
     pub(crate) fn deadlines(&self) -> Option<Deadlines> {
         self.started().map(|start| Deadlines {
             source: Some(self.clone()),
-            ..Deadlines::from_signal(start.into())
+            ..Deadlines::from_signal_with_budgets(start.into(), self.0.budgets)
         })
     }
 
-    pub(crate) fn install(admission: ModelAdmission) -> std::io::Result<Self> {
-        let shutdown = Self::unarmed(admission);
+    pub(crate) fn install_with_budgets(
+        admission: ModelAdmission,
+        budgets: ShutdownBudgets,
+    ) -> std::io::Result<Self> {
+        let shutdown = Self::unarmed_with_budgets(admission, budgets);
         for signal in [libc::SIGINT, libc::SIGTERM] {
             let handler = shutdown.clone();
             // SAFETY: record_signal only reads a monotonic clock and uses
@@ -156,8 +205,8 @@ impl Shutdown {
                 loop {
                     let delay = match watchdog.started() {
                         Some(start) => {
-                            let remaining =
-                                (start + EXIT).saturating_duration_since(Instant::now());
+                            let remaining = (start + watchdog.0.budgets.exit)
+                                .saturating_duration_since(Instant::now());
                             if remaining.is_zero() {
                                 // No Rust drops, atexit hooks, task joins, runtime shutdown,
                                 // or logging may delay this final abnormal exit.
@@ -253,16 +302,22 @@ mod tests {
         assert!((exit_limit..exit_limit + Duration::from_millis(1)).contains(&exited));
     }
 
+    const WATCHDOG_TEST_DRAIN: Duration = Duration::from_secs(1);
+    const WATCHDOG_TEST_EXIT: Duration = Duration::from_secs(2);
+
     // Fault injection exists only in the test binary. Both children install the
-    // product watchdog and drive the product listener, without a test timeout
-    // being able to supply the successful exit evidence.
+    // product watchdog with short configured budgets and drive the product
+    // listener, without a test timeout supplying the exit evidence.
     #[test]
     fn stalled_process_child() {
         use std::io::Write;
         let Ok(kind) = std::env::var("PC_TEST_SHUTDOWN_CHILD") else {
             return;
         };
-        let shutdown = Shutdown::install(pc_gateway_core::ModelAdmission::default()).unwrap();
+        let budgets = ShutdownBudgets::new(WATCHDOG_TEST_DRAIN, WATCHDOG_TEST_EXIT).unwrap();
+        let shutdown =
+            Shutdown::install_with_budgets(pc_gateway_core::ModelAdmission::default(), budgets)
+                .unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         println!("LISTEN {}", listener.local_addr().unwrap());
@@ -306,7 +361,7 @@ mod tests {
         panic!("fault child incorrectly completed a normal runtime shutdown");
     }
 
-    fn assert_default_process_exit(kind: &str) {
+    fn assert_watchdog_process_exit(kind: &str) {
         use std::io::{BufRead, Write};
         use std::process::{Command, Stdio};
         struct Child(std::process::Child);
@@ -361,19 +416,20 @@ mod tests {
         assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGINT) }, 0);
         if kind == "runtime_shutdown" {
             loop {
-                if output.recv_timeout(Duration::from_secs(3)).unwrap() == "OWNERS_JOINED" {
+                if output.recv_timeout(Duration::from_secs(2)).unwrap() == "OWNERS_JOINED" {
                     break;
                 }
             }
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(500));
         assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGTERM) }, 0);
+        let max_wait = WATCHDOG_TEST_EXIT + Duration::from_secs(2);
         let status = loop {
             if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(32),
+                started.elapsed() < max_wait,
                 "product watchdog did not exit; fixture kill is cleanup only"
             );
             std::thread::sleep(Duration::from_millis(5));
@@ -381,26 +437,50 @@ mod tests {
         let elapsed = started.elapsed();
         assert_eq!(status.code(), Some(1), "must report abnormal termination");
         assert!(
-            elapsed >= Duration::from_millis(29_990),
-            "watchdog fired before the default exit deadline"
+            elapsed >= WATCHDOG_TEST_EXIT - Duration::from_millis(10),
+            "watchdog fired before the configured exit deadline"
         );
         assert!(
-            elapsed <= Duration::from_secs(32),
-            "30s default plus 2s scheduling/measurement tolerance"
+            elapsed <= max_wait,
+            "configured exit deadline plus 2s scheduling/measurement tolerance"
         );
         eprintln!(
-            "platform={} kind={kind} budget=25/30s elapsed={elapsed:?} exit={status}",
-            std::env::consts::OS
+            "platform={} kind={kind} budget={}/{}s elapsed={elapsed:?} exit={status}",
+            std::env::consts::OS,
+            WATCHDOG_TEST_DRAIN.as_secs(),
+            WATCHDOG_TEST_EXIT.as_secs(),
         );
     }
 
     #[test]
-    fn default_watchdog_exits_when_request_runtime_cannot_yield() {
-        assert_default_process_exit("request_runtime");
+    fn watchdog_exits_when_request_runtime_cannot_yield() {
+        assert_watchdog_process_exit("request_runtime");
     }
 
     #[test]
-    fn default_watchdog_remains_armed_through_runtime_shutdown() {
-        assert_default_process_exit("runtime_shutdown");
+    fn custom_shutdown_budgets_enforce_ordering_and_apply_to_deadlines() {
+        assert_eq!(
+            ShutdownBudgets::default(),
+            ShutdownBudgets {
+                drain: Duration::from_secs(25),
+                exit: Duration::from_secs(30),
+            }
+        );
+        assert!(ShutdownBudgets::new(Duration::ZERO, Duration::from_secs(5)).is_err());
+        assert!(ShutdownBudgets::new(Duration::from_secs(5), Duration::from_secs(5)).is_err());
+        assert!(ShutdownBudgets::new(Duration::from_secs(6), Duration::from_secs(5)).is_err());
+        let budgets = ShutdownBudgets::new(Duration::from_secs(3), Duration::from_secs(5)).unwrap();
+        let signal =
+            Shutdown::unarmed_with_budgets(pc_gateway_core::ModelAdmission::default(), budgets);
+        signal.record_signal();
+        let deadlines = signal.deadlines().unwrap();
+        let started = tokio::time::Instant::from_std(signal.started().unwrap());
+        assert_eq!(deadlines.drain() - started, Duration::from_secs(3));
+        assert_eq!(deadlines.exit() - started, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn watchdog_remains_armed_through_runtime_shutdown() {
+        assert_watchdog_process_exit("runtime_shutdown");
     }
 }

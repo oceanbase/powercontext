@@ -25,10 +25,9 @@ from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WIND
 from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGenerationError
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError, GenerationConflictError
+from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE, TOPIC_MEMORY_PROCESSING_TARGETS_TABLE
 from powercontext.builtin.persistence.topic_memory_recovery import observe_topic_memory_block
 from powercontext.builtin.processing_diagnostics import (
@@ -112,7 +111,6 @@ class TopicMemoryScopeProcessor:
         selector: TopicMemoryWindowSelector,
         *,
         cursors: SourceCursorRepository | None = None,
-        leases: ArtifactProcessingLeaseRepository | None = None,
         intents: ArtifactProcessingIntentRepository | None = None,
         pending: ArtifactProcessingPendingRepository | None = None,
         commit_authorizer: TopicMemoryCommitAuthorizer | None = None,
@@ -124,7 +122,6 @@ class TopicMemoryScopeProcessor:
         self._processor = processor
         self._selector = selector
         self._cursors = SourceCursorRepository() if cursors is None else cursors
-        self._leases = ArtifactProcessingLeaseRepository() if leases is None else leases
         self._intents = ArtifactProcessingIntentRepository() if intents is None else intents
         self._pending = ArtifactProcessingPendingRepository() if pending is None else pending
         self._commit_authorizer = commit_authorizer
@@ -135,7 +132,6 @@ class TopicMemoryScopeProcessor:
             assignment.binding_name != TOPIC_MEMORY_SOURCE_WINDOW_BINDING
             or assignment.artifact_family != "topic-memory"
             or assignment.claimed_request_generation < 1
-            or assignment.fence.supervisor_group not in {"global", "artifact:topic-memory"}
         ):
             raise TopicMemoryGenerationError("invalid_invocation")
         try:
@@ -152,7 +148,7 @@ class TopicMemoryScopeProcessor:
                 did_work = did_work or not result.noop
                 if target.target_request_generation == assignment.claimed_request_generation:
                     return replace(result, noop=not did_work)
-        except ArtifactProcessingLeadershipLostError:
+        except ArtifactProcessingClaimLostError:
             return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
         except GenerationConflictError:
             return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
@@ -163,12 +159,14 @@ class TopicMemoryScopeProcessor:
     async def _generation_failure(
         self, assignment: ArtifactProcessingWorkAssignment, error: TopicMemoryGenerationError
     ) -> ArtifactProcessingWorkerCompletion:
-        async with self._database.transaction() as connection:
-            try:
-                await self._leases.require_fence(connection, assignment.fence)
-            except ArtifactProcessingLeadershipLostError:
-                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
-            block = await topic_memory_processing_block(connection, assignment.scope_id, assignment.binding_name)
+        try:
+            async with self._database.transaction() as connection:
+                block = await topic_memory_processing_block(connection, assignment.scope_id, assignment.binding_name)
+                # The check locks the Source head first and may record the block; the intent row is locked
+                # last. Without the claim its writes roll back.
+                await self._require_claim(connection, assignment)
+        except ArtifactProcessingClaimLostError:
+            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
         if block is not None and block.error_code == error.code:
             blocked = ArtifactProcessingBlockedError(block)
             attach_diagnostics(
@@ -180,9 +178,19 @@ class TopicMemoryScopeProcessor:
 
     async def _target(self, assignment: ArtifactProcessingWorkAssignment) -> TopicMemoryProcessingTarget | None:
         async with self._database.transaction() as connection:
-            await self._leases.lock_source_window(connection, assignment.fence, assignment.scope_id)
-            intent = await self._intents.load(connection, assignment.scope_id, assignment.binding_name, for_update=True)
-            if intent is None or assignment.claimed_request_generation > intent.requested_generation:
+            # Lock the Source head before the intent, matching capture's order.
+            # SQLite's no-op UPDATE also establishes a real write transaction.
+            await lock_source_head(connection, assignment.scope_id)
+            try:
+                intent = await self._require_claim(connection, assignment)
+            except ArtifactProcessingClaimLostError:
+                # Acknowledging ends the claim, so a replay of a handled invocation finds none.
+                # It must not create a fresh target or read new input.
+                handled = await self._intents.load(connection, assignment.scope_id, assignment.binding_name)
+                if handled is not None and handled.handled_generation >= assignment.claimed_request_generation:
+                    return None
+                raise
+            if assignment.claimed_request_generation > intent.requested_generation:
                 raise TopicMemoryGenerationError("unaccepted_invocation")
             # A replay must not create a fresh target or read new input.
             if intent.handled_generation >= assignment.claimed_request_generation:
@@ -239,16 +247,18 @@ class TopicMemoryScopeProcessor:
         did_work = False
         while True:
             async with self._database.transaction() as connection:
-                await self._leases.require_fence(connection, assignment.fence)
                 cursor = await self._cursors.load(connection, assignment.scope_id, assignment.binding_name)
                 source_after = 0 if cursor is None else cursor.cursor.sequence
                 if source_after >= target.source_through:
                     await lock_source_head(connection, assignment.scope_id)
                     if self._commit_authorizer is not None:
                         await self._commit_authorizer(connection, assignment.scope_id, ())
+                    # Acknowledging validates the claim, after the Source head and the target are locked.
                     await self._finish_target(connection, assignment, target)
-                    await self._leases.require_fence(connection, assignment.fence)
                     return ArtifactProcessingWorkerCompletion(noop=not did_work)
+                # Nothing else is locked here. Stop before selecting a window and calling a model for a
+                # Scope that another invocation has taken.
+                await self._require_claim(connection, assignment)
             ceiling = min(target.source_through, source_after + self._source_window_limit)
             through = await self._selector.select(assignment.scope_id, source_after, ceiling)
             if not isinstance(through, int) or isinstance(through, bool) or not source_after < through <= ceiling:
@@ -262,7 +272,6 @@ class TopicMemoryScopeProcessor:
                 claimed_flush_generation=target.captured_flush_generation,
                 cursor_generation=None if cursor is None else cursor.generation,
                 wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-                fence=assignment.fence,
                 worker_id=assignment.worker_id,
             )
 
@@ -305,6 +314,11 @@ class TopicMemoryScopeProcessor:
                 cursor=position,
                 source_through_limit=target.source_through,
             )
+        # An invocation first retires a target left by an earlier request and then works on its own.
+        # Only acknowledging its own request ends its claim.
+        last = target.target_request_generation >= assignment.claimed_request_generation
+        if not last:
+            await self._require_claim(connection, assignment)
         await self._intents.acknowledge(
             connection,
             assignment.scope_id,
@@ -313,12 +327,18 @@ class TopicMemoryScopeProcessor:
             clean_generation=target.observed_dirty_generation
             if covered and await self._head(connection, assignment.scope_id) <= target.source_through
             else None,
+            claim_token=assignment.worker_id if last else None,
         )
         result = await connection.execute(
             delete(TOPIC_MEMORY_PROCESSING_TARGETS_TABLE).where(*self._target_key(assignment, target))
         )
         if result.rowcount != 1:
             raise GenerationConflictError(assignment.binding_name, target.target_request_generation, None)
+
+    async def _require_claim(self, connection: AsyncConnection, assignment: ArtifactProcessingWorkAssignment):
+        return await self._intents.require_claim(
+            connection, assignment.scope_id, assignment.binding_name, assignment.worker_id
+        )
 
     async def _require_target(
         self,

@@ -57,7 +57,8 @@ export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true
 opencode
 ```
 
-- **Scope 解析**：按显式 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久化 Session binding、workspace binding、Server 默认 Scope 的顺序解析，并在会话建立后固定绑定（`resume` 时沿用同一边界）。显式 Scope ID 必须由 Server 预先创建。对于未单独绑定的 linked Git worktree，解析会共享主仓库目录的绑定（基于 Git 返回的真实路径，建立主仓库绑定时路径不应包含符号链接）。
+- **Scope 解析**：按显式 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久化 Session binding、当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 OpenCode 旧的目录 binding）、Server 默认 Scope 的顺序解析，并在会话建立后固定绑定（`resume` 时沿用同一边界）。显式 Scope ID 必须由 Server 预先创建。
+- **共享绑定与 Worktree**：通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主的绑定脚本绑定一次 checkout，OpenCode 在它的子目录与符号链接路径下都会使用该绑定；未单独绑定的 linked Git worktree 使用主仓库的绑定。通过 CLI 或任一宿主清除 checkout 绑定，会删除所有宿主共用的 `shared` 绑定，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
 - **召回与采集开关**：设置 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false` 可关闭提示词采集；`POWERCONTEXT_OPENCODE_PROMPT_RECALL` 默认为 `true`，设为 `false` 后插件不再自动准备上下文，也不提供 `pc_prepare_context` 工具（显式检索仍可使用 `pc_search`）。
 - **鉴权配置**：Server 启用 Bearer 鉴权时，可在运行 `setup` 前通过 `POWERCONTEXT_OPENCODE_AUTHORIZATION`（完整请求头）或 `POWERCONTEXT_CLIENT_API_TOKEN`（裸 token）提供凭据：
 
@@ -71,6 +72,14 @@ opencode
   若 URL 变更、文件损坏或 POSIX 权限过宽，插件会忽略已保存凭据；环境变量中的 `POWERCONTEXT_OPENCODE_AUTHORIZATION` 会临时覆盖文件而不修改磁盘。
 
 请勿将凭据写入 URL。环回地址默认允许明文 HTTP；非环回地址请用 HTTPS 或设 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`（HTTPS 校验始终开启），见[连接远程 Server](../operate/connect-remote-server.md)。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ## 把提示词时上下文交给 gateway
 

@@ -62,7 +62,7 @@ limitations under the License.
       </article>{% else %}<p>{{ t.ps_dream_unavailable if status.availability.dream == 'unavailable' else t.ps_dream_empty }}</p>{% endfor %}
     </section>
     <section class="supporting-details"><h3 class="h4">{{ t.ps_evidence }}</h3>
-      {% for name, evidence in status.evidence.items() %}<div class="mb-3 small"><strong>{{ t.get('ps_origin_' ~ evidence.origin,evidence.origin) }}</strong> · {{ t.ps_process_local if evidence.durability == 'process_local' else t.ps_durable }}<br>{{ t.ps_read_at }}{{ t.ps_label_separator }}{{ evidence.read_at|display_time }}{% if evidence.observed_at %}<br>{{ t.ps_observed_at }}{{ t.ps_label_separator }}{{ evidence.observed_at|display_time }}{% endif %}</div>{% else %}<p>{{ t.ps_unavailable }}</p>{% endfor %}
+      {% for name, evidence in status.evidence.items() %}<div class="mb-3 small"><strong>{{ t.get('ps_origin_' ~ evidence.origin,evidence.origin) }}</strong> · {{ t.ps_durable }}<br>{{ t.ps_read_at }}{{ t.ps_label_separator }}{{ evidence.read_at|display_time }}{% if evidence.observed_at %}<br>{{ t.ps_observed_at }}{{ t.ps_label_separator }}{{ evidence.observed_at|display_time }}{% endif %}</div>{% else %}<p>{{ t.ps_unavailable }}</p>{% endfor %}
     </section>
     <div class="d-flex gap-3 flex-wrap">{% if status.source_consumption_applicable %}<a href="{{ destination('processing',record_type='sources') }}">{{ t.processing_sources_title }} →</a>{% endif %}<a href="{{ destination('processing',record_type='dreams') }}">{{ t.processing_dream_tab }} →</a><a href="{{ destination('runtime') }}">{{ t.ps_service }} →</a></div>
   </div>

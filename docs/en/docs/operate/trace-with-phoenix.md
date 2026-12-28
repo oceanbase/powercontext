@@ -258,7 +258,7 @@ Memory, Topic Memory, Experience, and Profile use the same lifecycle spans. The 
 | `artifact_processing.worker` | One bounded Scope invocation, including process startup and durable completion acknowledgement. |
 | `artifact_processing.worker.start` | Spawn and start the isolated child process. |
 | `artifact_processing.worker.wait` | Wait for the child result or the invocation timeout. |
-| `artifact_processing.worker.acknowledge` | Verify the current fence and persisted acknowledgement of the assigned request generation. |
+| `artifact_processing.worker.acknowledge` | Verify the persisted acknowledgement of the assigned request generation. |
 
 The root outcome is `success` only after durable acknowledgement, including a persisted NOOP. A child that exits
 successfully without acknowledging the request produces `failure`. Other outcomes include `failure`, `cancelled`,

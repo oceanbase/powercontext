@@ -46,7 +46,8 @@ const folder = 'public/contributor-art';
 
 async function illustration(person: (typeof people)[number]) {
   if (person.motif === 'braces') return readFile('scripts/contributor-art/braces.svg', 'utf8');
-  const name = person.motif
+  const motif = person.motif.replace(/^auto-(.+)-[0-9]+$/, '$1');
+  const name = motif
     .split('-')
     .map((word) => word[0].toUpperCase() + word.slice(1))
     .join('');
