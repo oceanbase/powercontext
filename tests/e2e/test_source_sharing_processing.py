@@ -344,6 +344,49 @@ def test_uncited_source_purged_after_experience_commit_invalidates_approval_with
     asyncio.run(run())
 
 
+def test_experience_budget_retry_binds_only_the_successful_shared_prefix():
+    from powercontext.builtin.inference import InferenceBudgetExceededError
+    from powercontext.builtin.inference.budget import hard_limit_decision
+
+    class LimitedExperience(_Experience):
+        async def incubate(self, sources):
+            size = sum(len(source.content.encode()) for source in sources)
+            if size > 8:
+                raise InferenceBudgetExceededError(
+                    hard_limit_decision(
+                        operation="experience.incubate", dimension="input_bytes", estimated_value=size, limit_value=8
+                    )
+                )
+            return await super().incubate(sources)
+
+    async def run():
+        pipeline = LimitedExperience()
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()), experience_pipeline=pipeline
+        ) as runtime:
+            assert runtime.source_sharing is not None
+            origin, user = await _scopes(runtime)
+            await _shared(runtime, origin, user, "Q", "Friday?")
+            service = runtime.experience.for_scope(user)
+            assert (await service.incubate()).current_cursor == 1
+            reply = await _shared(runtime, origin, user, "R", "Yes.", previous="Q")
+            await _shared(runtime, origin, user, "T", "At noon.")
+
+            # Neither the optional predecessor nor the deferred tail fits alongside the reply.
+            batch = await service.incubate(limit=3)
+            assert (batch.source_count, batch.current_cursor, batch.high_watermark) == (1, 2, 3)
+            assert [source.name for source in pipeline.inputs[-1]] == [reply.source_id]
+            await runtime.source_sharing.purge(origin, "content", "Q")
+            await runtime.source_sharing.purge(origin, "content", "T")
+            approved = await runtime.review.for_scope(user).approve(
+                ApproveCandidateRequest(candidate_id=batch.candidate_ids[0], expected_version=1)
+            )
+            assert approved.status.value == "approved"
+            assert (await service.incubate()).current_cursor == 3
+
+    asyncio.run(run())
+
+
 def test_disabling_scope_during_generation_discards_the_output_even_if_immediately_reenabled():
     async def run():
         class DisableAndReenable(_Profile):

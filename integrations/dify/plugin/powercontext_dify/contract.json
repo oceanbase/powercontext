@@ -1084,6 +1084,19 @@
           }
         }
       },
+      "AtomicMemoryChannelScores": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "The values measured for each channel of one hit. Only the channels in matched_by are present.",
+        "properties": {
+          "text": {
+            "$ref": "#/components/schemas/AtomicMemoryTextScore"
+          },
+          "vector": {
+            "$ref": "#/components/schemas/AtomicMemoryVectorScore"
+          }
+        }
+      },
       "AtomicMemoryContentSchema": {
         "type": "string",
         "enum": [
@@ -1253,7 +1266,7 @@
           },
           "score": {
             "type": "number",
-            "description": "Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights."
+            "description": "Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits."
           },
           "matched_by": {
             "type": "array",
@@ -1264,6 +1277,9 @@
                 "vector"
               ]
             }
+          },
+          "scores": {
+            "$ref": "#/components/schemas/AtomicMemoryChannelScores"
           }
         }
       },
@@ -1313,6 +1329,51 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "AtomicMemoryTextScore": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "relevance",
+          "raw",
+          "metric"
+        ],
+        "properties": {
+          "relevance": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "The lexical score normalized to 0 to 1, where higher is a stronger match."
+          },
+          "raw": {
+            "type": "number",
+            "description": "The score as the lexical backend reported it. Its range depends on the backend."
+          },
+          "metric": {
+            "type": "string",
+            "description": "The lexical backend that produced raw."
+          }
+        }
+      },
+      "AtomicMemoryVectorScore": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "similarity",
+          "distance"
+        ],
+        "properties": {
+          "similarity": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1,
+            "description": "Cosine similarity between the query and the memory vectors. Higher is a stronger match."
+          },
+          "distance": {
+            "type": "number",
+            "description": "The Euclidean distance between the unit vectors, as the index reported it."
           }
         }
       },

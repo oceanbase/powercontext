@@ -15,7 +15,7 @@
  */
 
 // Generated from openapi/powercontext.yaml. Do not edit.
-export const contractSha256 = "128110b2355490d23fb86cc82306233104e774691444977119e9f24ac27cf5f1";
+export const contractSha256 = "fe2ef3c44ad3f23c3955f0f835e6632b0875e8ef40493e56787cef168621ac6d";
 export const operations = {
   "list_atomic_memories": {
     "method": "POST",
@@ -49,8 +49,16 @@ export const operations = {
     "method": "GET",
     "path": "/v1/scopes"
   },
+  "create_scope": {
+    "method": "POST",
+    "path": "/v1/scopes"
+  },
   "get_scope": {
     "method": "GET",
+    "path": "/v1/scopes/{scope_id}"
+  },
+  "update_scope": {
+    "method": "PUT",
     "path": "/v1/scopes/{scope_id}"
   },
   "get_default_scope": {

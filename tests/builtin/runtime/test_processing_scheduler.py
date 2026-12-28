@@ -27,7 +27,6 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
@@ -490,8 +489,9 @@ def test_notification_during_requested_scan_revisits_a_scope_behind_frontier(tmp
     asyncio.run(scenario())
 
 
-def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_schedule(tmp_path):
+def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_schedule(tmp_path, monkeypatch):
     async def scenario():
+        clock = _SchedulerClock(monkeypatch)
         async with _profile(tmp_path, "automatic") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
@@ -518,7 +518,7 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
                 await _request(profile.database, "memory-binding", "late", requested=False)
                 supervisor.wake("memory-binding")
                 gate.set()
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await clock.settle_before(1.0, lambda: supervisor.family_status["memory"]["completed"] == 5)
                 state = await _wait_scan_finished(profile.database, "memory-binding")
                 assert state is not None
                 assert not state.scan_in_progress and state.last_schedule_checkpoint_at == initial_checkpoint
@@ -727,8 +727,7 @@ def test_idle_discovery_recovery_waits_one_tick_before_second_pass(tmp_path, mon
     asyncio.run(scenario())
 
 
-def test_discovery_failure_logs_bypass_rate_limit(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(processing_diagnostics, "_failure_log_times", {})
+def test_discovery_failure_logs_bypass_rate_limit(tmp_path, caplog):
     for _ in range(32):
         if not allow_processing_failure_log("", "artifact_processing.failed", "processing_failed", None):
             break
@@ -845,8 +844,9 @@ def test_discovery_streak_does_not_cross_leadership_terms(tmp_path, monkeypatch,
     asyncio.run(scenario())
 
 
-def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(tmp_path):
+def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(tmp_path, monkeypatch):
     async def scenario():
+        clock = _SchedulerClock(monkeypatch)
         async with _profile(tmp_path, "scan-restart") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
@@ -878,7 +878,7 @@ def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(t
                 lease_mode="single-process",
                 discovery_page_size=2,
             ) as supervisor:
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await clock.settle_before(1.0, lambda: supervisor.family_status["memory"]["completed"] == 5)
                 after = await _wait_scan_finished(profile.database, "memory-binding")
                 assert after is not None
                 assert after.scan_generation == before.scan_generation and not after.scan_in_progress
@@ -1004,10 +1004,7 @@ def test_continuously_due_retries_do_not_starve_fresh_discovery(tmp_path, caplog
     asyncio.run(scenario())
 
 
-def test_control_conflict_ends_the_claim_and_keeps_the_failure_history(tmp_path, monkeypatch, caplog):
-    # The failure logs below are evidence: other tests must not have used up the process-wide allowance.
-    monkeypatch.setattr(processing_diagnostics, "_failure_log_times", {})
-
+def test_control_conflict_ends_the_claim_and_keeps_the_failure_history(tmp_path, caplog):
     async def scenario():
         retry_delay = 3600
         async with _profile(tmp_path, "conflict-history") as profile:

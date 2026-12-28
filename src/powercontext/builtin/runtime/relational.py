@@ -20,7 +20,7 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -38,6 +38,7 @@ from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryCont
 from powercontext.builtin.artifacts.atomic_memory.service import AtomicMemoryService
 from powercontext.builtin.artifacts.experience import (
     EXPERIENCE_INCUBATION_CURSOR_NAME,
+    MAX_EXPERIENCE_INCUBATION_SOURCES,
     Experience,
     ExperienceCandidateInput,
     ExperienceCandidatePipeline,
@@ -121,6 +122,7 @@ from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorize
 from powercontext.builtin.evidence.resolver import AuthorizationContext, EvidenceAuthorizer, EvidenceResolver
 from powercontext.builtin.inference import (
     EmbeddingModel,
+    InferenceBudgetExceededError,
     InferenceUsage,
     InvalidInferenceOutputError,
     TokenEstimator,
@@ -225,13 +227,17 @@ from powercontext.builtin.runtime.protocols import (
     RuntimeTracing,
     TraceAttribute,
 )
-from powercontext.builtin.runtime.recall import RecallTokenRecorder, RelationalRecallTokenEstimator
+from powercontext.builtin.runtime.recall import (
+    RecallEstimate,
+    RecallTokenRecorder,
+    RelationalRecallTokenEstimator,
+)
 from powercontext.builtin.runtime.recurrence import RelationalRecurrenceLedger
 from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
 from powercontext.builtin.scope import ScopeApplication
 from powercontext.builtin.scope.subject_sources import SubjectSourceService
-from powercontext.builtin.source_eligibility import is_generation_eligible, require_source_eligible
+from powercontext.builtin.source_eligibility import require_source_eligible
 from powercontext.builtin.source_sharing import SourceSharingService
 from powercontext.builtin.sources import (
     BUILTIN_SOURCE_REGISTRY,
@@ -252,7 +258,7 @@ from powercontext.builtin.sources.observation_validation import (
     validate_source_definition_manifest,
     validate_source_observation,
 )
-from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose, RecallTokenMeasurement
+from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
 from powercontext.builtin.triggers import (
     HANDOFF_BOUNDARY_TRIGGER_NAME,
     SOURCE_WINDOW_TRIGGER_NAME,
@@ -1075,23 +1081,22 @@ class RelationalContexts:
 
     async def estimate_recall_tokens(
         self,
-        scope_id: str,
-        build: PreparedContextBuild,
+        builds: Sequence[tuple[str, PreparedContextBuild]],
         /,
-    ) -> RecallTokenMeasurement | None:
-        scope = validate_scope_id(scope_id)
+    ) -> tuple[RecallEstimate, ...] | None:
+        for scope_id, _ in builds:
+            validate_scope_id(scope_id)
         if self._token_estimator is None:
             return None
         # Queued accounting can outlive the request's scope lease. It needs no cached services or locks.
         estimator = RelationalRecallTokenEstimator(
             database=self.database,
-            scope_id=scope,
             sources=self.repositories.sources,
             artifacts=self.repositories.artifacts,
             estimator=self._token_estimator,
             read_timeout_seconds=self._recall_token_read_timeout_seconds,
         )
-        return await estimator.estimate(build)
+        return await estimator.estimate(builds)
 
     async def _read_prompt_assignment(
         self, scope_id: str, connection: AsyncConnection | None = None
@@ -2031,6 +2036,7 @@ class _RelationalExperienceIncubator:
         on_commit: ExperienceCommitHook | None = None,
         commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
+        limit = min(limit, MAX_EXPERIENCE_INCUBATION_SOURCES)
         commit_lock = nullcontext() if commit_lock is None else commit_lock
         async with self._lock:
             async with self._services.database.transaction() as connection:
@@ -2050,16 +2056,19 @@ class _RelationalExperienceIncubator:
                     self._services.scope_id,
                 )
                 transition = self._trigger.activate(
-                    SourceHighWatermark(sequence=high_watermark, limit=limit),
+                    SourceHighWatermark(
+                        sequence=high_watermark,
+                        limit=limit,
+                    ),
                     state,
                 )
                 rows = () if not transition.actions else await self._sources(connection, transition.actions[0])
-                if rows:
-                    model_rows = await source_repo.with_predecessors(
+                context = ()
+                if rows and type(self._services.experience_pipeline) is not LLMExperienceCandidatePipeline:
+                    expanded = await source_repo.with_predecessors(
                         connection, scope_id, rows, through=transition.actions[0].through, limit=limit
                     )
-                else:
-                    model_rows = ()
+                    context = expanded[len(rows) :]
                 if not transition.actions and processing is not None:
                     await processing.complete(connection, remaining_work=False)
             if not transition.actions:
@@ -2072,8 +2081,7 @@ class _RelationalExperienceIncubator:
                 )
 
             action = transition.actions[0]
-            eligible_rows = tuple(row for row in rows if is_generation_eligible(row.value))
-            if not eligible_rows:
+            if not rows:
                 async with commit_lock, self._services.database.transaction() as connection:
                     if processing is not None:
                         await processing.guard(connection)
@@ -2094,24 +2102,12 @@ class _RelationalExperienceIncubator:
                     source_count=0,
                     candidate_count=0,
                 )
-            pipeline = self._services.experience_pipeline
-            if pipeline is None:
-                raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
-            # The built-in pipeline projects only Task Outcomes. Custom pipelines
-            # receive all eligible Sources and therefore depend on the entire input.
-            if type(pipeline) is LLMExperienceCandidatePipeline:
-                model_rows = tuple(
-                    row
-                    for row in model_rows
-                    if isinstance(row.value, ContentSource)
-                    and row.value.metadata.get("kind") == TASK_OUTCOME_SOURCE_KIND
-                )
-            input_refs = tuple(row.ref for row in model_rows)
-            async with guard_generation(self._services.database, scope_id, source_repo, input_refs, version):
-                plans = await pipeline.incubate(tuple(row.value for row in model_rows))
+            incubated_rows, input_refs, plans = await _incubate_prefix(self._services, rows, context, version)
+            through = action.through
+            if len(incubated_rows) < len(rows):
+                through = rows[len(incubated_rows)].journal_position - 1
             selection = current_prompt("experience.incubate")
             prompt_refs = () if selection is None or selection.artifact is None else (selection.artifact,)
-            _validate_experience_plans(plans, model_rows)
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:
@@ -2128,7 +2124,7 @@ class _RelationalExperienceIncubator:
                 for candidate in generated:
                     candidate_ids.append(candidate.candidate_id)
                     candidates.append(candidate)
-                for proposal in await self._services.recurrence_ledger().record_window(connection, eligible_rows):
+                for proposal in await self._services.recurrence_ledger().record_window(connection, incubated_rows):
                     target_content = await self._services.repositories.artifacts.get(
                         connection,
                         self._services.scope_id,
@@ -2147,7 +2143,7 @@ class _RelationalExperienceIncubator:
                     connection,
                     self._services.scope_id,
                     EXPERIENCE_INCUBATION_CURSOR_NAME,
-                    transition.state,
+                    SourceCursor(sequence=through),
                     expected_generation=None if state_row is None else state_row.generation,
                 )
                 if on_commit is not None:
@@ -2156,12 +2152,12 @@ class _RelationalExperienceIncubator:
                     for candidate in candidates:
                         await self._services.approve_generated(connection, candidate)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=action.through < high_watermark)
+                    await processing.complete(connection, remaining_work=through < high_watermark)
             return ExperienceIncubationResult(
                 previous_cursor=action.after,
                 high_watermark=high_watermark,
-                current_cursor=action.through,
-                source_count=len(eligible_rows),
+                current_cursor=through,
+                source_count=len(incubated_rows),
                 candidate_count=len(candidate_ids),
                 candidate_ids=tuple(candidate_ids),
             )
@@ -2177,6 +2173,52 @@ class _RelationalExperienceIncubator:
             after=action.after,
             through=action.through,
         )
+
+
+async def _incubate_prefix(
+    services: _ScopedServices,
+    rows: tuple[StoredSource, ...],
+    context: tuple[StoredSource, ...],
+    version: int,
+) -> tuple[tuple[StoredSource, ...], tuple[SourceRef, ...], tuple[ExperienceCandidateInput, ...]]:
+    """Guard each attempt and return its consumed journal prefix separately from its model inputs.
+
+    On a pre-dispatch budget rejection, drop optional predecessors before halving
+    the journal window. A single oversized Task Outcome must still fail.
+    """
+    pipeline = services.experience_pipeline
+    if pipeline is None:
+        raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
+    while True:
+        # Only the built-in pipeline projects its input down to Task Outcomes.
+        model_rows = rows + context
+        if type(pipeline) is LLMExperienceCandidatePipeline:
+            model_rows = tuple(
+                row
+                for row in rows
+                if isinstance(row.value, ContentSource) and row.value.metadata.get("kind") == TASK_OUTCOME_SOURCE_KIND
+            )
+        input_refs = tuple(row.ref for row in model_rows)
+        try:
+            async with guard_generation(
+                services.database, services.scope_id, services.repositories.sources, input_refs, version
+            ):
+                plans = await pipeline.incubate(tuple(row.value for row in model_rows))
+        except InferenceBudgetExceededError as error:
+            if (
+                (len(rows) == 1 and not context)
+                or error.requests_sent
+                or error.decision.phase not in {"selection", "initial_dispatch"}
+                or error.decision.dimension not in {"input_tokens", "context_tokens", "input_bytes"}
+            ):
+                raise
+            if context:
+                context = ()
+            else:
+                rows = rows[: len(rows) // 2]
+        else:
+            _validate_experience_plans(plans, model_rows)
+            return rows, input_refs, plans
 
 
 def _validate_experience_plans(

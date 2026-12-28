@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add Scope-owned Source sharing, processing controls and subscription progress."""
+"""Add the Dream history index, Scope-owned Source sharing and optional Gateway session state."""
 
 from alembic import context
 

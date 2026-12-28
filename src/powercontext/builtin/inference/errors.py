@@ -71,7 +71,9 @@ class InferenceBudgetExceededError(InferenceError):
 
     This is a local, pre-send fact: the request never reached the provider. It is
     neither an unavailable-provider error nor an invalid-output error, so
-    advisory fallbacks and output retries must not consume it.
+    advisory fallbacks and output retries must not consume it. The one exception
+    is a retrieval query over its embedding limit, which default retrieval
+    answers from text.
     """
 
     code = "inference_budget_exceeded"

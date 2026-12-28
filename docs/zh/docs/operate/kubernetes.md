@@ -18,9 +18,9 @@ description: 使用 Helm 和外部 OceanBase 部署 API 与后台进程。
 
 ## 架构角色与资源规划
 
-- **后台单活选主**：多个 `background` 副本通过数据库租约选出一个活跃 supervisor，其余副本保持候选待命；增加 `background` 副本数不会增加活跃 supervisor 数量。
+- **后台副本与处理队列**：多个 `background` 副本通过数据库租约选出一个活跃 supervisor，由它扫描待处理的工作。`background.queue` 选择处理队列：默认的 `memory` 只有这个 supervisor 运行 Worker，其余副本候选待命；`database` 或 `redis` 让每个 `background` 副本都从共享队列取出并运行 Worker，见[多进程处理](configuration.md#多进程处理)。`redis` 从 Secret 的 `redis-url` 键读取地址。
 - **后台健康判断**：当前 `background` runner 没有 HTTP 健康端点，Pod Ready 仅反映容器进程存活，运维时应结合数据库租约续期、进程日志与持久化处理进度判断任务状态。
-- **并发配额与资源预算**：`background.maxWorkers` 通过兼容别名设置 Topic Memory 配额，代表启用能力的总配额基数而非进程上限。例如，`maxWorkers=2` 且七个内置 family 全部启用时，配额合计为 11；使用验收配置（启用四个 family）时，配额合计为 8；未配置生成模型时默认不启用任何 family。请为 supervisor 及其拉起的子进程共同规划 CPU 与内存资源。
+- **并发配额与资源预算**：`background.maxWorkers` 通过兼容别名设置 Topic Memory 配额，代表启用能力的总配额基数而非进程上限。配额按每个运行 Worker 的副本分别计算。例如，`maxWorkers=2` 且七个内置 family 全部启用时，每个这样的副本配额合计为 11；使用验收配置（启用四个 family）时，配额合计为 8；未配置生成模型时默认不启用任何 family。请为 supervisor 及其拉起的子进程共同规划 CPU 与内存资源。
 
 ## 集群安全上下文配置
 
