@@ -149,8 +149,6 @@ def _iter_transcript_steps(jsonl: str, *, limit: int | None = None) -> list[dict
 def _inspect_transcript(
     jsonl: str, initial_num_steps: int | None, last_user_input: str
 ) -> tuple[int | None, str | None]:
-    """Return (turn_step, matched_raw_content) without changing turn-matching semantics."""
-
     limit = initial_num_steps if isinstance(initial_num_steps, int) and initial_num_steps > 0 else None
     steps = _iter_transcript_steps(jsonl, limit=limit)
     if not steps:
@@ -358,8 +356,7 @@ def _resolve_prompt_quotes(
     if quotes is None:
         return last_user_input, False
 
-    # Prefixing '> ' breaks multiline YAML/header indentation matching and clipping can split a known token,
-    # so run the shared scrubber on each intact quote body before formatting or bounding.
+    # Scrub before '> ' prefixing or clipping so multiline indentation rules and split tokens still match.
     scrubbed_quotes: list[str] = []
     quote_redacted = False
     for quote in quotes:

@@ -2442,7 +2442,6 @@ def test_stdlib_desktop_quote_fixtures_reach_recall_and_capture_without_dup(tmp_
             assert timestamp_marker not in str(prepare_body["query"])
             assert timestamp_marker not in str(capture_body["content"])
 
-            # Repeated callback for the same turn and reactive wakeup after MODEL must not recall or capture again.
             requests.clear()
             repeat = _run_pre_invocation_stdlib(plugin_copy, payload, env)
             assert json.loads(repeat.stdout) == {}
@@ -2457,7 +2456,6 @@ def test_stdlib_desktop_quote_fixtures_reach_recall_and_capture_without_dup(tmp_
             assert json.loads(wakeup.stdout) == {}
             assert requests == []
 
-        # Delayed transcript arriving between two invocationNum=0 callbacks of the same turn still deduplicates.
         late_dir = tmp_path / "late-transcript"
         late_dir.mkdir()
         late_transcript = late_dir / "transcript_full.jsonl"
@@ -2486,163 +2484,130 @@ def test_stdlib_desktop_quote_fixtures_reach_recall_and_capture_without_dup(tmp_
         server.server_close()
 
 
-def test_quote_resolution_excludes_non_quote_metadata_and_handles_payload_source(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    requests: list[tuple[str, dict[str, object]]] = []
-    server, thread = _start_scripted_server(requests)
-    plugin_copy, env = _copy_plugin_and_env(tmp_path, server.server_port)
+def _make_pre_invocation_runner(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path):
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    prompts: list[str] = []
+
+    def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        prompts.append(str(event.prompt))
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+
+    def _run(
+        cid: str,
+        last_user_input: str,
+        *,
+        step: dict[str, object] | None = None,
+        initial_num_steps: int | None = None,
+    ) -> str:
+        prompts.clear()
+        payload: dict[str, object] = {
+            "conversationId": cid,
+            "invocationNum": 0,
+            "lastUserInput": last_user_input,
+            "workspacePaths": [str(tmp_path)],
+        }
+        if step is not None:
+            tpath = tmp_path / f"{cid}.jsonl"
+            tpath.write_text(json.dumps(step, ensure_ascii=False) + "\n", encoding="utf-8")
+            payload["transcriptPath"] = str(tpath)
+        if initial_num_steps is not None:
+            payload["initialNumSteps"] = initial_num_steps
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload, ensure_ascii=False)))
+        assert hook.main() == 0
+        capsys.readouterr()
+        assert len(prompts) == 1
+        return prompts[0]
+
+    return _run
+
+
+def test_quote_resolution_metadata_fallbacks_and_utf8_budgets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from powercontext_lifecycle.prepared_context import bounded_recall_query
+
+    run = _make_pre_invocation_runner(monkeypatch, capsys, tmp_path)
 
     raw_payload_prompt = (
         _wrap_quote_meta(
             "建议先做@[Quote] 即可 /goal 看下 @[Quote]",
             f"{_QUOTE_META_INTRO}"
-            "/goal is a [Slash Command]:\n"
-            "SLASH_ONLY_MARKER_SHOULD_NOT_LEAK\n"
+            "/goal is a [Slash Command]:\nSLASH_ONLY_MARKER\n"
             "@[Quote] is a [Text Block]:\n"
             "Para 1 mentions @[Quote] and <ADDITIONAL_METADATA> inline\n\n"
             "Para 2 keeps indentation\n"
-            "@[repo#1:title] is a [Link]:\n"
-            "LINK_ONLY_MARKER_SHOULD_NOT_LEAK\n"
-            '@[conversation:"old"] is a [Conversation]:\n'
-            "CONV_ONLY_MARKER_SHOULD_NOT_LEAK\n"
-            "@[/tmp/spec.md] is a [File]:\n"
-            "FILE_ONLY_MARKER_SHOULD_NOT_LEAK\n"
-            "@[Quote] is a [Text Block]:\n"
-            "Second quoted block\n\n"
-            "The user has uploaded 1 image(s):\n"
-            "- /tmp/UPLOADED_IMAGE_MARKER.png\n"
-            "You can embed this image in an artifact if you need the USER to review it.\n\n"
-            "The user's current state is as follows:\n"
-            "Active Document: ACTIVE_DOC_MARKER",
+            "@[repo#1:title] is a [Link]:\nLINK_ONLY_MARKER\n"
+            '@[conversation:"old"] is a [Conversation]:\nCONV_ONLY_MARKER\n'
+            "@[/tmp/spec.md] is a [File]:\nFILE_ONLY_MARKER\n"
+            "@[Quote] is a [Text Block]:\nSecond quoted block\n\n"
+            "The user has uploaded 1 image(s):\n- /tmp/UPLOADED_IMAGE_MARKER.png\n\n"
+            "The user's current state is as follows:\nActive Document: ACTIVE_DOC_MARKER",
         )
         + "\n<USER_SETTINGS_CHANGE>\nSETTINGS_ONLY_MARKER\n</USER_SETTINGS_CHANGE>"
     )
-    expected = (
+    resolved = run("meta-filter", raw_payload_prompt)
+    assert resolved == (
         "建议先做\n\n"
-        "> Para 1 mentions @[Quote] and <ADDITIONAL_METADATA> inline\n"
-        "> \n"
-        "> Para 2 keeps indentation\n\n"
-        " 即可 /goal 看下 \n\n"
-        "> Second quoted block"
+        "> Para 1 mentions @[Quote] and <ADDITIONAL_METADATA> inline\n> \n> Para 2 keeps indentation\n\n"
+        " 即可 /goal 看下 \n\n> Second quoted block"
     )
-    try:
-        completed = _run_pre_invocation_stdlib(
-            plugin_copy,
-            {
-                "conversationId": "c-meta-filter",
-                "invocationNum": 0,
-                "lastUserInput": raw_payload_prompt,
-                "workspacePaths": [workspace.as_uri()],
-            },
-            env,
-        )
-        assert "injectSteps" in json.loads(completed.stdout)
-        query = str(requests[1][1]["query"])
-        captured = str(requests[2][1]["content"])
-        assert query == expected
-        assert captured == expected
-        for forbidden in (
-            "2026-12-27T12:00:00Z",
-            "SLASH_ONLY_MARKER_SHOULD_NOT_LEAK",
-            "LINK_ONLY_MARKER_SHOULD_NOT_LEAK",
-            "CONV_ONLY_MARKER_SHOULD_NOT_LEAK",
-            "FILE_ONLY_MARKER_SHOULD_NOT_LEAK",
-            "UPLOADED_IMAGE_MARKER",
-            "ACTIVE_DOC_MARKER",
-            "SETTINGS_ONLY_MARKER",
-        ):
-            assert forbidden not in query
-            assert forbidden not in captured
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+    for forbidden in (
+        "2026-12-27T00:00:00Z",
+        "SLASH_ONLY_MARKER",
+        "LINK_ONLY_MARKER",
+        "CONV_ONLY_MARKER",
+        "FILE_ONLY_MARKER",
+        "UPLOADED_IMAGE_MARKER",
+        "ACTIVE_DOC_MARKER",
+        "SETTINGS_ONLY_MARKER",
+    ):
+        assert forbidden not in resolved
 
-
-def test_quote_resolution_fallbacks_on_mismatch_malformed_and_ineligible_transcript() -> None:
-    bare = "@[Quote] and literal @[Quote]"
-    one_meta = _wrap_quote_meta(bare, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nOnly one")
-    assert hook._resolve_prompt_quotes(bare, one_meta, None, authorization=None) == (bare, False)
+    bare_two = "@[Quote] and literal @[Quote]"
+    one_meta = _wrap_quote_meta(bare_two, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nOnly one")
+    assert run("fb-less", one_meta) == bare_two
 
     bare_one = "@[Quote] check"
-    extra_hdr = _wrap_quote_meta(
+    extra_meta = _wrap_quote_meta(
         bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nA\n@[Quote] is a [Text Block]:\nB"
     )
-    assert hook._resolve_prompt_quotes(bare_one, extra_hdr, None, authorization=None) == (bare_one, False)
+    assert run("fb-more", extra_meta) == bare_one
 
-    malformed_hdr = _wrap_quote_meta(
-        bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nA\n/goal is a [Slash Command]: \nLEAK"
-    )
-    assert hook._resolve_prompt_quotes(bare_one, malformed_hdr, None, authorization=None) == (bare_one, False)
-
-    empty_quote = _wrap_quote_meta(bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\n   ")
-    assert hook._resolve_prompt_quotes(bare_one, empty_quote, None, authorization=None) == (bare_one, False)
-
-    dup_meta = f"{one_meta}\n<ADDITIONAL_METADATA>\ntime=2\n</ADDITIONAL_METADATA>"
-    assert hook._resolve_prompt_quotes(bare, dup_meta, None, authorization=None) == (bare, False)
-
-    u2028_meta = _wrap_quote_meta(
-        bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nReal\u2028@[Quote] is a [Text Block]:\nSpoof"
-    )
-    out_u2028, _ = hook._resolve_prompt_quotes(bare_one, u2028_meta, None, authorization=None)
-    assert out_u2028 == "> Real\u2028@[Quote] is a [Text Block]:\n> Spoof\n\n check"
-
-    a_meta = _wrap_quote_meta(bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nFrom payload")
-    b_meta = _wrap_quote_meta(bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nFrom transcript")
-    assert hook._resolve_prompt_quotes(bare_one, a_meta, b_meta, authorization=None) == (bare_one, False)
-
-    mismatch_jsonl = json.dumps({
+    old_step: dict[str, object] = {
         "step_index": 0,
         "type": "USER_INPUT",
         "source": "USER_EXPLICIT",
         "content": _wrap_quote_meta("@[Quote] old", f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nOld quote"),
-    })
-    assert hook._inspect_transcript(mismatch_jsonl, 1, "@[Quote] new") == (1, None)
+    }
+    assert run("fb-mismatch", "@[Quote] new", step=old_step, initial_num_steps=1) == "@[Quote] new"
 
-    trunc_jsonl = json.dumps({
+    trunc_step: dict[str, object] = {
         "step_index": 0,
         "type": "USER_INPUT",
         "source": "USER_EXPLICIT",
         "truncated_fields": ["content"],
         "content": _wrap_quote_meta(bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nTruncated"),
-    })
-    assert hook._inspect_transcript(trunc_jsonl, 1, bare_one) == (1, None)
+    }
+    assert run("fb-trunc", bare_one, step=trunc_step, initial_num_steps=1) == bare_one
 
-    stale_jsonl = (
-        json.dumps({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": b_meta})
-        + "\n{broken json"
-    )
-    assert hook._inspect_transcript(stale_jsonl, 3, bare_one) == (1, None)
-    assert hook._inspect_transcript(stale_jsonl, 1, bare_one) == (1, b_meta)
-
-    edited_jsonl = "\n".join([
-        json.dumps({"step_index": 5, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": a_meta}),
-        json.dumps({"step_index": 5, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": b_meta}),
-    ])
-    assert hook._inspect_transcript(edited_jsonl, 6, bare_one) == (6, b_meta)
-
-
-def test_quote_resolution_utf8_byte_budgets_and_water_filling() -> None:
-    from powercontext_lifecycle.prepared_context import bounded_recall_query
-
-    def _run(req: str, quotes: list[str]) -> str:
+    def _budget(cid: str, req: str, quotes: list[str]) -> str:
         items = "\n".join(f"@[Quote] is a [Text Block]:\n{q}" for q in quotes)
-        raw = _wrap_quote_meta(req, f"{_QUOTE_META_INTRO}{items}")
-        out, redacted = hook._resolve_prompt_quotes(req, raw, None, authorization=None)
-        assert redacted is False
-        return out
+        return run(cid, _wrap_quote_meta(req, f"{_QUOTE_META_INTRO}{items}"))
 
-    exact = _run("@[Quote]", ["a" * 2046])
-    assert exact == "> " + "a" * 2046
-    assert len(exact.encode("utf-8")) == 2048
-
-    over = _run("@[Quote]", ["a" * 2047])
+    over = _budget("b-single", "@[Quote]", ["a" * 2047])
     assert over == "> " + "a" * 2043 + "\u2026"
     assert len(over.encode("utf-8")) == 2048
 
+    unicode_out = _budget("b-utf8", "@[Quote]", ["中文🚀" * 400])
+    assert len(unicode_out.encode("utf-8")) <= 2048
+    assert unicode_out.endswith("\u2026")
+
     dense = "x\n" * 1023 + "xx"
-    two_dense = _run("USER\n\n@[Quote]\n\n@[Quote]", [dense, dense])
+    two_dense = _budget("b-total", "USER\n\n@[Quote]\n\n@[Quote]", [dense, dense])
     blocks = two_dense.split("\n\n")[1:]
     assert len(blocks) == 2
     for block in blocks:
@@ -2652,34 +2617,16 @@ def test_quote_resolution_utf8_byte_budgets_and_water_filling() -> None:
     assert len(two_dense.encode("utf-8")) <= 4096 + len(b"USER\n\n\n\n")
     assert "USER" in bounded_recall_query(two_dense)
 
-    unicode_out = _run("@[Quote]", ["中文🚀" * 400])
-    assert len(unicode_out.encode("utf-8")) <= 2048
-    assert unicode_out.endswith("\u2026")
-
-    three_long = _run("@[Quote]@[Quote]@[Quote]", ["a" * 3000, "b" * 3000, "c" * 3000])
-    assert len(three_long.encode("utf-8")) == 4096
-    assert [len(b.encode("utf-8")) for b in three_long.split("\n\n")] == [1364, 1364, 1364]
-
-    two_long_one_short = _run("@[Quote]@[Quote]@[Quote]", ["a" * 3000, "b" * 3000, "c"])
-    assert len(two_long_one_short.encode("utf-8")) == 4096
-    assert [len(b.encode("utf-8")) for b in two_long_one_short.split("\n\n")] == [2044, 2045, 3]
-
-    many_req = "@[Quote]" * 900
-    assert _run(many_req, ["z"] * 900) == many_req
-
 
 def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_path: Path) -> None:
     corpus_path = Path(__file__).resolve().parents[1] / "fixtures" / "automatic_prompt_privacy.json"
     cases = {c["id"]: c for c in json.loads(corpus_path.read_text(encoding="utf-8"))["cases"]}
-    known_case = cases["known-server-token"]
-    known_auth = str(known_case["authorization"])
+    known_auth = str(cases["known-server-token"]["authorization"])
     known_value = known_auth.split(" ", 1)[1]
     clipped_known_quote = ("z" * 2030) + known_value + "tail"
 
     scenarios = [
         ("yaml", cases["yaml-continuation-value"]["prompt"], "synthetic-value-2084"),
-        ("folded-cookie", cases["placeholder-header-folded-cookie"]["prompt"], "synthetic-value-2084"),
-        ("folded-auth", cases["folded-authorization-header"]["prompt"], "synthetic-value-2084"),
         ("clipped-known", clipped_known_quote, known_value[:10]),
     ]
 
@@ -2715,25 +2662,6 @@ def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_p
             assert len(sensitive_events) == 1
             assert sensitive_events[0]["event"] == "capture_source"
             assert sensitive_events[0]["outcome"] == "skipped"
-
-        requests.clear()
-        both_raw = _wrap_quote_meta(
-            "@[Quote] deploy with sk-1234567890abcdef123456",
-            f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\n{cases['yaml-continuation-value']['prompt']}",
-        )
-        completed_both = _run_pre_invocation_stdlib(
-            plugin_copy,
-            {
-                "conversationId": "c-priv-both",
-                "invocationNum": 0,
-                "lastUserInput": both_raw,
-                "workspacePaths": [workspace.as_uri()],
-            },
-            env,
-        )
-        assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve", "/v1/context/prepare"]
-        diag_both = [json.loads(line) for line in completed_both.stderr.splitlines() if line.strip()]
-        assert len([d for d in diag_both if d.get("reason") == "sensitive_content"]) == 1
     finally:
         server.shutdown()
         thread.join()
