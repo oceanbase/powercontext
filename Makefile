@@ -327,6 +327,9 @@ docs-install: ## Install the website dependencies.
 
 .PHONY: docs-build
 docs-build: docs-install ## Build the static website, including HTTP and Python API references.
+ifeq ($(PC_REFRESH_CONTRIBUTORS),1)
+	@cd website && node --import tsx scripts/refresh-contributors.ts
+endif
 	@cd website && CI=true pnpm build
 
 .PHONY: docs-test
