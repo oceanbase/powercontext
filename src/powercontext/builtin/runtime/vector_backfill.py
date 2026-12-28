@@ -31,6 +31,7 @@ from powercontext._logging import log_safely
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.inference import EmbeddingModel
 from powercontext.builtin.inference.budget import EmbeddingBudget, plan_embedding_batches
+from powercontext.builtin.inference.documents import embed_long_documents
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
     InferenceConfigurationError,
@@ -504,9 +505,19 @@ class VectorBackfillManager:
         # Plan before rate limiting so every request, including parts of a large
         # Topic, acquires its own slot. Publish the complete revision together.
         texts = tuple(value for item in items for value in item.texts)
-        vectors = []
-        for batch in plan_embedding_batches(self.embedding_budget, texts, self.embedding_batch_size):
-            vectors.extend(await self._request(items[0], batch))
+        if not items:
+            return []
+        if items[0].ref.family == "experience":
+            vectors = await embed_long_documents(
+                texts,
+                budget=self.embedding_budget,
+                batch_size=self.embedding_batch_size,
+                request=lambda batch: self._request(items[0], batch),
+            )
+        else:
+            vectors = []
+            for batch in plan_embedding_batches(self.embedding_budget, texts, self.embedding_batch_size):
+                vectors.extend(await self._request(items[0], batch))
         results = []
         offset = 0
         for item in items:

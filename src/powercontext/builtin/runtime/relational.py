@@ -123,6 +123,7 @@ from powercontext.builtin.inference import (
     InvalidInferenceOutputError,
     TokenEstimator,
 )
+from powercontext.builtin.inference.budget import EmbeddingBudget
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTargetRepository
 from powercontext.builtin.persistence.artifact_governance import (
     ArtifactGovernance,
@@ -579,6 +580,7 @@ class RelationalContexts:
         experience_index: ExperienceIndex | None = None,
         experience_vectors: ExperienceVectorIndex | None = None,
         experience_embedding_batch_size: int = 10,
+        experience_embedding_budget: EmbeddingBudget | None = None,
         candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
         experience_pipeline: ExperienceCandidatePipeline | None = None,
         experience_generator: ExperienceGenerator | None = None,
@@ -626,6 +628,7 @@ class RelationalContexts:
             experience_vectors,
             embedding_model,
             batch_size=experience_embedding_batch_size,
+            budget=experience_embedding_budget,
             usage_reporter=self.model_usage_reporter,
         )
         source_repository = SourceRepository(self.source_registry)

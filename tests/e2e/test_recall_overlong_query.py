@@ -209,6 +209,20 @@ def test_an_explicit_vector_search_still_reports_an_overlong_query(tmp_path: Pat
     asyncio.run(scenario())
 
 
+def test_experience_write_succeeds_after_provider_rejects_overlong_input(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        service = _Service(*_TOO_LONG["openai"])
+        async with _scope(tmp_path / "documents.db", service) as (runtime, scope_id):
+            write = ArtifactWrite(
+                content={"situation": "请求超时。" * 60, "lesson": "退避", "action": "重试", "outcome": "成功"}
+            )
+            created = await runtime.records.for_scope(scope_id).create_artifact("experience", write)
+            assert any(len(text) > _ACCEPTED_CHARACTERS for text in service.texts)
+            assert created.artifact_id
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("limited", [False, True], ids=["provider-limit", "configured-limit"])
 def test_experience_overlong_query_falls_back_only_for_prepare(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, limited: bool

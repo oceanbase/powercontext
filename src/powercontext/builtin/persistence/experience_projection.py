@@ -30,6 +30,8 @@ from powercontext.builtin.artifacts.experience import (
 )
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.inference import EmbeddingModel, InvalidInferenceOutputError
+from powercontext.builtin.inference.budget import EmbeddingBudget
+from powercontext.builtin.inference.documents import embed_long_documents
 from powercontext.builtin.inference.usage import UsageReporter, bind_usage_reporter
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
@@ -56,12 +58,14 @@ class ExperienceProjectionPublisher:
         model: EmbeddingModel | None = None,
         *,
         batch_size: int = 10,
+        budget: EmbeddingBudget | None = None,
         usage_reporter: Callable[[str], UsageReporter] | None = None,
     ) -> None:
         self.index = index
         self.vectors = vectors
         self.model = model
         self.batch_size = batch_size
+        self.budget = budget or EmbeddingBudget()
         self._usage_reporter = usage_reporter
 
     async def prepare(self, content: ExperienceContent, *, usage_scope_id: str | None = None) -> ExperienceProjection:
@@ -82,8 +86,21 @@ class ExperienceProjectionPublisher:
             for channel in EXPERIENCE_VECTOR_CHANNELS:
                 text_value = texts[channel]
                 channel_inputs.append((channel, text_value, hashlib.sha256(text_value.encode()).hexdigest()))
-        step = max(1, self.batch_size)
-        raw_vectors: list[tuple[float, ...]] = []
+
+        dimension, normalization = profile.dimension, profile.normalization
+
+        async def request(batch: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
+            result = await model.embed(batch)
+            if len(result.vectors) != len(batch):
+                raise InvalidInferenceOutputError("embed", "provider returned the wrong vector count")
+            try:
+                return tuple(
+                    canonical_embedding(vector, dimension=dimension, normalization=normalization)
+                    for vector in result.vectors
+                )
+            except (ValueError, TypeError):
+                raise InvalidInferenceOutputError("embed", "provider returned an invalid Experience vector") from None
+
         with (
             bind_usage_reporter(
                 self._usage_reporter(usage_scope_id), embedding_purpose=ModelUsagePurpose.EXPERIENCE_INDEXING
@@ -91,20 +108,12 @@ class ExperienceProjectionPublisher:
             if self._usage_reporter is not None and usage_scope_id is not None
             else nullcontext()
         ):
-            for offset in range(0, len(channel_inputs), step):
-                chunk = tuple(item[1] for item in channel_inputs[offset : offset + step])
-                result = await model.embed(chunk)
-                if len(result.vectors) != len(chunk):
-                    raise InvalidInferenceOutputError("embed", "provider returned the wrong vector count")
-                try:
-                    raw_vectors.extend(
-                        canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization)
-                        for vector in result.vectors
-                    )
-                except (ValueError, TypeError):
-                    raise InvalidInferenceOutputError(
-                        "embed", "provider returned an invalid Experience vector"
-                    ) from None
+            raw_vectors = await embed_long_documents(
+                tuple(item[1] for item in channel_inputs),
+                budget=self.budget,
+                batch_size=self.batch_size,
+                request=request,
+            )
         width = len(EXPERIENCE_VECTOR_CHANNELS)
         return tuple(
             ExperienceProjection(

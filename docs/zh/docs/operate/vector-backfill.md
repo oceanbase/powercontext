@@ -73,8 +73,11 @@ Experience 补算覆盖数据库中的所有 Scope。`trigger` 或 `resolution` 
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5`（SQLite）/ `20`（seekDB、OceanBase） | 单个回写事务的向量条数上限。即使超过上限，同一 Topic 的全部向量或同一条 Experience 的两个向量也会在一个事务内提交。 |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_WRITE_PAUSE_MS` | `30`（SQLite）/ `10`（seekDB、OceanBase） | 每片写回事务提交后在锁外让出的毫秒数 |
 
-每次模型请求只包含一个 Scope。Topic 向量可以分多次请求计算，但主题及其原有分块的向量一起发布。
-单条输入超过已配置的单条或每批 token 上限时，补算失败，不截断正文或重新分块。
+每次模型请求只包含一个 Scope。Topic 及其原有分块的向量一起发布。
+对于 Atomic Memory 和 Topic Memory，单条输入超过配置的单条或整批 token 上限时，补算失败。
+对于 Experience，PC 会[切分超长输入并聚合向量](../workflows/search-artifacts.md#experience-向量与混合检索)。
+每次重试和每次分段请求都受相同的限速与并发约束。
+如果模型服务连单个字符都判定为超长，补算失败，游标停留在上次提交的位置。
 
 所有后端默认使用 `concurrency=1` 和 `requests_per_second=1`，以减少对在线读写的影响。
 SQLite 应保持 `concurrency=1`，每次少量提交，并保留非零的写入暂停时间，以减少单写入者限制带来的争用。

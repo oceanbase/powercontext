@@ -75,9 +75,11 @@ The following `server.env` settings apply only to backfill.
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum number of vectors per write transaction. All vectors for one Topic or both vectors for one Experience commit together even if they exceed this limit. |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_WRITE_PAUSE_MS` | `30` (SQLite) / `10` (seekDB, OceanBase) | Pause in milliseconds after each committed write slice (outside locks and transactions) |
 
-Each model request contains one Scope. Topic vectors may require several requests, but the topic and its saved chunks
-are published together. If one input exceeds a configured per-text or per-batch token limit, backfill fails without
-truncating content or creating new chunks.
+Each model request contains one Scope. A Topic and its saved chunks are published together.
+For Atomic Memory and Topic Memory, a single input over the configured per-text or per-batch token limit fails backfill.
+For Experience, PC [splits oversized inputs and pools the vectors](../workflows/search-artifacts.md#experience-vector-and-hybrid-search).
+Each retry and each request for a split input counts toward the same rate and concurrency limits.
+If the provider rejects even a single character for length, backfill fails and the cursor stays at the last commit.
 
 All backends default to `concurrency=1` and `requests_per_second=1` to limit the impact on online reads and writes.
 Keep SQLite at `concurrency=1` with small commit slices and a nonzero write pause to reduce single-writer contention.

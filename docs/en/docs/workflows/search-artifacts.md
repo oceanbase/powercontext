@@ -138,6 +138,14 @@ and a model profile fingerprint that includes the version of the input rules.
   and `situation` in order, skipping absent fields.
 - `resolution` represents the solution. It combines `lesson`, `action` and `outcome` in order.
 
+During writes, online backfill and archive restore, PC splits an Experience input that exceeds the configured
+per-text or per-batch token limit before sending it. If the provider reports a context overflow, PC retries
+smaller batches first. It splits a text only if the provider also rejects it on its own.
+PC prefers paragraph breaks, then line breaks, then sentence endings. Within each group it chooses the split
+that best balances estimated token counts. If no such boundary exists, it splits at the character midpoint.
+PC weights each piece by its estimated token count and L2-normalizes the weighted average. Each Experience
+still stores two vectors. Splitting can add model calls and reduce the influence of details in a short passage.
+
 Prepare uses the same ranking rules as hybrid search without a `fusion` override. Text, problem and solution
 rank independently with a default weight ratio of `2:1:1`. Both vector channels share one query vector.
 When both match, both contribute to the score of a single result. Prepare uses deployment weights and

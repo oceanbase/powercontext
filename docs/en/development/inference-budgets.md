@@ -102,6 +102,13 @@ request fits both ceilings. Every input text is checked before the first send: i
 per-text limit or the per-batch token limit are rejected immediately without splitting the text or sending partial
 batches, and vector count, order, and profile stay unchanged.
 
+Experience opts into `embed_long_documents` before adapter admission for writes, online backfill and archive restore.
+It splits oversized inputs to fit the configured limits. On `context_overflow`, it retries smaller batches before
+splitting a rejected individual text. Both paths prefer paragraph breaks, then line breaks, then sentence endings.
+They use the configured token estimator to balance the two sides and fall back to the character midpoint if needed.
+The helper pools the final pieces by estimated token count and normalizes once per
+document input. The caller accounts for each physical request. Query embeddings bypass this helper.
+
 A query that is too long to embed, by these limits or by the provider's own, does not fail default retrieval. Context
 preparation and `auto` searches continue with text search, report `inference_unavailable`, and log the fallback with
 `failure_reason=context_overflow`. Explicit vector and hybrid searches still raise.
