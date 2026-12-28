@@ -213,7 +213,7 @@ test("searches, saves and reads exact records in the active native space", async
   );
 });
 
-test("copies exact native Memory content and citation", async () => {
+async function openMemoryForCopy(revision: 3 | 4) {
   const active = connectedState.active!;
   const state: DesktopState = {
     ...connectedState,
@@ -258,6 +258,7 @@ test("copies exact native Memory content and citation", async () => {
     text: "New exact body",
     source_refs: [],
   };
+  const selected = revision === 3 ? first : second;
   vi.mocked(invoke)
     .mockResolvedValueOnce({
       hits: [first, second].map(({ artifact }) => ({
@@ -267,8 +268,7 @@ test("copies exact native Memory content and citation", async () => {
         matched_by: ["fts"],
       })),
     })
-    .mockResolvedValueOnce(first)
-    .mockResolvedValueOnce(second);
+    .mockResolvedValueOnce(selected);
   const user = userEvent.setup();
   const clipboard = vi.spyOn(navigator.clipboard, "writeText");
   const { rerender } = render(
@@ -283,16 +283,22 @@ test("copies exact native Memory content and citation", async () => {
     "body",
   );
   await user.click(
-    await screen.findByRole("button", { name: "Search preview 3" }),
+    await screen.findByRole("button", { name: `Search preview ${revision}` }),
   );
+  const panel = within(
+    await screen.findByRole("complementary", { name: "Memory details" }),
+  );
+  return { active, state, first, second, user, clipboard, panel, rerender };
+}
+
+test("copies exact native Memory content and citation", async () => {
+  const { active, first, second, user, clipboard, panel } =
+    await openMemoryForCopy(3);
   expect(await screen.findByText("第一条 Exact body")).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("atomic_memory_entry", {
     generation: active.generation,
     artifact: first.artifact,
   });
-  const panel = within(
-    screen.getByRole("complementary", { name: "Memory details" }),
-  );
   await user.click(panel.getByRole("button", { name: "Copy content" }));
   expect(clipboard).toHaveBeenLastCalledWith(first.text);
   expect(panel.getByRole("status").textContent).toBe("Content copied");
@@ -322,6 +328,7 @@ test("copies exact native Memory content and citation", async () => {
     "status",
   );
 
+  vi.mocked(invoke).mockResolvedValueOnce(second);
   await user.click(screen.getByRole("button", { name: "Search preview 4" }));
   expect(await panel.findByText(second.text)).toBeTruthy();
   expect(panel.getByText("No sources attached")).toBeTruthy();
@@ -331,7 +338,12 @@ test("copies exact native Memory content and citation", async () => {
   await user.click(panel.getByRole("button", { name: "Revision details" }));
   await user.click(panel.getByRole("button", { name: "Copy citation" }));
   expect(JSON.parse(clipboard.mock.lastCall![0])).toEqual(second.artifact);
+});
 
+test("clears Memory details and copy feedback when the space or connection changes", async () => {
+  const { active, state, first, second, user, clipboard, panel, rerender } =
+    await openMemoryForCopy(4);
+  expect(await panel.findByText(second.text)).toBeTruthy();
   clipboard.mockRejectedValueOnce(new Error("Clipboard denied"));
   await user.click(panel.getByRole("button", { name: "Copy content" }));
   expect(
@@ -1792,12 +1804,14 @@ test("forgets an Atomic Memory after explicit confirmation and handles stale con
   expect(
     await screen.findByText("Memory forgotten and removed from active recall"),
   ).toBeTruthy();
-  expect(
-    screen.queryByRole("button", { name: "Outdated preference" }),
-  ).toBeNull();
-  expect(
-    screen.queryByRole("complementary", { name: "Memory details" }),
-  ).toBeNull();
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("button", { name: "Outdated preference" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("complementary", { name: "Memory details" }),
+    ).toBeNull();
+  });
 });
 
 test.each(["change_atomic_memory_lifecycle", "get_atomic_memory_state"])(

@@ -158,8 +158,13 @@ def test_exported_blog_and_original_pages() -> None:
 def test_blog_language_is_consistent_in_text_examples_and_diagrams() -> None:
     """Catch untranslated prompts/comments and accidental cross-language image reuse."""
     original_images = {
+        # Original report excerpts retain their axes and legends; captions are localized.
+        *(f"minimax-m4-agent-token-efficiency/m4-figure-{number:02d}.png" for number in (2, 3, 11, 16, 28)),
         # Product screenshots keep their interface language in both editions.
         *(f"building-durable-project-context/figure-{number}.png" for number in (8, 9)),
+        # Original email and community screenshots have localized captions in both editions.
+        "codex-tool-output-compression/usage-notice.png",
+        "codex-tool-output-compression/community-estimate.png",
         "deepseek-harness-powercontext/dsh-web.png",
         "deepseek-harness-powercontext/plugin-list.png",
         "deepseek-harness-powercontext/pc-command.png",

@@ -418,6 +418,7 @@ fn fixture_router(routes: crate::ModelRoutes, target_posture: TargetPosture) -> 
         models: std::sync::OnceLock::from(routes),
         evidence,
         api_key: None,
+        epochs: None,
         injection: crate::Injection::Off,
         inject_responses: false,
         inject_code: false,

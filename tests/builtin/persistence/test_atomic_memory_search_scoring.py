@@ -14,16 +14,20 @@
 
 """Atomic raw observations, public fusion and unchanged legacy enumeration scores."""
 
+import asyncio
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef, ChannelScore
 from powercontext.artifacts.fusion import RrfParameters
-from powercontext.builtin.artifacts.search import InvalidSearchScore, UnsupportedScoreMetric
+from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.artifacts.search import DEFAULT_ADMISSION_FLOOR, InvalidSearchScore, UnsupportedScoreMetric
 from powercontext.builtin.persistence.atomic_memory_index import (
     AtomicMemoryIndexError,
     AtomicMemoryIndexFilter,
@@ -191,8 +195,6 @@ def test_atomic_public_fusion_requires_backend_raw_even_without_requested_metada
     ("dialect", "raw", "metric"), [("sqlite", -0.5, "sqlite_bm25"), ("mysql", 0.5, "oceanbase_match")]
 )
 def test_atomic_backend_sql_returns_raw_separately_without_changing_legacy_order(dialect, raw, metric) -> None:
-    import asyncio
-
     class Pool:
         pass
 
@@ -242,3 +244,35 @@ def test_atomic_backend_sql_returns_raw_separately_without_changing_legacy_order
         assert result.fts[0].channel_scores["text"].raw == raw
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("floor", [None, 0.0, 0.3, 0.6, 1.0])
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
+def test_oceanbase_vector_similarity_threshold_keeps_ann(floor: float | None, mode, monkeypatch) -> None:
+    profile = EmbeddingProfile(profile_id="search-scores", model="fixture", dimension=3)
+    index = OceanBaseAtomicMemoryIndex(profile)
+    monkeypatch.setattr(index, "_supports_native_fts", AsyncMock(return_value=False))
+    execute = AsyncMock(return_value=SimpleNamespace(mappings=lambda: []))
+    connection = cast(AsyncConnection, SimpleNamespace(dialect=SimpleNamespace(name="mysql"), execute=execute))
+    admission = None if floor is None else replace(DEFAULT_ADMISSION_FLOOR, min_semantic_similarity=floor)
+    request = AtomicMemorySearchRequest(
+        "needle",
+        AtomicMemoryIndexFilter(),
+        mode=mode,
+        limit=7,
+        query_vector=(1.0, 0.0, 0.0),
+        embedding_profile=profile,
+        admission=admission,
+    )
+    asyncio.run(index.search(connection, "project", request))
+
+    execute.assert_awaited_once()
+    args = execute.call_args.args
+    sql, parameters = str(args[0]), args[1]
+    assert parameters["result_limit"] == 7
+    assert ("UNION ALL" in sql) == (mode == "hybrid")
+    assert "APPROXIMATE LIMIT :result_limit" in sql
+    assert ">= :min_semantic_similarity" in sql
+    assert parameters["min_semantic_similarity"] == (
+        DEFAULT_ADMISSION_FLOOR.min_semantic_similarity if floor is None else floor
+    )
