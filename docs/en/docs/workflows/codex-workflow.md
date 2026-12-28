@@ -79,7 +79,7 @@ terminal, and repeat these two checks.
 Still in **Terminal B**, run:
 
 ```bash
-powercontext setup codex
+powercontext setup codex --server-url http://127.0.0.1:8000
 ```
 
 Setup performs three operations:

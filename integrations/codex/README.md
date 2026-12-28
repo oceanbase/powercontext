@@ -24,9 +24,10 @@ content unchanged; it never performs a second selection or falls back to the old
 outcomes are returned as content-free diagnostic JSON in the top-level `systemMessage` on stdout; when context is
 also available, the same response includes `hookSpecificOutput`.
 
-The installed plugin defaults to `http://127.0.0.1:8000/mcp/`. Setup configures a native MCP credential helper
-that reads the same URL-bound credential as the Hook. Process authorization remains an override;
-tokens are never stored in the plugin configuration.
+The plugin defaults to `http://127.0.0.1:17429/mcp/`. Without credentials at this address, setup leaves the bundled
+`.mcp.json` unchanged so rebuilding the same plugin preserves Hook trust. For other endpoints or authenticated
+connections, setup adds a native MCP helper that reads the same URL-bound credential as the Hook.
+Process authorization remains an override. Tokens are never stored in the plugin configuration.
 
 Run the integration tests from a repository checkout:
 

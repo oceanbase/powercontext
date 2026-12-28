@@ -1667,15 +1667,29 @@ def _openclaw_configuration_steps(state: Wizard) -> list[str]:
 
 
 def _codex_endpoint_steps(state: Wizard) -> list[str]:
-    endpoint = state.agent_addresses["codex"].rstrip("/") + "/mcp/"
+    address = state.agent_addresses["codex"]
+    configuration = {
+        "mcpServers": {
+            "powercontext": {
+                "type": "http",
+                "url": address + "/mcp",
+                "required": False,
+                "env_http_headers": {"Authorization": "POWERCONTEXT_CODEX_AUTHORIZATION"},
+            },
+        },
+    }
     return [
         state.ui.text(
-            f"After `powercontext setup codex`, check that `url` is `{endpoint}` under `[mcp_servers.powercontext]` "
-            "in `$CODEX_HOME/config.toml`. Hooks and native MCP use this address. To change it, rerun setup with "
-            "`--server-url`, then restart Codex.",
-            f"运行 `powercontext setup codex` 后，请核对 `$CODEX_HOME/config.toml` 中 "
-            f"`[mcp_servers.powercontext]` 下的 `url` 是否为 `{endpoint}`。Hook 与原生 MCP 共用此地址。"
-            "如需更换地址，请使用 `--server-url` 重新运行 setup，然后重启 Codex。",
+            "Codex setup leaves the bundled MCP file unchanged for the default address without credentials. "
+            "If an update resets a custom URL or removes the credential helper, rerun setup codex with "
+            "--server-url, restart Codex and check /hooks.",
+            "使用默认地址且没有凭据时，Codex 安装命令会保留插件原始 MCP 配置。"
+            "若更新后自定义地址或凭据助手丢失，请用 --server-url 指定实际地址重新运行 setup codex，"
+            "然后重启 Codex 并检查 /hooks。",
         ),
+        "",
+        "```json",
+        json.dumps(configuration, indent=2, ensure_ascii=False),
+        "```",
         "",
     ]

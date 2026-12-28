@@ -19,11 +19,11 @@ from __future__ import annotations
 import json
 import os
 import re
-import tomllib
 from pathlib import Path
 from typing import Any, cast
 
 from powercontext.cli.dsh_runtime import DshTarget
+from powercontext.cli.transport import DEFAULT_CODEX_SERVER_URL
 from powercontext.client.transport_policy import (
     load_client_settings,
     normalize_client_url,
@@ -74,24 +74,21 @@ def _environment_url(*names: str) -> str | None:
 
 
 def _codex_url() -> str | None:
-    from powercontext.cli.system import _codex_config_path, _codex_home, _installed_codex_plugin
+    from powercontext.cli.system import _installed_codex_plugin
 
-    home = _codex_home()
-    try:
-        config = tomllib.loads(_codex_config_path().read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        config = {}
-    except (OSError, ValueError):
-        raise ValueError(_UNKNOWN) from None
-    servers = _object_at(config, "mcp_servers")
-    if "powercontext" in servers:
-        return _url(_object_at(servers, "powercontext").get("url"))
-    if not (home / "plugins/cache").is_dir():
+    if not (_home("CODEX_HOME", ".codex") / "plugins/cache").is_dir():
         return None
     plugin = _installed_codex_plugin()
     if plugin is None:
         return None
-    path = home / "plugins/cache" / plugin["marketplaceName"] / "powercontext" / plugin["version"] / ".mcp.json"
+    path = (
+        _home("CODEX_HOME", ".codex")
+        / "plugins/cache"
+        / plugin["marketplaceName"]
+        / "powercontext"
+        / plugin["version"]
+        / ".mcp.json"
+    )
     return _url(_object_at(_read(path), "mcpServers", "powercontext").get("url"))
 
 
@@ -177,7 +174,7 @@ def _selected_url(host: str, prefix: str, native_url: str | None) -> str:
         raise ValueError("PowerContext endpoint is not configured in OpenClaw")  # noqa: TRY003
     fallback = saved_url or _DEFAULT_URL
     if host == "codex":
-        return _codex_url() or fallback
+        return _codex_url() or saved_url or DEFAULT_CODEX_SERVER_URL
     if host == "claude-code":
         return _environment_url(prefix + "_SERVER_URL") or native_url or common_url or fallback
     if host == "hermes":

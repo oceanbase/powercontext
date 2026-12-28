@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from powercontext.cli.dsh_runtime import DshTarget
 
 
+DEFAULT_CODEX_SERVER_URL = "http://127.0.0.1:17429"
 setup_environment_file: ContextVar[Path | None] = ContextVar("setup_environment_file", default=None)
 
 
@@ -220,7 +221,7 @@ def resolve_setup_endpoint(
     host: str,
     *,
     server_url: str | None = None,
-    default: str = "http://127.0.0.1:8000",
+    default: str | None = None,
     native_endpoint: str | None = None,
 ) -> str:
     """Choose one endpoint, rejecting ambiguous explicit settings before installation.
@@ -260,7 +261,9 @@ def resolve_setup_endpoint(
             "Set --server-url or POWERCONTEXT_SERVER_PUBLIC_URL to an HTTP(S) proxy endpoint for Agent setup."
         )
     if "port" not in listener.model_fields_set:
-        return default
+        if default is not None:
+            return default
+        return DEFAULT_CODEX_SERVER_URL if host == "codex" else "http://127.0.0.1:8000"
     return f"http://127.0.0.1:{listener.port}"
 
 

@@ -44,7 +44,7 @@ def installed_helper(tmp_path):
     credential.write_text(
         json.dumps({
             "version": 1,
-            "server_url": "http://127.0.0.1:8000",
+            "server_url": "http://127.0.0.1:17429",
             "authorization": "Bearer saved-test-token",
         })
     )
@@ -84,7 +84,7 @@ def test_native_helper_does_not_forward_unusable_credentials(installed_helper, t
     elif state in {"different_url", "different_path"}:
         config = json.loads((plugin / ".mcp.json").read_text())
         config["mcpServers"]["powercontext"]["url"] = (
-            "https://other.example/mcp/" if state == "different_url" else "http://127.0.0.1:8000/other/mcp/"
+            "https://other.example/mcp/" if state == "different_url" else "http://127.0.0.1:17429/other/mcp/"
         )
         (plugin / ".mcp.json").write_text(json.dumps(config))
     elif state == "invalid":

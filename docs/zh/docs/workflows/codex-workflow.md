@@ -72,7 +72,7 @@ powercontext --help
 仍在**终端 B** 中运行：
 
 ```bash
-powercontext setup codex
+powercontext setup codex --server-url http://127.0.0.1:8000
 ```
 
 setup 会完成三件事：

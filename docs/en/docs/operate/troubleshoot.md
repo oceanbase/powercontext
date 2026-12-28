@@ -134,10 +134,12 @@ powercontext doctor --server-url http://127.0.0.1:9000
 powercontext --server-url http://127.0.0.1:9000 ready
 ```
 
-The bundled Codex and Claude Code plugins and Pi package use port 8000 by default. A liveness failure means the process
-could not answer the probe successfully, so the diagnostic skips readiness. A request that reaches the
-`/health/live` handler returns HTTP 200 with `status: ok`. At the HTTP concurrency limit the API can return 503
-with `error.code: server_overloaded` before either health handler runs.
+The Codex plugin defaults to port `17429`, as suggested by the setup wizard. The Server runtime, Claude Code plugin
+and Pi package default to port `8000`. For a Server on that port, run `powercontext setup codex --server-url http://127.0.0.1:8000`.
+
+A liveness failure means the process could not answer the probe successfully, so the diagnostic skips readiness.
+A request that reaches the `/health/live` handler returns HTTP 200 with `status: ok`. At the HTTP concurrency
+limit the API can return 503 with `error.code: server_overloaded` before either health handler runs.
 
 For a readiness response with `503 / not_ready`, inspect `checks.runtime`,
 `checks.database`, `checks.authentication_provider`, and `checks.access_provider` for the failing required check.

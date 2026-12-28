@@ -115,9 +115,11 @@ powercontext doctor --server-url http://127.0.0.1:9000
 powercontext --server-url http://127.0.0.1:9000 ready
 ```
 
+Codex 插件默认使用向导建议的 `17429` 端口。Server 运行时、Claude Code 插件与 Pi package 默认使用 `8000` 端口。若 Server 监听该端口，请运行 `powercontext setup codex --server-url http://127.0.0.1:8000`。
+
 ### Liveness 与 Readiness 状态区别
 
-随附的 Codex/Claude Code 插件与 Pi package 默认使用 `8000` 端口；达到 HTTP 并发上限时，API 可在健康检查执行前直接返回 HTTP `503`（`error.code: server_overloaded`）。
+达到 HTTP 并发上限时，API 可在健康检查执行前直接返回 HTTP `503`（`error.code: server_overloaded`）。
 
 - **liveness 失败**：进程未响应健康检查，后续不再检查 readiness。
 - **HTTP 503 (`not_ready`)**：排查 `checks.runtime`、`checks.database`、`checks.authentication_provider` 与 `checks.access_provider`。

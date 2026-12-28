@@ -59,6 +59,12 @@ def _save_shared(tmp_path: Path, host: str, url: str, consent: bool) -> None:
     )
 
 
+def test_codex_without_an_installed_plugin_prefers_saved_url_over_bundled_default(tmp_path):
+    assert _resolve("codex")[0] == "http://127.0.0.1:17429"
+    _save_shared(tmp_path, "codex", "http://127.0.0.1:8000", False)
+    assert _resolve("codex")[0] == "http://127.0.0.1:8000"
+
+
 @pytest.mark.parametrize("host", ["antigravity", "claude-code", "hermes", "openclaw"])
 def test_native_http_configuration_is_not_mistaken_for_loopback(host, tmp_path, monkeypatch):
     url = "http://memory.example:8000"
