@@ -4109,10 +4109,10 @@ const OPERATIONS = {
 	get_capabilities: {
 		method: "GET",
 		path: "/v1/capabilities",
-		location: null,
+		location: "query",
 		scopeMode: "none",
 		pathParameters: [],
-		queryParams: [],
+		queryParams: ["include_vector_backfill"],
 		headerParams: [],
 		successStatuses: [200],
 		emptyStatuses: []
