@@ -1,0 +1,27 @@
+docs/zh/rfcs/3558-server-startup-migrations.md
+  s_e35e48f4e4a7e8::t_27b13b9c12d3c7 19-31,49-65,112-124,127-134,141-156,161-170,210-245,252-259,261-307,309,316-323,329-339,348-350
+  s_e35e48f4e4a7e8::t_340ca6ca533fd0 260,308
+docs/en/rfcs/3558-server-startup-migrations.md
+  s_e35e48f4e4a7e8::t_27b13b9c12d3c7 19-31,49-65,112-124,127-134,141-156,161-170,210-245,252-259,261-279,281-307,309,316-323,329-339,348-350
+  s_e35e48f4e4a7e8::t_340ca6ca533fd0 260,280,308
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "51ce53616399c4d32c7b718173930f5fc92c2841",
+  "prompts": {},
+  "sessions": {
+    "s_e35e48f4e4a7e8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26df5-c44c-7e03-a430-40fdbc3eae0d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_27b13b9c12d3c7": 93,
+    "t_340ca6ca533fd0": 93
+  }
+}
