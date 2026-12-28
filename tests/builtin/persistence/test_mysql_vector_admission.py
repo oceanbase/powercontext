@@ -409,3 +409,21 @@ def test_startup_publishes_native_tasks_and_revision_together(managed, monkeypat
         assert not connection.exec_driver_sql("SELECT 1 FROM pc_vector_backfill_state").first()
     runner.upgrade_at_startup()
     assert runner.verify().state == "ready"
+
+
+def test_current_native_admission_avoids_full_audit_but_verify_checks_data(managed, monkeypatch):
+    runner = managed.runner(startup=True)
+    runner.plan()
+    runner.upgrade_at_startup()
+    audits = []
+    original = mysql_schema.MySQLSchema.validate_data
+
+    def audit(schema, connection, revision, **options):
+        audits.append(revision)
+        return original(schema, connection, revision, **options)
+
+    monkeypatch.setattr(mysql_schema.MySQLSchema, "validate_data", audit)
+    assert runner.plan(admission_only=True).state == "ready"
+    assert not audits
+    assert runner.verify().state == "ready"
+    assert audits == [runner.bundle.head]

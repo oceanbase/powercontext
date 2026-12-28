@@ -72,7 +72,9 @@ class MySQLRecovery:
         return self.revision if not self.pending_statements else None
 
 
-def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozenset()) -> dict[str, Any]:
+def mysql_inventory(
+    connection: Connection, *, exclude: frozenset[str] = frozenset(), reuse: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Reflect tables, views and triggers on the caller's existing connection.
 
     SHOW CREATE preserves constraints, index prefixes and enforcement that a
@@ -86,7 +88,7 @@ def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozens
         if not isinstance(database, str) or not database:
             raise MigrationError("incompatible_schema", "A current database must be selected for schema reflection.")
         inventory = _empty_inventory()
-        _reflect_tables(connection, database, exclude, inventory)
+        _reflect_tables(connection, database, exclude, inventory, reuse)
         # Do not hide a trigger merely because it writes an excluded version
         # table: it would still change the migration's authoritative state.
         inventory["triggers"] = sorted(
@@ -103,7 +105,7 @@ def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozens
             raise MigrationError("incompatible_schema", "The startup control object must be a table.")
         if MAINTENANCE_TABLE in inventory["tables"]:
             table = inventory["tables"].pop(MAINTENANCE_TABLE)
-            validate_maintenance_table(table, inventory["triggers"])
+            validate_maintenance_table(connection, table, inventory["triggers"])
         # Native tables of the removed Artifact plugin framework are named per registered space and have no
         # registered layout here; v1_5_0_005 drops the framework only when nothing was registered.
         if (
@@ -131,13 +133,22 @@ def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozens
         return inventory
 
 
-def _reflect_tables(connection: Connection, database: str, exclude: frozenset[str], inventory: dict[str, Any]) -> None:
+def _reflect_tables(
+    connection: Connection,
+    database: str,
+    exclude: frozenset[str],
+    inventory: dict[str, Any],
+    reuse: dict[str, Any] | None,
+) -> None:
     for name, kind in connection.exec_driver_sql("SHOW FULL TABLES"):
         if kind == "VIEW":
             inventory["views"].append(name)
         elif kind != "BASE TABLE":
             raise MigrationError("incompatible_schema", "An unsupported database object was discovered.")
         elif name not in exclude:
+            if reuse and name in reuse:
+                inventory["tables"][name] = reuse[name]
+                continue
             row = connection.exec_driver_sql(f"SHOW CREATE TABLE {_quote(name)}").first()
             if row is None or not isinstance(row[1], str):
                 raise MigrationError("incompatible_schema", "A table definition could not be reflected.")
@@ -151,11 +162,17 @@ def _reflect_tables(connection: Connection, database: str, exclude: frozenset[st
             inventory["tables"][name] = table
 
 
-def validate_maintenance_table(table: dict[str, Any], triggers: list[dict[str, Any]]) -> None:
-    """Reject noncanonical keys, extra fields or triggers before writing the singleton."""
+def validate_maintenance_table(connection: Connection, table: dict[str, Any], triggers: list[dict[str, Any]]) -> bool:
+    """Validate visible state without taking a lock. Return whether bootstrap has seeded row 1."""
     _, expected = _parse_table(MAINTENANCE_DDL)
     if any(trigger.get("Table") == MAINTENANCE_TABLE for trigger in triggers) or not _table_matches(table, expected):
         raise MigrationError("incompatible_schema", "The startup control table has an unsupported definition.")
+    # Row 0 is private to the guard transaction. It must never be visible
+    # during preparation, ordinary admission or verification on a separate connection.
+    rows = connection.exec_driver_sql("SELECT singleton FROM pc_maintenance_state LIMIT 2").all()
+    if rows and rows != [(1,)]:
+        raise MigrationError("incompatible_schema", "The startup control table has unexpected rows.")
+    return bool(rows)
 
 
 def read_revision(
@@ -479,6 +496,30 @@ class MySQLSchema:
     def statements(self, revision: str) -> tuple[str, ...]:
         return self._statements[revision]
 
+    def reusable_tables(self, inventory: dict[str, Any], revision: str, statement: str) -> dict[str, Any]:
+        """Reuse only unaffected definitions from this locked revision's last inspection."""
+        steps = self._statements[revision]
+        if statement.startswith("@") or steps.count(statement) != 1 or inventory["views"] or inventory["triggers"]:
+            return {}
+        # Frozen layouts describe each SQL operation, including renames and
+        # dropped objects. Determine dependencies before and after the change.
+        position = steps.index(statement)
+        before, after = self._prefixes[revision][position : position + 2]
+        old, new = before["tables"], after["tables"]
+        touched = {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
+        if not touched:
+            return {}
+        refresh = touched.copy()
+        for tables in (inventory["tables"], new):
+            for name, table in tables.items():
+                for key in table["foreign_keys"]:
+                    parent = key["referred_table"]
+                    if name in touched or parent in touched:
+                        if key["referred_schema"] is not None:
+                            return {}
+                        refresh.update((name, parent))
+        return {name: table for name, table in inventory["tables"].items() if name not in refresh}
+
     def identify(self, inventory: dict[str, Any]) -> str | None:
         """Only complete known shapes may be adopted as an unversioned source."""
         inventory = _business_inventory(inventory)
@@ -515,7 +556,7 @@ class MySQLSchema:
                 return MySQLRecovery(target, self._statements[target][position:])
         raise MigrationError("incompatible_schema", "Actual MySQL schema is not a controlled next-revision DDL state.")
 
-    def validate_data(self, connection: Connection, revision: str) -> None:
+    def validate_data(self, connection: Connection, revision: str, *, inventory: dict[str, Any] | None = None) -> None:
         """Check stored CHECK/FK invariants before adoption or version advance.
 
         Enabling foreign_key_checks does not validate existing rows. The queries
@@ -526,7 +567,7 @@ class MySQLSchema:
         if expected is None:
             raise MigrationError("incompatible_schema", "Cannot validate data for an unknown MySQL revision.")
         if self.bundle.readiness_scope == "server":
-            expected = _business_inventory(mysql_inventory(connection))
+            expected = _business_inventory(mysql_inventory(connection) if inventory is None else inventory)
         for name, table in expected["tables"].items():
             for check in table["checks"].values():
                 expression = _expression_sql(check["expression"])
@@ -577,9 +618,10 @@ def _business_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
         {"tables": {_CONTROL_TABLE: expected}, "views": [], "triggers": []},
     ):
         raise MigrationError("incompatible_schema", "The migration version table has an unsupported definition.")
-    business = copy.deepcopy(inventory)
-    del business["tables"][_CONTROL_TABLE]
-    return business
+    # Removing one control table does not mutate any reflected definition.
+    tables = inventory["tables"].copy()
+    del tables[_CONTROL_TABLE]
+    return {**inventory, "tables": tables}
 
 
 def _quote(identifier: str) -> str:

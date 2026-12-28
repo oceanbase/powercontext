@@ -840,6 +840,33 @@ def test_mysql_vector_upgrade_preserves_space_and_registered_indexes(
 
 
 @pytest.mark.parametrize("backend", ("oceanbase",), indirect=True)
+def test_current_oceanbase_rejects_committed_guard_marker(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+
+    settings = ServerSettings(database=backend.config)
+    prepare_server_storage(settings)
+    runner = deployment_runner(settings, startup=True)
+    assert runner.verify().state == "ready"
+
+    def commit_marker(connection, _identity, _guard):
+        connection.exec_driver_sql("INSERT INTO pc_maintenance_state (singleton) VALUES (0)")
+        connection.commit()
+
+    backend.connections().run(commit_marker, writable=True)
+    with pytest.raises(MigrationError, match=r"incompatible_schema.*unexpected rows"):
+        prepare_server_storage(settings)
+    with pytest.raises(MigrationError, match=r"incompatible_schema.*unexpected rows"):
+        runner.verify()
+
+    def rows(connection, _identity, _guard):
+        return (
+            connection.exec_driver_sql("SELECT singleton FROM pc_maintenance_state ORDER BY singleton").scalars().all()
+        )
+
+    assert backend.connections().run(rows) == [0, 1]
+
+
+@pytest.mark.parametrize("backend", ("oceanbase",), indirect=True)
 def test_oceanbase_server_upgrade_with_separate_code_cache_preserves_history(
     backend: _BackendTarget, tmp_path: Path
 ) -> None:

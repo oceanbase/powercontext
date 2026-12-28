@@ -26,6 +26,8 @@ from typing import Annotated, Literal
 import typer
 from sqlalchemy import Connection, inspect
 from sqlalchemy.exc import SQLAlchemyError
+from typer.core import TyperGroup
+from typing_extensions import override
 
 from powercontext.builtin.persistence.migrations import MigrationError, MigrationPlan, MigrationResult
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
@@ -77,8 +79,23 @@ MigrationID = Annotated[
 ]
 BatchSize = Annotated[int, typer.Option(min=1, max=10000, help="Rows per Processing maintenance step.")]
 
+
+class _MigrationCommands(TyperGroup):
+    @override
+    def get_command(self, ctx, cmd_name):
+        if cmd_name in {"plan", "apply"} and not ctx.resilient_parsing:
+            ctx.fail(
+                f"No such command '{cmd_name}'. Stop all writers before upgrading.\n"
+                "For a managed service, run powercontext service start\n"
+                "For foreground use, run powercontext server run --env-file PATH\n"
+                "Check progress with powercontext server db-migrate status"
+            )
+        return super().get_command(ctx, cmd_name)
+
+
 app = typer.Typer(
     name="db-migrate",
+    cls=_MigrationCommands,
     context_settings={"help_option_names": ("-h", "--help")},
     help="Inspect the database. Start the upgraded Server to perform a migration.",
     no_args_is_help=True,

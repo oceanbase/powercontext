@@ -114,7 +114,10 @@ def main(arguments: list[str] | None = None) -> int:
                 from powercontext.server import cli as server_cli
 
                 settings.logging = _service_logging(settings.logging, redirected=options.stdout is not None)
-                server_cli._run_configured_server(settings)
+                from powercontext.service.startup_progress import managed_startup
+
+                with managed_startup(options.endpoint, options.data_dir, settings.database):
+                    server_cli._run_configured_server(settings)
                 return 0
     except (ProtectedEnvironmentFileError, ServerConfigurationError) as error:
         logger.error("Personal service configuration is invalid: %s", error)  # noqa: TRY400

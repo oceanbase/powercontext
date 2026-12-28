@@ -197,6 +197,7 @@ class SQLiteMigrationRunner:
         backup_policy: BackupPolicy = "auto",
         service: dict[str, Any] | None = None,
         shared_database: bool = False,
+        admission_only: bool = False,
     ) -> MigrationPlan:
         """Inspect without creating a database, parent, lock or external evidence."""
         self.inspected_inode = None
@@ -220,7 +221,11 @@ class SQLiteMigrationRunner:
             # Only expose an identity observed across the open and the audit.
             opened = self._check_file()
             plan = self._inspect(
-                connection, backup_policy=backup_policy, service=service, shared_database=shared_database
+                connection,
+                backup_policy=backup_policy,
+                service=service,
+                shared_database=shared_database,
+                admission_only=admission_only,
             )
             if plan.state == "ready" and inode == opened == self._check_file():
                 self.inspected_inode = inode
@@ -302,7 +307,11 @@ class SQLiteMigrationRunner:
     def _startup_write(self, *, prepare_vectors: bool) -> None:
         if not self.startup or self.bundle.readiness_scope != "server":
             raise MigrationError("unsupported_option", "Startup requires the Server migration runner.")
+        from powercontext.service.startup_progress import report_startup
+
+        report_startup("waiting_for_lock")
         with local_migration_lock(self.database):
+            report_startup("checking")
             self._check_domain_maintenance()
             # A file can be populated or replaced while the first reader waits.
             inode = self._check_file() if prepare_vectors or self.database.exists() else None
@@ -522,7 +531,7 @@ class SQLiteMigrationRunner:
         finally:
             engine.dispose()
 
-    def _inspect(self, connection: Connection, **options: Any) -> MigrationPlan:  # noqa: C901 -- Ordered source and recovery checks.
+    def _inspect(self, connection: Connection, *, admission_only: bool = False, **options: Any) -> MigrationPlan:  # noqa: C901 -- Ordered source and recovery checks.
         self._compatibility_steps = ()
         inventory = sqlite_inventory(connection)
         controls = [row for row in inventory if row[1] in _CONTROL_NAMES or row[2] in _CONTROL_NAMES]
@@ -544,10 +553,10 @@ class SQLiteMigrationRunner:
             evidence=evidence, revision=revision, initialized=initialized, inventory=inventory
         )
         self.bundle.assert_unchanged()
-        fingerprint = digest(
-            sqlite_inventory(connection, exclude=_CONTROL_NAMES | frozenset(self.bundle.retained_objects))
-        )
+        excluded = _CONTROL_NAMES | frozenset(self.bundle.retained_objects)
+        fingerprint = digest([row for row in inventory if row[1] not in excluded and row[2] not in excluded])
         self._vector_target = None
+        configured = None if self.bundle.vector_profile is None else self.bundle.vector_profile.profile
         # An active migration without enablement intent can be a fresh vector
         # initialization with the version table committed before its first revision.
         if (
@@ -563,7 +572,6 @@ class SQLiteMigrationRunner:
             from .vector_enablement import full_text_bundle
             from .vector_profile import read_embedding_profile, require_matching_embedding_profile
 
-            configured = None if self.bundle.vector_profile is None else self.bundle.vector_profile.profile
             stored = read_embedding_profile(connection)
             if stored is None and configured is not None:
                 # The vector baseline commits before the profile declaration. Only
@@ -575,7 +583,19 @@ class SQLiteMigrationRunner:
             else:
                 require_matching_embedding_profile(stored, configured)
         if initialized:
-            self._verify_schema(connection, revision)
+            if (
+                admission_only
+                and self.startup
+                and revision == self.bundle.head
+                and self._vector_target is None
+                and (not evidence or evidence["state"] == "complete")
+            ):
+                from .server_readiness import check_current_admission
+
+                self._verify_layout(connection, revision, inventory, fingerprint)
+                check_current_admission(connection, configured, self.configuration)
+            else:
+                self._verify_schema(connection, revision)
             if (
                 not self.startup
                 and (self.bundle.pending(revision) or self._vector_target is not None)
@@ -892,10 +912,13 @@ class SQLiteMigrationRunner:
         return config
 
     def _upgrade(self, connection: Connection) -> None:
+        from powercontext.service.startup_progress import report_startup
+
         current = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one_or_none()
         connection.commit()
         for revision in self.bundle.pending(current):
             if self.startup:
+                report_startup("applying", revision=current, applying=revision)
                 logging.getLogger(__name__).info("Applying Server revision %s", revision)
             self._begin(connection)
             self._verify_schema(connection, current)
@@ -914,6 +937,8 @@ class SQLiteMigrationRunner:
             self.bundle.domains.apply(connection, revision, backend="sqlite", configuration=self._domain_configuration)
             self._verify_schema(connection, revision)
             connection.commit()
+            if self.startup:
+                report_startup("committed", revision=revision)
             current = revision
 
     def _verify_schema(self, connection: Connection, revision: str | None) -> None:
@@ -921,17 +946,21 @@ class SQLiteMigrationRunner:
             self.bundle.vector_profile.verify_declaration(connection, required=False)
         excluded = _CONTROL_NAMES | frozenset(self.bundle.retained_objects)
         inventory = sqlite_inventory(connection)
+        fingerprint = digest([row for row in inventory if row[1] not in excluded and row[2] not in excluded])
+        self._verify_layout(connection, revision, inventory, fingerprint)
+        self._verify_integrity(connection)
+        self.bundle.domains.validate(connection, revision, backend="sqlite", configuration=self._domain_configuration)
+
+    def _verify_layout(self, connection, revision, inventory, fingerprint):
         self._verify_retained(inventory, revision)
         try:
-            self.bundle.verify(revision, digest(sqlite_inventory(connection, exclude=excluded)))
+            self.bundle.verify(revision, fingerprint)
         except MigrationError as error:
             if error.code != "incompatible_schema" or self.bundle.readiness_scope != "server":
                 raise
             from .sqlite_compatibility import verify
 
             verify(connection, self.bundle, revision)
-        self._verify_integrity(connection)
-        self.bundle.domains.validate(connection, revision, backend="sqlite", configuration=self._domain_configuration)
 
     def _verify_retained(self, inventory: list[list[Any]], revision: str | None) -> None:
         verify_retained_objects(inventory, revision, bundle=self.bundle, evidence=self._evidence())

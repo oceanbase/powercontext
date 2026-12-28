@@ -400,6 +400,7 @@ class MySQLMigrationRunner:
         service: dict[str, Any] | None = None,
         shared_database: bool = False,
         require_existing_database: bool = False,
+        admission_only: bool = False,
     ) -> MigrationPlan:
         self._assert_unchanged()
         self._inspected_identity = None
@@ -414,6 +415,7 @@ class MySQLMigrationRunner:
                 backup_policy="skip" if self.startup else backup_policy,
                 service=service,
                 shared_database=shared_database,
+                admission_only=admission_only,
             )
             self._inspected_identity = identity
             if self.startup and identity.product == "oceanbase" and plan.state == "ready" and connection is not None:
@@ -446,6 +448,9 @@ class MySQLMigrationRunner:
         """Recheck under one guard and commit each verified revision independently."""
         if not self.startup or self.bundle.readiness_scope != "server" or self._inspected_identity is None:
             raise MigrationError("unsupported_option", "Inspect the full Server target before startup migration.")
+        from powercontext.service.startup_progress import report_startup
+
+        report_startup("waiting_for_lock")
         self.connections.run_startup(self._startup_locked, expected_identity=self._inspected_identity)
 
     def prepare_vectors(self) -> None:
@@ -473,6 +478,9 @@ class MySQLMigrationRunner:
         *,
         prepare_vectors: bool = False,
     ) -> None:
+        from powercontext.service.startup_progress import report_startup
+
+        report_startup("checking")
         if connection is None or identity != self._inspected_identity:
             raise MigrationError("target_identity_unavailable", "The inspected startup target changed.")
         guard()
@@ -502,8 +510,10 @@ class MySQLMigrationRunner:
             guard()
             connection.commit()
         for revision in plan.revisions:
+            report_startup("applying", revision=current, applying=revision)
             logging.getLogger(__name__).info("Applying Server revision %s", revision)
             self._upgrade(connection, config, current, revision, guard)
+            report_startup("committed", revision=revision)
             current = revision
         self._prepare_vector_state(connection, guard, plan, journal, evidence)
         guard()
@@ -737,8 +747,9 @@ class MySQLMigrationRunner:
             )
             self._vector_target = None
             self._load_bundle(target)
-        self.schema.verify(mysql_inventory(connection), self.bundle.head)
-        self.schema.validate_data(connection, self.bundle.head)
+        inventory = mysql_inventory(connection)
+        self.schema.verify(inventory, self.bundle.head)
+        self.schema.validate_data(connection, self.bundle.head, inventory=inventory)
         self.bundle.domains.validate(
             connection, self.bundle.head, backend=identity.product, configuration=self._domain_configuration
         )
@@ -817,8 +828,21 @@ class MySQLMigrationRunner:
             )
             if recovery.revision != revision:
                 raise MigrationError("recovery_required", "The stored intent does not match the schema transition.")
-            self._execute_statements(connection, source, recovery, guard, lock_write)
-            self.schema.verify(mysql_inventory(connection), revision)
+            session = connection.connection
+
+            def refresh(statement: str) -> dict[str, Any]:
+                nonlocal inventory
+                # External DDL is excluded by the maintenance window. The
+                # verified guard and session must outlive every reused definition.
+                if connection.invalidated or connection.connection is not session:
+                    raise MigrationError("migration_lock_lost", "The migration session changed. Retry startup.")
+                reuse = self.schema.reusable_tables(inventory, revision, statement) if self.startup else None
+                inventory = mysql_inventory(connection, reuse=reuse)
+                return inventory
+
+            self._execute_statements(connection, source, recovery, guard, lock_write, refresh)
+            final = mysql_inventory(connection)
+            self.schema.verify(final, revision)
             lock_write()
             if self.startup and revision == self.bundle.head and self.bundle.vector_profile is not None:
                 ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
@@ -829,7 +853,9 @@ class MySQLMigrationRunner:
                 configuration=self._domain_configuration,
                 guard=guard,
             )
-            self.schema.validate_data(connection, revision)
+            # A domain operation can execute opaque Python and invalidate the layout.
+            domain_work = any(step.revision == revision for step in self.bundle.domains.steps)
+            self.schema.validate_data(connection, revision, inventory=None if domain_work else final)
             self.bundle.domains.validate(
                 connection, revision, backend=self.connections.config.kind, configuration=self._domain_configuration
             )
@@ -855,6 +881,7 @@ class MySQLMigrationRunner:
         recovery: MySQLRecovery,
         guard: Callable[[], None],
         lock_write: Callable[[], None],
+        refresh: Callable[[str], dict[str, Any]],
     ) -> None:
         revision = recovery.revision
         pending = recovery.pending_statements
@@ -885,14 +912,15 @@ class MySQLMigrationRunner:
                 guard()
             writing_data = data
             if shared and not data:
-                self._ensure_addition(connection, source, recovery, statement, guard, lock_write)
+                self._ensure_addition(connection, source, recovery, statement, guard, lock_write, refresh)
                 continue
             self.schema.execute(connection, statement, self._domain_configuration, revision=revision)
             if check_flags and data and _intent_flags_incomplete(connection):
                 raise MigrationError("data_integrity_error", "Processing intent flags are inconsistent.")
             # DDL may already have committed; rollback cannot undo it.
             guard()
-            self.schema.recovery(mysql_inventory(connection), source)
+            if not data:
+                self.schema.recovery(refresh(statement), source)
 
     def _ensure_addition(
         self,
@@ -902,6 +930,7 @@ class MySQLMigrationRunner:
         statement: str,
         guard: Callable[[], None],
         lock_write: Callable[[], None],
+        refresh: Callable[[str], dict[str, Any]],
     ) -> None:
         """Recheck existing indexes and settle duplicates before advancing the revision."""
         table, kind, name = addition_target(statement)
@@ -917,7 +946,7 @@ class MySQLMigrationRunner:
             connection.commit()
             status = _index_status(connection, table, name) if kind == "indexes" else None
             if status in {None, "available"}:
-                actual = self._startup_recovery(mysql_inventory(connection), source, locked=True)
+                actual = self._startup_recovery(refresh(statement), source, locked=True)
                 connection.rollback()  # end the inspection snapshot before independent DDL
                 missing = statement in actual.pending_statements
                 if not missing and (kind != "indexes" or status == "available"):
@@ -962,6 +991,7 @@ class MySQLMigrationRunner:
         service: dict[str, Any] | None = None,
         shared_database: bool = False,
         prepare_vectors: bool = False,
+        admission_only: bool = False,
     ) -> MigrationPlan:
         if backup_policy not in {"auto", "manual", "skip"}:
             raise MigrationError("invalid_backup_policy", "Choose auto, manual or skip.")
@@ -1154,8 +1184,23 @@ class MySQLMigrationRunner:
             self._validate_position(evidence, current)
         elif evidence and {evidence.source_revision, evidence.last_revision}.intersection(self.bundle.pending(current)):
             raise MigrationError("recovery_required", "The database predates its recorded migration.")
-        if connection is not None and current is not None and not compatibility_steps and not enablement_ddl:
-            self.schema.validate_data(connection, current)
+        if (
+            admission_only
+            and connection is not None
+            and not compatibility_steps
+            and not enablement_ddl
+            and self.startup
+            and initialized
+            and current == self.bundle.head
+            and self._vector_target is None
+            and (not evidence or evidence.state == "complete")
+        ):
+            from .server_readiness import check_current_admission
+
+            vector = self.bundle.vector_profile
+            check_current_admission(connection, vector.profile if vector else None, self.configuration)
+        elif connection is not None and current is not None and not compatibility_steps and not enablement_ddl:
+            self.schema.validate_data(connection, current, inventory=inventory)
             if self.startup or evidence is None or evidence.pending_revision is None:
                 self.bundle.domains.validate(
                     connection, current, backend=identity.product, configuration=self._domain_configuration

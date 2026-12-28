@@ -923,7 +923,11 @@ def _run_configured_server(settings: ServerSettings) -> None:
                 _run_background(settings, tracing)
                 return
             if settings.http.uds is None:
+                from powercontext.service.startup_progress import ready_notification
+
                 application = create_server_app(settings=settings, tracing=tracing)
+                if (notify := ready_notification()) is not None:
+                    application.state.on_startup_ready = notify
                 _run_server(application, host=settings.http.host, port=settings.http.port)
             else:
                 from powercontext.server.uds import UnixSocketError, UnixSocketExternalScheme, unix_socket_listener

@@ -56,11 +56,8 @@ def _prepare(connection: Connection) -> None:
     name, table = _parse_table(definition)
     if name != MAINTENANCE_TABLE:
         raise MigrationError("incompatible_schema", "The startup control table name is inconsistent.")
-    validate_maintenance_table(table, [dict(row) for row in connection.exec_driver_sql("SHOW TRIGGERS").mappings()])
-    rows = connection.exec_driver_sql("SELECT singleton FROM pc_maintenance_state LIMIT 2").scalars().all()
-    if rows and rows != [1]:
-        raise MigrationError("incompatible_schema", "The startup control table has unexpected rows.")
-    if not rows:
+    triggers = [dict(row) for row in connection.exec_driver_sql("SHOW TRIGGERS").mappings()]
+    if not validate_maintenance_table(connection, table, triggers):
         try:
             connection.exec_driver_sql("INSERT INTO pc_maintenance_state (singleton) VALUES (1)")
         except DBAPIError as error:

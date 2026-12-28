@@ -161,6 +161,7 @@ def restart() -> None:
 def _report_startup_wait() -> None:
     typer.echo(
         "The managed process is still running. Waiting for startup. "
+        "If progress is unknown, inspect the manager logs. "
         "Check powercontext service status or run powercontext server db-migrate status "
         "with the same database configuration in another terminal.",
         err=True,
@@ -171,7 +172,9 @@ def _run_lifecycle(operation: str) -> None:
     controller = _controller()
     try:
         if operation in {"start", "restart"}:
-            service_status = getattr(controller, operation)(on_wait=_report_startup_wait)
+            service_status = getattr(controller, operation)(
+                on_wait=_report_startup_wait, on_progress=lambda message: typer.echo(message, err=True)
+            )
         else:
             service_status = controller.stop()
     except (OSError, ServiceError) as error:

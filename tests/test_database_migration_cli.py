@@ -106,6 +106,11 @@ def test_retired_upgrade_interface_is_rejected_before_loading_configuration(tmp_
     result = CliRunner().invoke(cli, ["server", "db-migrate", *arguments, "--env-file", str(tmp_path / "absent")])
     assert result.exit_code == 2, result.output
     assert "No such" in result.output
+    if arguments[0] in {"plan", "apply"}:
+        assert "powercontext service start" in result.stderr
+        assert "powercontext server run --env-file PATH" in result.stderr
+        assert "db-migrate status" in result.stderr
+        assert not result.stdout
     assert not list(tmp_path.iterdir())
 
 

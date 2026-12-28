@@ -1,0 +1,226 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Local observations are bound to one managed startup, never used as migration evidence."""
+
+import asyncio
+import json
+import multiprocessing
+import os
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from typer.testing import CliRunner
+
+from powercontext.server.configuration import server_settings_context
+from powercontext.service import cli, launcher
+from powercontext.service.controller import ServiceController
+from powercontext.service.environment import write_protected_file
+from powercontext.service.model import ManagerState, ProbeResult, ProbeState
+from powercontext.service.startup_progress import StartupProgress, managed_startup, report_startup
+from tests.test_service import FakeAdapter, _definition
+from tests.test_service_maintenance import _installed
+
+
+def _child(tmp_path, channel):
+    # The real launcher runs in a new process. Replace the OS manager and
+    # listener only, so each reported stage can be observed deterministically.
+    adapter = FakeAdapter(tmp_path)
+
+    def run(_settings):
+        channel.send("checking")
+        channel.recv()
+        asyncio.run(asyncio.to_thread(report_startup, "committed", revision="v1_6_4"))
+        report_startup("applying", applying="000")
+        channel.send("applying")
+        channel.recv()
+        report_startup("failed", error_code="migration_lock_lost")
+        raise RuntimeError("sensitive failure details")  # noqa: TRY003
+
+    with (
+        patch("powercontext.service.adapters.native_service_adapter", return_value=adapter),
+        patch("powercontext.service.probe.probe_server", return_value=ProbeResult(ProbeState.UNREACHABLE, "")),
+        patch("powercontext.server.cli._run_configured_server", run),
+    ):
+        assert launcher.main(_definition(tmp_path).launcher_arguments()[3:]) == 1
+
+
+def test_real_launcher_reports_confirmed_progress_and_failure_across_processes(tmp_path):
+    definition, adapter = _definition(tmp_path), FakeAdapter(tmp_path)
+    output = []
+    observer = StartupProgress.observe(adapter, definition, launch=True, emit=output.append)
+    assert observer is not None
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe()
+    child = context.Process(target=_child, args=(tmp_path, sender))
+    child.start()
+    sender.close()
+    try:
+        assert receiver.poll(30) and receiver.recv() == "checking"
+        assert observer.poll() == "checking" and observer.event.pid == child.pid
+        receiver.send(None)
+        assert receiver.poll(30) and receiver.recv() == "applying"
+        assert observer.poll() == "applying"
+        assert "committed=v1_6_4" in output[-1] and "applying=000" in output[-1]
+        repeat = StartupProgress.observe(adapter, definition, launch=False, emit=output.append)
+        assert repeat is not None and repeat.poll() == "applying"
+        assert repeat.event.attempt == observer.event.attempt
+        receiver.send(None)
+        child.join(30)
+        assert child.exitcode == 0
+        assert observer.poll() == "failed"
+        assert "migration_lock_lost" in output[-1] and "db-migrate status" in output[-1]
+        assert "applying=" not in output[-1] and observer.event.applying is None
+        assert "sensitive" not in str(output) + observer.path.read_text()
+        new = StartupProgress.observe(adapter, definition, launch=True, emit=output.append)
+        assert new is not None and new.event.attempt != observer.event.attempt
+        assert new.poll() is None
+    finally:
+        receiver.close()
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_launcher_only_reports_abnormal_exit_as_failure(tmp_path, monkeypatch, exit_code):
+    definition, adapter = _definition(tmp_path), FakeAdapter(tmp_path)
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    observer = StartupProgress.observe(adapter, definition, launch=True, emit=None)
+    assert observer is not None
+    with (
+        pytest.raises(SystemExit),
+        server_settings_context(data_dir=Path(definition.data_dir)) as settings,
+        managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
+    ):
+        raise SystemExit(exit_code)
+    assert observer.poll() == ("failed" if exit_code else "checking")
+
+
+@pytest.mark.parametrize("change", ["target", "service", "attempt", "pid", "expired", "missing", "invalid"])
+def test_mismatched_or_unavailable_observations_cannot_advance_startup(tmp_path, change, monkeypatch):
+    definition, adapter = _definition(tmp_path), FakeAdapter(tmp_path)
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    output = []
+    observer = StartupProgress.observe(adapter, definition, launch=True, emit=output.append)
+    assert observer is not None
+    with (
+        server_settings_context(data_dir=Path(definition.data_dir)) as settings,
+        managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
+    ):
+        assert observer.poll() == "checking"
+        progress = json.loads(observer.path.read_text())
+        progress.update(phase="committed", revision="v1_6_4")
+        if change == "missing":
+            observer.path.unlink()
+        elif change == "invalid":
+            write_protected_file(observer.path, b"broken")
+        else:
+            if change == "expired":
+                progress["updated"] = time.time() - 600
+            else:
+                progress[change] = os.getpid() + 1 if change == "pid" else "0" * 32
+            write_protected_file(observer.path, json.dumps(progress).encode())
+        assert observer.poll() is None
+        assert "unknown" in output[-1] and "Last confirmed" in output[-1]
+        assert "v1_6_4" not in str(output)
+        assert observer.poll() is None and len(output) == 2
+        report_startup("verified")
+
+
+@pytest.mark.parametrize("failure", [True, False])
+def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path, monkeypatch, failure):
+    _, adapter = _installed(tmp_path, running=False, current=True)
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    definition = adapter.definition
+    assert definition is not None
+    start = adapter.start
+    clock = 0
+
+    def launch(*, reload_definition):
+        start(reload_definition=reload_definition)
+        with (
+            server_settings_context(data_dir=Path(definition.data_dir)) as settings,
+            managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
+        ):
+            report_startup("committed", revision="000")
+            if failure:
+                report_startup("failed", error_code="migration_lock_lost")
+            else:
+                report_startup("ready")
+
+    def sleep(delay):
+        nonlocal clock
+        clock += delay
+        assert clock < 100
+
+    monkeypatch.setattr(adapter, "start", launch)
+
+    def probe(endpoint):
+        # The manager may already have launched a replacement after an
+        # earlier failure. A failure snapshot alone must never stop it.
+        if failure and clock >= 85:
+            return ProbeResult(ProbeState.LIVE, endpoint)
+        return ProbeResult(ProbeState.UNREACHABLE, "starting")
+
+    controller = ServiceController(
+        adapter,
+        probe=probe,
+        readiness_probe=probe,
+        sleep=sleep,
+        monotonic=lambda: clock,
+    )
+    monkeypatch.setattr(cli, "ServiceController", lambda: controller)
+    result = CliRunner().invoke(cli.app, ["start"])
+    assert "committed=000" in result.output
+    if failure:
+        assert "migration_lock_lost" in result.output and "manager logs" in result.output
+        assert "stop" not in adapter.events and result.exit_code == 0
+        assert clock >= 85
+    else:
+        # A readiness snapshot cannot substitute for a live endpoint.
+        assert "phase=ready" in result.output
+        assert "stop" in adapter.events and result.exit_code == 1
+        assert clock >= 60
+
+
+def test_failure_checks_manager_without_waiting_for_listener_timeout(tmp_path):
+    adapter = FakeAdapter(tmp_path)
+    adapter.manager = ManagerState.FAILED
+    controller = ServiceController(
+        adapter,
+        probe=lambda _: ProbeResult(ProbeState.UNREACHABLE, "starting"),
+        sleep=lambda _: pytest.fail("a confirmed failure must end the wait"),
+    )
+    with patch.object(StartupProgress, "poll", return_value="failed"):
+        progress = StartupProgress.observe(adapter, _definition(tmp_path), launch=True, emit=None)
+        assert progress is not None
+        result = controller._wait_until_live(_definition(tmp_path).endpoint, wait_for_startup=True, progress=progress)
+    assert result.state is ProbeState.UNREACHABLE
+
+
+def test_target_distinguishes_oceanbase_host_overrides_but_excludes_passwords():
+    from pydantic import SecretStr
+
+    from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+    from powercontext.service.startup_progress import _target
+
+    def target(host, password):
+        url = f"mysql+aoceanbase://alice:{password}@proxy:2881/powercontext?charset=utf8mb4&host={host}"
+        return _target(OceanBaseConfig(url=SecretStr(url)))
+
+    assert target("a", "first") == target("a", "second")
+    assert target("a", "first") != target("b", "first")

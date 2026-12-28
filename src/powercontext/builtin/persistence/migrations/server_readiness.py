@@ -32,7 +32,7 @@ from .models import MigrationError, digest
 
 @dataclass
 class _ValidatedStartup:
-    """One completed Server startup data audit bound to its target, task, and scope."""
+    """A successful Server admission bound to its target, task, and scope."""
 
     target: tuple[object, ...]
     revision: str
@@ -106,7 +106,7 @@ def _record_validated_startup(target, revision: str, profile) -> _ValidatedStart
 
 
 def startup_data_validated(connection, *, embedding_profile, revision=None) -> bool:
-    """Return whether the active Server startup scope already validated this connection's data."""
+    """Return whether this startup already admitted the same store and embedding profile."""
     validated = _STARTUP_DATA_VALIDATION.get()
     return (
         validated is not None
@@ -120,10 +120,96 @@ def startup_data_validated(connection, *, embedding_profile, revision=None) -> b
     )
 
 
+def check_current_admission(connection, profile, configuration):
+    """Check live declarations at the committed head. Full audits belong to verify and migration."""
+    from ..experience_index import APPROVED_ARTIFACT_PROJECTION_VERSION
+    from ..lexical_projection import LEXICAL_ANALYZER_VERSION
+    from ..processing_migration import PROCESSING_SCHEMA_VERSION
+    from ..topic_memory_index import topic_memory_embedding_profile_fingerprint
+
+    if connection.exec_driver_sql(
+        "SELECT 1 FROM pc_portable_restore_receipts WHERE projections_ready = false LIMIT 1"
+    ).first():
+        raise MigrationError("recovery_required", "Finish the interrupted archive restore before startup.")
+    marker = connection.exec_driver_sql(
+        "SELECT schema_version, phase, config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
+    ).first()
+    if marker is None or marker[:2] != (PROCESSING_SCHEMA_VERSION, "complete"):
+        raise MigrationError("recovery_required", "Complete Processing maintenance before startup.")
+    try:
+        manifest = json.loads(marker[2])
+    except (TypeError, ValueError) as error:
+        raise MigrationError("incompatible_processing_configuration", "Invalid Processing declaration.") from error
+    target = configuration.get("processing_manifest")
+    if not isinstance(manifest, dict) or (
+        target and any(manifest.get(key) != target[key] for key in ("bindings", "mode", "capabilities"))
+    ):
+        raise MigrationError(
+            "incompatible_processing_configuration", "Processing ownership differs from the migrated declaration."
+        )
+
+    # The binding index is sufficient here. Leave intent payloads to verify.
+    for (binding,) in connection.exec_driver_sql("SELECT DISTINCT binding_name FROM pc_artifact_processing_intents"):
+        if binding not in manifest["bindings"] and not binding.startswith("plugin:"):
+            raise MigrationError("unsupported_task_format", "A pending Processing intent has no registered binding.")
+
+    expected = ("fts", None) if profile is None else ("hybrid", topic_memory_embedding_profile_fingerprint(profile))
+    if (
+        connection.exec_driver_sql(
+            "SELECT shape, profile_fingerprint FROM pc_topic_memory_retrieval_shape WHERE singleton=1"
+        ).first()
+        != expected
+    ):
+        raise MigrationError("embedding_profile_mismatch", "The Topic retrieval shape differs from configuration.")
+    versions = dict(
+        connection.exec_driver_sql("SELECT projection, analyzer_version FROM pc_lexical_projection_versions").all()
+    )
+    if versions != {
+        "pc_atomic_memory_current": LEXICAL_ANALYZER_VERSION,
+        "pc_topic_memory_active_topics": LEXICAL_ANALYZER_VERSION,
+        "pc_topic_memory_active_chunks": LEXICAL_ANALYZER_VERSION,
+        "pc_artifact_heads": APPROVED_ARTIFACT_PROJECTION_VERSION,
+    }:
+        raise MigrationError("projection_migration_required", "The registered search projections are not current.")
+    if connection.dialect.name == "sqlite":
+        _check_sqlite_search_keys(connection)
+
+
+def _check_sqlite_search_keys(connection):
+    from ..sqlite.atomic_memory_index import _FTS_IDENTITY_SQL
+
+    # Check keys used for retrieval without decoding artifacts, vectors or historical revisions.
+    if (
+        connection.exec_driver_sql(
+            "SELECT 1 FROM pc_artifact_heads AS h WHERE h.family='atomic-memory' AND h.lifecycle_state='active' "
+            "AND NOT EXISTS (SELECT 1 FROM pc_atomic_memory_current AS c WHERE c.scope_id=h.scope_id "
+            "AND c.artifact_id=h.artifact_id AND c.revision=h.revision) LIMIT 1"
+        ).first()
+        or connection.exec_driver_sql(
+            f"SELECT 1 FROM pc_atomic_memory_current_fts WHERE identity_token IS NOT ({_FTS_IDENTITY_SQL}) LIMIT 1"  # noqa: S608 -- fixed index expression
+        ).first()
+    ):
+        raise MigrationError("projection_verification_failed", "Atomic Memory search keys are inconsistent.")
+
+    # An empty source cannot have search results.
+    for source, helper in (
+        ("pc_artifact_heads", "pc_artifact_fts"),
+        ("pc_atomic_memory_current", "pc_atomic_memory_current_fts"),
+        ("pc_topic_memory_active_topics", "pc_topic_memory_topic_fts"),
+        ("pc_topic_memory_active_chunks", "pc_topic_memory_chunk_fts"),
+    ):
+        if connection.exec_driver_sql(
+            f"SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM {source}) AND EXISTS (SELECT 1 FROM {helper})"  # noqa: S608 -- fixed Server tables
+        ).first():
+            raise MigrationError("projection_verification_failed", "Full-text results have no source records.")
+
+
 def check_server_schema(
     connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False, _bundle=None
 ):
-    bundle = check_server_layout(connection) if _bundle is None else _bundle
+    bundle = (
+        check_server_layout(connection, _startup=_startup and not _archive_recovery) if _bundle is None else _bundle
+    )
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
     pending_restore = connection.exec_driver_sql(
@@ -151,7 +237,7 @@ def check_server_schema(
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
-def check_server_layout(connection):
+def check_server_layout(connection, *, _startup=False):
     """Validate the exact managed layout before a registered domain repair."""
     from .deployment import server_bundle
     from .mysql_schema import MySQLSchema, mysql_inventory
@@ -185,7 +271,9 @@ def check_server_layout(connection):
             from .sqlite_compatibility import verify
 
             verify(connection, bundle, bundle.head)
-        if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
+        profile = bundle.vector_profile.profile if bundle.vector_profile is not None else None
+        admitted = _startup and startup_data_validated(connection, embedding_profile=profile, revision=bundle.head)
+        if not admitted and connection.exec_driver_sql("PRAGMA foreign_key_check").first():
             raise MigrationError("verification_failed", "A live foreign key is invalid.")
     else:
         inventory = mysql_inventory(connection)
@@ -233,7 +321,7 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
 
 @asynccontextmanager
 async def server_startup_storage(settings, *, embedding_profile=None):
-    """Validate Server storage once and share only its data audit with this startup's opens."""
+    """Share this Server's admission only with opens in the same startup scope."""
     validated = await asyncio.to_thread(_prepare_server_storage, settings, embedding_profile=embedding_profile)
     if validated is None:
         yield
@@ -250,7 +338,21 @@ async def server_startup_storage(settings, *, embedding_profile=None):
         _STARTUP_DATA_VALIDATION.reset(token)
 
 
-def _prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
+def _prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None):
+    from powercontext.service.startup_progress import report_startup
+
+    report_startup("checking")
+    try:
+        admitted = _admit_storage(settings, injected_embedding=injected_embedding, embedding_profile=embedding_profile)
+    except MigrationError as error:
+        report_startup("failed", error_code=error.code)
+        raise
+    report_startup("verified", revision=admitted.revision if admitted else None)
+    return admitted
+
+
+def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
+    from ..vector_backfill import VectorBackfillError
     from .deployment import configured_embedding_profile, deployment_runner
     from .mysql import MySQLMigrationRunner
     from .sqlite import SQLiteMigrationRunner
@@ -274,7 +376,11 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
     if not isinstance(runner, (SQLiteMigrationRunner, MySQLMigrationRunner)):
         raise MigrationError("unsupported_backend", "No Server upgrade adapter is registered.")
     try:
-        plan = runner.plan(backup_policy="skip")
+        plan = runner.plan(
+            backup_policy="skip", admission_only=settings.runtime.artifact_processing_role != "background"
+        )
+    except VectorBackfillError as error:
+        raise MigrationError(error.code, "Check the stored vector backfill profile.") from error
     except MigrationError as error:
         guidance = _processing_configuration_guidance(error, runner, database)
         if guidance is error:
@@ -377,7 +483,10 @@ def _persisted_processing_manifest(database):
                 ).first()
         finally:
             engine.dispose()
-        return json.loads(row[0]) if row is not None else None
+        manifest = json.loads(row[0]) if row is not None else None
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("capabilities"), list):
+            return None
+        return manifest if all(isinstance(name, str) for name in manifest["capabilities"]) else None
     except Exception:
         # Guidance only ever adds text; an unreadable database keeps the original refusal.
         return None

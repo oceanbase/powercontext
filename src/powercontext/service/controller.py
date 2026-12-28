@@ -62,6 +62,7 @@ from powercontext.service.model import (
 )
 from powercontext.service.native_command import native_command_boundary, native_command_evidence
 from powercontext.service.probe import probe_server
+from powercontext.service.startup_progress import StartupProgress
 from powercontext.transport import is_loopback_host
 
 _PERSISTED_ENVIRONMENT_PREFIX = "POWERCONTEXT_SERVER_"
@@ -364,14 +365,16 @@ class ServiceController:
         self._update_manually_stopped_definition(candidate)
         return candidate
 
-    def start(self, *, on_wait: Callable[[], None] | None = None) -> ServiceStatus:
+    def start(
+        self, *, on_wait: Callable[[], None] | None = None, on_progress: Callable[[str], None] | None = None
+    ) -> ServiceStatus:
         """Start the registered service, refreshing an in-place upgrade after a stop."""
 
         try:
             with self.mutation(timeout=0):
-                return self._start_locked(restart=False, on_wait=on_wait)
+                return self._start_locked(restart=False, on_wait=on_wait, on_progress=on_progress)
         except _ServiceBusy:
-            return self._wait_for_start(on_wait)
+            return self._wait_for_start(on_wait, on_progress)
 
     def _require_start_target(self, definition: ServiceDefinition | None) -> ServiceDefinition:
         if definition is None:
@@ -384,12 +387,17 @@ class ServiceController:
             )
         return replace(definition, package_version=target.package_version)
 
-    def _wait_for_start(self, on_wait: Callable[[], None] | None) -> ServiceStatus:
+    def _wait_for_start(
+        self, on_wait: Callable[[], None] | None, on_progress: Callable[[str], None] | None
+    ) -> ServiceStatus:
         """Observe only. Timing out here must never cancel the original job."""
         registration, running = self._owned_registration()
         expected = self._require_start_target(registration.definition)
         deadline = self._monotonic() + _START_GRACE_SECONDS
+        progress = StartupProgress.observe(self._adapter, expected, launch=False, emit=on_progress)
         while True:
+            if running and progress is not None:
+                progress.poll()
             if running and on_wait is not None:
                 on_wait()
                 on_wait = None
@@ -409,7 +417,9 @@ class ServiceController:
                     ) from None
                 running = True
 
-    def _start_locked(self, *, restart: bool, on_wait: Callable[[], None] | None) -> ServiceStatus:
+    def _start_locked(
+        self, *, restart: bool, on_wait: Callable[[], None] | None, on_progress: Callable[[str], None] | None
+    ) -> ServiceStatus:
         self._recover_definition_switch()
         registration, running = self._owned_registration()
         record = self._maintenance_record()
@@ -438,7 +448,10 @@ class ServiceController:
             self._write_maintenance_record({"phase": "manual_stopped"})
         if definition is not None and not running:
             definition = self._refresh_stopped_version(definition)
-        self._start_registered(definition, wait_for_startup=True, on_wait=on_wait, already_running=running)
+        progress = StartupProgress.observe(self._adapter, expected, launch=not running, emit=on_progress)
+        self._start_registered(
+            definition, wait_for_startup=True, on_wait=on_wait, already_running=running, progress=progress
+        )
         self.maintenance_path.unlink(missing_ok=True)
         return self.status()
 
@@ -542,11 +555,13 @@ class ServiceController:
                 self._write_maintenance_record({"phase": "manual_stopped"})
         return self.status()
 
-    def restart(self, *, on_wait: Callable[[], None] | None = None) -> ServiceStatus:
+    def restart(
+        self, *, on_wait: Callable[[], None] | None = None, on_progress: Callable[[str], None] | None = None
+    ) -> ServiceStatus:
         """Stop then start the registered executable, including any pending upgrade."""
 
         with self.mutation():
-            return self._start_locked(restart=True, on_wait=on_wait)
+            return self._start_locked(restart=True, on_wait=on_wait, on_progress=on_progress)
 
     def operation_snapshot(self) -> dict[str, object]:
         """Read exact native ownership and recovery evidence without a readiness probe.
@@ -972,6 +987,7 @@ class ServiceController:
         wait_for_startup: bool = False,
         on_wait: Callable[[], None] | None = None,
         already_running: bool = False,
+        progress: StartupProgress | None = None,
     ) -> None:
         if definition is None or not Path(definition.python_executable).is_file():
             raise ServiceError("the registered service executable is unavailable")  # noqa: TRY003
@@ -980,18 +996,12 @@ class ServiceController:
             # The previous controller can exit while its guarded job is still starting.
             if not already_running:
                 self._adapter.start(reload_definition=False)
-            result = self._wait_until_live(definition.endpoint, wait_for_startup=wait_for_startup, on_wait=on_wait)
+            result = self._wait_until_live(
+                definition.endpoint, wait_for_startup=wait_for_startup, on_wait=on_wait, progress=progress
+            )
             if result.state is not ProbeState.LIVE:
                 raise ServiceError("the registered service did not become live")  # noqa: TRY003, TRY301
-            deadline = self._monotonic() + _START_TIMEOUT_SECONDS
-            while True:
-                readiness = self._readiness_probe(definition.endpoint)
-                if readiness.state is ProbeState.LIVE:
-                    self._require_running_definition(definition)
-                    return
-                if readiness.state is ProbeState.CONFLICT or self._monotonic() >= deadline:
-                    raise ServiceError(f"the service failed readiness: {readiness.detail}")  # noqa: TRY003, TRY301
-                self._sleep(0.1)
+            self._wait_until_ready(definition, progress)
         except BaseException as error:
             # Restore the guard even on Ctrl+C during startup verification, then
             # stop independently: failure to restore protection must not skip
@@ -1011,6 +1021,19 @@ class ServiceController:
                     f"stopping the managed service could not be confirmed: {type(stop_error).__name__}: {stop_error}"
                 )
             raise
+
+    def _wait_until_ready(self, definition: ServiceDefinition, progress: StartupProgress | None) -> None:
+        deadline = self._monotonic() + _START_TIMEOUT_SECONDS
+        while True:
+            readiness = self._readiness_probe(definition.endpoint)
+            if progress is not None:
+                progress.poll()
+            if readiness.state is ProbeState.LIVE:
+                self._require_running_definition(definition)
+                return
+            if readiness.state is ProbeState.CONFLICT or self._monotonic() >= deadline:
+                raise ServiceError(f"the service failed readiness: {readiness.detail}")  # noqa: TRY003
+            self._sleep(0.1)
 
     def _maintenance_record(self) -> dict[str, object] | None:
         path = self.maintenance_path
@@ -1331,7 +1354,12 @@ class ServiceController:
         self._adapter.remove()
 
     def _wait_until_live(
-        self, endpoint: str, *, wait_for_startup: bool = False, on_wait: Callable[[], None] | None = None
+        self,
+        endpoint: str,
+        *,
+        wait_for_startup: bool = False,
+        on_wait: Callable[[], None] | None = None,
+        progress: StartupProgress | None = None,
     ) -> ProbeResult:
         # Schema changes run before the listener opens. An active job cannot
         # prove progress, but killing it on a client deadline could interrupt
@@ -1339,17 +1367,31 @@ class ServiceController:
         # activation cleanup. Other operations keep their bounded grace period.
         started = self._monotonic()
         grace_deadline = started + _START_TIMEOUT_SECONDS + _START_GRACE_SECONDS
-        check_manager_at = started + _START_TIMEOUT_SECONDS
+        check_manager_at = started
+        wait_notice_at = started + _START_TIMEOUT_SECONDS
         delay = 0.1
+        listener_deadline = None
         result = self._probe(endpoint)
         while result.state is ProbeState.UNREACHABLE:
             now = self._monotonic()
+            # Bound listener startup only while the same process reports
+            # completed database checks. An old failure cannot stop a new job.
+            phase = progress.poll() if progress is not None else None
+            if phase in {"verified", "ready"}:
+                listener_deadline = listener_deadline or now + _START_TIMEOUT_SECONDS
+            else:
+                listener_deadline = None
+            if listener_deadline is not None and now >= listener_deadline:
+                break
             if not wait_for_startup and now >= grace_deadline:
                 break
-            if now >= check_manager_at:
-                if self._adapter.manager_state() is not ManagerState.ACTIVE:
+            if now >= check_manager_at and (phase == "failed" or now >= wait_notice_at):
+                manager = self._adapter.manager_state()
+                if manager in {ManagerState.INACTIVE, ManagerState.FAILED} or (
+                    now >= wait_notice_at and manager is ManagerState.UNKNOWN
+                ):
                     break
-                if on_wait is not None:
+                if on_wait is not None and now >= wait_notice_at:
                     on_wait()
                     on_wait = None
                 check_manager_at = now + _MANAGER_RECHECK_SECONDS

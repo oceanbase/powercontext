@@ -1,0 +1,243 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Best-effort local startup observations. Never used as migration or readiness evidence."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .adapters.base import NativeServiceAdapter
+from .environment import load_protected_environment_file, read_protected_file, write_protected_file
+from .model import ServiceDefinition
+from .native_command import native_process_exited
+
+_STALE_SECONDS = 120
+_Phase = Literal["requested", "checking", "waiting_for_lock", "applying", "committed", "verified", "failed", "ready"]
+_GUIDANCE = "Check the manager logs and run powercontext server db-migrate status with the same database configuration."
+
+
+class _Event(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    attempt: str = Field(pattern=r"^[a-f0-9]{32}$")
+    service: str = Field(pattern=r"^[a-f0-9]{16}$")
+    target: str = Field(pattern=r"^(sqlite|seekdb|oceanbase)-[a-f0-9]{16}$")
+    pid: int = Field(ge=0, le=0xFFFFFFFF)
+    phase: _Phase
+    updated: float = Field(allow_inf_nan=False, ge=0)
+    revision: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_]{1,32}$")
+    applying: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_]{1,32}$")
+    error_code: str | None = Field(default=None, pattern=r"^[a-z0-9_]{1,64}$")
+
+
+def _path(adapter: NativeServiceAdapter) -> Path:
+    return adapter.lock_path.with_name(adapter.lock_path.name + ".startup") / "state.json"
+
+
+def _digest(*parts: object) -> str:
+    return hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
+
+
+def _target(database) -> str:
+    if database.kind == "oceanbase":
+        from sqlalchemy.engine import make_url
+
+        url = make_url(database.url.get_secret_value())
+        # The driver may override the URL authority with connection options.
+        keys = ("host", "port", "user", "unix_socket", "read_default_file")
+        overrides = tuple(url.query.get(key) for key in keys)
+        identity = _digest(url.host, url.port, url.username, url.database, overrides)
+    elif database.kind == "seekdb":
+        identity = _digest(database.path, database.database)
+    else:
+        identity = _digest(database.url)
+    return f"{database.kind}-{identity}"
+
+
+def _read(path: Path) -> _Event | None:
+    try:
+        return _Event.model_validate_json(read_protected_file(path, max_bytes=2048).content)
+    except (OSError, ValueError):
+        return None
+
+
+class StartupProgress:
+    """The first controller issues a fresh attempt. Other waiters observe the same process."""
+
+    def __init__(self, path: Path, event: _Event, emit: Callable[[str], None] | None):
+        self.path = path
+        self.event = event
+        self.emit = emit
+        self.started = time.monotonic()
+        self._displayed = None
+
+    @classmethod
+    def observe(
+        cls,
+        adapter: NativeServiceAdapter,
+        definition: ServiceDefinition,
+        *,
+        launch: bool,
+        emit: Callable[[str], None] | None,
+    ) -> StartupProgress | None:
+        path = _path(adapter)
+        service = _digest(adapter.identifier, definition.endpoint, str(Path(definition.data_dir)))
+        try:
+            from powercontext.server.configuration import server_settings_context
+
+            identity = definition.env_file
+            environment = (
+                load_protected_environment_file(Path(identity.path), expected=identity).values if identity else None
+            )
+            with server_settings_context(
+                environment=environment,
+                data_dir=Path(definition.data_dir),
+                observability=definition.observability_home is not None,
+            ) as settings:
+                target = _target(settings.database)
+            if launch:
+                event = _Event(
+                    attempt=uuid4().hex, service=service, target=target, pid=0, phase="requested", updated=time.time()
+                )
+                write_protected_file(path, event.model_dump_json().encode())
+            else:
+                event = _read(path)
+                if event is None or event.phase == "failed" or (event.service, event.target) != (service, target):
+                    return None
+            return cls(path, event, emit)
+        except (ImportError, OSError, ValueError):
+            return None
+
+    def poll(self) -> str | None:
+        event = _read(self.path)
+        previous = self.event
+        if (
+            event is None
+            or (event.attempt, event.service, event.target) != (previous.attempt, previous.service, previous.target)
+            or (previous.pid and previous.pid != event.pid)
+            or not event.pid
+            or event.phase == "requested"
+            or event.updated < previous.updated
+            or not 0 <= time.time() - event.updated <= _STALE_SECONDS
+            or (event.phase != "failed" and native_process_exited(event.pid))
+        ):
+            if previous.pid and self._displayed != "unknown":
+                self._show(
+                    "unknown", f"Startup progress unknown. Last confirmed at {previous.updated:.0f}. {_GUIDANCE}"
+                )
+            return None
+        self.event = event
+        elapsed = time.monotonic() - self.started
+        details = (
+            f"Startup {event.attempt[:8]} pid={event.pid} target={event.target} phase={event.phase} "
+            f"committed={event.revision or 'unknown'} updated={event.updated:.0f} elapsed={elapsed:.0f}s"
+        )
+        if event.phase == "applying" and event.applying:
+            details += f" applying={event.applying}"
+        if event.phase == "failed":
+            details += f" error={event.error_code or 'startup_failed'}. {_GUIDANCE}"
+        self._show(event, details)
+        return event.phase
+
+    def _show(self, key, text):
+        if self.emit and self._displayed != key:
+            self._displayed = key
+            with suppress(OSError):
+                self.emit(text)
+
+
+_current: ContextVar[tuple[Path, _Event] | None] = ContextVar("service_startup", default=None)
+
+
+@contextmanager
+def managed_startup(endpoint: str, data_dir: Path, database) -> Iterator[None]:
+    """Only the registered launcher can claim the controller's pending request."""
+    from .adapters import native_service_adapter
+
+    adapter = native_service_adapter()
+    path = _path(adapter)
+    event = _read(path)
+    if (
+        event is None
+        or event.pid
+        or event.phase != "requested"
+        or event.service != _digest(adapter.identifier, endpoint, str(data_dir))
+        or event.target != _target(database)
+        or not 0 <= time.time() - event.updated <= _STALE_SECONDS
+    ):
+        yield
+        return
+    event.pid = os.getpid()
+    token = _current.set((path, event))
+    try:
+        report_startup("checking")
+        yield
+    except (Exception, SystemExit) as error:
+        if not isinstance(error, SystemExit) or error.code not in (None, 0):
+            report_startup("failed", error_code="startup_failed")
+        raise
+    finally:
+        _current.reset(token)
+
+
+def ready_notification() -> Callable[[], None] | None:
+    """Only the managed launcher needs a first-success notification."""
+    if _current.get() is None:
+        return None
+    return lambda: report_startup("ready")
+
+
+def report_startup(
+    phase: _Phase, *, revision: str | None = None, applying: str | None = None, error_code: str | None = None
+) -> None:
+    """Publish one bounded, sanitized snapshot. Lost observations must not change startup."""
+    current = _current.get()
+    if current is None:
+        return
+    path, event = current
+    if event.pid != os.getpid() or event.phase in {"failed", "ready"}:
+        return
+    recorded = _read(path)
+    if (
+        recorded is None
+        or (recorded.attempt, recorded.service, recorded.target) != (event.attempt, event.service, event.target)
+        or recorded.pid not in (0, event.pid)
+    ):
+        return
+    with suppress(OSError, ValueError):
+        update = _Event(
+            attempt=event.attempt,
+            service=event.service,
+            target=event.target,
+            pid=event.pid,
+            phase=phase,
+            revision=revision or event.revision,
+            applying=applying if phase == "applying" else None,
+            error_code=error_code,
+            updated=time.time(),
+        )
+        write_protected_file(path, update.model_dump_json().encode())
+        # asyncio.to_thread copies the context but shares this attempt's state.
+        event.phase, event.revision = phase, update.revision

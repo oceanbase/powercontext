@@ -239,8 +239,13 @@ def test_startup_commits_verified_backfill_before_index(sessions, startup_runner
             raise InterruptedError
 
     steps = MySQLRecovery("v1_6_3", runner.schema.statements("v1_6_3"))
+
+    def refresh(statement):
+        assert not statement.startswith("UPDATE "), "A guarded data-only batch must not re-read schema"
+        return mysql.mysql_inventory(work)
+
     with pytest.raises(InterruptedError):
-        runner._execute_statements(work, "first", steps, lambda: None, lock)
+        runner._execute_statements(work, "first", steps, lambda: None, lock, refresh)
     work.rollback()
     assert work.exec_driver_sql("SELECT is_requested, is_dirty FROM pc_artifact_processing_intents").one() == (1, 0)
     assert work.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == "first"
@@ -253,9 +258,17 @@ def test_trailing_insert_checks_predecessor_and_rolls_back_with_revision(session
     work.exec_driver_sql("CREATE TEMP TABLE pc_atomic_memory_evidence_schema (schema_version PRIMARY KEY)")
     work.commit()
     tail = MySQLRecovery("v1_5_0_002", runner.schema.statements("v1_5_0_002")[-1:])
+
+    def no_schema_change(_sql):
+        pytest.fail("Trailing data-only operations do not require schema reflection")
+
     with pytest.raises(MigrationError, match="schema_changed"):
-        runner._execute_statements(work, "stale", tail, lambda: None, lambda: lock_revision(work, "stale"))
-    runner._execute_statements(work, "first", tail, lambda: None, lambda: lock_revision(work, "first"))
+        runner._execute_statements(
+            work, "stale", tail, lambda: None, lambda: lock_revision(work, "stale"), no_schema_change
+        )
+    runner._execute_statements(
+        work, "first", tail, lambda: None, lambda: lock_revision(work, "first"), no_schema_change
+    )
     work.rollback()
     assert not work.exec_driver_sql("SELECT * FROM pc_atomic_memory_evidence_schema").all()
 
@@ -281,7 +294,12 @@ def test_indexed_intents_require_verified_flags_before_publication(sessions, sta
 
     def resume():
         runner._execute_statements(
-            work, "first", MySQLRecovery("v1_6_3", ()), lambda: None, lambda: lock_revision(work, "first")
+            work,
+            "first",
+            MySQLRecovery("v1_6_3", ()),
+            lambda: None,
+            lambda: lock_revision(work, "first"),
+            lambda _: mysql.mysql_inventory(work),
         )
 
     if ignore_update:
