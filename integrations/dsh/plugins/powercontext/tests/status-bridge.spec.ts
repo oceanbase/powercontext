@@ -14,10 +14,13 @@
  * limitations under the License.
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ClientSuccess } from '../src/client.ts'
-import type { ResolvedConfig } from '../src/config.ts'
+import { resolveConfig, type ResolvedConfig } from '../src/config.ts'
 import type { PluginRuntime } from '../src/invoke.ts'
 import { RuntimeStatus } from '../src/status.ts'
 import {
@@ -164,6 +167,26 @@ describe('status bridge', () => {
     expect(serialized).not.toContain('authorization":"')
     expect(payload.configuration.authorization_configured).toBe(true)
     bridge.dispose()
+  })
+
+  it('reports a setup-saved credential as saved without serializing it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'powercontext-dsh-status-'))
+    try {
+      mkdirSync(join(home, 'powercontext'))
+      writeFileSync(join(home, 'powercontext', 'credentials.json'), JSON.stringify({
+        version: 1, server_url: 'http://127.0.0.1:8000', authorization: 'Bearer test-saved-token',
+      }), { mode: 0o600 })
+      const resolved = resolveConfig({}, {
+        HOME: home, DSH_HOME: home, POWERCONTEXT_CLIENT_CONFIG_FILE: join(home, 'clients.json'),
+      })
+      const bridge = new StatusBridge(options({ config: resolved }))
+      const payload = await bridge.status()
+      expect(payload.configuration).toMatchObject({ authorization_configured: true, authorization_source: 'saved' })
+      expect(JSON.stringify(payload)).not.toContain('test-saved-token')
+      bridge.dispose()
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   it('turns a readiness failure into a red failure with safe dependency names', async () => {

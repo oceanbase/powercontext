@@ -15,6 +15,7 @@
  */
 
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
+import type { ReactNode } from 'react';
 import { BrandLogo } from '@/components/brand-logo';
 import { GitHubStars } from '@/components/github-stars';
 import { ThemeSwitch } from '@/components/theme-switch';
@@ -38,7 +39,8 @@ const labels = {
   },
 } as const;
 
-export function baseOptions(lang: Language): BaseLayoutProps {
+/** `control` joins the theme and language controls in the header, for a page that has one of its own. */
+export function baseOptions(lang: Language, control?: ReactNode): BaseLayoutProps {
   const label = labels[lang];
 
   return {
@@ -54,6 +56,7 @@ export function baseOptions(lang: Language): BaseLayoutProps {
       { text: label.benchmarks, url: `/${lang}/benchmarks`, active: 'nested-url' },
       { text: label.blog, url: `/${lang}/blog`, active: 'nested-url' },
       { text: label.contributors, url: `/${lang}/contributor`, active: 'nested-url' },
+      ...(control ? [{ type: 'custom' as const, secondary: true, children: control }] : []),
       {
         type: 'custom',
         secondary: true,

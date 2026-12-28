@@ -129,6 +129,18 @@ agy
 
 To switch to a different Server URL, rerun `powercontext setup antigravity --server-url …` rather than setting `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` alone, because `PreToolUse` denies PowerContext MCP calls whenever the Hook's URL and `mcp_config.json` disagree.
 
+The Hooks and the bundled Scope resolver use the first Server URL that is set:
+
+1. `POWERCONTEXT_ANTIGRAVITY_SERVER_URL`, which does not change the MCP tools;
+2. the URL that setup saved in the plugin's `powercontext.json`, then the one in `~/.config/powercontext/clients.json`;
+3. the URL in the plugin's `mcp_config.json`;
+4. `POWERCONTEXT_CLIENT_SERVER_URL`;
+5. `http://127.0.0.1:8000`.
+
+After setup, `POWERCONTEXT_CLIENT_SERVER_URL` therefore does not move the Hooks to another Server. Setup itself still reads the variable when you omit `--server-url`. A plugin copy installed without setup uses the URL in its `mcp_config.json`, which is `http://127.0.0.1:8000/mcp/` unless you edit it; run setup to connect it to another Server.
+
+In earlier releases, `POWERCONTEXT_CLIENT_SERVER_URL` moved the Hooks away from the Server that setup saved, and `PreToolUse` then denied every PowerContext MCP call. Run setup again to update such an installation, and pass the `--server-url` you want, with its token if it requires one: that Server then serves both the Hooks and the MCP tools. If it is not the Server that the variable names, new prompts are no longer captured on the variable's Server.
+
 ### Turn off prompt-time recall
 
 Before each prompt, the `PreInvocation` Hook prepares context and adds it to the turn. To stop this and keep prompt capture, set the variable for one launch:
@@ -169,7 +181,7 @@ Recall and capture are independent and fail open. When Scope resolution fails, `
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` | `http://127.0.0.1:8000` | Server base URL used by Hooks (must match `mcp_config.json` for `PreToolUse`) |
+| `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` | URL saved by setup | Server base URL used by Hooks (must match `mcp_config.json` for `PreToolUse`) |
 | `POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP` | `false` | Explicitly permit non-loopback plaintext HTTP |
 | `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID` | unset | Override durable bindings and the Server default Scope |
 | `POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION` | unset | Complete `Bearer <token>` header overriding saved Hook credentials |

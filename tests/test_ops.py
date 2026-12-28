@@ -460,7 +460,7 @@ def test_new_operation_cannot_bypass_unresolved_mutation(fixture: tuple[Ops, Fak
 def test_stored_success_survives_current_observation_failure(
     fixture: tuple[Ops, FakeAdapter], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ops, _adapter = fixture
+    ops, adapter = fixture
     request = _apply_request(_plan(ops, "register"))
     original = ops.handle(request)
     assert original["outcome"] == "succeeded"
@@ -471,7 +471,7 @@ def test_stored_success_survives_current_observation_failure(
     def executor_unavailable(_pid: int) -> bool:
         raise OSError("process observation unavailable")  # noqa: TRY003
 
-    monkeypatch.setattr(ops.controller, "status", unavailable)
+    monkeypatch.setattr(adapter, "support", unavailable)
     monkeypatch.setattr("powercontext.ops.runtime.native_process_exited", executor_unavailable)
     observed = ops.handle(_request("operation_status", operation_id="operation"))
     assert observed["outcome"] == "succeeded"
@@ -479,6 +479,9 @@ def test_stored_success_survives_current_observation_failure(
     assert observed["observation"]["state"] == "unknown"
     assert observed["executor"]["observation"] == "unknown"
     assert observed["execution_state"] == "finished"
+    saved = ops.handle(_request("operation_status", operation_id="operation", observe=False))
+    assert saved["result"] == original["result"]
+    assert saved["observation"] is None
     assert ops.handle(request)["result"] == original["result"]
 
 

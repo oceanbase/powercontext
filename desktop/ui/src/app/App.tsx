@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import {
   useCallback,
   useEffect,
@@ -28,13 +27,14 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { resolvePreviewMode } from "./preview-mode";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Brain, CircleCheck, Home, Server, Settings } from "lucide-react";
-import { messages, type Language } from "./messages";
+import { messages } from "./messages";
 import { desktopApi } from "../shared/ipc";
 import { opsApi } from "../shared/ops";
 import type {
   DesktopState,
   OpsLocalModelStatusReply,
   ProfileView,
+  ScopeDescriptor,
 } from "../generated/ipc";
 import logo from "../../../src-tauri/icons/brand.png";
 
@@ -62,7 +62,11 @@ import {
   type DesktopPreferences,
 } from "./desktop-preferences";
 import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
-import { LocalServiceDeploymentDialog } from "./LocalServiceDeploymentDialog";
+import {
+  LocalServiceDeploymentDialog,
+  type LocalServiceAction,
+  type LocalServiceRecovery,
+} from "./LocalServiceDeploymentDialog";
 import {
   connectionError,
   connectionErrorCode,
@@ -72,16 +76,8 @@ import { ErrorFeedback } from "./ErrorFeedback";
 import { PageFeedback } from "@/components/ui/feedback";
 import { ActionNotification } from "@/components/ui/action-notification";
 import {
-  Dialog,
-  DialogBody,
-  DialogCloseButton,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   activeCheckReport,
+  canonicalEndpoint,
   checkReportFailure,
   classifyStartupCheck,
   clearLegacyStartupKeys,
@@ -105,12 +101,18 @@ import {
   previewEmptyScopeId,
   previewLocalConnectionId,
   previewRemoteConnectionId,
-  previewScopes,
   previewServiceAgents,
 } from "./preview-data";
 import { buildServiceAgentWorkspaceModel } from "./service-agent-model";
-import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import {
+  CreateSpaceDialog,
+  RenameSpaceDialog,
+  renameTarget,
+  type PendingCreations,
+  type PendingRenames,
+} from "./SpaceDialogs";
+export { CreateSpaceDialog, RenameSpaceDialog };
 import {
   canShowStartupGuide,
   getProgressiveGuideStep,
@@ -189,7 +191,6 @@ export function App() {
     });
   }
   const [page, setPage] = useState<Page>("home");
-  const [, setServiceSetupMode] = useState<"local" | "existing" | null>(null);
   const [menu, setMenu] = useState(false);
   const [startOnLogin, setStartOnLogin] = useState(
     () => globalThis.localStorage?.getItem("start-on-login") === "true",
@@ -260,33 +261,38 @@ export function App() {
   const [previewScopeId, setPreviewScopeId] = useState(
     browserPreviewConnected ? previewDataScopeId : previewEmptyScopeId,
   );
-  const displayedDesktop = useMemo(
-    () =>
-      previewMode
-        ? previewConnected
-          ? previewDesktopState(
-              desktop,
-              language,
-              previewConnectionId,
-              previewScopeId,
-              browserPreviewState === "remote-only"
-                ? [previewRemoteConnectionId]
-                : browserPreviewState === "local-only"
-                  ? [previewLocalConnectionId]
-                  : undefined,
-            )
-          : previewDisconnectedState(desktop)
-        : desktop,
-    [
+  const [previewCustomScopes, setPreviewCustomScopes] = useState<
+    Record<string, ScopeDescriptor>
+  >({});
+  const displayedDesktop = useMemo(() => {
+    if (!previewMode) return desktop;
+    if (!previewConnected) return previewDisconnectedState(desktop);
+    const base = previewDesktopState(
       desktop,
       language,
-      previewConnected,
       previewConnectionId,
-      previewMode,
       previewScopeId,
-      browserPreviewState,
-    ],
-  );
+      browserPreviewState === "remote-only" &&
+        previewConnectionId === previewRemoteConnectionId
+        ? [previewRemoteConnectionId]
+        : browserPreviewState === "local-only"
+          ? [previewLocalConnectionId]
+          : undefined,
+    );
+    const customScope = previewCustomScopes[previewScopeId];
+    return customScope && base.active
+      ? { ...base, active: { ...base.active, scope: customScope } }
+      : base;
+  }, [
+    desktop,
+    language,
+    previewConnected,
+    previewConnectionId,
+    previewCustomScopes,
+    previewMode,
+    previewScopeId,
+    browserPreviewState,
+  ]);
   const currentState = useRef<DesktopState | null>(null);
   const [nativeError, setNativeError] = useState<unknown>(null);
   const [stateError, setStateError] = useState<unknown>(null);
@@ -296,8 +302,34 @@ export function App() {
     useState<StartupConnectionNotice | null>(null);
   const stateRequest = useRef(0);
   const [dirty, setDirty] = useState(false);
+  // Keep interrupted drafts and unresolved writes in memory across reconnections.
+  const [pendingCreations] = useState<PendingCreations>(() => new Map());
+  const [pendingRenames] = useState<PendingRenames>(() => new Map());
+  const [scopeOutcomeUnknown, setScopeOutcomeUnknown] = useState(false);
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
-  const [deploymentOpen, setDeploymentOpen] = useState(false);
+  const [renameScopeOpen, setRenameScopeOpen] = useState(false);
+  const latestDirty = useRef(false);
+  const updateDirty = useCallback((value: boolean) => {
+    latestDirty.current = value;
+    setDirty(value);
+  }, []);
+  const [localServiceAction, setLocalServiceAction] =
+    useState<LocalServiceAction | null>(null);
+  const [localServiceRevision, setLocalServiceRevision] = useState(0);
+  const [localServiceDialogOpen, setLocalServiceDialogOpen] = useState(false);
+  const localServiceTrigger = useRef<HTMLElement | null>(null);
+  const retainedLocalRestart = useRef<LocalServiceRecovery | null>(null);
+  function openLocalService(action?: LocalServiceAction) {
+    localServiceTrigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    if (action) setLocalServiceAction((current) => current ?? action);
+    setLocalServiceDialogOpen(true);
+  }
+  function openLocalSetup() {
+    if (!contextSwitchPending) openLocalService({ kind: "setup" });
+  }
   const [quickConnect, setQuickConnect] = useState<{
     dialog: { fromServices: boolean; open: boolean; pending: boolean } | null;
     result: QuickConnectResult | null;
@@ -383,7 +415,10 @@ export function App() {
           ? current
           : { ...current, retryProfile: latest };
       });
-      if (next.active && !previous?.active) setNativeError(null);
+      if (next.active && !previous?.active) {
+        setNativeError(null);
+        setScopeOutcomeUnknown(false);
+      }
       if (!previewMode) {
         if (next.active?.scope) {
           const binding = startupContextFromState(next);
@@ -471,10 +506,89 @@ export function App() {
     },
     [receiveState, supersedeStartupLoad],
   );
+  const receiveSpaceState = useCallback(
+    (next: DesktopState, uncertain = false) => {
+      if (!receiveUserState(next) || next.active) return;
+      setCreateScopeOpen(false);
+      setRenameScopeOpen(false);
+      setScopeOutcomeUnknown(uncertain);
+    },
+    [receiveUserState],
+  );
+  function finishLocalSetup() {
+    setLocalServiceAction(null);
+    setLocalServiceDialogOpen(false);
+    setPage("home");
+    setMenu(false);
+  }
+  async function connectManagedLocalService(generation: number) {
+    if (!(await confirmSwitch())) return false;
+    connectionPending(true);
+    try {
+      if (!receiveUserState(await opsApi.connect(generation)))
+        throw { code: "stale_context" };
+      return true;
+    } catch (error) {
+      await refreshConnectionState(receiveUserState);
+      throw error;
+    } finally {
+      connectionPending(false);
+    }
+  }
+  function prepareLocalRestartRecovery(endpoint: string) {
+    const current = currentState.current;
+    const active = current?.active;
+    const profile = current?.profiles.find(
+      (item) => item.id === active?.connectionId,
+    );
+    const target = canonicalEndpoint(endpoint);
+    if (
+      !active?.scope ||
+      !profile ||
+      profile.authentication !== "unauthenticated_loopback" ||
+      profile.caPem !== null ||
+      !target ||
+      canonicalEndpoint(profile.endpoint) !== target
+    )
+      return;
+
+    const generation = active.generation;
+    const scopeId = active.scope.scope_id;
+    return async () => {
+      const superseded = () => {
+        const selected = currentState.current?.active;
+        return (
+          pendingConnectionsRef.current > 0 ||
+          (selected != null && selected.generation !== generation)
+        );
+      };
+      if (superseded()) return;
+      if (!(await confirmSwitch())) throw { code: "cancelled" };
+      if (superseded()) return;
+      connectionPending(true);
+      try {
+        const next = await desktopApi.retryConnection(generation, true);
+        if (
+          !receiveUserState(next) ||
+          next.active?.connectionId !== profile.id ||
+          next.active.scope?.scope_id !== scopeId
+        )
+          throw { code: "stale_context" };
+      } catch (error) {
+        await refreshConnectionState(receiveUserState);
+        throw error;
+      } finally {
+        connectionPending(false);
+      }
+    };
+  }
   const memorySubmissions = useMemorySubmissions();
   const { confirm, confirmation } = useConfirmation(language);
   async function confirmSwitch() {
-    if (dirty && !(await confirm(connectionMessages[language].discard)))
+    if (
+      latestDirty.current &&
+      !(await confirm(connectionMessages[language].discard))
+    )
       return false;
     return true;
   }
@@ -483,6 +597,12 @@ export function App() {
     (p) => p.id === active?.connectionId,
   );
   const activeReport = activeCheckReport(displayedDesktop);
+  const canCreateSpace =
+    previewMode ||
+    canAttemptOperation(displayedDesktop?.active?.report, "create_scope");
+  const canUpdateSpace =
+    previewMode ||
+    canAttemptOperation(displayedDesktop?.active?.report, "update_scope");
   const activeCheckFailed =
     !!active && !active.scope && !isActiveReportVerified(active.report);
   const activeWithoutSpace =
@@ -573,9 +693,6 @@ export function App() {
         };
       return { dialog: null, result, retryProfile };
     });
-  }
-  function openLocalServer() {
-    if (!contextSwitchPending) setDeploymentOpen(true);
   }
   async function loadState() {
     const request = ++stateRequest.current;
@@ -1181,9 +1298,25 @@ export function App() {
           }}
           fallbackFocus={() => heading.current}
           onCreateScope={async (trigger) => {
-            if (contextSwitchPending || !(await confirmSwitch())) return;
+            if (
+              !canCreateSpace ||
+              contextSwitchPending ||
+              !(await confirmSwitch())
+            )
+              return;
             scopeReturnFocus.current = trigger;
             setCreateScopeOpen(true);
+          }}
+          onRenameScope={async (_scope, trigger) => {
+            if (
+              !canUpdateSpace ||
+              !displayedDesktop?.active?.scope ||
+              contextSwitchPending ||
+              !(await confirmSwitch())
+            )
+              return;
+            scopeReturnFocus.current = trigger;
+            setRenameScopeOpen(true);
           }}
         />
         <main id="main">
@@ -1245,6 +1378,16 @@ export function App() {
               }
             />
           )}
+          {scopeOutcomeUnknown && (
+            <PageFeedback
+              kind="warning"
+              title={
+                language === "zh"
+                  ? "空间更改可能已保存。请重新连接原服务，核对空间后再重试。"
+                  : "The space change may have been saved. Reconnect to the original service and check the space before retrying."
+              }
+            />
+          )}
           {nativeError != null &&
             !(
               (page === "home" || page === "memories") &&
@@ -1277,6 +1420,15 @@ export function App() {
                 void activateConnection(active.connectionId);
               }}
             />
+          )}
+          {localServiceAction && !localServiceDialogOpen && (
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => openLocalService()}>
+                {language === "zh"
+                  ? "查看本机服务操作"
+                  : "View local service operation"}
+              </Button>
+            </div>
           )}
           {page === "home" &&
             !stateLoading &&
@@ -1324,7 +1476,7 @@ export function App() {
                 state={displayedDesktop}
                 language={language}
                 onState={receiveUserState}
-                onOpenLocalServer={openLocalServer}
+                onOpenLocalServer={openLocalSetup}
                 onOpenExistingServer={openQuickConnect}
                 contextPending={contextSwitchPending}
                 preview={previewMode}
@@ -1396,9 +1548,9 @@ export function App() {
                     language={language}
                     onState={receiveUserState}
                     submissions={memorySubmissions}
-                    onDraftChange={setDirty}
+                    onDraftChange={updateDirty}
                     onManageConnections={() => navigate("connections")}
-                    onOpenLocalServer={openLocalServer}
+                    onOpenLocalServer={openLocalSetup}
                     onOpenExistingServer={openQuickConnect}
                     contextPending={contextSwitchPending}
                     preview={previewMode}
@@ -1452,25 +1604,22 @@ export function App() {
               onModelConfigurationRequestHandled={() =>
                 setModelConfigurationRequest(null)
               }
-              onDeployLocal={() => {
-                setServiceSetupMode("local");
-                if (previewMode)
-                  receiveUserState(
-                    previewDesktopState(
-                      desktop,
-                      language,
-                      previewLocalConnectionId,
-                      previewEmptyScopeId,
-                    ),
-                  );
-              }}
-              onDeploymentComplete={() => {
-                setPage("home");
-                setMenu(false);
-              }}
-              onCreateSpace={
-                previewMode
+              onDeployLocal={openLocalSetup}
+              onServiceOperation={openLocalService}
+              localServiceRevision={localServiceRevision}
+              onRenameSpace={
+                canUpdateSpace && displayedDesktop?.active?.scope
                   ? (trigger) => {
+                      if (contextSwitchPending) return;
+                      scopeReturnFocus.current = trigger;
+                      setRenameScopeOpen(true);
+                    }
+                  : undefined
+              }
+              onCreateSpace={
+                canCreateSpace
+                  ? (trigger) => {
+                      if (contextSwitchPending) return;
                       scopeReturnFocus.current = trigger;
                       setCreateScopeOpen(true);
                     }
@@ -1491,42 +1640,98 @@ export function App() {
       </div>
       {createScopeOpen && (
         <CreateSpaceDialog
+          key={displayedDesktop?.active?.generation}
+          pendingCreations={pendingCreations}
           language={language}
-          state={desktop}
+          state={displayedDesktop}
+          preview={previewMode}
           onClose={() => setCreateScopeOpen(false)}
-          onCreated={(scope) => {
-            if (!desktop?.active) return;
-            const generation = desktop.generation + 1;
-            receiveUserState({
-              ...desktop,
-              generation,
-              active: { ...desktop.active, generation, scope },
-            });
+          onState={receiveSpaceState}
+          onCreated={(scope, nextState) => {
+            if (nextState) {
+              receiveUserState(nextState);
+            } else if (previewMode) {
+              setPreviewCustomScopes((current) => ({
+                ...current,
+                [scope.scope_id]: scope,
+              }));
+              setPreviewScopeId(scope.scope_id);
+            } else if (desktop?.active) {
+              const generation = desktop.generation + 1;
+              receiveUserState({
+                ...desktop,
+                generation,
+                active: { ...desktop.active, generation, scope },
+              });
+            }
             setCreateScopeOpen(false);
           }}
           returnFocus={() => scopeReturnFocus.current}
         />
       )}
-      {deploymentOpen && (
+      {renameScopeOpen && displayedDesktop?.active?.scope && (
+        <RenameSpaceDialog
+          key={renameTarget(
+            displayedDesktop,
+            displayedDesktop.active.scope.scope_id,
+          )}
+          language={language}
+          state={displayedDesktop}
+          scope={displayedDesktop.active.scope}
+          preview={previewMode}
+          onClose={() => setRenameScopeOpen(false)}
+          onState={receiveSpaceState}
+          pendingRenames={pendingRenames}
+          onUpdated={(scope, nextState) => {
+            if (nextState) {
+              receiveUserState(nextState);
+            } else if (previewMode) {
+              setPreviewCustomScopes((current) => ({
+                ...current,
+                [scope.scope_id]: scope,
+              }));
+              setPreviewScopeId(scope.scope_id);
+            } else if (desktop?.active) {
+              const generation = desktop.generation + 1;
+              receiveUserState({
+                ...desktop,
+                generation,
+                active: { ...desktop.active, generation, scope },
+              });
+            }
+            setRenameScopeOpen(false);
+          }}
+          returnFocus={() => scopeReturnFocus.current}
+        />
+      )}
+      {localServiceAction && (
         <LocalServiceDeploymentDialog
           language={language}
-          available={previewMode}
-          onClose={() => setDeploymentOpen(false)}
-          run={async (signal) => {
-            if (signal.aborted) return;
-            await new Promise<void>((resolve, reject) => {
-              const timer = window.setTimeout(resolve, 650);
-              signal.addEventListener(
-                "abort",
-                () => {
-                  window.clearTimeout(timer);
-                  reject(new DOMException("Cancelled", "AbortError"));
-                },
-                { once: true },
-              );
-            });
+          action={localServiceAction}
+          open={localServiceDialogOpen}
+          preview={previewMode}
+          connectionPending={
+            !previewMode &&
+            (stateLoading || contextPending || quickConnectPending)
+          }
+          getGeneration={() => currentState.current?.generation}
+          captureRestartRecovery={prepareLocalRestartRecovery}
+          retainedRestart={retainedLocalRestart}
+          connect={connectManagedLocalService}
+          onVerified={finishLocalSetup}
+          returnFocus={() =>
+            localServiceTrigger.current?.isConnected
+              ? localServiceTrigger.current
+              : heading.current
+          }
+          onServiceChanged={() =>
+            setLocalServiceRevision((current) => current + 1)
+          }
+          onClose={(pending) => {
+            setLocalServiceDialogOpen(false);
+            if (!pending) setLocalServiceAction(null);
           }}
-          onComplete={() => {
+          onPreviewComplete={() => {
             receiveUserState(
               previewDesktopState(
                 desktop,
@@ -1535,8 +1740,7 @@ export function App() {
                 previewEmptyScopeId,
               ),
             );
-            setDeploymentOpen(false);
-            setMenu(false);
+            finishLocalSetup();
           }}
         />
       )}
@@ -1645,143 +1849,5 @@ export function App() {
       ) : null}
       {confirmation}
     </div>
-  );
-}
-
-export function CreateSpaceDialog({
-  language,
-  state,
-  onClose,
-  onCreated,
-  returnFocus,
-}: {
-  language: Language;
-  state: DesktopState | null;
-  onClose: () => void;
-  onCreated: (scope: import("../generated/ipc").ScopeDescriptor) => void;
-  returnFocus: () => HTMLElement | null;
-}) {
-  const zh = language === "zh";
-  const [title, setTitle] = useState("");
-  const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const previewScope = state?.active?.scope?.scope_id.startsWith("preview-");
-  const normalizedTitle = title.trim();
-  const existingScopes = previewScope
-    ? [
-        ...previewScopes(language),
-        ...(state?.active?.scope ? [state.active.scope] : []),
-      ]
-    : state?.active?.scope
-      ? [state.active.scope]
-      : [];
-  const duplicateTitle = existingScopes.some(
-    (scope) => scope.title.trim() === normalizedTitle,
-  );
-  const titleError = submitted
-    ? !normalizedTitle
-      ? zh
-        ? "请输入空间名称"
-        : "Enter a space name"
-      : duplicateTitle
-        ? zh
-          ? "当前连接下已存在同名空间"
-          : "A space with this name already exists in this connection"
-        : null
-    : null;
-
-  async function create() {
-    if (busy) return;
-    if (!normalizedTitle || duplicateTitle) {
-      setSubmitted(true);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      if (!previewScope) {
-        setError(
-          zh
-            ? "当前服务尚未提供创建记忆空间的能力"
-            : "This service does not provide memory-space creation yet",
-        );
-        return;
-      }
-      await new Promise((resolve) => globalThis.setTimeout(resolve, 180));
-      const id = `preview-created-${Date.now()}`;
-      onCreated({
-        scope_id: id,
-        title: normalizedTitle,
-        summary: "",
-        parent_scope_id: null,
-        context_references: [],
-        external_references: [],
-        version: 1,
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent returnFocus={returnFocus}>
-        <form
-          className="quick-connect-form create-space-form contents"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void create();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {zh ? "创建记忆空间" : "Create memory space"}
-            </DialogTitle>
-            <DialogCloseButton label={zh ? "关闭弹窗" : "Close dialog"} />
-          </DialogHeader>
-          <DialogBody>
-            {error && <PageFeedback compact kind="error" title={error} />}
-            <fieldset disabled={busy} className="form-fields">
-              <Field>
-                <FieldLabel>
-                  {zh ? "空间名称" : "Space name"}
-                  <Input
-                    autoFocus
-                    value={title}
-                    maxLength={128}
-                    aria-invalid={titleError ? true : undefined}
-                    aria-describedby={
-                      titleError ? "space-title-error" : undefined
-                    }
-                    onChange={(event) => {
-                      setTitle(event.target.value);
-                      setError(null);
-                    }}
-                  />
-                </FieldLabel>
-                {titleError && (
-                  <FieldError id="space-title-error">{titleError}</FieldError>
-                )}
-              </Field>
-            </fieldset>
-          </DialogBody>
-          <DialogFooter>
-            <Button type="button" variant="outline" size="sm" onClick={onClose}>
-              {zh ? "取消" : "Cancel"}
-            </Button>
-            <Button type="submit" size="sm" disabled={busy}>
-              {busy
-                ? zh
-                  ? "正在创建…"
-                  : "Creating…"
-                : zh
-                  ? "创建空间"
-                  : "Create space"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }
