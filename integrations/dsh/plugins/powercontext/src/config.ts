@@ -15,6 +15,7 @@
  */
 
 import { resolveGatewayRoute, type GatewayRouteConfig } from './gateway-route.ts'
+import { contextAssembly, envBoolean, envString } from './host-config.ts'
 import { resolveTransport, storedAuthorization } from './transport.ts'
 
 export interface PluginConfig {
@@ -82,19 +83,6 @@ const DEFAULTS: ResolvedConfig = {
   ownerLocal: undefined,
 }
 
-function envString(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const value = env[name]?.trim()
-  return value ? value : undefined
-}
-
-function envBoolean(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
-  const value = env[name]?.trim().toLowerCase()
-  if (!value) return undefined
-  if (['1', 'true', 'yes', 'on'].includes(value)) return true
-  if (['0', 'false', 'no', 'off'].includes(value)) return false
-  throw new Error(`${name} must be a boolean`)
-}
-
 /** Largest delay `AbortSignal.timeout` honors; Node fires a longer one after 1 ms. */
 const MAX_TIMER_MS = 2_147_483_647
 
@@ -117,20 +105,6 @@ function patchBoolean(name: string, value: unknown): boolean | undefined {
 function optionalText(value: string | undefined): string | undefined {
   const trimmed = value?.trim()
   return trimmed ? trimmed : undefined
-}
-
-function contextAssembly(raw: string | undefined, fallback?: Record<string, unknown>): Record<string, unknown> | undefined {
-  let value: unknown
-  try {
-    value = raw === undefined ? fallback : JSON.parse(raw)
-  } catch {
-    throw new Error('PowerContext context assembly must be a JSON object')
-  }
-  if (value === undefined) return undefined
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('PowerContext context assembly must be a JSON object')
-  }
-  return structuredClone(value as Record<string, unknown>)
 }
 
 export function resolveConfig(
@@ -161,7 +135,9 @@ export function resolveConfig(
     ? undefined
     : storedAuthorization('dsh', env, transport.baseUrl!)
   return {
-    contextAssembly: contextAssembly(envString(env, 'POWERCONTEXT_DSH_CONTEXT_ASSEMBLY'), config.contextAssembly),
+    contextAssembly: structuredClone(
+      contextAssembly(envString(env, 'POWERCONTEXT_DSH_CONTEXT_ASSEMBLY'), config.contextAssembly),
+    ),
     sources: {
       baseUrl: transport.source,
       authorization: environmentAuthorization ? 'environment' : pluginAuthorization ? 'plugin' : savedAuthorization ? 'saved' : 'default',
