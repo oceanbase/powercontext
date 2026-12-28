@@ -223,11 +223,35 @@ def nightly_date(report: dict[str, Any]) -> str:
     return datetime.now(BEIJING).strftime("%Y-%m-%d")
 
 
+_SKIPPED_HIGHLIGHT_PREFIXES = (
+    "windows-unit-portability",
+    "native-service",
+    "desktop-validation",
+    "script-installation",
+    "managed-resource-candidates",
+    "upgrade-acceptance",
+    "harness-validation",
+    "code-seekdb",
+    "seekdb-lock",
+    "OceanBase engine crash recovery",
+    "SeekDB managed startup",
+    "Atomic Memory clean migration",
+)
+
+
 def _abnormal_jobs(report: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         job
         for job in sorted(report.get("jobs", []), key=lambda item: (item["name"], item["id"]))
         if (job.get("conclusion") or job.get("status")) not in {"success", "skipped", "neutral"}
+    ]
+
+
+def _skipped_jobs(report: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        job
+        for job in sorted(report.get("jobs", []), key=lambda item: (item["name"], item["id"]))
+        if (job.get("conclusion") or job.get("status")) == "skipped"
     ]
 
 
@@ -271,6 +295,26 @@ def _render_failure_details(report: dict[str, Any], *, heading: str) -> str:
             lines.append(f"| [{cell(job['name'])}]({job['html_url']}) | {cell(result)} | {elapsed} |")
     else:
         lines.append("未获取到异常任务记录；请结合 Main 结论与源运行日志确认。")
+    skipped_jobs = _skipped_jobs(report)
+    if skipped_jobs:
+        highlighted = [
+            job["name"]
+            for job in skipped_jobs
+            if any(job["name"].startswith(prefix) for prefix in _SKIPPED_HIGHLIGHT_PREFIXES)
+        ]
+        upstream_blocked = any(
+            job["name"] == "CI preflight" or job["name"].startswith("tests ") for job in abnormal_jobs
+        )
+        lines.extend(["", "### 未执行覆盖（skipped）", ""])
+        if upstream_blocked:
+            lines.append(
+                f"上游门禁或 Python `tests` 失败，导致共 **{len(skipped_jobs)}** 个下游任务被跳过"
+                "（跳过不代表通过，相关平台/原生套件本次未获得验证）。"
+            )
+        else:
+            lines.append(f"本次运行共有 **{len(skipped_jobs)}** 个任务处于 `skipped` 状态（跳过不代表通过）。")
+        if highlighted:
+            lines.append(f"- 含关键平台/夜间套件：{', '.join(f'`{cell(name)}`' for name in highlighted)}")
     failed_steps = _failed_steps(report)
     lines.extend(["", "### 异常步骤", ""])
     lines.extend(failed_steps or ["未获取到异常步骤记录。"])

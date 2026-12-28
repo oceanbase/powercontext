@@ -651,3 +651,69 @@ def test_sync_nightly_issue_ignores_state_markers_from_non_tracker_authors(monke
     })
     assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=703, attempt=1)) == "created"
     assert [issue["number"] for issue in store.open_issues] == [90, 101]
+
+
+def test_failure_tracker_surfaces_skipped_platform_suites_when_tests_fail():
+    report = _make_report(run_id=800, attempt=1, conclusion="failure")
+    report["jobs"] = [
+        {
+            "id": 1,
+            "name": "tests (3.11, e2e, shard 0)",
+            "status": "completed",
+            "conclusion": "failure",
+            "html_url": "https://github.com/example/repo/actions/runs/800/job/1",
+            "started_at": "2026-12-20T18:00:00Z",
+            "completed_at": "2026-12-20T18:10:00Z",
+            "steps": [{"name": "Run e2e shard", "conclusion": "failure"}],
+        },
+        {
+            "id": 2,
+            "name": "windows-unit-portability",
+            "status": "completed",
+            "conclusion": "skipped",
+            "html_url": "https://github.com/example/repo/actions/runs/800/job/2",
+            "started_at": None,
+            "completed_at": None,
+            "steps": [],
+        },
+        {
+            "id": 3,
+            "name": "native-service",
+            "status": "completed",
+            "conclusion": "skipped",
+            "html_url": "https://github.com/example/repo/actions/runs/800/job/3",
+            "started_at": None,
+            "completed_at": None,
+            "steps": [],
+        },
+        {
+            "id": 4,
+            "name": "desktop-validation",
+            "status": "completed",
+            "conclusion": "skipped",
+            "html_url": "https://github.com/example/repo/actions/runs/800/job/4",
+            "started_at": None,
+            "completed_at": None,
+            "steps": [],
+        },
+        {
+            "id": 5,
+            "name": "script-installation",
+            "status": "completed",
+            "conclusion": "skipped",
+            "html_url": "https://github.com/example/repo/actions/runs/800/job/5",
+            "started_at": None,
+            "completed_at": None,
+            "steps": [],
+        },
+    ]
+
+    body = ci_nightly_report.render_failure_issue_body(report)
+    comment = ci_nightly_report.render_failure_comment(report)
+    for rendered in (body, comment):
+        assert "### 未执行覆盖（skipped）" in rendered
+        assert "上游门禁或 Python `tests` 失败，导致共 **4** 个下游任务被跳过" in rendered
+        assert "`windows-unit-portability`" in rendered
+        assert "`native-service`" in rendered
+        assert "`desktop-validation`" in rendered
+        assert "`script-installation`" in rendered
