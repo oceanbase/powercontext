@@ -16,7 +16,10 @@
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
 //! Required real Python Core acceptance: startup failures fail, never skip.
-use pc_gateway_core::{GateClient, GateError, UdsGateClient};
+use pc_gateway_core::{
+    EpochClient, EpochError, EpochTransition, GateClient, GateError, LifecycleStopReason,
+    RequestControl, UdsGateClient,
+};
 use pc_gateway_types::{CaptureContentSource, CaptureContentSourcesRequest, PrepareContextRequest};
 use serde_json::{json, Value};
 use std::{
@@ -40,7 +43,10 @@ impl Drop for CoreProcess {
     }
 }
 
-async fn start_core(inference: Option<Value>) -> (CoreProcess, reqwest::Client, PathBuf) {
+async fn start_core(
+    inference: Option<Value>,
+    gateway_state: bool,
+) -> (CoreProcess, reqwest::Client, PathBuf) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(3)
@@ -103,6 +109,12 @@ async fn start_core(inference: Option<Value>) -> (CoreProcess, reqwest::Client, 
             "POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET",
             "disposable-signing-secret-32-bytes",
         );
+    if gateway_state {
+        command.env(
+            "POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN",
+            "disposable-epoch-state-token",
+        );
+    }
     if let Some(inference) = inference {
         command.env("POWERCONTEXT_SERVER_INFERENCE", inference.to_string());
     }
@@ -223,7 +235,7 @@ async fn loss_proxy(
 
 #[tokio::test]
 async fn real_core_capture_commit_loss_recovers_same_record_and_prepare_is_not_replayed() {
-    let (_process, admin, socket) = start_core(None).await;
+    let (_process, admin, socket) = start_core(None, false).await;
     let scope = post(&admin, "/v1/scopes", json!({"title":"RPC recovery", "summary":"real UDS evidence", "idempotency_key":"rpc-scope"})).await["scope_id"].as_str().unwrap().to_string();
     post(&admin, "/v1/access/bindings/create", json!({"subject":{"type":"service","id":"server-token"},
         "resource":{"type":"scope", "scope_id":scope}, "role":"scope.contributor", "idempotency_key":"rpc-grant"})).await;
@@ -331,6 +343,161 @@ async fn real_core_capture_commit_loss_recovers_same_record_and_prepare_is_not_r
 }
 
 #[tokio::test]
+async fn real_core_epoch_state_is_persisted_and_coordinates_owner_transitions() {
+    let (_process, admin, socket) = start_core(None, true).await;
+    let scope = post(
+        &admin,
+        "/v1/scopes",
+        json!({"title":"Epoch state","summary":"Real Core UDS epoch test","idempotency_key":"epoch-scope"}),
+    )
+    .await["scope_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    post(
+        &admin,
+        "/v1/access/bindings/create",
+        json!({
+            "subject":{"type":"service","id":"server-token"},
+            "resource":{"type":"scope","scope_id":scope},
+            "role":"gateway.user",
+            "idempotency_key":"epoch-gateway"
+        }),
+    )
+    .await;
+    let client = EpochClient::start(
+        UdsGateClient::with_token(&socket, Some(TOKEN.into())),
+        "disposable-epoch-state-token".into(),
+    )
+    .await
+    .unwrap();
+    let session = client.session(&scope, "powercontext:epoch-test");
+    let compatibility = r#"["openai-chat","default","test-model","epoch-v1"]"#;
+    let first = client
+        .open(
+            &session,
+            "epoch-establishment",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 3600,
+            compatibility,
+        )
+        .await
+        .unwrap();
+    let transition = EpochTransition {
+        predecessor_handle: first.handle.clone(),
+        expected_version: first.version,
+        transition_id: "epoch-transition".into(),
+        establishment_reference: "epoch-successor".into(),
+        expires_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600,
+        compatibility: compatibility.into(),
+    };
+    let successor = client.transition(&session, &transition).await.unwrap();
+    let replay = client.transition(&session, &transition).await.unwrap();
+    assert_eq!(successor.handle, replay.handle);
+    let current = client.resolve(&session).await.unwrap();
+    let (first_owner, second_owner) = tokio::join!(
+        client.acquire(session.clone(), &current, "epoch-request-1"),
+        client.acquire(session.clone(), &current, "epoch-request-2"),
+    );
+    let guard = match (first_owner, second_owner) {
+        (Ok(guard), Err(EpochError::Conflict)) | (Err(EpochError::Conflict), Ok(guard)) => guard,
+        _ => panic!("exactly one concurrent owner must acquire the Epoch"),
+    };
+    guard
+        .finish(pc_gateway_types::ModelSendState::NoSend, false)
+        .await
+        .unwrap();
+    client.drain().await;
+    let current = client.resolve(&session).await.unwrap();
+    let cancelled = client
+        .acquire(session.clone(), &current, "cancelled-before-dispatch")
+        .await
+        .unwrap();
+    let offline = socket.with_file_name("offline.sock");
+    std::fs::rename(&socket, &offline).unwrap();
+    let unavailable = tokio::net::UnixListener::bind(&socket).unwrap();
+    drop(cancelled);
+    let (mut connection, _) = tokio::time::timeout(Duration::from_secs(3), unavailable.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    connection.read_u8().await.unwrap();
+    drop(unavailable);
+    std::fs::rename(offline, &socket).unwrap();
+    connection
+        .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), client.drain())
+        .await
+        .expect("ownership must be reconciled after Core recovers");
+    let current = client.resolve(&session).await.unwrap();
+    assert_eq!(current.execution_state, "failed");
+    assert_eq!(current.version, successor.version + 2);
+    let mut guard = client
+        .acquire(session.clone(), &current, "epoch-request")
+        .await
+        .unwrap();
+    guard.sending().await.unwrap();
+    guard.before_release().await.unwrap();
+    guard.release_authorized().await.unwrap();
+    let delivery = RequestControl::without_deadline(None).lifecycle();
+    delivery.begin_local_delivery();
+    delivery.retain_epoch_until_delivery(guard);
+    let pending = client.resolve(&session).await.unwrap();
+    assert_eq!(pending.execution_state, "release_authorized");
+    assert!(matches!(
+        client
+            .acquire(session.clone(), &pending, "epoch-before-delivery")
+            .await,
+        Err(EpochError::Conflict)
+    ));
+    delivery.complete_local_delivery();
+    client.drain().await;
+    assert_eq!(
+        client.resolve(&session).await.unwrap().execution_state,
+        "completed"
+    );
+    assert_eq!(
+        client
+            .transition_result(&session, "epoch-transition")
+            .await
+            .unwrap()
+            .handle,
+        successor.handle
+    );
+    let current = client.resolve(&session).await.unwrap();
+    let mut interrupted = client
+        .acquire(session.clone(), &current, "epoch-interrupted")
+        .await
+        .unwrap();
+    interrupted.sending().await.unwrap();
+    interrupted.before_release().await.unwrap();
+    interrupted.release_authorized().await.unwrap();
+    let interrupted_delivery = RequestControl::without_deadline(None).lifecycle();
+    interrupted_delivery.begin_local_delivery();
+    interrupted_delivery.retain_epoch_until_delivery(interrupted);
+    interrupted_delivery.interrupt_local_delivery(LifecycleStopReason::RequestCancelled);
+    client.drain().await;
+    let uncertain = client.resolve(&session).await.unwrap();
+    assert_eq!(uncertain.execution_state, "unknown");
+    assert!(matches!(
+        client
+            .acquire(session.clone(), &uncertain, "epoch-no-resend")
+            .await,
+        Err(EpochError::Conflict)
+    ));
+    client.drain().await;
+}
+
+#[tokio::test]
 async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() {
     use axum::{http::Uri, routing::post as route_post, Router};
     use pc_gateway_core::{DegradePolicy, Executor, ManagedCall, ManagedOutcome, RequestControl};
@@ -435,7 +602,7 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
         targets.insert(provider.into(), json!({"endpoint":format!("{base}{path}"),"model":"test","protocol":protocol,
             "context_window_tokens":65536,"max_output_tokens":64,"validated_utf8_token_bound":true}));
     }
-    let (_process, admin, socket) = start_core(Some(json!({"protection":{"mode":"enforcing","forbidden_values":["1.2300e+20"],"targets":targets}}))).await;
+    let (_process, admin, socket) = start_core(Some(json!({"protection":{"mode":"enforcing","forbidden_values":["1.2300e+20"],"targets":targets}})), false).await;
     let scope = post(
         &admin,
         "/v1/scopes",
@@ -480,6 +647,7 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
             let request: CanonicalRequest = serde_json::from_value(json!({"model":"test","messages":[{"role":"user","content":["safe"],"content_null":false}],"output_limits":{"max_output_tokens":64},"store":if provider == "responses" { json!(false) } else { Value::Null }})).unwrap();
             let call = ManagedCall {
                 live: None,
+                epoch: None,
                 target_protocol: "openai-responses".into(),
                 credential_target: None,
                 scope_id: scope.clone(),
