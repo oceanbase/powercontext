@@ -2543,7 +2543,7 @@ def test_quote_resolution_metadata_fallbacks_and_utf8_budgets(
             "@[repo#1:title] is a [Link]:\nLINK_ONLY_MARKER\n"
             '@[conversation:"old"] is a [Conversation]:\nCONV_ONLY_MARKER\n'
             "@[/tmp/spec.md] is a [File]:\nFILE_ONLY_MARKER\n"
-            "@[Quote] is a [Text Block]:\nSecond quoted block\n\n"
+            "@[Quote] is a [Text Block]:\nSecond quoted block\r\rStill quoted\n\n"
             "The user has uploaded 1 image(s):\n- /tmp/UPLOADED_IMAGE_MARKER.png\n\n"
             "The user's current state is as follows:\nActive Document: ACTIVE_DOC_MARKER",
         )
@@ -2553,7 +2553,7 @@ def test_quote_resolution_metadata_fallbacks_and_utf8_budgets(
     assert resolved == (
         "建议先做\n\n"
         "> Para 1 mentions @[Quote] and <ADDITIONAL_METADATA> inline\n> \n> Para 2 keeps indentation\n\n"
-        " 即可 /goal 看下 \n\n> Second quoted block"
+        " 即可 /goal 看下 \n\n> Second quoted block\n> \n> Still quoted"
     )
     for forbidden in (
         "2026-12-27T00:00:00Z",

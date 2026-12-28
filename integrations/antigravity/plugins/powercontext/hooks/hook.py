@@ -238,6 +238,7 @@ def _parse_quote_items(meta_body: str) -> tuple[bool, list[str] | None]:
 
     if current_is_quote:
         quotes.append("\n".join(current_lines))
+    quotes = [quote.replace("\r", "\n") for quote in quotes]
     if any(not quote.strip() for quote in quotes):
         return False, None
     return True, quotes
