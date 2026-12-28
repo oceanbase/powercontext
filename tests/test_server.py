@@ -35,7 +35,6 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-import powercontext.builtin.runtime.composition as runtime_composition
 from powercontext.builtin.artifacts.experience import ExperienceCandidateInput
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.authz import AccessControlService
@@ -58,7 +57,6 @@ from powercontext.builtin.runtime import (
     MemoryExtractionProfile,
     RuntimeConfig,
 )
-from powercontext.builtin.runtime.readiness import READINESS_PROBE_TIMEOUT_SECONDS
 from powercontext.http import (
     Capabilities,
     ReadinessResponse,
@@ -905,24 +903,7 @@ def test_server_factory_reports_database_failure_as_not_ready(monkeypatch, tmp_p
     assert "secret database URL" not in response.text
 
 
-def test_server_factory_reports_database_and_configured_generation_readiness(monkeypatch, tmp_path) -> None:
-    probe_timeouts: list[float] = []
-    readiness_timeouts: list[float] = []
-    original_readiness_probe = runtime_composition.dependency_readiness_probe
-
-    async def probe_generation(_model, /, *, timeout_seconds: float, model_settings=None) -> None:
-        probe_timeouts.append(timeout_seconds)
-        assert model_settings is None
-
-    def capture_readiness_timeout(operation, *, timeout_seconds=READINESS_PROBE_TIMEOUT_SECONDS):
-        readiness_timeouts.append(timeout_seconds)
-        return original_readiness_probe(operation, timeout_seconds=timeout_seconds)
-
-    monkeypatch.setattr(
-        "powercontext.builtin.inference.pydantic_ai.probe_pydantic_ai_model",
-        probe_generation,
-    )
-    monkeypatch.setattr(runtime_composition, "dependency_readiness_probe", capture_readiness_timeout)
+def test_server_factory_reports_database_and_configured_generation_readiness(tmp_path) -> None:
     app = create_server_app(
         settings=ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime.db'}"),
@@ -949,8 +930,36 @@ def test_server_factory_reports_database_and_configured_generation_readiness(mon
             **_access_readiness_checks(),
         },
     }
-    assert probe_timeouts == [12.5]
-    assert 12.5 in readiness_timeouts
+
+
+def test_generation_readiness_bounds_a_stalled_probe_by_the_configured_deadline(monkeypatch, tmp_path) -> None:
+    # A provider can ignore its own timeout. The readiness check must still cancel it.
+    cancelled = asyncio.Event()
+
+    async def stalled_probe(_model, /, *, timeout_seconds: float, model_settings=None) -> None:
+        assert timeout_seconds == 0.05
+        assert model_settings is None
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=1)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr("powercontext.builtin.inference.pydantic_ai.probe_pydantic_ai_model", stalled_probe)
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime.db'}"),
+            inference=InferenceConfig(generation_model="test", generation_timeout_seconds=0.05),
+            mcp=McpConfig(enabled=False),
+        )
+    )
+    with TestClient(app) as client:
+        response = client.get("/health/ready")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert response.json()["checks"]["inference.generation"] == "timeout"
+    assert cancelled.is_set()
 
 
 def test_server_factory_applies_generation_model_settings_to_readiness(monkeypatch, tmp_path) -> None:

@@ -173,13 +173,13 @@ sys.addaudithook(audit)
             "." + status["host_id"]
         )
     assert codex["plugin_version"] == "1.0.9" and codex["update_available"]
-    assert codex["plugin_enabled"] is True and codex["capture_prompts"]
+    assert codex["plugin_enabled"] is True and codex["capture_prompts"] is None
     assert minimax["plugin_version"] == "0.2.0" and not minimax["update_available"]
     assert minimax["plugin_enabled"] is None and minimax["capture_prompts"] is False
     assert before == {file: file.stat().st_mtime_ns for file in home.rglob("*")}
 
 
-@pytest.mark.parametrize("broken", ["xml", "cycle"])
+@pytest.mark.parametrize("broken", ["xml", "cycle", "date", "encoding", "key"])
 def test_broken_codex_app_plist_does_not_abort_other_host(
     home: Path, monkeypatch: pytest.MonkeyPatch, broken: str
 ) -> None:
@@ -189,7 +189,15 @@ def test_broken_codex_app_plist_does_not_abort_other_host(
         plist.parent.mkdir(parents=True)
         plist.symlink_to(plist.name)
     else:
-        _write(plist, '<?xml version="1.0"?><plist>')
+        _write(
+            plist,
+            {
+                "xml": '<?xml version="1.0"?><plist>',
+                "date": "<plist><dict><key>Built</key><date>unknown</date></dict></plist>",
+                "encoding": '<?xml version="1.0" encoding="not-an-encoding"?><plist><dict/></plist>',
+                "key": "<plist><key>stray</key></plist>",
+            }[broken],
+        )
     binary = plist.parent / "Resources/codex"
     _write(binary, "#!/bin/sh\nexit 1")
     binary.chmod(0o700)
@@ -204,6 +212,49 @@ def test_broken_codex_app_plist_does_not_abort_other_host(
     assert codex["host_version"] is None
     assert agents.revalidate_instance("codex", codex["instance_ref"]).executable == binary
     assert minimax["integration_status"] == "configured"
+
+
+@pytest.mark.parametrize("app", ["Codex.app", "ChatGPT.app"])
+def test_codex_embedded_cli_is_found_only_inside_the_app(home: Path, monkeypatch: pytest.MonkeyPatch, app: str) -> None:
+    (home / ".local/bin/codex").unlink()
+    _codex(home)
+    monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_PREFIXES", ())
+    monkeypatch.setattr(agents.agent_hosts.sys, "platform", "darwin")
+    contents = home / "Applications" / app / "Contents"
+    _write(
+        contents / "Info.plist",
+        "<plist><dict><key>CFBundleIdentifier</key><string>com.openai.codex</string>"
+        "<key>CFBundleShortVersionString</key><string>26.1111.21308</string></dict></plist>",
+    )
+    binary = contents / "Resources/codex-cli/bin/codex"
+    _write(binary, "#!/bin/sh\nexit 1")
+    binary.chmod(0o700)
+    found = agents.discover(["codex"])["hosts"][0]
+    assert found["host_version"] == "26.1111.21308" and found["supported_actions"] == ["verify"]
+    assert agents.revalidate_instance("codex", found["instance_ref"]).executable == binary
+    binary.rename(home / "outside")
+    binary.symlink_to(home / "outside")
+    missing = agents.discover(["codex"])["hosts"][0]
+    assert missing["install_state"] == "config_only_cli_not_found" and missing["supported_actions"] == []
+
+
+def test_codex_standalone_resolves_current_release_and_rejects_redirects(home: Path) -> None:
+    _codex(home)
+    launcher = home / ".local/bin/codex"
+    install = home / ".codex/packages/standalone"
+    binary = install / "versions/1.2.3/bin/codex"
+    binary.parent.mkdir(parents=True)
+    launcher.rename(binary)
+    (install / "current").symlink_to("versions/1.2.3")
+    launcher.symlink_to(install / "current/bin/codex")
+    found = _launch(home)["hosts"][0]
+    assert found["supported_actions"] == ["verify"]
+    assert agents.revalidate_instance("codex", found["instance_ref"]).executable == binary
+    (install / "current").unlink()
+    (install / "current").symlink_to((install / "versions/1.2.3").rename(home / "outside"))
+    current = agents.discover(["codex"])["hosts"][0]
+    if current["supported_actions"]:
+        assert agents.revalidate_instance("codex", current["instance_ref"]).executable != home / "outside/bin/codex"
 
 
 def test_missing_default_and_standard_mcp_do_not_establish_plugin_ownership(home: Path) -> None:
@@ -277,6 +328,42 @@ def test_bad_host_isolated(home: Path, broken: str) -> None:
     assert minimax["instance_ref"] is None and minimax["supported_actions"] == []
 
 
+@pytest.mark.parametrize(
+    ("config", "plugin_enabled"),
+    [
+        ("[features]\nplugins = false", False),
+        ('[plugins."powercontext@powercontext".mcp_servers.powercontext]\nenabled = false', True),
+    ],
+)
+def test_codex_disabled_native_mcp_does_not_use_saved_credentials(
+    home: Path, config: str, plugin_enabled: bool
+) -> None:
+    root = _codex(home, helper=True)
+    saved = root / "powercontext/credentials.json"
+    _write(saved, {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT})
+    saved.chmod(0o600)
+    initial = _launch(home)["hosts"][0]
+    assert initial["credential_status"] == "configured"
+    with (root / "config.toml").open("a") as fp:
+        fp.write("\n" + config + "\n")
+    disabled = _launch(home)["hosts"][0]
+    assert disabled["integration_status"] == "disabled"
+    assert disabled["plugin_enabled"] is plugin_enabled
+    assert disabled["credential_status"] == "not_applicable"
+    assert disabled["supported_actions"] == []
+    with pytest.raises(protocol.OpsError, match="instance_changed"):
+        agents.revalidate_instance("codex", initial["instance_ref"])
+
+
+def test_capture_is_unknown_without_a_host_setting_and_false_when_disabled(home: Path) -> None:
+    _codex(home)
+    assert _launch(home)["hosts"][0]["capture_prompts"] is None
+    assert _launch(home, POWERCONTEXT_CODEX_CAPTURE_PROMPTS="false")["hosts"][0]["capture_prompts"] is False
+    assert _launch(home, POWERCONTEXT_CODEX_CAPTURE_PROMPTS="true")["hosts"][0]["capture_prompts"] is True
+    _codex(home, enabled=False)
+    assert _launch(home, POWERCONTEXT_CODEX_CAPTURE_PROMPTS="true")["hosts"][0]["capture_prompts"] is False
+
+
 def test_revalidate_rejects_replaced_root_and_ambiguous_cache(home: Path) -> None:
     root = _codex(home, enabled=False)
     original = agents.discover(["codex"])["hosts"][0]
@@ -290,6 +377,36 @@ def test_revalidate_rejects_replaced_root_and_ambiguous_cache(home: Path) -> Non
     (root / "plugins/cache/powercontext/powercontext/0.9.0").mkdir()
     with pytest.raises(protocol.OpsError, match="instance_changed"):
         agents.revalidate_instance("codex", current["instance_ref"])
+
+
+@pytest.mark.parametrize("disabled", [True, False])
+def test_closed_wal_database_reports_minimax_plugin_state_without_side_effects(home: Path, disabled: bool) -> None:
+    if not hasattr(sqlite3.Connection, "deserialize"):
+        pytest.skip("SQLite deserialization unavailable")
+    root = _minimax(home)
+    private = root / "mcp.json"
+    data = json.loads(private.read_bytes())
+    data["mcpServers"]["powercontext"]["enabled"] = False
+    _write(private, data)
+    path = root / "v2/sqlite/runtime-state.sqlite"
+    path.parent.mkdir(parents=True)
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        db.execute("CREATE TABLE local_runtime_plugin_local_disabled (canonical_root TEXT)")
+        if disabled:
+            db.execute(
+                "INSERT INTO local_runtime_plugin_local_disabled VALUES (?)", (str(root / "plugins/powercontext"),)
+            )
+        db.commit()
+    finally:
+        db.close()
+    before = path.read_bytes()
+    assert before[18:20] == bytes([2, 2])
+    status = _launch(home)["hosts"][1]
+    assert status["plugin_enabled"] is not disabled
+    assert status["integration_status"] == ("disabled" if disabled else "configured")
+    assert path.read_bytes() == before and list(path.parent.iterdir()) == [path]
 
 
 def test_disabled_minimax_plugin_does_not_disable_independent_private_mcp(home: Path) -> None:
@@ -576,6 +693,16 @@ def test_credential_redirect_revokes_previous_instance(home: Path) -> None:
     rejected = _launch(home)["hosts"][0]
     assert rejected["integration_status"] == "unreadable_config"
     assert rejected["instance_ref"] is None and rejected["supported_actions"] == []
+
+
+@pytest.mark.parametrize("value", ["secret", "Bearer secret ", "Bearer", "Bearer two tokens"])
+def test_minimax_rejects_headers_that_are_not_literal_bearer_credentials(home: Path, value: str) -> None:
+    path = home / ".minimax/mcp.json"
+    entry = {"type": "streamable-http", "url": _ENDPOINT + "/mcp", "headers": {"authorization": value}}
+    _write(path, {"mcpServers": {"powercontext": entry}})
+    path.chmod(0o600)
+    status = _launch(home)["hosts"][1]
+    assert status["credential_status"] == "invalid" and status["integration_status"] == "needs_repair"
 
 
 def test_minimax_private_credentials_are_redacted_and_permission_checked(home: Path) -> None:

@@ -36,6 +36,16 @@ def private_enabled(private: dict[str, Any] | None) -> bool:
 
 
 def mcp_entry(config: dict[str, Any], *, required: bool = False) -> dict[str, Any] | None:
+    entry = parse_mcp_entry(config, required=required)
+    if entry:
+        for key, value in entry.get("headers", {}).items():
+            if key.lower() == "authorization":
+                normalize_authorization(value)
+    return entry
+
+
+def parse_mcp_entry(config: dict[str, Any], *, required: bool = False) -> dict[str, Any] | None:
+    """Validate the entry structure separately from the health of its literal Authorization header."""
     servers = config.get("mcpServers", {})
     if not isinstance(servers, dict):
         raise SetupError("MiniMax mcpServers must be a JSON object")
@@ -57,8 +67,6 @@ def mcp_entry(config: dict[str, Any], *, required: bool = False) -> dict[str, An
     authorization = [value for key, value in headers.items() if key.lower() == "authorization"]
     if len(authorization) > 1:
         raise SetupError("MiniMax MCP has duplicate Authorization headers")
-    if authorization:
-        normalize_authorization(authorization[0])
     return entry
 
 

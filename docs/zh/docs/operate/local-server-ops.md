@@ -11,6 +11,29 @@ Ops 为个人 Server 提供非交互式的配置与服务管理入口，复用 `
 - **职责边界**：Ops 管理已准备就绪的 Server 环境，不运行 HTTP API，也不新增常驻进程。安装与修复流程见[受管本地 Server 安装](managed-local-server.md)。
 - **版本匹配**：包含 `isolated_runtime=true` 的受管服务注册须使用随包 Ops 或匹配版本的服务工具管理，旧版 CLI 会拒绝接管。
 
+## 离线发现 Agent（协议 v2）
+
+运行 `python -m powercontext.ops --host-only` 可检查当前用户的 Codex 和 MiniMax Code 默认配置，无需 Server、目标文件、资源目录或状态目录。通过标准输入发送一行 UTF-8 JSON。
+
+```json
+{"protocol_version":2,"request_id":"discover-1","action":"agent_discover","hosts":["codex","minimax"],"refresh_host_versions":false}
+```
+
+示例包含两个可选字段。每个宿主最多出现一次。省略 `hosts` 时，macOS 和 Linux（arm64 或 x86_64）默认检查两个宿主，其他平台返回空列表。在其他平台显式指定宿主会返回 `unsupported_on_platform`。刷新时也只重新读取静态版本信息。发现操作不会启动 Agent 或连接 Server。
+
+成功的 `result` 包含 `schema_version: 1`、`hosts` 和 `other_configurations`。请逐个查看宿主结果。
+
+| 字段 | 含义 |
+| --- | --- |
+| `install_state` | `installed`、`config_only_cli_not_found`、`not_installed` 或 `unsupported_on_platform`。只搜索已知位置。 |
+| `integration_status` | `not_installed`、`installed_not_configured`、`configured`、`disabled`、`needs_repair`、`unreadable_config` 或 `unsupported_on_platform`。配置状态无法证明实际使用成功。 |
+| `credential_status` | `configured`、`not_configured`、`invalid`、`unsafe_permissions`、`url_mismatch` 或 `not_applicable`。仅当已启用的原生入口选用了保存的凭据时，才将该凭据计为已配置。 |
+| `plugin_enabled` | 布尔值，缺失或未知时为 `null`。MiniMax 插件停用时，独立的私有 MCP 连接仍可生效。 |
+| `capture_prompts` | 不支持或已停用采集时为 `false`。对已启用的 Codex 钩子，返回 Ops 可见的显式设置，未知时为 `null`。Desktop 会清理辅助进程的环境。该字段无法证明某次提示词已被采集。 |
+| `supported_actions` | 空列表，或对符合条件的目标返回 `["verify"]`。执行前需复核不透明的 `instance_ref`。发现操作不授予修改配置的权限。 |
+
+未知版本保留为 `null`。一个宿主的文件损坏不影响另一个宿主的检查。MiniMax 的 WAL 非空时，插件启用状态保持未知。数据库已关闭且没有待合并的 WAL 数据时，Ops 仅查询私有内存副本。
+
 ## 绑定目标与启动方式
 
 可信调用方在启动时通过 `--target-file` 与 `--state-dir` 指定目标文件和状态目录（JSON 请求体不可替换可执行文件、配置文件或状态目录路径）。目标文件显式绑定 Server 解释器与包版本，不从 Ops 自身环境推断目标身份。
@@ -54,7 +77,7 @@ python -m powercontext.ops --target-file /absolute/target.json --state-dir /abso
 
 ## 请求协议与操作确认
 
-每条请求均需包含 `protocol_version: 1`、`request_id` 与 `action`：
+每条 Server 运维请求均需包含 `protocol_version: 1`、`request_id` 与 `action`：
 
 | action | 其他输入 | 行为 |
 | --- | --- | --- |
