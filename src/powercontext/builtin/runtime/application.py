@@ -1126,6 +1126,7 @@ class ScopedStatisticsApplication:
                     "estimator_id": measurement.estimator.estimator_id,
                     "outcome": "failure",
                     "unit": "statistics",
+                    "input_item_count": 1,
                 },
             )
 
@@ -1401,6 +1402,7 @@ class ScopedContextApplication:
                         "outcome": "failure",
                         "unit": "statistics",
                         "exception_type": type(error).__name__,
+                        "input_item_count": 1,
                     },
                 )
         return result
@@ -4840,6 +4842,9 @@ class BuiltinRuntime:
         self._owner_write_transactions = owner_write_transactions
         self._handoff_committer = handoff_committer
         self._capabilities = capabilities
+        self.vector_readiness = (
+            None if atomic_memory_application is None else atomic_memory_application.vector_readiness
+        )
         self._source_processing_families = source_processing_families
         self._extraction_diagnostics = extraction_diagnostics
         self._review_service = review_service
@@ -5004,7 +5009,18 @@ class BuiltinRuntime:
 
     async def capabilities(self) -> RuntimeCapabilities:
         async with self._operation():
-            return self._capabilities
+            status, modes = self.vector_capabilities()
+            return self._capabilities.model_copy(update={"vector_backfill": status, "memory_search_modes": modes})
+
+    def vector_capabilities(self):
+        """Read status and Atomic search modes from the same in-memory snapshot."""
+        modes = self._capabilities.memory_search_modes
+        if self.vector_readiness is None:
+            return None, modes
+        snapshot = self.vector_readiness.snapshot
+        if snapshot.atomic_memory.pending:
+            modes = tuple(mode for mode in modes if mode not in {"vector", "hybrid"})
+        return snapshot.as_dict(), modes
 
     def extraction_status(self) -> ExtractionStatus | None:
         """Read local observations without querying storage or calling a model."""

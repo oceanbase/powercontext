@@ -233,7 +233,7 @@ class AsyncDatabase:
         natively, not by cancelling SQLAlchemy (which invalidates its connection
         and destroys a StaticPool's in-memory database). A step that expires
         before the body commits raises ``ModelUsageAttemptExpired``; only the
-        model-usage consumer retries that rollback-safe outcome.
+        usage recorders retry that rollback-safe outcome.
         """
 
         deadline = asyncio.get_running_loop().time() + timeout_seconds
@@ -282,6 +282,19 @@ class AsyncDatabase:
         """Use ``bound`` when supplied, otherwise own a transaction."""
 
         return self.transaction() if bound is None else nullcontext(bound)
+
+    async def wait_for_idle(self, timeout_seconds: float) -> None:
+        """Give active transactions a bounded head start without reserving a connection.
+
+        This is a scheduling hint only. New transactions can enter at any time.
+        """
+        async with self._state_changed:
+            if self._active_transactions:
+                try:
+                    async with asyncio.timeout(timeout_seconds):
+                        await self._state_changed.wait_for(lambda: self._active_transactions == 0)
+                except TimeoutError:
+                    pass
 
     async def ping(self) -> None:
         """Verify that the configured database can execute a trivial query."""

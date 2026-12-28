@@ -162,22 +162,26 @@ def test_nonpositive_test_timeout_is_rejected_before_collection(tmp_path: Path, 
     assert not output.exists()
 
 
-@pytest.mark.parametrize("seconds,complete", [(5, False), (15, True)])
-def test_test_timeout_includes_cleanup_but_not_collection(tmp_path: Path, seconds: int, complete: bool) -> None:
-    write_suite(tmp_path, 1)
+@pytest.mark.parametrize("seconds,complete", [(2, False), (8, True)])
+def test_test_timeout_includes_cleanup_but_not_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int, complete: bool
+) -> None:
+    # Ensure CI-only PYTEST_ADDOPTS flags in the caller environment do not break isolated runs.
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--require-dsh-config-runtime --require-claude-code-python-floor")
+    write_suite(tmp_path, 1, backend="seekdb")
     (tmp_path / "conftest.py").write_text(
         "import time\n"
         "import pytest\n"
         "def pytest_collection_modifyitems(config, items):\n"
-        "    if config.option.collectonly: time.sleep(6)\n"
+        "    if config.option.collectonly: time.sleep(2.5)\n"
         "@pytest.fixture(autouse=True)\n"
         "def cleanup():\n"
         "    yield\n"
-        "    time.sleep(8)\n",
+        "    time.sleep(3.5)\n",
         encoding="utf-8",
     )
     output = tmp_path / "deadline"
-    result = run_runner(tmp_path, output, "--test-timeout", str(seconds))
+    result = run_runner(tmp_path, output, "--test-timeout", str(seconds), backend="seekdb")
 
     assert result.returncode == (0 if complete else 1), result.stdout + result.stderr
     report = json.loads((output / "summary.json").read_text())
@@ -187,6 +191,7 @@ def test_test_timeout_includes_cleanup_but_not_collection(tmp_path: Path, second
     assert (tmp_path / "executed.txt").read_text().splitlines() == report["collected_nodes"]
     if not complete:
         assert "FAIL exit=124" in result.stdout
+        assert "FAIL exit=124" in (output / "001" / "result.txt").read_text()
         assert "PASSED" in (output / "001" / "pytest.log").read_text()
 
 

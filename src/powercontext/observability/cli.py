@@ -540,13 +540,20 @@ def connect(
         _failure(error)
 
 
-def _sampled_request(server_url: str, headers: dict[str, str]) -> None:
-    deadline = time.monotonic() + 20
+def _sampled_request(
+    server_url: str,
+    headers: dict[str, str],
+    *,
+    timeout_seconds: float = 20.0,
+    poll_interval_seconds: float = 1.0,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         try:
             response = httpx.get(server_url + "/v1/capabilities", headers=headers, timeout=3, trust_env=False)
         except httpx.TransportError:
-            time.sleep(1)
+            if poll_interval_seconds > 0:
+                time.sleep(poll_interval_seconds)
             continue
         if response.status_code == 200:
             return
@@ -554,8 +561,11 @@ def _sampled_request(server_url: str, headers: dict[str, str]) -> None:
             raise ObservabilityError(  # noqa: TRY003
                 "Server capabilities request failed; check Server address and observation credentials"
             )
-        time.sleep(1)
-    raise ObservabilityError("Server did not become available within 20 seconds; check its startup and address")  # noqa: TRY003
+        if poll_interval_seconds > 0:
+            time.sleep(poll_interval_seconds)
+    raise ObservabilityError(  # noqa: TRY003
+        f"Server did not become available within {timeout_seconds:g} seconds; check its startup and address"
+    )
 
 
 def _json(client: httpx.Client, path: str, **params):
@@ -657,9 +667,16 @@ def _inspect(client: httpx.Client, state: dict[str, Any]) -> None:
     typer.echo("Use check --exercise to verify delivery for one new sampled request.")
 
 
-def _verify_delivery(client: httpx.Client, state: dict[str, Any], trace_id: str) -> None:
+def _verify_delivery(
+    client: httpx.Client,
+    state: dict[str, Any],
+    trace_id: str,
+    *,
+    timeout_seconds: float = 60.0,
+    poll_interval_seconds: float = 1.0,
+) -> None:
     started = time.time()
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         trace = client.get("/tempo/api/traces/" + trace_id, headers={"Accept": "application/json"})
         logs = _json(
@@ -679,7 +696,8 @@ def _verify_delivery(client: httpx.Client, state: dict[str, Any], trace_id: str)
         )
         if trace.status_code == 200 and logs["data"]["result"] and matching_exemplar:
             return
-        time.sleep(1)
+        if poll_interval_seconds > 0:
+            time.sleep(poll_interval_seconds)
     raise ObservabilityError(  # noqa: TRY003
         "End-to-end delivery timed out; inspect Server tracing/export dependency, Collector, log directory and scrape target"
     )

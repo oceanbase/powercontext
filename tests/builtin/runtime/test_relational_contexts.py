@@ -203,9 +203,9 @@ def test_invalid_scopes_are_rejected_without_changing_cached_resources(scope_id:
             with pytest.raises(ValueError, match=message):
                 await contexts.get(invalid_scope)
             with pytest.raises(ValueError, match=message):
-                await contexts.estimate_recall_tokens(
-                    invalid_scope, PreparedContextBuild(context=PreparedContextBuilder().empty(), origins=())
-                )
+                await contexts.estimate_recall_tokens([
+                    (invalid_scope, PreparedContextBuild(context=PreparedContextBuilder().empty(), origins=()))
+                ])
             with pytest.raises(ValueError, match=message):
                 await contexts.process_memory(invalid_scope, 1)
             with pytest.raises(ValueError, match=message):

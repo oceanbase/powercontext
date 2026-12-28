@@ -3353,17 +3353,47 @@ export interface components {
             tag_match?: components["schemas"]["TagMatch"];
             /** @default 20 */
             limit: number;
+            /** @description Minimum cosine similarity for vector matches. Set mode to vector or hybrid to apply it. The default text mode ignores it. In vector and hybrid modes, omit it or pass null to use the default (0.3). With approximate vector search, coverage depends on the candidates found by the index. Text matching, the final limit, and any configured reranker still apply. */
+            min_similarity?: number | null;
         };
         AtomicMemorySearchHit: {
             memory: components["schemas"]["AtomicMemoryRecord"];
-            /** @description Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. */
+            /** @description Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits. */
             score: number;
             matched_by: ("text" | "vector")[];
+            scores?: components["schemas"]["AtomicMemoryChannelScores"];
+        };
+        /** @description The values measured for each channel of one hit. Only the channels in matched_by are present. */
+        AtomicMemoryChannelScores: {
+            text?: components["schemas"]["AtomicMemoryTextScore"];
+            vector?: components["schemas"]["AtomicMemoryVectorScore"];
+        };
+        AtomicMemoryTextScore: {
+            /** @description The lexical score normalized to 0 to 1, where higher is a stronger match. */
+            relevance: number;
+            /** @description The score as the lexical backend reported it. Its range depends on the backend. */
+            raw: number;
+            /** @description The lexical backend that produced raw. */
+            metric: string;
+        };
+        AtomicMemoryVectorScore: {
+            /** @description Cosine similarity between the query and the memory vectors. Higher is a stronger match. */
+            similarity: number;
+            /** @description The Euclidean distance between the unit vectors, as the index reported it. */
+            distance: number;
         };
         SearchAtomicMemoryResponse: {
             mode: components["schemas"]["AtomicMemorySearchMode"];
+            fusion?: components["schemas"]["AtomicMemorySearchFusion"];
+            /** @description True when a reranker decided the order of hits. score is the RRF value of each hit before that step, so it does not follow the order. */
+            reranked?: boolean;
             hits: components["schemas"]["AtomicMemorySearchHit"][];
         };
+        /**
+         * @description How the text and vector channels are combined into score.
+         * @enum {string}
+         */
+        AtomicMemorySearchFusion: "rrf";
         MergeAtomicMemoryRequest: {
             scope_id: string;
             inputs: components["schemas"]["AtomicMemoryInput"][];
@@ -4195,6 +4225,10 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        GetCapabilitiesRequest: {
+            /** @default false */
+            include_vector_backfill: boolean;
+        };
         Capabilities: {
             /** @default {} */
             prompts: {
@@ -4234,8 +4268,18 @@ export interface components {
             /** @description Whether exact evidence can be generated into an inspectable Handoff Draft. */
             handoff_generation: boolean;
             search_modes: components["schemas"]["MemorySearchMode"][];
+            /** @description In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness. */
+            vector_backfill?: {
+                [key: string]: components["schemas"]["FamilyVectorBackfill"];
+            } | null;
             context_versions: components["schemas"]["PreparedContextSchema"][];
             context_protection?: components["schemas"]["ContextProtectionCapabilities"];
+        };
+        FamilyVectorBackfill: {
+            /** @enum {string} */
+            status: "absent" | "running" | "verifying" | "failed" | "ready";
+            /** @description Sanitized failure category when status is failed, otherwise null. */
+            last_error_code: string | null;
         };
         ExtractionStatus: {
             /**
@@ -8307,7 +8351,10 @@ export interface operations {
     };
     get_capabilities: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include per-family vector backfill status. Omitted by default for older clients. */
+                include_vector_backfill?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -8326,6 +8373,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            422: components["responses"]["InvalidRequest"];
             503: components["responses"]["Unavailable"];
         };
     };

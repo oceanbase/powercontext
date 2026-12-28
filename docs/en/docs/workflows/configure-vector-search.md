@@ -28,6 +28,9 @@ export POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_SEND_DIMENSIONS=false
 
 ## 2. Start the Server
 
+For an existing managed database enabling embedding for the first time, complete the storage preparation in
+[Online vector backfill](../operate/vector-backfill.md) before starting.
+
 ```bash
 powercontext server run
 ```
@@ -48,9 +51,10 @@ separately. See [Configure models](../get-started/configure-models.md). Search i
 `hits[].memory.artifact`, and vector hits include `vector` in `matched_by`. Explicit vector/hybrid modes fail when
 vectors are unavailable rather than silently falling back.
 
-When enabling or changing an embedding profile, stop normal service and rebuild the current projection using the
-[Atomic Memory migration guide](../operate/atomic-memory-migration.md). Rebuilding preserves Artifact identities,
-content revisions, and state versions. Do not change a profile ID or dimension just to bypass a mismatch.
+For an existing managed Server enabling its first embedding profile, prepare storage with `db-migrate` before
+starting the Server, then let Runtime compute historical vectors online. See [Online vector backfill](../operate/vector-backfill.md).
+Switching or disabling the embedding profile is outside that workflow; do not change the profile ID or dimension
+to bypass a mismatch.
 
 Atomic Memory currently uses exact L2 distance for ordinary vector search and extraction threshold enumeration.
 Search limits returned results; extraction returns every eligible threshold match. Work grows with eligible vector

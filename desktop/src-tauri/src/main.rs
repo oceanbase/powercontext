@@ -15,6 +15,14 @@
  */
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-fn main() {
+fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().skip(1).eq(["--provision-ops"]) {
+        return match powercontext_desktop::ops_bridge::install_windows_ops() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(_) => std::process::ExitCode::FAILURE,
+        };
+    }
     powercontext_desktop::run();
+    std::process::ExitCode::SUCCESS
 }

@@ -1648,6 +1648,224 @@
       ]
     },
     {
+      "id": "prompt-recall-can-be-disabled",
+      "description": "POWERCONTEXT_CLAUDE_PROMPT_RECALL turns preparation off: the prompt is captured, and only the task outcome guidance is added.",
+      "steps": [
+        {
+          "hook": "hooks/user_prompt_submit.py",
+          "environment": {
+            "POWERCONTEXT_CLAUDE_PROMPT_RECALL": "false"
+          },
+          "payload": {
+            "session_id": "session-a",
+            "transcript_path": "$HOME/.claude/projects/workspace/session-a.jsonl",
+            "cwd": "$CWD",
+            "permission_mode": "default",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "Which service owns the retry budget?",
+            "prompt_id": "prompt-1"
+          },
+          "server": {
+            "POST /v1/scope-bindings/resolve": [
+              "scope"
+            ],
+            "POST /v1/context/prepare": [
+              "ready"
+            ],
+            "POST /v1/sources/content": [
+              "accepted"
+            ]
+          },
+          "expected": {
+            "exit_code": 0,
+            "requests": [
+              {
+                "method": "POST",
+                "path": "/v1/scope-bindings/resolve",
+                "headers": "client",
+                "body": {
+                  "binding_keys": [
+                    {
+                      "external_id": "session-a",
+                      "integration": "claude-code",
+                      "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "claude-code",
+                      "kind": "workspace"
+                    }
+                  ],
+                  "explicit_scope_id": null
+                }
+              },
+              {
+                "method": "POST",
+                "path": "/v1/sources/content",
+                "headers": "client-dream-contract",
+                "body": {
+                  "content": "Which service owns the retry budget?",
+                  "metadata": {
+                    "cwd": "$CWD",
+                    "event": "user_prompt_submit",
+                    "origin": "claude-code",
+                    "prompt_id": "prompt-1",
+                    "session_id": "session-a"
+                  },
+                  "scope_id": "scope-characterized",
+                  "source_id": "claude-code-user-prompt:4cd974a539592f6cc22c0c26649b048fafd8bc9056fed1f307c7948cb8c9c0b9"
+                }
+              }
+            ],
+            "stdout": [
+              {
+                "hookSpecificOutput": {
+                  "additionalContext": "PowerContext task outcome guidance: Only when the task is actually complete or explicitly interrupted, call the PowerContext record_task_outcome tool if available. Skip it on intermediate turns. A prompt boundary, Stop, or session end alone is insufficient. Report the actual status and omit secrets.",
+                  "hookEventName": "UserPromptSubmit"
+                }
+              }
+            ],
+            "stderr": [],
+            "state": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "prompt-recall-option-can-be-disabled",
+      "description": "The prompt_recall user option turns preparation off and keeps capture.",
+      "steps": [
+        {
+          "hook": "hooks/user_prompt_submit.py",
+          "environment": {
+            "CLAUDE_PLUGIN_OPTION_PROMPT_RECALL": "false"
+          },
+          "payload": {
+            "session_id": "session-a",
+            "transcript_path": "$HOME/.claude/projects/workspace/session-a.jsonl",
+            "cwd": "$CWD",
+            "permission_mode": "default",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "Which service owns the retry budget?",
+            "prompt_id": "prompt-1"
+          },
+          "server": {
+            "POST /v1/scope-bindings/resolve": [
+              "scope"
+            ],
+            "POST /v1/context/prepare": [
+              "ready"
+            ],
+            "POST /v1/sources/content": [
+              "accepted"
+            ]
+          },
+          "expected": {
+            "exit_code": 0,
+            "requests": [
+              {
+                "method": "POST",
+                "path": "/v1/scope-bindings/resolve",
+                "headers": "client",
+                "body": {
+                  "binding_keys": [
+                    {
+                      "external_id": "session-a",
+                      "integration": "claude-code",
+                      "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "claude-code",
+                      "kind": "workspace"
+                    }
+                  ],
+                  "explicit_scope_id": null
+                }
+              },
+              {
+                "method": "POST",
+                "path": "/v1/sources/content",
+                "headers": "client-dream-contract",
+                "body": {
+                  "content": "Which service owns the retry budget?",
+                  "metadata": {
+                    "cwd": "$CWD",
+                    "event": "user_prompt_submit",
+                    "origin": "claude-code",
+                    "prompt_id": "prompt-1",
+                    "session_id": "session-a"
+                  },
+                  "scope_id": "scope-characterized",
+                  "source_id": "claude-code-user-prompt:4cd974a539592f6cc22c0c26649b048fafd8bc9056fed1f307c7948cb8c9c0b9"
+                }
+              }
+            ],
+            "stdout": [
+              {
+                "hookSpecificOutput": {
+                  "additionalContext": "PowerContext task outcome guidance: Only when the task is actually complete or explicitly interrupted, call the PowerContext record_task_outcome tool if available. Skip it on intermediate turns. A prompt boundary, Stop, or session end alone is insufficient. Report the actual status and omit secrets.",
+                  "hookEventName": "UserPromptSubmit"
+                }
+              }
+            ],
+            "stderr": [],
+            "state": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "prompt-recall-and-capture-can-be-disabled",
+      "description": "With prompt recall and capture both off, the prompt hook sends no request and writes nothing.",
+      "steps": [
+        {
+          "hook": "hooks/user_prompt_submit.py",
+          "environment": {
+            "POWERCONTEXT_CLAUDE_PROMPT_RECALL": "false",
+            "POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS": "false"
+          },
+          "payload": {
+            "session_id": "session-a",
+            "transcript_path": "$HOME/.claude/projects/workspace/session-a.jsonl",
+            "cwd": "$CWD",
+            "permission_mode": "default",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "Which service owns the retry budget?",
+            "prompt_id": "prompt-1"
+          },
+          "server": {
+            "POST /v1/scope-bindings/resolve": [
+              "scope"
+            ],
+            "POST /v1/context/prepare": [
+              "ready"
+            ],
+            "POST /v1/sources/content": [
+              "accepted"
+            ]
+          },
+          "expected": {
+            "exit_code": 0,
+            "requests": [],
+            "stdout": [],
+            "stderr": [],
+            "state": {}
+          }
+        }
+      ]
+    },
+    {
       "id": "code-and-assembly-options-reach-prepare",
       "description": "The include-code and context-assembly settings are sent with the preparation.",
       "steps": [

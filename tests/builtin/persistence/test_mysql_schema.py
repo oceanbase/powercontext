@@ -44,6 +44,7 @@ from powercontext.builtin.persistence.tables import (
     SKILL_PACKAGES_TABLE,
     SOURCE_CURSORS_TABLE,
     SOURCES_TABLE,
+    VECTOR_BACKFILL_STATE_TABLE,
 )
 
 INNODB_MAX_INDEX_BYTES = 3072
@@ -194,13 +195,12 @@ def test_documented_obloader_restore_layers_are_parent_first() -> None:
         )
         for guide in restore_guides
     )
-    assert all(len(restore_layers) == 4 for restore_layers in restore_plans)
+    assert all(restore_plans)
     assert len(set(restore_plans)) == 1
 
     restore_layers = restore_plans[0]
-    _assert_restore_layers_are_parent_first(
-        restore_layers, tuple(table for table in BUILTIN_TABLES if table.name != "pc_artifact_vectors")
-    )
+    restore_tables = tuple(table for table in BUILTIN_TABLES if table.name != "pc_artifact_vectors")
+    _assert_restore_layers_are_parent_first(restore_layers, (*restore_tables, VECTOR_BACKFILL_STATE_TABLE))
 
 
 def test_every_mysql_utf8mb4_key_stays_below_the_innodb_limit() -> None:
