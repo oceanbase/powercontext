@@ -283,10 +283,10 @@ def test_delayed_recall_accounting_preserves_scope_retention_bound(monkeypatch: 
         started = asyncio.Event()
         release = asyncio.Event()
 
-        async def paused_estimate(self, scope_id, build):
+        async def paused_estimate(self, builds):
             started.set()
             await release.wait()
-            return await original(self, scope_id, build)
+            return await original(self, builds)
 
         monkeypatch.setattr(RelationalContexts, "estimate_recall_tokens", paused_estimate)
         config = BuiltinConfig(
@@ -375,7 +375,10 @@ def test_prepare_isolates_accounting_failure_but_preserves_cancellation(
         ]
         assert failures
         assert all(
-            getattr(record, "exception_type", None) == "RuntimeError" and record.exc_info is None for record in failures
+            getattr(record, "exception_type", None) == "RuntimeError"
+            and getattr(record, "input_item_count", None) == 1
+            and record.exc_info is None
+            for record in failures
         )
         assert private_message not in caplog.text
 
@@ -426,15 +429,17 @@ def test_recall_accounting_shutdown_skips_write_after_drain_timeout(
         writes = 0
         original_record_recall = StatisticsRepository.record_recall
 
-        async def paused_estimate(self, build):
+        async def paused_estimate(self, builds):
             started.set()
             await release.wait()
-            return RecallTokenMeasurement(
-                estimator=character_token_estimator().profile,
-                ready=False,
-                comparable=False,
-                baseline_tokens=0,
-                recalled_tokens=0,
+            return (
+                RecallTokenMeasurement(
+                    estimator=character_token_estimator().profile,
+                    ready=False,
+                    comparable=False,
+                    baseline_tokens=0,
+                    recalled_tokens=0,
+                ),
             )
 
         async def counting_record_recall(self, *args, **kwargs):
@@ -517,7 +522,7 @@ def test_recall_accounting_consumer_cancellation_settles_pending_reads(
 
 
 def test_recall_token_recorder_rejects_nonpositive_bounds() -> None:
-    async def noop_estimate(_scope_id: str, _build) -> RecallTokenMeasurement | None:
+    async def noop_estimate(_builds) -> None:
         return None
 
     async def scenario() -> None:
@@ -576,7 +581,8 @@ def test_recall_accounting_drops_overflow_without_failing_prepare(
                 result = await runtime.statistics.for_scope(scope_id).overview(period=StatisticsPeriod.TODAY)
 
         assert result.recall.totals.preparations == 2
-        assert any("Recall token queue full; record dropped" in record.getMessage() for record in caplog.records)
+        overflow = [record for record in caplog.records if "Recall token queue full" in record.getMessage()]
+        assert [getattr(record, "input_item_count", None) for record in overflow] == [1]
 
     asyncio.run(scenario())
 
@@ -586,32 +592,35 @@ def test_recall_accounting_does_not_resurrect_deleted_scope() -> None:
         started = asyncio.Event()
         release = asyncio.Event()
         scope_id = "scp_deleted_recall"
+        remaining_scope_id = "scp_remaining_recall"
         now = datetime.now(UTC)
 
-        async def paused_estimate(_scope_id: str, _build: PreparedContextBuild) -> RecallTokenMeasurement:
+        async def paused_estimate(builds) -> tuple[RecallTokenMeasurement, ...]:
             started.set()
             await release.wait()
-            return RecallTokenMeasurement(
+            measurement = RecallTokenMeasurement(
                 estimator=character_token_estimator().profile,
                 ready=False,
                 comparable=False,
                 baseline_tokens=0,
                 recalled_tokens=0,
             )
+            return tuple(measurement for _ in builds)
 
         async with SQLiteProfile.open(SQLiteConfig(), tables=(SCOPES_TABLE, RECALL_TOKEN_DAILY_TABLE)) as profile:
             async with profile.database.transaction() as connection:
-                await connection.execute(
-                    insert(SCOPES_TABLE).values(
-                        scope_id=scope_id,
-                        title="Deleted Scope",
-                        summary="Deleted before recall write.",
-                        scope_id_search=scope_id,
-                        title_search="deleted scope",
-                        summary_search="deleted before recall write.",
-                        version=1,
+                for created in (scope_id, remaining_scope_id):
+                    await connection.execute(
+                        insert(SCOPES_TABLE).values(
+                            scope_id=created,
+                            title="Recall Scope",
+                            summary="One is deleted before the recall write.",
+                            scope_id_search=created,
+                            title_search="recall scope",
+                            summary_search="one is deleted before the recall write.",
+                            version=1,
+                        )
                     )
-                )
             recorder = RecallTokenRecorder(
                 profile.database,
                 StatisticsRepository(),
@@ -623,6 +632,7 @@ def test_recall_accounting_does_not_resurrect_deleted_scope() -> None:
             try:
                 build = PreparedContextBuild(context=PreparedContextBuilder().empty(), origins=())
                 recorder.offer(scope_id, build, now.date())
+                recorder.offer(remaining_scope_id, build, now.date())
                 await asyncio.wait_for(started.wait(), timeout=2)
                 async with profile.database.transaction() as connection:
                     await connection.execute(delete(SCOPES_TABLE).where(SCOPES_TABLE.c.scope_id == scope_id))
@@ -635,10 +645,10 @@ def test_recall_accounting_does_not_resurrect_deleted_scope() -> None:
             async with profile.database.transaction() as connection:
                 rows = (
                     await connection.execute(
-                        select(RECALL_TOKEN_DAILY_TABLE).where(RECALL_TOKEN_DAILY_TABLE.c.scope_id == scope_id)
+                        select(RECALL_TOKEN_DAILY_TABLE.c.scope_id, RECALL_TOKEN_DAILY_TABLE.c.preparations)
                     )
                 ).all()
-            assert rows == []
+            assert rows == [(remaining_scope_id, 1)]
 
     asyncio.run(scenario())
 

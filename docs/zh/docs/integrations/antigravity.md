@@ -135,6 +135,18 @@ agy
 
 若要切换到不同的 Server URL，请重新运行 `powercontext setup antigravity --server-url …`，不要只单独设置 `POWERCONTEXT_ANTIGRAVITY_SERVER_URL`：`PreToolUse` 会在 Hook 的 URL 与 `mcp_config.json` 不一致时拒绝 PowerContext MCP 调用。
 
+Hook 与随附的 Scope resolver 依次采用以下来源中第一个已设置的 Server URL：
+
+1. `POWERCONTEXT_ANTIGRAVITY_SERVER_URL`，它不影响 MCP 工具；
+2. setup 保存在插件 `powercontext.json` 中的地址，其次是 `~/.config/powercontext/clients.json` 中的地址；
+3. 插件 `mcp_config.json` 中的地址；
+4. `POWERCONTEXT_CLIENT_SERVER_URL`；
+5. `http://127.0.0.1:8000`。
+
+因此，运行过 setup 后，`POWERCONTEXT_CLIENT_SERVER_URL` 不会让 Hook 改用其他 Server；但省略 `--server-url` 运行 setup 时，setup 仍会读取该变量。未经 setup 安装的插件副本使用自身 `mcp_config.json` 中的地址，未修改时为 `http://127.0.0.1:8000/mcp/`；如需连接其他 Server，请运行 setup。
+
+在更早的版本中，`POWERCONTEXT_CLIENT_SERVER_URL` 会让 Hook 离开 setup 保存的 Server，`PreToolUse` 随后拒绝所有 PowerContext MCP 调用。请重新运行 setup 更新这类安装，并用 `--server-url` 传入要使用的地址（Server 需要认证时还要提供 token），Hook 与 MCP 工具都会使用该 Server。若它不是该变量指向的 Server，新的提示词不会再采集到变量指向的 Server。
+
 ### 关闭提示词召回
 
 每次提交提示词时，`PreInvocation` Hook 会准备上下文并注入当前轮次。若只想停止自动召回、保留提示词采集，可为单次启动设置：
@@ -175,7 +187,7 @@ setup 会以 `0600` 权限保存与 URL 绑定的凭据，并将规范化后的 
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
-| `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` | `http://127.0.0.1:8000` | Hook 使用的 Server base URL（`PreToolUse` 要求与 `mcp_config.json` 一致） |
+| `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` | setup 保存的地址 | Hook 使用的 Server base URL（`PreToolUse` 要求与 `mcp_config.json` 一致） |
 | `POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP` | `false` | 显式允许非环回明文 HTTP |
 | `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID` | 未设置 | 覆盖持久 binding 和 Server 默认 Scope |
 | `POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION` | 未设置 | 覆盖已保存 Hook 凭据的完整 `Bearer <token>` header |

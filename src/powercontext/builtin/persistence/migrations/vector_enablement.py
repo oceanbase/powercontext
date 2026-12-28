@@ -39,7 +39,9 @@ class EmbeddingEnablement(TypedDict):
 
 
 def full_text_bundle(target: MigrationBundle) -> MigrationBundle:
-    return MigrationBundle(target.directory, source_directory=target.source_directory)
+    return MigrationBundle(
+        target.directory, source_directory=target.source_directory, gateway_state=target.gateway_state
+    )
 
 
 def source_configuration(configuration):

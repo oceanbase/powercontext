@@ -35,11 +35,17 @@ from powercontext.builtin.artifacts.topic_memory.search import TopicSearchPlan, 
 from powercontext.builtin.inference import (
     EmbeddingModel,
     EmbeddingResult,
+    InferenceError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     InvalidInferenceOutputError,
 )
 from powercontext.builtin.inference.protocols import embed_query
+from powercontext.builtin.processing_diagnostics import (
+    is_context_overflow,
+    safe_classify_processing_error,
+    safe_log_fields,
+)
 from powercontext.builtin.runtime.vector_readiness import VectorNotReadyError, VectorReadiness
 
 logger = logging.getLogger(__name__)
@@ -241,8 +247,12 @@ class TopicMemorySearcher:
                 embedded = await embed_query(embedding, (query,))
             if len(embedded.vectors) != 1:
                 raise InvalidInferenceOutputError("embed", "provider returned the wrong vector count")
-        except (InferenceUnavailableError, InferenceTimeoutError, TimeoutError) as error:
-            if not allow_fallback:
+        except (InferenceError, TimeoutError) as error:
+            # Text search still answers when the provider is away or the query is too long to embed.
+            only_vectors_lost = isinstance(error, (InferenceUnavailableError, TimeoutError)) or is_context_overflow(
+                error
+            )
+            if not allow_fallback or not only_vectors_lost:
                 if isinstance(error, TimeoutError) and not isinstance(error, InferenceTimeoutError):
                     raise InferenceUnavailableError("embed", "embedding request timed out") from None
                 raise
@@ -257,7 +267,8 @@ class TopicMemorySearcher:
         The same value is the ``topic_memory.search.embedding_fallback`` ``error_code`` and, when a
         preparation asks for a Receipt, its search ``fallback_reason``. RFC 1435 spells this vocabulary
         ``inference_*`` because the failure belongs to the inference provider, not to the channel it
-        was going to feed.
+        was going to feed. A query too long to embed is ``inference_unavailable`` here; the event's
+        ``failure_reason`` tells it from an outage.
         """
 
         return (
@@ -277,6 +288,7 @@ class TopicMemorySearcher:
                 # about why the vector channel was lost.
                 "error_code": self._fallback_reason(error),
                 "unit": "topic-memory",
+                **safe_log_fields(safe_classify_processing_error(error)),
             },
         )
 

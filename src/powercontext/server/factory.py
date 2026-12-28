@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
-from pydantic import TypeAdapter
+from pydantic import SecretStr, TypeAdapter
 from starlette.datastructures import State
 from starlette.middleware import Middleware
 
@@ -110,6 +110,8 @@ from powercontext.server.context import current_principal, current_request_id
 from powercontext.server.cursor_secret import resolve_cursor_secret
 from powercontext.server.dashboard import mount_dashboard
 from powercontext.server.dream_access import DreamAccess
+from powercontext.server.gateway_epoch_api import mount_gateway_epoch_api
+from powercontext.server.gateway_epochs import EpochStore
 from powercontext.server.http_limits import HttpAdmissionMiddleware, HttpRequestBodyLimitMiddleware
 from powercontext.server.identity import ServerIdentityRepository
 from powercontext.server.info import server_info
@@ -448,6 +450,7 @@ def create_server_app(  # noqa: C901
             app.state.capabilities = capabilities
             app.state.capability_provider = current_capabilities
             app.state.server_info = server_info(server_id)
+            await _initialize_gateway_epoch_state(app, runtime, resolved.gateway_state_token, resources, metrics)
             await readiness_probe()
             if metrics is not None:
                 await resources.enter_async_context(readiness_probe.monitor())
@@ -594,6 +597,22 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
             deployment_id=server_id,
         )
     return server_id
+
+
+async def _initialize_gateway_epoch_state(
+    app: FastAPI,
+    runtime: BuiltinRuntime,
+    token: SecretStr | None,
+    resources: AsyncExitStack,
+    metrics: ServerMetrics | None,
+) -> None:
+    if token is None:
+        return
+    store = EpochStore(runtime.primary_database)
+    await store.initialize()
+    await resources.enter_async_context(store.periodic_cleanup(metrics=metrics))
+    app.state.gateway_epoch_store = store
+    mount_gateway_epoch_api(app, store, token.get_secret_value())
 
 
 def _resolve_security_providers(

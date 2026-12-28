@@ -233,7 +233,7 @@ class AsyncDatabase:
         natively, not by cancelling SQLAlchemy (which invalidates its connection
         and destroys a StaticPool's in-memory database). A step that expires
         before the body commits raises ``ModelUsageAttemptExpired``; only the
-        model-usage consumer retries that rollback-safe outcome.
+        usage recorders retry that rollback-safe outcome.
         """
 
         deadline = asyncio.get_running_loop().time() + timeout_seconds
