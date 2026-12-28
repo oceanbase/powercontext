@@ -14,11 +14,12 @@
 
 """Actual OpenCode with the PowerContext plugin bundle against a real PowerContext Server.
 
-`opencode serve` loads the checked-in bundle from its global plugin directory, where setup installs it. npm runs offline
-against a closed registry, so OpenCode's own dependency install fails at once and the bundle's `@opencode-ai/plugin`
-import resolves from the plugin package's development install. The host model and the Server's generation model are
-deterministic local fixtures. These cases establish the local OpenCode, plugin, and Server chain and the plugin's
-documented behavior; they do not qualify live-model behavior or the TUI.
+`opencode serve` loads the checked-in bundle from its global plugin directory, where setup installs it: OpenCode 1 as a
+plugin file, OpenCode 2 as a plugin directory. Under OpenCode 1, npm runs offline against a closed registry, so
+OpenCode's own dependency install fails at once and the bundle's `@opencode-ai/plugin` import resolves from the plugin
+package's development install. OpenCode 2 installs nothing for the bundle. The host model and the Server's generation
+model are deterministic local fixtures. These cases establish the local OpenCode, plugin, and Server chain and the
+plugin's documented behavior; they do not qualify live-model behavior or the TUI.
 """
 
 from __future__ import annotations
@@ -59,16 +60,21 @@ FACT_MARKER = "teal-728"
 FACT = f"In the synthetic orchid project, the verification color is {FACT_MARKER}."
 QUESTION = "Which verification color does the synthetic orchid project use?"
 MODEL = {"providerID": "fixture", "modelID": "fixture"}
+# OpenCode 2 serves its API behind basic authentication with this password.
+PASSWORD = "opencode-service-chain-password"  # noqa: S105 - non-secret test credential.
 
 
 class OpenCodeHost:
-    """One `opencode serve` process; its sessions stay in the stack's data directory for the next process."""
+    """One OpenCode 1 `opencode serve` process; its sessions stay in the stack's data directory for the next process."""
+
+    command = ("serve", "--hostname", "127.0.0.1", "--port", "0", "--print-logs")
+    auth: tuple[str, str] | None = None
 
     def __init__(self, executable: str, workspace: Path, environment: dict[str, str], log: Path) -> None:
         self._log = log.open("a", encoding="utf-8")
         try:
             self.process = subprocess.Popen(
-                [executable, "serve", "--hostname", "127.0.0.1", "--port", "0", "--print-logs"],
+                [executable, *self.command],
                 cwd=workspace,
                 env=environment,
                 stdin=subprocess.DEVNULL,
@@ -98,7 +104,9 @@ class OpenCodeHost:
         if not address:
             self._stop()
             pytest.fail(f"opencode_serve_not_listening; see {log}", pytrace=False)
-        self.client = httpx.Client(base_url=address[0], params={"directory": str(workspace)}, timeout=60)
+        self.client = httpx.Client(
+            base_url=address[0], params={"directory": str(workspace)}, auth=self.auth, timeout=60
+        )
 
     def session(self, title: str) -> dict[str, Any]:
         # A titled session also keeps OpenCode from asking the model for a title.
@@ -167,8 +175,64 @@ class OpenCodeHost:
         self._log.close()
 
 
+class OpenCode2Host(OpenCodeHost):
+    """One OpenCode 2 `opencode serve` process, driven through its `/api` routes."""
+
+    command = ("serve", "--hostname", "127.0.0.1", "--port", "0")
+    auth = ("opencode", PASSWORD)
+
+    def session(self, title: str) -> dict[str, Any]:
+        response = self.client.post("/api/session", json={"title": title})
+        response.raise_for_status()
+        session = response.json()["data"]
+        return {"id": session["id"], "directory": session["location"]["directory"]}
+
+    def prompt(self, session_id: str, text: str) -> dict[str, Any]:
+        response = self.client.post(f"/api/session/{session_id}/prompt", json={"text": text})
+        response.raise_for_status()
+        self.client.post(f"/api/experimental/session/{session_id}/wait").raise_for_status()
+        return response.json()["data"]
+
+    def permission(self, turn: Future[dict[str, Any]]) -> dict[str, Any]:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            response = self.client.get("/api/permission/request")
+            response.raise_for_status()
+            if pending := response.json()["data"]:
+                request = pending[0]
+                return request | {"permission": request["action"], "patterns": request["resources"]}
+            if turn.done():
+                turn.result()
+                raise AssertionError("opencode_turn_finished_without_permission_request")
+            time.sleep(0.05)
+        raise AssertionError("opencode_permission_request_missing")
+
+    def reply(self, request: dict[str, Any], reply: str) -> None:
+        self.client.post(
+            f"/api/session/{request['sessionID']}/permission/{request['id']}/reply", json={"decision": reply}
+        ).raise_for_status()
+
+    def transcript(self, session_id: str) -> list[dict[str, Any]]:
+        response = self.client.get(f"/api/session/{session_id}/message")
+        response.raise_for_status()
+        return response.json()["data"]
+
+    def tool_output(self, session_id: str, tool: str) -> dict[str, Any]:
+        # OpenCode 2 lists the newest message first.
+        parts = [
+            part
+            for message in self.transcript(session_id)
+            for part in message.get("content", [])
+            if part.get("type") == "tool" and part.get("name") == tool and part["state"]["status"] == "completed"
+        ]
+        assert parts, f"opencode_{tool}_not_completed"
+        (content,) = parts[0]["state"]["content"]
+        return json.loads(content["text"])
+
+
 @dataclass
 class OpenCodeStack:
+    host: type[OpenCodeHost]
     executable: str
     workspace: Path
     environment: dict[str, str]
@@ -187,7 +251,7 @@ class OpenCodeStack:
                 environment.pop(name, None)
             else:
                 environment[name] = value
-        host = OpenCodeHost(self.executable, self.workspace, environment, self.log)
+        host = self.host(self.executable, self.workspace, environment, self.log)
         try:
             yield host
         finally:
@@ -242,17 +306,25 @@ def opencode_stack(tmp_path: Path) -> Iterator[OpenCodeStack]:
     if not executable:
         pytest.skip("Set OPENCODE_CLI_BIN to a real OpenCode binary; CI runs this in the opencode-package job")
     assert Path(executable).is_file(), "OPENCODE_CLI_BIN must name an existing OpenCode binary"
-    dependencies = PLUGIN / "node_modules"
-    assert (dependencies / "@opencode-ai" / "plugin").is_dir(), "make opencode-test installs the plugin dependencies"
+    version = subprocess.run([executable, "--version"], capture_output=True, text=True, check=True, timeout=60).stdout
+    major = int(re.search(r"(\d+)\.\d+\.\d+", version)[1])  # ty: ignore[not-subscriptable]
     workspace = tmp_path / "workspace"
     home = tmp_path / "home"
     config = home / "config"
     plugins = config / "opencode" / "plugins"
     for directory in (workspace, plugins, home / "data", home / "cache", home / "state", home / "tmp"):
         directory.mkdir(parents=True)
-    shutil.copyfile(PLUGIN / "lib" / "index.js", plugins / "powercontext-opencode.js")
-    # OpenCode owns config/opencode/node_modules; Node resolves the bundle's imports one level up.
-    (config / "node_modules").symlink_to(dependencies, target_is_directory=True)
+    if major >= 2:
+        (plugins / "powercontext-opencode").mkdir()
+        shutil.copyfile(PLUGIN / "lib" / "index.js", plugins / "powercontext-opencode" / "index.js")
+    else:
+        dependencies = PLUGIN / "node_modules"
+        assert (dependencies / "@opencode-ai" / "plugin").is_dir(), (
+            "make opencode-test installs the plugin dependencies"
+        )
+        shutil.copyfile(PLUGIN / "lib" / "index.js", plugins / "powercontext-opencode.js")
+        # OpenCode owns config/opencode/node_modules; Node resolves the bundle's imports one level up.
+        (config / "node_modules").symlink_to(dependencies, target_is_directory=True)
     model = HostModelFixture()
     wire = WireEvidence()
     with ExitStack() as stack:
@@ -277,27 +349,7 @@ def opencode_stack(tmp_path: Path) -> Iterator[OpenCodeStack]:
         )
         scope_id = _create_scope(server, "OpenCode service chain")
         (config / "opencode" / "opencode.json").write_text(
-            json.dumps({
-                "$schema": "https://opencode.ai/config.json",
-                "autoupdate": False,
-                "share": "disabled",
-                "model": "fixture/fixture",
-                "provider": {
-                    "fixture": {
-                        "npm": "@ai-sdk/openai-compatible",
-                        "name": "fixture",
-                        "options": {"baseURL": model_url + "/v1", "apiKey": "synthetic-only"},
-                        "models": {
-                            "fixture": {
-                                "name": "fixture",
-                                "tool_call": True,
-                                "limit": {"context": 65536, "output": 4096},
-                            }
-                        },
-                    }
-                },
-            }),
-            encoding="utf-8",
+            json.dumps(_opencode_config(major, model_url + "/v1")), encoding="utf-8"
         )
         # Proxies would route the loopback Server and model traffic away from this host.
         prefixes = ("POWERCONTEXT_", "OPENCODE", "NPM_CONFIG_", "BUN_")
@@ -332,10 +384,50 @@ def opencode_stack(tmp_path: Path) -> Iterator[OpenCodeStack]:
             # A loaded runner must not turn a slow Server reply into a silently skipped preparation or capture.
             POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS="10000",
             POWERCONTEXT_OPENCODE_HTTP_BUDGET_MS="20000",
+            OPENCODE_PASSWORD=PASSWORD,
         )
         yield OpenCodeStack(
-            executable, workspace, environment, tmp_path / "opencode.log", model, wire, server, scope_id
+            OpenCode2Host if major >= 2 else OpenCodeHost,
+            executable,
+            workspace,
+            environment,
+            tmp_path / "opencode.log",
+            model,
+            wire,
+            server,
+            scope_id,
         )
+
+
+def _opencode_config(major: int, model_url: str) -> dict[str, Any]:
+    if major >= 2:
+        return {
+            "$schema": "https://opencode.ai/config.json",
+            "model": "fixture/fixture",
+            "providers": {
+                "fixture": {
+                    "package": "@opencode/ai/providers/openai-compatible",
+                    "settings": {"baseURL": model_url, "apiKey": "synthetic-only"},
+                    "models": {"fixture": {"name": "fixture"}},
+                }
+            },
+        }
+    return {
+        "$schema": "https://opencode.ai/config.json",
+        "autoupdate": False,
+        "share": "disabled",
+        "model": "fixture/fixture",
+        "provider": {
+            "fixture": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "fixture",
+                "options": {"baseURL": model_url, "apiKey": "synthetic-only"},
+                "models": {
+                    "fixture": {"name": "fixture", "tool_call": True, "limit": {"context": 65536, "output": 4096}}
+                },
+            }
+        },
+    }
 
 
 def _create_scope(server: httpx.Client, title: str) -> str:
