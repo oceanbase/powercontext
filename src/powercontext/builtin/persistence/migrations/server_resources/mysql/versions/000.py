@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the shared Dream history index through the registered MySQL DDL executor."""
+"""Install the shared Dream history index and optional Gateway session state."""
 
 from alembic import context
 

@@ -207,6 +207,7 @@ pub(crate) async fn scrape(State((state, _)): State<SharedProxy>) -> impl IntoRe
                     )
                 })
                 .unwrap_or_default(),
+            state.epochs.as_ref(),
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok::<_, StatusCode>((
