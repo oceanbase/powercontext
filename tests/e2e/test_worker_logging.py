@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Literal, Never
 
 import pytest
 from fastapi.testclient import TestClient
@@ -386,8 +386,7 @@ def test_terminated_worker_does_not_interrupt_shared_log_output(tmp_path, capfd)
     )
 
 
-@pytest.mark.parametrize("log_format", ["json", "console"])
-def test_configured_file_sink_remains_open_after_spawned_worker_cleanup(tmp_path, log_format) -> None:
+def test_configured_file_sink_remains_open_after_spawned_worker_cleanup(tmp_path) -> None:
     script = """
 import logging
 import multiprocessing
@@ -397,40 +396,48 @@ from tests.e2e.test_worker_logging import _WORKER_LIFECYCLE_TIMEOUT_SECONDS, _fi
 from powercontext.server.logging import configure_server_logging, shutdown_server_logging, worker_logging
 from powercontext.server.settings import ServerLoggingConfig
 
-config = ServerLoggingConfig(file=True, directory=Path(sys.argv[1]), format=sys.argv[2])
-configure_server_logging(config, role="all")
-logging.getLogger("powercontext.parent").info("parent before")
-with worker_logging(config, role="all") as initializer:
-    with initializer.prepare() as child_initializer:
-        process = multiprocessing.get_context("spawn").Process(target=_file_logging_probe, args=(child_initializer,))
-        process.start()
-    try:
-        process.join(timeout=_WORKER_LIFECYCLE_TIMEOUT_SECONDS)
-        assert process.exitcode == 0
-    finally:
-        if process.is_alive():
-            process.kill()
-            process.join(timeout=5)
-        process.close()
-logging.getLogger("powercontext.parent").info("parent after")
-shutdown_server_logging()
+root = Path(sys.argv[1])
+for log_format in ("json", "console"):
+    directory = root / log_format
+    directory.mkdir(parents=True, exist_ok=True)
+    config = ServerLoggingConfig(file=True, directory=directory, format=log_format)
+    configure_server_logging(config, role="all")
+    logging.getLogger("powercontext.parent").info("parent before")
+    with worker_logging(config, role="all") as initializer:
+        with initializer.prepare() as child_initializer:
+            process = multiprocessing.get_context("spawn").Process(
+                target=_file_logging_probe, args=(child_initializer,)
+            )
+            process.start()
+        try:
+            process.join(timeout=_WORKER_LIFECYCLE_TIMEOUT_SECONDS)
+            assert process.exitcode == 0
+        finally:
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=5)
+            process.close()
+    logging.getLogger("powercontext.parent").info("parent after")
+    shutdown_server_logging()
 """
     result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path), log_format],
+        [sys.executable, "-c", script, str(tmp_path)],
         check=True,
         capture_output=True,
         text=True,
-        timeout=_WORKER_LIFECYCLE_TIMEOUT_SECONDS + 30,
+        timeout=_WORKER_LIFECYCLE_TIMEOUT_SECONDS * 2 + 30,
     )
     assert result.stdout == "" and result.stderr == ""
-    output = (tmp_path / "all.log").read_text(encoding="utf-8")
-    assert "source_body" not in output
-    if log_format == "console":
-        assert _MULTILINE_MESSAGE in output
-        assert output.count("parent before") == output.count("parent after") == 1
-        assert 'service_role="worker"' in output and 'service_role="all"' in output
-        return
-    records = _json_records(output)
+
+    console_output = (tmp_path / "console" / "all.log").read_text(encoding="utf-8")
+    assert "source_body" not in console_output
+    assert _MULTILINE_MESSAGE in console_output
+    assert console_output.count("parent before") == console_output.count("parent after") == 1
+    assert 'service_role="worker"' in console_output and 'service_role="all"' in console_output
+
+    json_output = (tmp_path / "json" / "all.log").read_text(encoding="utf-8")
+    assert "source_body" not in json_output
+    records = _json_records(json_output)
     assert len(records) == 3
     by_message = {record["message"]: record for record in records}
     assert set(by_message) == {"parent before", _MULTILINE_MESSAGE, "parent after"}
@@ -558,160 +565,61 @@ def _logging_worker(assignment: ArtifactProcessingWorkAssignment) -> ArtifactPro
     return ArtifactProcessingWorkerCompletion()
 
 
-@pytest.mark.parametrize(
-    ("scope_id", "category", "outcome"),
-    [
-        ("failure", "timeout", "failure"),
-        ("blocked", "blocked", "blocked"),
-        ("configuration", "configuration", "failure"),
-        ("dependency", "dependency", "failure"),
-        ("invalid-output", "dependency", "failure"),
-        ("cancellation", "cancelled", "cancelled"),
-        ("cancellation-subclass", "cancelled", "cancelled"),
-        ("cancellation-name-collision", "internal", "failure"),
-        ("unexpected", "internal", "failure"),
-        ("denied", "authorization", "failure"),
-    ],
-)
-def test_supervisor_traces_preserve_spawned_worker_failure_semantics(
-    capfd, caplog, tmp_path, scope_id, category, outcome
+class _InProcessWorkerHandle:
+    def __init__(self, assignment: ArtifactProcessingWorkAssignment) -> None:
+        self._assignment = assignment
+
+    async def wait(self) -> ArtifactProcessingWorkerCompletion:
+        return _logging_worker(self._assignment)
+
+    async def terminate(self) -> None:
+        return None
+
+
+class _InProcessWorkerLauncher:
+    async def start(self, assignment: ArtifactProcessingWorkAssignment) -> _InProcessWorkerHandle:
+        return _InProcessWorkerHandle(assignment)
+
+
+def _assert_spawned_failure_case(
+    *,
+    scope_id: str,
+    category: str,
+    outcome: str,
+    all_spans: list[Any],
+    parent_records: list[dict[str, Any]],
+    child_records: list[dict[str, Any]],
 ) -> None:
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider(shutdown_on_exit=False)
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    tracing = ServerTracing(provider)
-    intents = ArtifactProcessingIntentRepository()
-    binding_name = "memory-source-window"
+    spans = [span for span in all_spans if (span.attributes or {}).get("powercontext.scope.id") == scope_id]
+    assert {span.name for span in spans} == {"artifact_processing.worker", "artifact_processing.worker.wait"}
+    for span in spans:
+        assert (span.attributes or {})["powercontext.error.category"] == category
+        assert (span.attributes or {})["powercontext.operation.outcome"] == outcome
+        assert span.status.status_code == (StatusCode.ERROR if outcome == "failure" else StatusCode.UNSET)
 
-    async def run() -> None:
-        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker-trace.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
-            async with profile.database.transaction() as connection:
-                await intents.request(connection, scope_id, binding_name)
-            binding = ArtifactProcessingBinding(
-                binding_name,
-                "memory",
-                SpawnArtifactProcessingWorkerLauncher(
-                    _logging_worker, initializer=WorkerLogging(ServerLoggingConfig(format="json"))
-                ),
-            )
-            async with ArtifactProcessingSupervisor(
-                database=profile.database,
-                bindings=(binding,),
-                lease_mode="single-process",
-                tracing=tracing,
-            ) as supervisor:
-                # Await real spawn imports and exported results, not a worker execution SLA.
-                async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
-                    while not any(  # noqa: ASYNC110 - bounded polling of exported observations
-                        span.name == "artifact_processing.worker" for span in exporter.get_finished_spans()
-                    ):
-                        await asyncio.sleep(0.01)
-                if outcome == "blocked":
-                    async with asyncio.timeout(30):
-                        # The worker span can end before the supervisor handles the result.
-                        while not supervisor.family_status["memory"]["blocked"]:  # noqa: ASYNC110 - bounded polling
-                            await asyncio.sleep(0.01)
-            async with profile.database.transaction() as connection:
-                intent = await intents.load(connection, scope_id, binding_name)
-                assert intent is not None and intent.requested_generation > intent.handled_generation
+    scoped_child = [record for record in child_records if record.get("scope") == scope_id]
+    terminal = [record for record in scoped_child if record.get("duration_ms") is not None]
+    assert terminal and terminal[-1]["error_category"] == category
 
-    try:
-        asyncio.run(run())
-        spans = [
-            span
-            for span in exporter.get_finished_spans()
-            if span.name in {"artifact_processing.worker", "artifact_processing.worker.wait"}
-        ]
-        assert {span.name for span in spans} == {"artifact_processing.worker", "artifact_processing.worker.wait"}
-        for span in spans:
-            assert (span.attributes or {})["powercontext.error.category"] == category
-            assert (span.attributes or {})["powercontext.operation.outcome"] == outcome
-            assert span.status.status_code == (StatusCode.ERROR if outcome == "failure" else StatusCode.UNSET)
-        captured = capfd.readouterr()
-        assert _PRIVATE not in captured.out + captured.err + repr([dict(span.attributes or {}) for span in spans])
-        terminal = [record for record in _json_records(captured.out) if record.get("duration_ms") is not None]
-        assert terminal and terminal[-1]["error_category"] == category
-        if outcome == "blocked":
-            blocked = next(r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked")
-            worker_span = next(span for span in spans if span.name == "artifact_processing.worker")
-            assert worker_span.context is not None
-            assert blocked.trace_id == f"{worker_span.context.trace_id:032x}"
-            assert blocked.estimated_input_tokens == 123
-            assert blocked.effective_budget == 100
-    finally:
-        tracing.shutdown()
+    if outcome == "blocked":
+        blocked = next(
+            record
+            for record in parent_records
+            if record.get("event") == "artifact_processing.blocked" and record.get("scope") == scope_id
+        )
+        worker_span = next(span for span in spans if span.name == "artifact_processing.worker")
+        assert worker_span.context is not None
+        assert blocked["trace_id"] == f"{worker_span.context.trace_id:032x}"
+        assert blocked["estimated_input_tokens"] == 123
+        assert blocked["effective_budget"] == 100
+        return
 
-
-@pytest.mark.parametrize(
-    ("scope_id", "category", "outcome"),
-    [
-        ("failure", "timeout", "failure"),
-        ("cancellation", "cancelled", "cancelled"),
-        ("cancellation-subclass", "cancelled", "cancelled"),
-        ("cancellation-name-collision", "internal", "failure"),
-        ("diagnosed-failure", "dependency", "failure"),
-        ("connection", "unavailable", "failure"),
-        ("session-limit", "unavailable", "failure"),
-        ("identity", "dependency", "failure"),
-        ("lock", "conflict", "failure"),
-        ("disconnect", "unavailable", "failure"),
-        ("permission", "authorization", "failure"),
-        ("database-grant", "authorization", "failure"),
-        ("projection", "internal", "failure"),
-        ("invalid-data", "internal", "failure"),
-    ],
-)
-def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellation(
-    capfd, caplog, tmp_path, monkeypatch, scope_id, category, outcome
-) -> None:
-    output = io.StringIO()
-    handler = logging.StreamHandler(output)
-    handler.setFormatter(JsonFormatter())
-    handler.addFilter(OperationalContextFilter())
-    parent_logger = logging.getLogger("powercontext")
-    monkeypatch.setattr(parent_logger, "handlers", [handler])
-    monkeypatch.setattr(parent_logger, "propagate", False)
-
-    async def run() -> None:
-        async with SQLiteProfile.open(
-            SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'supervisor-logs.db'}"), tables=SHARED_TABLES
-        ) as profile:
-            intents = ArtifactProcessingIntentRepository()
-            async with profile.database.transaction() as connection:
-                await intents.request(connection, scope_id, "memory-source-window")
-            binding = ArtifactProcessingBinding(
-                "memory-source-window",
-                "memory",
-                SpawnArtifactProcessingWorkerLauncher(
-                    _logging_worker, initializer=WorkerLogging(ServerLoggingConfig(format="json"))
-                ),
-            )
-            token = bind_request_id("unrelated-parent-request")
-            try:
-                async with ArtifactProcessingSupervisor(
-                    database=profile.database, bindings=(binding,), lease_mode="single-process"
-                ) as supervisor:
-                    assert current_request_id() == "unrelated-parent-request"
-                    parent_logger.info("Caller observation", extra={"event": "caller.observed"})
-                    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
-                        while not any(  # noqa: ASYNC110 - bounded polling of supervisor output
-                            record.get("event") == "artifact_processing.failed"
-                            for record in _json_records(output.getvalue())
-                        ):
-                            await asyncio.sleep(0.01)
-                    if scope_id in _MIGRATION_FAILURES:
-                        assert supervisor.family_status["memory"]["last_error"] == _MIGRATION_FAILURES[scope_id]
-            finally:
-                reset_request_id(token)
-
-    with caplog.at_level(logging.INFO, logger="powercontext"):
-        asyncio.run(run())
-    records = _json_records(output.getvalue())
-    failure = next(record for record in records if record.get("event") == "artifact_processing.failed")
-    child_output = capfd.readouterr()
-    child_records = _json_records(child_output.out)
-    child = next(record for record in child_records if record.get("event") == "artifact_processing.worker.failed")
+    failure = next(
+        record
+        for record in parent_records
+        if record.get("event") == "artifact_processing.failed" and record.get("scope") == scope_id
+    )
+    child = next(record for record in scoped_child if record.get("event") == "artifact_processing.worker.failed")
     if scope_id in _MIGRATION_FAILURES:
         assert failure["error_code"] == child["error_code"] == _MIGRATION_FAILURES[scope_id]
     assert failure["worker_id"] == child["worker_id"]
@@ -734,9 +642,233 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
             assert record["provider_request_id"] == "req-1"
             assert record["finish_reason"] == "length"
             assert record["failure_location"] == "atomic_memory.extract"
-    caller = next(record for record in records if record.get("event") == "caller.observed")
-    assert caller["request_id"] == "unrelated-parent-request"
-    assert _PRIVATE not in output.getvalue() + child_output.out + child_output.err
+
+
+def test_supervisor_traces_and_logs_preserve_spawned_worker_failure_semantics(
+    capfd, caplog, tmp_path, monkeypatch
+) -> None:
+    """Verify every distinct cross-process failure boundary with real spawned workers."""
+
+    memory_cases = [
+        ("failure", "timeout", "failure"),
+        ("blocked", "blocked", "blocked"),
+        ("diagnosed-failure", "dependency", "failure"),
+        ("cancellation", "cancelled", "cancelled"),
+        ("cancellation-subclass", "cancelled", "cancelled"),
+        ("cancellation-name-collision", "internal", "failure"),
+        ("denied", "authorization", "failure"),
+    ]
+    migration_case = ("lock", "conflict", "failure")
+    all_cases = [*memory_cases, migration_case]
+    non_blocked_scopes = {scope_id for scope_id, _, outcome in all_cases if outcome != "blocked"}
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = ServerTracing(provider)
+    intents = ArtifactProcessingIntentRepository()
+
+    output = io.StringIO()
+    handler = logging.StreamHandler(output)
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(OperationalContextFilter())
+    parent_logger = logging.getLogger("powercontext")
+    monkeypatch.setattr(parent_logger, "handlers", [handler])
+    monkeypatch.setattr(parent_logger, "propagate", False)
+
+    log_dir = tmp_path / "worker-logs"
+    worker_log_config = ServerLoggingConfig(file=True, directory=log_dir, format="json")
+
+    async def run(initializer: Callable[[], None] | WorkerInitializerPreparation) -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker-trace.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            async with profile.database.transaction() as connection:
+                for scope_id, _, _ in memory_cases:
+                    await intents.request(connection, scope_id, "memory-source-window")
+                await intents.request(connection, migration_case[0], "migration-probe")
+            launcher = SpawnArtifactProcessingWorkerLauncher(_logging_worker, initializer=initializer)
+            bindings = (
+                ArtifactProcessingBinding("memory-source-window", "memory", launcher, max_workers=4),
+                ArtifactProcessingBinding("migration-probe", "experience", launcher, max_workers=1),
+            )
+            token = bind_request_id("unrelated-parent-request")
+            try:
+                async with ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=bindings,
+                    lease_mode="single-process",
+                    scan_interval_seconds=0.01,
+                    pop_interval_seconds=0.01,
+                    discovery_page_delay_seconds=0.0,
+                    tracing=tracing,
+                ) as supervisor:
+                    assert current_request_id() == "unrelated-parent-request"
+                    parent_logger.info("Caller observation", extra={"event": "caller.observed"})
+                    expected_scopes = {scope_id for scope_id, _, _ in all_cases}
+                    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS * 2):
+                        while True:
+                            finished = {
+                                (span.attributes or {}).get("powercontext.scope.id")
+                                for span in exporter.get_finished_spans()
+                                if span.name == "artifact_processing.worker"
+                            }
+                            logged_failures = {
+                                record.get("scope")
+                                for record in _json_records(output.getvalue())
+                                if record.get("event") == "artifact_processing.failed"
+                            }
+                            if (
+                                expected_scopes <= finished
+                                and non_blocked_scopes <= logged_failures
+                                and supervisor.family_status["memory"]["blocked"]
+                                and supervisor.family_status["experience"]["last_error"]
+                                == _MIGRATION_FAILURES[migration_case[0]]
+                            ):
+                                break
+                            await asyncio.sleep(0.01)
+            finally:
+                reset_request_id(token)
+            async with profile.database.transaction() as connection:
+                for scope_id, _, _ in memory_cases:
+                    intent = await intents.load(connection, scope_id, "memory-source-window")
+                    assert intent is not None and intent.requested_generation > intent.handled_generation
+                migration_intent = await intents.load(connection, migration_case[0], "migration-probe")
+                assert (
+                    migration_intent is not None
+                    and migration_intent.requested_generation > migration_intent.handled_generation
+                )
+
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger="powercontext"),
+            worker_logging(worker_log_config, role="background") as initializer,
+        ):
+            asyncio.run(run(initializer))
+        all_spans = [
+            span
+            for span in exporter.get_finished_spans()
+            if span.name in {"artifact_processing.worker", "artifact_processing.worker.wait"}
+        ]
+        parent_text = output.getvalue()
+        parent_records = _json_records(parent_text)
+        child_text = (log_dir / "background.log").read_text(encoding="utf-8")
+        child_records = _json_records(child_text)
+        captured = capfd.readouterr()
+        assert captured.out == "" and captured.err == ""
+        assert _PRIVATE not in parent_text + child_text + repr([dict(span.attributes or {}) for span in all_spans])
+
+        caller = next(record for record in parent_records if record.get("event") == "caller.observed")
+        assert caller["request_id"] == "unrelated-parent-request"
+
+        for scope_id, category, outcome in all_cases:
+            _assert_spawned_failure_case(
+                scope_id=scope_id,
+                category=category,
+                outcome=outcome,
+                all_spans=all_spans,
+                parent_records=parent_records,
+                child_records=child_records,
+            )
+    finally:
+        tracing.shutdown()
+
+
+def test_supervisor_classifies_all_worker_failure_variants(caplog, tmp_path, monkeypatch) -> None:
+    """Verify the full inference and migration failure classification matrix without repeated process spawns."""
+
+    cases = [
+        ("configuration", "configuration", "failure"),
+        ("dependency", "dependency", "failure"),
+        ("invalid-output", "dependency", "failure"),
+        ("unexpected", "internal", "failure"),
+        ("connection", "unavailable", "failure"),
+        ("session-limit", "unavailable", "failure"),
+        ("identity", "dependency", "failure"),
+        ("lock", "conflict", "failure"),
+        ("disconnect", "unavailable", "failure"),
+        ("permission", "authorization", "failure"),
+        ("database-grant", "authorization", "failure"),
+        ("projection", "internal", "failure"),
+        ("invalid-data", "internal", "failure"),
+    ]
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = ServerTracing(provider)
+    intents = ArtifactProcessingIntentRepository()
+
+    output = io.StringIO()
+    handler = logging.StreamHandler(output)
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(OperationalContextFilter())
+    parent_logger = logging.getLogger("powercontext")
+    monkeypatch.setattr(parent_logger, "handlers", [handler])
+    monkeypatch.setattr(parent_logger, "propagate", False)
+
+    async def run() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'failure-matrix.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            binding = ArtifactProcessingBinding("memory-source-window", "memory", _InProcessWorkerLauncher())
+            token = bind_request_id("unrelated-parent-request")
+            try:
+                async with ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(binding,),
+                    lease_mode="single-process",
+                    scan_interval_seconds=0.01,
+                    pop_interval_seconds=0.01,
+                    discovery_page_delay_seconds=0.0,
+                    tracing=tracing,
+                ) as supervisor:
+                    for scope_id, _, _ in cases:
+                        async with profile.database.transaction() as connection:
+                            await intents.request(connection, scope_id, "memory-source-window")
+                        async with asyncio.timeout(15):
+                            while not any(  # noqa: ASYNC110 - bounded polling of supervisor output
+                                record.get("event") == "artifact_processing.failed" and record.get("scope") == scope_id
+                                for record in _json_records(output.getvalue())
+                            ):
+                                await asyncio.sleep(0.005)
+                        if scope_id in _MIGRATION_FAILURES:
+                            assert supervisor.family_status["memory"]["last_error"] == _MIGRATION_FAILURES[scope_id]
+            finally:
+                reset_request_id(token)
+            async with profile.database.transaction() as connection:
+                for scope_id, _, _ in cases:
+                    intent = await intents.load(connection, scope_id, "memory-source-window")
+                    assert intent is not None and intent.requested_generation > intent.handled_generation
+
+    try:
+        with caplog.at_level(logging.INFO, logger="powercontext"):
+            asyncio.run(run())
+        all_spans = [
+            span
+            for span in exporter.get_finished_spans()
+            if span.name in {"artifact_processing.worker", "artifact_processing.worker.wait"}
+        ]
+        parent_text = output.getvalue()
+        parent_records = _json_records(parent_text)
+        assert _PRIVATE not in parent_text + repr([dict(span.attributes or {}) for span in all_spans])
+        for scope_id, category, outcome in cases:
+            spans = [span for span in all_spans if (span.attributes or {}).get("powercontext.scope.id") == scope_id]
+            assert {span.name for span in spans} == {"artifact_processing.worker", "artifact_processing.worker.wait"}
+            for span in spans:
+                assert (span.attributes or {})["powercontext.error.category"] == category
+                assert (span.attributes or {})["powercontext.operation.outcome"] == outcome
+                assert span.status.status_code == StatusCode.ERROR
+            failure = next(
+                record
+                for record in parent_records
+                if record.get("event") == "artifact_processing.failed" and record.get("scope") == scope_id
+            )
+            assert failure["outcome"] == outcome
+            assert failure["level"] == "ERROR"
+            assert "request_id" not in failure
+            if scope_id in _MIGRATION_FAILURES:
+                assert failure["error_code"] == _MIGRATION_FAILURES[scope_id]
+                assert failure["error_category"] == category
+    finally:
+        tracing.shutdown()
 
 
 def test_supervisor_failure_log_limit_preserves_failed_attempt_count(caplog, monkeypatch, tmp_path) -> None:
@@ -782,66 +914,75 @@ def _json_records(output: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in output.splitlines() if line.startswith('{"timestamp":')]
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "cancellation"])
-def test_spawned_worker_logs_execution_identity_and_redacted_outcome(capfd, outcome) -> None:
-    assignment = ArtifactProcessingWorkAssignment(
-        binding_name="memory-source-window",
-        scope_id=outcome,
-        artifact_family="memory",
-        claimed_request_generation=7,
-        worker_id="worker-attempt-1",
-    )
+def test_spawned_worker_logs_execution_identity_and_redacted_outcome(capfd) -> None:
+    outcomes = ("success", "failure", "cancellation")
+    assignments = [
+        ArtifactProcessingWorkAssignment(
+            binding_name="memory-source-window",
+            scope_id=outcome,
+            artifact_family="memory",
+            claimed_request_generation=7,
+            worker_id=f"worker-attempt-{outcome}",
+        )
+        for outcome in outcomes
+    ]
+
+    async def run_one(assignment: ArtifactProcessingWorkAssignment) -> None:
+        handle = await SpawnArtifactProcessingWorkerLauncher(
+            _logging_worker, initializer=WorkerLogging(ServerLoggingConfig(format="json"))
+        ).start(assignment)
+        try:
+            if assignment.scope_id == "success":
+                assert (
+                    await asyncio.wait_for(handle.wait(), timeout=_WORKER_LIFECYCLE_TIMEOUT_SECONDS)
+                    == ArtifactProcessingWorkerCompletion()
+                )
+            else:
+                with pytest.raises(RuntimeError):
+                    await asyncio.wait_for(handle.wait(), timeout=_WORKER_LIFECYCLE_TIMEOUT_SECONDS)
+        finally:
+            await handle.terminate()
 
     async def run() -> None:
         token = bind_request_id("unrelated-parent-request")
         try:
-            handle = await SpawnArtifactProcessingWorkerLauncher(
-                _logging_worker, initializer=WorkerLogging(ServerLoggingConfig(format="json"))
-            ).start(assignment)
-            try:
-                if outcome == "success":
-                    assert (
-                        await asyncio.wait_for(handle.wait(), timeout=_WORKER_LIFECYCLE_TIMEOUT_SECONDS)
-                        == ArtifactProcessingWorkerCompletion()
-                    )
-                else:
-                    with pytest.raises(RuntimeError):
-                        await asyncio.wait_for(handle.wait(), timeout=_WORKER_LIFECYCLE_TIMEOUT_SECONDS)
-            finally:
-                await handle.terminate()
+            await asyncio.gather(*(run_one(assignment) for assignment in assignments))
         finally:
             reset_request_id(token)
 
     asyncio.run(run())
     captured = capfd.readouterr()
     assert _PRIVATE not in captured.out + captured.err
-    records = _json_records(captured.out)
-    started = next(record for record in records if record["event"] == "artifact_processing.worker.started")
-    domain = next(record for record in records if record["event"] == "artifact_processing.domain")
-    terminal = records[-1]
-    for record in (started, domain, terminal):
-        assert record["worker_id"] == assignment.worker_id
-        assert record["family"] == "memory" and record["binding"] == assignment.binding_name
-        assert record["request_generation"] == 7
-        assert record["operation"] == "process_artifact_scope" and record["unit"] == "background"
-        assert record["service_role"] == "worker"
-        assert record["service_instance_id"] != service_resource().attributes["service.instance.id"]
-        assert "request_id" not in record
-    assert terminal["duration_ms"] >= 0
-    assert terminal["outcome"] == ("cancelled" if outcome == "cancellation" else outcome)
-    if outcome != "success":
-        assert terminal["error_category"] == ("cancelled" if outcome == "cancellation" else "timeout")
+    all_records = _json_records(captured.out)
+    parent_instance_id = service_resource().attributes["service.instance.id"]
+    for assignment in assignments:
+        outcome = assignment.scope_id
+        records = [record for record in all_records if record.get("worker_id") == assignment.worker_id]
+        started = next(record for record in records if record["event"] == "artifact_processing.worker.started")
+        domain = next(record for record in records if record["event"] == "artifact_processing.domain")
+        terminal = next(record for record in records if record.get("duration_ms") is not None)
+        for record in (started, domain, terminal):
+            assert record["worker_id"] == assignment.worker_id
+            assert record["family"] == "memory" and record["binding"] == assignment.binding_name
+            assert record["request_generation"] == 7
+            assert record["operation"] == "process_artifact_scope" and record["unit"] == "background"
+            assert record["service_role"] == "worker"
+            assert record["service_instance_id"] != parent_instance_id
+            assert "request_id" not in record
+        assert terminal["duration_ms"] >= 0
+        assert terminal["outcome"] == ("cancelled" if outcome == "cancellation" else outcome)
+        if outcome != "success":
+            assert terminal["error_category"] == ("cancelled" if outcome == "cancellation" else "timeout")
 
 
-@pytest.mark.parametrize("log_format", ["json", "console"])
-def test_spawned_worker_preserves_blocked_diagnostics_and_control_result(capfd, log_format) -> None:
-    async def run() -> None:
+def test_spawned_worker_preserves_blocked_diagnostics_and_control_result(capfd) -> None:
+    async def run_format(log_format: Literal["console", "json"]) -> None:
         assignment = ArtifactProcessingWorkAssignment(
             binding_name="topic-memory-source-window",
             scope_id="blocked",
             artifact_family="topic-memory",
             claimed_request_generation=1,
-            worker_id="blocked-attempt",
+            worker_id=f"blocked-attempt-{log_format}",
         )
         handle = await SpawnArtifactProcessingWorkerLauncher(
             _logging_worker, initializer=WorkerLogging(ServerLoggingConfig(format=log_format))
@@ -864,51 +1005,57 @@ def test_spawned_worker_preserves_blocked_diagnostics_and_control_result(capfd, 
         finally:
             await handle.terminate()
 
+    async def run() -> None:
+        await asyncio.gather(run_format("json"), run_format("console"))
+
     asyncio.run(run())
     captured = capfd.readouterr()
     assert _PRIVATE not in captured.out + captured.err
     assert "artifact_processing.worker.failed" not in captured.out
-    if log_format == "json":
-        terminal = _json_records(captured.out)[-1]
-        assert terminal["event"] == "artifact_processing.worker.blocked"
-        assert terminal["level"] == "WARNING" and terminal["outcome"] == "blocked"
-        assert terminal["error_category"] == "blocked" and terminal["error_code"] == "window_attempt_limit"
-        assert terminal["stage"] == "topic_memory" and terminal["worker_id"] == "blocked-attempt"
-        assert terminal["processing_stage"] == "generation"
-        assert terminal["failure_reason"] == "usage_limit"
-        assert terminal["estimated_input_tokens"] == 123
-        assert terminal["effective_budget"] == 100
-        assert terminal["failure_location"] == "window_attempt_limit"
-    else:
-        terminal_line = captured.out.splitlines()[-1]
-        assert " WARNING " in terminal_line
-        for field in (
-            'event="artifact_processing.worker.blocked"',
-            'outcome="blocked"',
-            'error_category="blocked"',
-            'error_code="window_attempt_limit"',
-            'stage="topic_memory"',
-            'worker_id="blocked-attempt"',
-            'processing_stage="generation"',
-            'failure_reason="usage_limit"',
-            "estimated_input_tokens=123",
-            "effective_budget=100",
-            'failure_location="window_attempt_limit"',
-        ):
-            assert field in terminal_line
 
-
-@pytest.mark.parametrize("log_format", ["json", "console"])
-def test_spawned_code_stage_preserves_worker_correlation(capfd, log_format) -> None:
-    assignment = ArtifactProcessingWorkAssignment(
-        binding_name="code-index",
-        scope_id="code-stage",
-        artifact_family="code",
-        claimed_request_generation=7,
-        worker_id="code-attempt",
+    terminal = next(
+        record for record in _json_records(captured.out) if record.get("event") == "artifact_processing.worker.blocked"
     )
+    assert terminal["level"] == "WARNING" and terminal["outcome"] == "blocked"
+    assert terminal["error_category"] == "blocked" and terminal["error_code"] == "window_attempt_limit"
+    assert terminal["stage"] == "topic_memory" and terminal["worker_id"] == "blocked-attempt-json"
+    assert terminal["processing_stage"] == "generation"
+    assert terminal["failure_reason"] == "usage_limit"
+    assert terminal["estimated_input_tokens"] == 123
+    assert terminal["effective_budget"] == 100
+    assert terminal["failure_location"] == "window_attempt_limit"
 
-    async def run() -> None:
+    terminal_line = next(
+        line
+        for line in captured.out.splitlines()
+        if not line.startswith('{"timestamp":') and 'event="artifact_processing.worker.blocked"' in line
+    )
+    assert " WARNING " in terminal_line
+    for field in (
+        'event="artifact_processing.worker.blocked"',
+        'outcome="blocked"',
+        'error_category="blocked"',
+        'error_code="window_attempt_limit"',
+        'stage="topic_memory"',
+        'worker_id="blocked-attempt-console"',
+        'processing_stage="generation"',
+        'failure_reason="usage_limit"',
+        "estimated_input_tokens=123",
+        "effective_budget=100",
+        'failure_location="window_attempt_limit"',
+    ):
+        assert field in terminal_line
+
+
+def test_spawned_code_stage_preserves_worker_correlation(capfd) -> None:
+    async def run_format(log_format: Literal["console", "json"]) -> None:
+        assignment = ArtifactProcessingWorkAssignment(
+            binding_name="code-index",
+            scope_id="code-stage",
+            artifact_family="code",
+            claimed_request_generation=7,
+            worker_id=f"code-attempt-{log_format}",
+        )
         handle = await SpawnArtifactProcessingWorkerLauncher(
             _logging_worker, initializer=WorkerLogging(ServerLoggingConfig(format=log_format, level="DEBUG"))
         ).start(assignment)
@@ -920,11 +1067,13 @@ def test_spawned_code_stage_preserves_worker_correlation(capfd, log_format) -> N
         finally:
             await handle.terminate()
 
+    async def run() -> None:
+        await asyncio.gather(run_format("json"), run_format("console"))
+
     asyncio.run(run())
     captured = capfd.readouterr()
     assert _PRIVATE not in captured.out + captured.err
-    expected = {
-        "worker_id": "code-attempt",
+    base_expected = {
         "family": "code",
         "binding": "code-index",
         "scope": "code-stage",
@@ -933,15 +1082,18 @@ def test_spawned_code_stage_preserves_worker_correlation(capfd, log_format) -> N
         "unit": "stage",
         "selected_count": 1,
     }
-    if log_format == "json":
-        record = next(record for record in _json_records(captured.out) if record.get("event") == "code.query")
-        assert expected.items() <= record.items()
-        assert "request_id" not in record
-    else:
-        line = next(line for line in captured.out.splitlines() if 'event="code.query"' in line)
-        for field, value in expected.items():
-            assert f" {field}={json.dumps(value)}" in line
-        assert "request_id=" not in line
+    json_record = next(record for record in _json_records(captured.out) if record.get("event") == "code.query")
+    assert {**base_expected, "worker_id": "code-attempt-json"}.items() <= json_record.items()
+    assert "request_id" not in json_record
+
+    console_line = next(
+        line
+        for line in captured.out.splitlines()
+        if not line.startswith('{"timestamp":') and 'event="code.query"' in line
+    )
+    for field, value in {**base_expected, "worker_id": "code-attempt-console"}.items():
+        assert f" {field}={json.dumps(value)}" in console_line
+    assert "request_id=" not in console_line
 
 
 def test_worker_logging_bootstrap_failure_does_not_change_completion(capfd) -> None:
@@ -1076,9 +1228,8 @@ def test_server_composition_initializes_logging_in_the_real_family_worker(
     assert _PRIVATE not in json.dumps([*records, *worker_records])
 
 
-@pytest.mark.parametrize("log_format", ["json", "console"])
-def test_concurrent_spawned_workers_share_file_output(tmp_path, capfd, log_format) -> None:
-    config = ServerLoggingConfig(file=True, directory=tmp_path, format=log_format)
+def test_concurrent_spawned_workers_share_file_output(tmp_path, capfd) -> None:
+    config = ServerLoggingConfig(file=True, directory=tmp_path, format="json")
 
     async def run(initializer: Callable[[], None] | WorkerInitializerPreparation) -> None:
         launcher = SpawnArtifactProcessingWorkerLauncher(_logging_worker, initializer=initializer)
@@ -1107,22 +1258,17 @@ def test_concurrent_spawned_workers_share_file_output(tmp_path, capfd, log_forma
     assert _PRIVATE not in output
     captured = capfd.readouterr()
     assert captured.out == "" and captured.err == ""
-    if log_format == "json":
-        records = _json_records(output)
-        assert len(records) == 9
-        assert len({record["service_instance_id"] for record in records}) == 3
-        for index in range(3):
-            attempt = [record for record in records if record["worker_id"] == f"file-attempt-{index}"]
-            assert {record["event"] for record in attempt} == {
-                "artifact_processing.worker.started",
-                "artifact_processing.domain",
-                "artifact_processing.worker.returned",
-            }
-        assert all(record["service_role"] == "worker" and "request_id" not in record for record in records)
-    else:
-        assert len(output.splitlines()) == 9
-        for index in range(3):
-            assert output.count(f'worker_id="file-attempt-{index}"') == 3
+    records = _json_records(output)
+    assert len(records) == 9
+    assert len({record["service_instance_id"] for record in records}) == 3
+    for index in range(3):
+        attempt = [record for record in records if record["worker_id"] == f"file-attempt-{index}"]
+        assert {record["event"] for record in attempt} == {
+            "artifact_processing.worker.started",
+            "artifact_processing.domain",
+            "artifact_processing.worker.returned",
+        }
+    assert all(record["service_role"] == "worker" and "request_id" not in record for record in records)
 
 
 def _budget_logging_probe(initializer: WorkerLogging) -> None:

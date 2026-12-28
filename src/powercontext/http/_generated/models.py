@@ -117,6 +117,42 @@ class MatchedByEnum(StrEnum):
     VECTOR = "vector"
 
 
+class AtomicMemoryTextScore(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    relevance: Annotated[
+        StrictFloat,
+        Field(description="The lexical score normalized to 0 to 1, where higher is a stronger match.", ge=0.0, le=1.0),
+    ]
+    raw: Annotated[
+        StrictFloat,
+        Field(description="The score as the lexical backend reported it. Its range depends on the backend."),
+    ]
+    metric: Annotated[StrictStr, Field(description="The lexical backend that produced raw.")]
+
+
+class AtomicMemoryVectorScore(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    similarity: Annotated[
+        StrictFloat,
+        Field(
+            description="Cosine similarity between the query and the memory vectors. Higher is a stronger match.",
+            ge=-1.0,
+            le=1.0,
+        ),
+    ]
+    distance: Annotated[
+        StrictFloat, Field(description="The Euclidean distance between the unit vectors, as the index reported it.")
+    ]
+
+
+class AtomicMemorySearchFusion(StrEnum):
+    RRF = "rrf"
+
+
 class AtomicMemoryRestorationItem(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1115,6 +1151,31 @@ class ReplacePluginArtifactRequest(BaseModel):
     content: dict[str, Any]
 
 
+class GetCapabilitiesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    include_vector_backfill: StrictBool = False
+
+
+class Status1(StrEnum):
+    ABSENT = "absent"
+    RUNNING = "running"
+    VERIFYING = "verifying"
+    FAILED = "failed"
+    READY = "ready"
+
+
+class FamilyVectorBackfill(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: Status1
+    last_error_code: Annotated[
+        StrictStr | None, Field(description="Sanitized failure category when status is failed, otherwise null.")
+    ]
+
+
 class Configuration(StrEnum):
     CONFIGURED = "configured"
     UNCONFIGURED = "unconfigured"
@@ -1169,7 +1230,7 @@ class ExtractionBackground(BaseModel):
     ] = None
 
 
-class Status1(StrEnum):
+class Status2(StrEnum):
     UNVERIFIED = "unverified"
     OBSERVED = "observed"
 
@@ -3123,7 +3184,7 @@ class GitObjectFormat(StrEnum):
     SHA256 = "sha256"
 
 
-class Status2(StrEnum):
+class Status3(StrEnum):
     OK = "ok"
     PARTIAL = "partial"
 
@@ -3141,7 +3202,7 @@ class CodeQueryResult(BaseModel):
     dirty: StrictBool
     checked_at: StrictStr
     operation: StrictStr
-    status: Status2 = Status2.OK
+    status: Status3 = Status3.OK
     items: list[dict[str, Any]] | None = None
     coverage: dict[str, Any] | None = None
     limitations: list[StrictStr] | None = None
@@ -3151,7 +3212,7 @@ class Schema11(StrEnum):
     POWERCONTEXT_CODE_STATUS_V1 = "powercontext.code-status.v1"
 
 
-class Status3(StrEnum):
+class Status4(StrEnum):
     DISABLED = "disabled"
     MISSING = "missing"
     BUILDING = "building"
@@ -3172,7 +3233,7 @@ class CodeStatus(BaseModel):
     )
     schema_: Annotated[Schema11, Field(alias="schema")] = Schema11.POWERCONTEXT_CODE_STATUS_V1
     scope_id: StrictStr
-    status: Status3
+    status: Status4
     freshness: Freshness = Freshness.UNKNOWN
     fingerprint: Annotated[StrictStr | None, Field(pattern="^[0-9a-f]{64}$")] = None
     engine: StrictStr = "powercontext-native-v1"
@@ -3913,7 +3974,7 @@ class PromptDemonstration(BaseModel):
     expected_output: Annotated[Any, Field(description="Desired JSON output matching the registered Prompt Definition.")]
 
 
-class Status4(StrEnum):
+class Status5(StrEnum):
     SUPPORTED = "supported"
     DISABLED = "disabled"
     UNSUPPORTED = "unsupported"
@@ -3942,7 +4003,7 @@ class PromptCapability(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    status: Status4
+    status: Status5
     reason: Annotated[Reason1 | None, Field(...)]
     definition_version: StrictStr
     builtin_version: StrictStr
@@ -3995,7 +4056,7 @@ class PromptConfiguration(BaseModel):
     )
     scope_id: StrictStr
     prompt_key: PromptKey
-    status: Status4
+    status: Status5
     reason: Annotated[Reason2 | None, Field(...)]
     mode: Mode4
     system_prompt_id: Annotated[
@@ -5084,28 +5145,22 @@ class SearchAtomicMemoryRequest(BaseModel):
     tags: Annotated[list[Tag] | None, Field(max_length=64)] = None
     tag_match: TagMatch | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=100)] = 20
-
-
-class AtomicMemorySearchHit(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    memory: AtomicMemoryRecord
-    score: Annotated[
-        StrictFloat,
+    min_similarity: Annotated[
+        StrictFloat | None,
         Field(
-            description="Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights."
+            description="Minimum cosine similarity for vector matches. Set mode to vector or hybrid to apply it. The default text mode ignores it. In vector and hybrid modes, omit it or pass null to use the default (0.3). With approximate vector search, coverage depends on the candidates found by the index. Text matching, the final limit, and any configured reranker still apply.",
+            ge=0.0,
+            le=1.0,
         ),
-    ]
-    matched_by: list[MatchedByEnum]
+    ] = None
 
 
-class SearchAtomicMemoryResponse(BaseModel):
+class AtomicMemoryChannelScores(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    mode: AtomicMemorySearchMode
-    hits: list[AtomicMemorySearchHit]
+    text: AtomicMemoryTextScore | None = None
+    vector: AtomicMemoryVectorScore | None = None
 
 
 class MergeAtomicMemoryRequest(BaseModel):
@@ -5332,7 +5387,7 @@ class ExtractionObservation(BaseModel):
         extra="forbid",
     )
     status: Annotated[
-        Status1,
+        Status2,
         Field(
             description="Unverified means no execution outcome or control failure has been observed in this window. Observed means at least one success or failure is recorded; neither value is a health verdict."
         ),
@@ -6174,14 +6229,6 @@ class SearchMemoryRequest(BaseModel):
     mode: MemorySearchMode = MemorySearchMode.AUTO
 
 
-class SearchMemoryResponse(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    mode: AtomicMemorySearchMode
-    hits: list[AtomicMemorySearchHit]
-
-
 class TopicMemoryArtifact(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6316,6 +6363,36 @@ class ListAccessAuditRequest(BaseModel):
     time_range: AccessAuditTimeRange | None = None
     cursor: Annotated[StrictStr | None, Field(max_length=2048)] = None
     limit: Annotated[StrictInt, Field(ge=1, le=500)] = 100
+
+
+class AtomicMemorySearchHit(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    memory: AtomicMemoryRecord
+    score: Annotated[
+        StrictFloat,
+        Field(
+            description="Raw RRF score. Hybrid mode applies the deployment's normalized relative FTS/vector weights. When reranked is true, this is the value before the reranker reordered the hits."
+        ),
+    ]
+    matched_by: list[MatchedByEnum]
+    scores: AtomicMemoryChannelScores | None = None
+
+
+class SearchAtomicMemoryResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mode: AtomicMemorySearchMode
+    fusion: AtomicMemorySearchFusion | None = None
+    reranked: Annotated[
+        StrictBool | None,
+        Field(
+            description="True when a reranker decided the order of hits. score is the RRF value of each hit before that step, so it does not follow the order."
+        ),
+    ] = None
+    hits: list[AtomicMemorySearchHit]
 
 
 class CreateSubjectSourceResponse(BaseModel):
@@ -6541,6 +6618,14 @@ class PrepareContextRequest(BaseModel):
     ] = None
 
 
+class SearchMemoryResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mode: AtomicMemorySearchMode
+    hits: list[AtomicMemorySearchHit]
+
+
 class CreatePromptArtifactRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6624,6 +6709,12 @@ class Capabilities(BaseModel):
         StrictBool, Field(description="Whether exact evidence can be generated into an inspectable Handoff Draft.")
     ]
     search_modes: list[MemorySearchMode]
+    vector_backfill: Annotated[
+        dict[str, FamilyVectorBackfill] | None,
+        Field(
+            description="In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness."
+        ),
+    ] = None
     context_versions: list[PreparedContextSchema]
     context_protection: ContextProtectionCapabilities | None = None
 

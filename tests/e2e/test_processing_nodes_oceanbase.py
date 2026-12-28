@@ -102,9 +102,11 @@ def shared_queue(request):
     import redis
 
     prefix, client_name = f"powercontext-test:{uuid4().hex}:", f"powercontext-test-{uuid4().hex}"
-    # Every node connection carries the name, so that the test disconnects the nodes and no other client.
+    # Every node connection carries the name, so that the test disconnects the nodes and no other client. The client
+    # takes the first client_name in a URL, so the generated name replaces any the URL already has.
     parts = urlsplit(url)
-    nodes_url = urlunsplit(parts._replace(query=urlencode([*parse_qsl(parts.query), ("client_name", client_name)])))
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "client_name"]
+    nodes_url = urlunsplit(parts._replace(query=urlencode([*query, ("client_name", client_name)])))
     client = redis.Redis.from_url(url, decode_responses=True)
     try:
         yield (

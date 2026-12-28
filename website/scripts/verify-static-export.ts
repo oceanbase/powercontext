@@ -77,6 +77,11 @@ const exportedDocuments = new Map(
   ),
 );
 for (const locale of locales) {
+  const directory = renderedMarkup(exportedDocuments.get(`/${locale}/contributor`) ?? '').replaceAll('<!-- -->', '');
+  const label = locale === 'zh' ? '位贡献者' : 'contributors';
+  if (!directory.includes(`>${contributors.length} ${label}<`)) {
+    throw new Error(`Incorrect contributor count in ${locale}`);
+  }
   for (const { login, serial } of contributors) {
     const route = `/${locale}/contributor/${login}`;
     const markup = renderedMarkup(exportedDocuments.get(route) ?? '');
