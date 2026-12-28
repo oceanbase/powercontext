@@ -146,7 +146,9 @@ def _read_codex_session_file(session_file: Path, *, session_root: Path) -> tuple
                 if record_type == "turn_context" or (
                     record_type == "event_msg" and typed_payload.get("type") == "task_started"
                 ):
-                    turn_id = _record_turn_id(record, typed_payload) or turn_id
+                    current_id = _record_turn_id(record, typed_payload)
+                    if record_type == "event_msg" or current_id is not None:
+                        turn_id = current_id
                     cwd = _string(typed_payload.get("cwd")) or cwd
                     continue
                 environment_cwd = _environment_cwd_from_record(record, typed_payload) or environment_cwd

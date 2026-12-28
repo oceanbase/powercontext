@@ -435,3 +435,46 @@ def test_missing_ids_keep_files_and_prompt_occurrences_distinct(tmp_path: Path) 
     assert [prompt.source_id_for_scope("scope") for prompt in read_codex_prompts(codex_home=relocated).prompts][
         :6
     ] == ids
+
+
+@pytest.mark.parametrize("id_source", ["missing", "context", "message"])
+def test_idless_task_start_does_not_reuse_previous_prompt_identity(tmp_path: Path, monkeypatch, id_source: str) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    path = sessions / "rollout.jsonl"
+    message = {"type": "message", "role": "user", "content": "continue"}
+    rows: list[dict[str, object]] = [
+        {"type": "session_meta", "payload": {"id": "session-a", "cwd": str(tmp_path)}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-a"}},
+        {"type": "response_item", "payload": message},
+        {"type": "event_msg", "payload": {"type": "task_complete"}},
+    ]
+    _write_jsonl(path, rows)
+    collector = CodexHistoryCollector()
+
+    def collect(checkpoint=None):
+        target = CollectTarget(target_id="history", parameters={"session_file": path.name}, checkpoint=checkpoint)
+        request = CollectRequest(scope_id="scope", max_items=10, targets=(target,))
+        return asyncio.run(collector.collect(request)).targets["history"]
+
+    first = collect()
+    assert len(first.items) == 1
+    appended = [{"type": "event_msg", "payload": {"type": "task_started"}}]
+    if id_source == "context":
+        appended.append({"type": "turn_context", "payload": {"turn_id": "turn-b"}})
+    second = {**message, "turn_id": "turn-b"} if id_source == "message" else message
+    with path.open("a", encoding="utf-8") as stream:
+        for row in [*appended, {"type": "response_item", "payload": second}]:
+            stream.write(json.dumps(row) + "\n")
+
+    resumed = collect(first.checkpoint)
+    assert resumed.error_code is None and not resumed.has_more
+    assert len(resumed.items) == 1
+    assert [p.turn_id for p in read_codex_prompts(codex_home=tmp_path).prompts] == [
+        "turn-a",
+        None if id_source == "missing" else "turn-b",
+    ]
+    assert collect().items == first.items + resumed.items
+    replay = collect(resumed.checkpoint)
+    assert replay.items == [] and replay.error_code is None and not replay.has_more
