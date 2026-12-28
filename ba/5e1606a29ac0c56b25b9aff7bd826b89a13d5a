@@ -41,6 +41,7 @@ plugins/knowledge-base/plugin.py
   s_7f765d4c7223be::t_8602380f2a467e 75-86
   s_7f765d4c7223be::t_ab891ba47c35fd 75-86
   s_7f765d4c7223be::t_1afca2ec55908e 75-86
+  s_7f765d4c7223be::t_baec7a245deea1 75-86
 src/powercontext/server/dashboard/labels.json
   s_624ad8983708a5::t_fe2c043cf1fc53 728
 src/powercontext/server/dashboard/labels.en.json
