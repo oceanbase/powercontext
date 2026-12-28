@@ -174,16 +174,31 @@ class _Journal:
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(temporary, self.path)
-            if os.name != "nt":
-                descriptor = os.open(directory, os.O_RDONLY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
+            _fsync_directory(directory)
         except OSError as error:
             raise MigrationError(
                 "recovery_required", "Cannot persist maintenance evidence; migration is blocked."
             ) from error
+
+    def discard(self) -> None:
+        """Remove the record of a switch that changed nothing, so that no later start waits for it."""
+
+        try:
+            self.path.unlink()
+            _fsync_directory(self.path.parent)
+        except OSError as error:
+            raise MigrationError(
+                "recovery_required", "Cannot remove the evidence of the switch that changed nothing; it stays."
+            ) from error
+
+
+def _fsync_directory(path: Path) -> None:
+    if os.name != "nt":
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
 
 def require_completed_domain_maintenance(

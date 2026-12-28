@@ -203,19 +203,15 @@ class ManagedMaintenanceRunner:
                     backup_state="pending",
                 )
                 journal.write(evidence)
-            context = BackupContext(
-                database_id=identity.database_id,
-                source_revision=self.bundle.head,
-                bundle_checksum=self.checksum,
-                maintenance_window_id=evidence.maintenance_window_id,
-                objects=self.bundle.affected_objects,
-                writers_stopped=True,
-            )
+            context = self._backup_context(identity, evidence)
             provider = self._provider(connection, identity)
             # Backup must see committed state. The shared OS/engine lock remains held.
             connection.commit()
             if evidence.state == "preparing":
                 if backup_policy == "auto":
+                    # An earlier attempt of this window may have left a copy it never completed. The lock is held
+                    # and the state was inspected against the window; a copy that did complete is kept and reused.
+                    provider.discard_uncommitted(context)
                     evidence.backup = provider.create_backup(context)
                     evidence.backup_state = "completed"
                 else:
@@ -255,6 +251,50 @@ class ManagedMaintenanceRunner:
             )
 
         return self.connections.run(execute, writable=True)
+
+    def abandon_uncommitted(self) -> bool:
+        """Discard what an interrupted attempt of this runner left before its write transaction; False where it stays.
+
+        A switch that is still ``preparing`` changed nothing. Its copy of the database never completed, or it would
+        have its manifest, so it is not a recovery point; the journal that names the window goes with it. The lock
+        is taken again, and the journal is read against this runner and the database as it is first. A switch that
+        got further, and a window whose copy did complete, stay for the configuration that started them.
+        """
+
+        def execute(connection, identity, guard):
+            journal = self._journal(identity)
+            evidence = journal.read()
+            if (
+                evidence is None
+                or evidence.state != "preparing"
+                or evidence.backup is not None
+                or evidence.bundle_checksum != self.checksum
+                or evidence.configuration_digest != self.configuration_digest
+                or evidence.source_revision != self.bundle.head
+            ):
+                return False
+            fingerprint, _required, _completed = self._state(connection, identity)
+            if fingerprint != evidence.source_fingerprint:
+                return False
+            context = self._backup_context(identity, evidence)
+            if evidence.backup_policy == "auto" and not self._provider(connection, identity).discard_uncommitted(
+                context
+            ):
+                return False
+            journal.discard()
+            return True
+
+        return self.connections.run(execute, writable=True)
+
+    def _backup_context(self, identity: BackendIdentity, evidence: _Evidence) -> BackupContext:
+        return BackupContext(
+            database_id=identity.database_id,
+            source_revision=self.bundle.head,
+            bundle_checksum=self.checksum,
+            maintenance_window_id=evidence.maintenance_window_id,
+            objects=self.bundle.affected_objects,
+            writers_stopped=True,
+        )
 
     def _state(self, connection: Connection, identity: BackendIdentity) -> tuple[str, bool, bool]:
         raise NotImplementedError

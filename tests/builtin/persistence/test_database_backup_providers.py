@@ -122,6 +122,33 @@ def test_sqlite_missing_original_manifest_blocks_retry_without_replacing_snapsho
     assert Path(ref.location).read_bytes() == original
 
 
+def test_sqlite_discards_a_copy_that_never_completed_and_never_a_recovery_point(tmp_path: Path) -> None:
+    database = tmp_path / "source.db"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("CREATE TABLE pc_artifacts (id INTEGER)")
+    provider = SQLiteBackupProvider(database)
+    ref = provider.create_backup(context())
+    # A window that never ran has no recovery point, and discarding one creates nothing.
+    assert provider.discard_uncommitted(context().model_copy(update={"maintenance_window_id": "never-run"}))
+    assert set(provider.directory.iterdir()) == {Path(ref.location), provider.directory / f"{ref.ref_id}.json"}
+
+    # The residue of an interrupted copy: its file, with the journal SQLite left beside it, without the manifest.
+    target = Path(ref.location)
+    (provider.directory / f"{ref.ref_id}.json").unlink()
+    target.with_name(target.name + "-journal").write_bytes(b"hot journal")
+    assert provider.discard_uncommitted(context())
+    assert not target.exists() and not target.with_name(target.name + "-journal").exists()
+    assert tuple(provider.directory.iterdir()) == ()
+    assert provider.create_backup(context()).checksum == ref.checksum
+
+    # A completed recovery point keeps its manifest and every byte.
+    again = provider.create_backup(context())
+    completed = Path(again.location).read_bytes()
+    assert not provider.discard_uncommitted(context())
+    assert Path(again.location).read_bytes() == completed
+    assert provider.inspect_backup(again).state == "completed"
+
+
 def test_sqlite_invalid_target_reports_unsupported_without_creating_anything(tmp_path: Path) -> None:
     database = tmp_path / "invalid.db"
     database.write_text("not a database", encoding="utf-8")

@@ -37,11 +37,13 @@ from powercontext.builtin.authz import AccessControlService
 from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
 from powercontext.builtin.authz.service import BuiltinAuthorizationProvider
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
-from powercontext.builtin.persistence.migrations.backup import SQLiteBackupProvider
+from powercontext.builtin.persistence.migrations import backup
+from powercontext.builtin.persistence.migrations.backup import BackupRef, SQLiteBackupProvider
 from powercontext.builtin.persistence.migrations.deployment import (
     configured_embedding_profile,
     deployment_runner,
 )
+from powercontext.builtin.persistence.migrations.maintenance import ManagedMaintenanceRunner
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.mysql import _Journal
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
@@ -168,6 +170,15 @@ def _journal_files(database: SQLiteConfig) -> dict[Path, bytes]:
     }
 
 
+def _recovery_points(database: SQLiteConfig) -> dict[Path, bytes]:
+    """Every file in the directory the recovery points of a database are kept in."""
+    return {path: path.read_bytes() for path in _file(database).parent.glob("*.pc-migration-backups/*")}
+
+
+def _recovery_point_state(database: SQLiteConfig, evidence: dict[str, Any]) -> str:
+    return SQLiteBackupProvider(_file(database)).inspect_backup(BackupRef.model_validate(evidence["backup"])).state
+
+
 def _identities(path: Path, token: str) -> Path:
     """The identity file of an enforced deployment that has no static Bearer token: one service identity."""
 
@@ -222,6 +233,18 @@ def _switch_interrupted_after_backup(monkeypatch: pytest.MonkeyPatch) -> Iterato
 
     with monkeypatch.context() as patch:
         patch.setattr(SQLiteBackupProvider, "create_backup", interrupt)
+        yield
+
+
+@contextmanager
+def _switch_interrupted_during_backup(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Fail the next switch after its copy and before the manifest that completes it, as a full disk would."""
+
+    def interrupt(path):
+        raise sqlite3.OperationalError("database or disk is full")  # noqa: TRY003 - the error SQLite reports
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_fsync_file", interrupt)
         yield
 
 
@@ -754,6 +777,84 @@ def test_an_interrupted_adoption_resumes_under_the_same_migration_id(tmp_path, m
     assert _declaration(database)[0].startswith("startup-")
     resumed = _journal(database)[1]
     assert (resumed["state"], resumed["maintenance_window_id"]) == ("complete", interrupted["maintenance_window_id"])
+
+
+def test_an_adoption_whose_recovery_point_failed_leaves_the_previous_configuration_startable(tmp_path, monkeypatch):
+    database = _storage(tmp_path)
+    model_free = ServerSettings(database=database, mcp=McpConfig(enabled=False))
+    prepare_server_storage(model_free)
+    configured = ServerSettings(database=database, inference=GENERATION)
+
+    # The disk fills after the copy and before the manifest that completes the recovery point.
+    with _switch_interrupted_during_backup(monkeypatch), pytest.raises(MigrationError, match="recovery point"):
+        prepare_server_storage(configured)
+    assert _declaration(database) == ("fresh", [])
+    # Nothing reached the write transaction, so the start cleared what it left: no journal waits for a
+    # configuration that was interrupted, and the copy is not left behind as a recovery point it never became.
+    assert _journal_files(database) == {}
+    assert _recovery_points(database) == {}
+
+    # The configuration that worked needs no recovery...
+    prepare_server_storage(model_free)
+    # ...and the change is adopted once the disk has room again.
+    prepare_server_storage(configured)
+
+    assert _declaration(database)[0].startswith("startup-")
+    evidence = _journal(database)[1]
+    assert (evidence["state"], evidence["backup_state"]) == ("complete", "completed")
+    assert _recovery_point_state(database, evidence) == "completed"
+
+
+def test_an_adoption_resumes_from_a_recovery_point_copy_that_never_completed(tmp_path, monkeypatch):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    configured = ServerSettings(database=database, inference=GENERATION)
+    # A process that is killed during the copy clears nothing: its journal stays, with the file of the copy.
+    with (
+        monkeypatch.context() as killed,
+        _switch_interrupted_during_backup(monkeypatch),
+        pytest.raises(MigrationError, match="recovery point"),
+    ):
+        killed.setattr(ManagedMaintenanceRunner, "abandon_uncommitted", lambda self: False)
+        prepare_server_storage(configured)
+    _, interrupted = _journal(database)
+    assert interrupted["state"] == "preparing"
+    ((copy, _),) = _recovery_points(database).items()
+    assert copy.suffix == ".sqlite3"
+
+    # The next start with that configuration finishes the switch; the copy is made again.
+    prepare_server_storage(configured)
+
+    assert _declaration(database)[0].startswith("startup-")
+    evidence = _journal(database)[1]
+    assert (evidence["state"], evidence["maintenance_window_id"]) == (
+        "complete",
+        interrupted["maintenance_window_id"],
+    )
+    assert _recovery_point_state(database, evidence) == "completed"
+
+
+def test_an_offline_switch_interrupted_during_its_recovery_point_is_left_to_its_operator(tmp_path, monkeypatch):
+    database = _storage(tmp_path)
+    model_free = ServerSettings(database=database)
+    prepare_server_storage(model_free)
+    configured = ServerSettings(database=database, inference=GENERATION)
+    operator = deployment_runner(configured, bundle="processing", migration_id="operator-switch")
+    plan = operator.plan()
+    with _switch_interrupted_during_backup(monkeypatch), pytest.raises(MigrationError, match="recovery point"):
+        operator.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+
+    # No start interrupted it, so no start clears it: the widening and the configuration that worked both wait.
+    for settings in (configured, model_free):
+        with pytest.raises(MigrationError, match="recovery_required"):
+            prepare_server_storage(settings)
+    assert _declaration(database) == ("fresh", [])
+
+    # The operator's retry makes the copy again and completes the switch, under the operator's own ID.
+    resumed = operator.plan()
+    assert operator.apply(plan_id=resumed.plan_id, accepted=True, maintenance_confirmed=True).state == "ready"
+    prepare_server_storage(configured)
+    assert _declaration(database)[0] == "operator-switch"
 
 
 def test_an_adoption_interrupted_after_its_commit_is_finished_by_the_next_start(tmp_path, monkeypatch):

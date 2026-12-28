@@ -22,7 +22,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import inspect
 from sqlalchemy.engine import make_url
@@ -375,6 +375,7 @@ def _adopt_capability_widening(error, runner, settings, database, profile, befor
     from powercontext.builtin.persistence.processing_migration import widens_capabilities
 
     from .deployment import deployment_runner
+    from .maintenance import ManagedMaintenanceRunner
 
     if database.kind not in {"sqlite", "seekdb"} or error.code not in {
         "incompatible_processing_configuration",
@@ -384,11 +385,14 @@ def _adopt_capability_widening(error, runner, settings, database, profile, befor
     configured = runner.configuration.get("processing_manifest")
     # The ID names the declaration that gets adopted. A startup interrupted inside the switch, or after its commit
     # but before the evidence recorded it, therefore meets the same unfinished switch again.
-    switch = deployment_runner(
-        settings,
-        embedding_profile=profile,
-        bundle="processing",
-        migration_id="startup-" + digest(configured)[:24],
+    switch = cast(
+        ManagedMaintenanceRunner,
+        deployment_runner(
+            settings,
+            embedding_profile=profile,
+            bundle="processing",
+            migration_id="startup-" + digest(configured)[:24],
+        ),
     )
     # SQLite takes its recovery point itself. The managed runner has none for embedded seekDB, and no operator
     # is present to declare one.
@@ -403,13 +407,20 @@ def _adopt_capability_widening(error, runner, settings, database, profile, befor
         # Storage admission accepts a configuration that the runtime refuses only once it opens. Adopting that first
         # would leave the configuration that worked a narrowing, which only the offline switch can run.
         _check_before_adoption(settings, before_adoption)
-        switch.apply(
-            plan_id=plan.plan_id,
-            accepted=True,
-            maintenance_confirmed=True,
-            backup_policy=policy,
-            accept_no_backup=policy == "skip",
-        )
+        try:
+            switch.apply(
+                plan_id=plan.plan_id,
+                accepted=True,
+                maintenance_confirmed=True,
+                backup_policy=policy,
+                accept_no_backup=policy == "skip",
+            )
+        except BaseException:
+            # What this start interrupted before the switch's write transaction is its own to clear. A journal that
+            # only the interrupted configuration can resume would refuse the configuration that worked. A switch
+            # that got further, and a recovery point that exists, stay.
+            switch.abandon_uncommitted()
+            raise
     switch.verify()
     return runner.plan()
 
