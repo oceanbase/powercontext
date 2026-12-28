@@ -165,6 +165,12 @@ def _antigravity_mcp_url() -> str | None:
     return _url(entry.get("url"))
 
 
+def _hook_url(prefix: str, saved_url: str | None, common_url: str | None, *, saved_first: bool) -> str:
+    """Select the Server of a Hook whose installed copy reads the saved address before or after the shared variable."""
+    first, second = (saved_url, common_url) if saved_first else (common_url, saved_url)
+    return _environment_url(prefix + "_SERVER_URL") or first or second or _DEFAULT_URL
+
+
 def _selected_url(host: str, prefix: str, native_url: str | None) -> str:
     common_url = _environment_url("POWERCONTEXT_CLIENT_SERVER_URL")
     saved_url = load_client_settings(host).get("server_url")
@@ -185,20 +191,16 @@ def _selected_url(host: str, prefix: str, native_url: str | None) -> str:
     if host == "workbuddy":
         from powercontext.cli.workbuddy import hook_uses_saved_connection
 
-        hook_url = _environment_url(prefix + "_SERVER_URL")
-        if hook_uses_saved_connection(_home("WORKBUDDY_HOME", ".workbuddy") / "hooks"):
-            return hook_url or saved_url or common_url or _DEFAULT_URL
-        return hook_url or common_url or saved_url or _DEFAULT_URL
+        saved_first = hook_uses_saved_connection(_home("WORKBUDDY_HOME", ".workbuddy") / "hooks")
+        return _hook_url(prefix, saved_url, common_url, saved_first=saved_first)
     if host in {"zcode", "kimi-code"}:
         return native_url or _environment_url(prefix + "_SERVER_URL") or _DEFAULT_URL
     if host == "antigravity":
         from powercontext.cli.antigravity import antigravity_plugin_dir, saved_server_comes_first
 
-        hook_url = _environment_url(prefix + "_SERVER_URL")
         configured_url = native_url or saved_url or _antigravity_mcp_url()
-        if saved_server_comes_first(antigravity_plugin_dir()):
-            return hook_url or configured_url or common_url or _DEFAULT_URL
-        return hook_url or common_url or configured_url or _DEFAULT_URL
+        saved_first = saved_server_comes_first(antigravity_plugin_dir())
+        return _hook_url(prefix, configured_url, common_url, saved_first=saved_first)
     return environment_url or common_url or native_url or fallback
 
 
