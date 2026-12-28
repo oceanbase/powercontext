@@ -1,0 +1,37 @@
+docs/en/rfcs/3558-server-startup-migrations.md
+  s_0775e71aa8f89c::t_1faaab21449ec4 2,8
+  s_e35e48f4e4a7e8::t_27b13b9c12d3c7 19-31,49-65,112-124,168-175,194-209,214-223,295-296,298-306,309-321,323,325,327,334-339,397-398,400-418,420-446,450,457-464,473-475
+  s_e35e48f4e4a7e8::t_340ca6ca533fd0 399,419,449
+  s_e35e48f4e4a7e8::t_dd2a06a8a0cd28 297
+  s_e35e48f4e4a7e8::t_c9adb4dee825bb 322,324,326
+docs/zh/rfcs/3558-server-startup-migrations.md
+  s_0775e71aa8f89c::t_8beeed1231c3eb 2,8
+  s_e35e48f4e4a7e8::t_27b13b9c12d3c7 19-31,49-65,112-124,168-175,194-209,214-223,295-296,298-306,309-321,323,325,327,334-339,397-398,400-446,450,457-464,473-475
+  s_e35e48f4e4a7e8::t_340ca6ca533fd0 399,449
+  s_e35e48f4e4a7e8::t_c9adb4dee825bb 322,324,326
+  s_e35e48f4e4a7e8::t_dd2a06a8a0cd28 297
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "0584399f6e533b873653611cd3514e43a4bedf2b",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_e35e48f4e4a7e8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26df5-c44c-7e03-a430-40fdbc3eae0d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
