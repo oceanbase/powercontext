@@ -93,14 +93,15 @@ def test_aligned_native_lines_preserve_a_narrow_column_gutter(right_x):
 
 
 @pytest.mark.parametrize("offset", [556, 834, 835, 1000, 1500])
-def test_native_columns_keep_tj_offsets_after_trailing_spaces(offset):
+@pytest.mark.parametrize("right", ["Right item ", "R"])
+def test_native_columns_keep_tj_offsets_after_trailing_spaces(offset, right):
     commands = (
-        f"BT /F1 12 Tf 20 TL 30 370 Td [(Left item 1 ) -{offset} (Right item 1)] TJ "
-        f"T* [(Left item 2 ) -{offset} (Right item 2)] TJ ET"
+        f"BT /F1 12 Tf 20 TL 30 370 Td [(Left item 1 ) -{offset} ({right}1)] TJ "
+        f"T* [(Left item 2 ) -{offset} ({right}2)] TJ ET"
     )
     document = parse_pdf(pdf_bytes([commands]))
 
-    assert [block.text for block in document.blocks] == ["Left item 1\nLeft item 2", "Right item 1\nRight item 2"]
+    assert [block.text for block in document.blocks] == ["Left item 1\nLeft item 2", f"{right}1\n{right}2"]
     assert document.pages[0].method == "native" and document.coverage.covered == 1
 
 
@@ -113,10 +114,33 @@ def test_aligned_spaces_within_native_lines_keep_labels_with_their_values(paddin
 
 
 @pytest.mark.parametrize(
-    ("first", "second"), [("Stop writes now.", "Take backup first."), ("Stop writes.", "Take backup.")]
+    ("second_label", "first_value", "second_value"),
+    [
+        ("Backup status", "Ready", "Complete"),
+        ("Restore status", "Ready", "Complete"),
+        ("Backup status", "In progress", "All done"),
+    ],
 )
-def test_expanded_word_spacing_does_not_create_columns(first, second):
-    commands = f"BT /F1 12 Tf 7 Tw 20 TL 30 370 Td ({first}) Tj T* ({second}) Tj ET"
+def test_multi_word_labels_keep_their_aligned_values(second_label, first_value, second_value):
+    commands = text(f"Backup status    {first_value}", 30, 370) + text(f"{second_label}    {second_value}", 30, 354)
+    document = parse_pdf(pdf_bytes([commands]))
+    restored = read_parsed_document(serialize_parsed_document(document))
+    expected = f"Backup status {first_value}\n{second_label} {second_value}"
+
+    assert [block.text for block in restored.blocks] == [expected]
+    assert [chunk["text"] for chunk in content.chunk_document(restored, {"max_chars": 80, "overlap": 10})] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("spacing", "first", "second"),
+    [
+        (7, "Stop writes now.", "Take backup first."),
+        (7, "Stop writes.", "Take backup."),
+        (18, "Stop writes now.", "Take backup first."),
+    ],
+)
+def test_expanded_word_spacing_does_not_create_columns(spacing, first, second):
+    commands = f"BT /F1 12 Tf {spacing} Tw 20 TL 30 370 Td ({first}) Tj T* ({second}) Tj ET"
     document = parse_pdf(pdf_bytes([commands]))
 
     assert [block.text for block in document.blocks] == [f"{first}\n{second}"]

@@ -765,20 +765,25 @@ def _is_step_marker(value):
 
 
 def _word_spacing(line):
-    """Estimate extra word spacing from other spaces in the same native text object."""
+    """Estimate extra word spacing and count the observed spaces in each native text object."""
     gaps = defaultdict(list)
     for left, right in pairwise(line):
         if left.text.isspace() and left.text_object_id == right.text_object_id:
             gaps[left.text_object_id].append(right.box[0] - left.box[2])
-    return {obj: max(0, min(values)) for obj, values in gaps.items() if len(values) > 1}
+    return {obj: (max(0, min(values)), len(values)) for obj, values in gaps.items() if len(values) > 1}
+
+
+def _aligned_gap_boxes(gaps):
+    # Gaps on one line are disjoint, so an overlap implies support on another line.
+    starts = sorted(start for start, _, _ in gaps)
+    ends = sorted(end for _, end, _ in gaps)
+    return {box for start, end, box in gaps if bisect_left(starts, end) - bisect_right(ends, start) > 1}
 
 
 def _column_starts(lines, *, aspect_ratio=1.0):
-    """Find narrow gutters shared across baselines, excluding word and list spacing.
-
-    Gaps on one line are disjoint, so any interval overlapping more than itself has support on another line.
-    """
+    """Find narrow gutters shared across baselines, excluding word, label and list spacing."""
     gaps = []
+    label_gaps = defaultdict(list)
     for line in lines:
         spacing = _word_spacing(line)
         run_start = 0
@@ -786,19 +791,31 @@ def _column_starts(lines, *, aspect_ratio=1.0):
             word_space = (region.box[3] - region.box[1]) / (3 * aspect_ratio)
             start = previous.box[2] + word_space
             same_object = previous.text_object_id is not None and previous.text_object_id == region.text_object_id
-            if same_object and previous.text.isspace():
-                # With just one space, allow up to a line height of inline padding.
-                start += spacing.get(previous.text_object_id, 2 * word_space)
+            inline_space = same_object and previous.text.isspace()
+            if inline_space:
+                extra, count = spacing.get(previous.text_object_id, (0, 0))
+                start += extra
+                # One other space can be internal to a label. Allow a line height
+                # of padding until two other spaces support a narrower gutter.
+                if count < 3:
+                    start += 2 * word_space
             if start >= region.box[0]:
                 continue
             prefix = "".join(part.text for part in line[run_start:index]).strip()
             run_start = index
             if _is_step_marker(prefix) or (same_object and prefix.endswith((":", "："))):  # noqa: RUF001
                 continue
-            gaps.append((start, region.box[0], region.box))
-    starts = sorted(start for start, _, _ in gaps)
-    ends = sorted(end for _, end, _ in gaps)
-    return {box for start, end, box in gaps if bisect_left(starts, end) - bisect_right(ends, start) > 1}
+            gap = (start, region.box[0], region.box)
+            gaps.append(gap)
+            if inline_space:
+                label_gaps[prefix].append(gap)
+    # Multi-word labels and values can supply several ordinary word breaks.
+    # Exclude aligned padding after a repeated label before testing other gutters.
+    padding = set()
+    for candidates in label_gaps.values():
+        if len(candidates) > 1:
+            padding.update(_aligned_gap_boxes(candidates))
+    return _aligned_gap_boxes([gap for gap in gaps if gap[2] not in padding])
 
 
 def _split_line(line, column_starts):
