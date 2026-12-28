@@ -302,7 +302,8 @@ def test_full_server_rejects_unsupported_or_unfinished_database(managed_database
             "schema": "database_incompatible",
             "maintenance": "database_recovery_required",
             "restore": "database_recovery_required",
-            "profile": "database_configuration_mismatch",
+            # The fixture starts without an embedding profile. First enablement requires a migration.
+            "profile": "database_migration_required",
             "journal": "database_recovery_required",
         }[damage]
     )

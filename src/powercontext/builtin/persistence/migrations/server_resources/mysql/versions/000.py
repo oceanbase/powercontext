@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add the Dream history index and record explicit Source collection completion."""
+"""Install the Dream history index, Source completion flag, and optional Gateway and vector backfill state."""
 
 from alembic import context
 

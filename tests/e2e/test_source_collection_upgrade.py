@@ -51,6 +51,9 @@ def test_released_device_completion_requires_a_new_report_after_upgrade(
                 Path(revision.path).unlink()
     manifest_path = released / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
+    manifest["domain_steps"] = [step for step in manifest["domain_steps"] if step["revision"] in retained]
+    if manifest["gateway_state"]["revision"] not in retained:
+        del manifest["gateway_state"]
     for key in ("revision_resources", "sqlite_fingerprints", "domain_readiness"):
         manifest[key] = {revision: value for revision, value in manifest[key].items() if revision in retained}
     manifest["mysql_state_layouts"] = [
