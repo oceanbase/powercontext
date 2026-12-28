@@ -1,0 +1,46 @@
+src/powercontext/builtin/persistence/migrations/sqlite.py
+  s_0775e71aa8f89c::t_7fe67b39a45d41 490-492,508-514
+tests/builtin/persistence/test_server_vector_migrations.py
+  s_0775e71aa8f89c::t_f59497bf976371 32,161-193
+  s_0775e71aa8f89c::t_2c2f5ad3b32cac 194-195
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_5d095df1f2e88e 827-835,837,841
+  s_0775e71aa8f89c::t_3c855900f89a5f 1024-1026
+  s_0775e71aa8f89c::t_bc1afbdd77e568 204-214,700,729-763
+tests/builtin/persistence/test_mysql_vector_admission.py
+  s_0775e71aa8f89c::t_669963c14c3a78 26,45,121-126,172-174,182-189,195,199,201,208,218
+  s_0775e71aa8f89c::t_c64d5ca87d4832 58,60-64,197-198,200,202-207,209-217
+  s_0775e71aa8f89c::t_a9bffa46d1fd4b 167-171
+  s_0775e71aa8f89c::t_7c1665163c8339 22,153-155,158-159,162-166,175-181,190-193
+  s_0775e71aa8f89c::t_410c44e126a785 127-128
+src/powercontext/builtin/persistence/migrations/mysql_schema.py
+  s_0775e71aa8f89c::t_91ed74c52c086a 186,291-294
+tests/builtin/persistence/test_startup_guard.py
+  s_0775e71aa8f89c::t_7e4d28a93b6934 27,29,31-32,126-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "d8d32f5237f915fa7179f2b161ec2b290c645697",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_3c855900f89a5f": 2,
+    "t_5d095df1f2e88e": 2,
+    "t_669963c14c3a78": 2,
+    "t_7c1665163c8339": 2,
+    "t_7fe67b39a45d41": 2,
+    "t_a9bffa46d1fd4b": 2,
+    "t_c64d5ca87d4832": 2,
+    "t_f59497bf976371": 2
+  }
+}
