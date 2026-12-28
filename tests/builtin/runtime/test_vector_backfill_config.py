@@ -1,0 +1,326 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx2
+import pytest
+from openai import AsyncOpenAI
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic import SecretStr, ValidationError
+from pydantic_ai import Embedder
+from pydantic_ai.embeddings import TestEmbeddingModel
+from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+from pydantic_ai.models.instrumented import InstrumentationSettings
+from pydantic_ai.providers import Provider
+from pydantic_ai.providers.openai import OpenAIProvider
+
+from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.inference.errors import InferencePrivacyError, InferenceUnavailableError
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
+from powercontext.builtin.inference.protected_transport import ProtectedAsyncTransport
+from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
+from powercontext.builtin.inference.usage import UsageReportingEmbeddingModel, bind_usage_reporter
+from powercontext.builtin.runtime.composition import _backfill_embedding_model
+from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
+from powercontext.builtin.runtime.vector_backfill_config import resolve_vector_backfill_config
+from powercontext.builtin.statistics import ModelUsagePurpose
+from powercontext.server.settings import ServerSettings
+
+
+@pytest.mark.parametrize(
+    ("kind", "commit_max_vectors", "write_pause_ms"),
+    [
+        ("sqlite", 5, 30),
+        ("seekdb", 20, 10),
+        ("oceanbase", 20, 10),
+    ],
+)
+def test_automatic_backfill_limits_by_backend(kind, commit_max_vectors, write_pause_ms):
+    runtime = RuntimeConfig()
+    assert all(value is None for key, value in runtime.model_dump().items() if key.startswith("vector_backfill_"))
+    assert resolve_vector_backfill_config(kind, runtime).model_dump() == {
+        "concurrency": 1,
+        "requests_per_second": 1.0,
+        "batch_size": 20,
+        "commit_max_vectors": commit_max_vectors,
+        "write_pause_ms": write_pause_ms,
+    }
+
+
+def test_server_env_overrides_backend_defaults(monkeypatch):
+    overrides = {
+        "concurrency": 4,
+        "requests_per_second": 2.5,
+        "batch_size": 17,
+        "commit_max_vectors": 3,
+        "write_pause_ms": 0,
+    }
+    for name, value in overrides.items():
+        monkeypatch.setenv(f"POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_{name.upper()}", str(value))
+    settings = ServerSettings()
+    resolved = resolve_vector_backfill_config(settings.database.kind, settings.runtime)
+    assert resolved.model_dump() == overrides
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("vector_backfill_concurrency", 0),
+        ("vector_backfill_requests_per_second", float("inf")),
+        ("vector_backfill_write_pause_ms", False),
+    ],
+)
+def test_invalid_backfill_controls_are_rejected(field, value):
+    with pytest.raises(ValidationError):
+        RuntimeConfig.model_validate({field: value})
+
+
+def _embedding_transport(requests):
+    def handler(request):
+        inputs = json.loads(request.content)["input"]
+        requests.append(inputs)
+        return httpx2.Response(
+            200,
+            json={
+                "data": [
+                    {"index": index, "embedding": [1.0, 0.0], "object": "embedding"} for index in range(len(inputs))
+                ],
+                "object": "list",
+                "model": "test-model",
+                "usage": {"prompt_tokens": len(inputs), "total_tokens": len(inputs)},
+            },
+        )
+
+    return httpx2.MockTransport(handler)
+
+
+def test_backfill_adapter_keeps_online_batching_usage_and_trace_privacy():
+    requests = []
+    reports = []
+    exporter = InMemorySpanExporter()
+    tracer_provider = TracerProvider(shutdown_on_exit=False)
+    tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentation = InstrumentationSettings(
+        tracer_provider=tracer_provider,
+        include_content=False,
+        include_binary_content=False,
+        include_model_request_parameters=False,
+    )
+
+    async def report(purpose, operation, usage):
+        reports.append((purpose, usage.requests))
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=_embedding_transport(requests)) as http_client:
+            sdk = AsyncOpenAI(api_key="test-key", http_client=http_client, max_retries=2)
+            model = OpenAIEmbeddingModel("test-model", provider=OpenAIProvider(openai_client=sdk))
+            online = UsageReportingEmbeddingModel(
+                PydanticAIEmbeddingModel(
+                    embedder=Embedder(model, instrument=instrumentation),
+                    profile=EmbeddingProfile(profile_id="test-profile", model="test-model", dimension=2),
+                    batch_size=2,
+                )
+            )
+            backfill = _backfill_embedding_model(online)
+            texts = tuple(f"item {number}" for number in range(5))
+            with bind_usage_reporter(report, embedding_purpose=ModelUsagePurpose.MEMORY_INDEXING):
+                assert len((await backfill.embed(texts)).vectors) == 5
+                assert requests == [list(texts[:2]), list(texts[2:4]), list(texts[4:])]
+                spans = exporter.get_finished_spans()
+                assert any(span.name.startswith("embeddings ") for span in spans)
+                assert all(text not in str(span.attributes) for span in spans for text in texts)
+                requests.clear()
+                assert len((await online.embed(texts)).vectors) == 5
+                assert requests == [list(texts[:2]), list(texts[2:4]), list(texts[4:])]
+            assert sdk.max_retries == 2
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        tracer_provider.shutdown()
+    assert reports == [(ModelUsagePurpose.MEMORY_INDEXING, 3)] * 2
+
+
+def test_backfill_adapter_leaves_transient_retries_to_the_manager():
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(503, json={"error": {"message": "unavailable", "type": "server_error"}})
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
+            sdk = AsyncOpenAI(api_key="test-key", http_client=http_client, max_retries=2)
+            online = PydanticAIEmbeddingModel(
+                embedder=Embedder(OpenAIEmbeddingModel("test-model", provider=OpenAIProvider(openai_client=sdk))),
+                profile=EmbeddingProfile(profile_id="test-profile", model="test-model", dimension=2),
+            )
+            backfill = _backfill_embedding_model(online)
+            with pytest.raises(InferenceUnavailableError):
+                await backfill.embed(("item",))
+            assert calls == 1
+            assert sdk.max_retries == 2
+
+    asyncio.run(scenario())
+
+
+def test_backfill_adapter_preserves_transport_privacy_checks():
+    requests = []
+    endpoint = "https://embedding.invalid/v1/embeddings"
+    forbidden = "synthetic-private-value"
+    protection = InferenceProtectionConfig(
+        mode="enforcing",
+        forbidden_values=(SecretStr(forbidden),),
+        targets={"embedding": UpstreamProfile(endpoint=endpoint, model="test-model", protocol="openai-embeddings")},
+    )
+
+    async def scenario():
+        transport = ProtectedAsyncTransport(protection, transport=_embedding_transport(requests))
+        async with httpx2.AsyncClient(transport=transport) as http_client:
+            sdk = AsyncOpenAI(
+                api_key="test-key", base_url="https://embedding.invalid/v1", http_client=http_client, max_retries=0
+            )
+            online = PydanticAIEmbeddingModel(
+                embedder=Embedder(OpenAIEmbeddingModel("test-model", provider=OpenAIProvider(openai_client=sdk))),
+                profile=EmbeddingProfile(profile_id="test-profile", model="test-model", dimension=2),
+            )
+            backfill = _backfill_embedding_model(online)
+            with pytest.raises(InferencePrivacyError):
+                await backfill.embed((forbidden,))
+            assert requests == []
+            assert len((await backfill.embed(("permitted text",))).vectors) == 1
+            assert requests == [["permitted text"]]
+
+    asyncio.run(scenario())
+
+
+class _NonOpenAIProvider(Provider[object]):
+    @property
+    def name(self):
+        return "test"
+
+    @property
+    def base_url(self):
+        return "https://embedding.invalid"
+
+    @property
+    def client(self):
+        return self
+
+
+def _install_non_openai_embedding(monkeypatch, captured):
+    class RecordingEmbeddingModel(TestEmbeddingModel):
+        async def embed(self, inputs, *, input_type, settings=None):
+            captured.append([inputs] if isinstance(inputs, str) else list(inputs))
+            return await super().embed(inputs, input_type=input_type, settings=settings)
+
+    def infer_model(name, *, provider_factory=None):
+        if isinstance(name, RecordingEmbeddingModel):
+            return name
+        assert provider_factory is not None
+        provider_factory("test")
+        return RecordingEmbeddingModel(model_name="test-model", dimensions=2)
+
+    monkeypatch.setattr("pydantic_ai.embeddings.infer_embedding_model", infer_model)
+
+
+@pytest.mark.parametrize("provider_name", ["openai", "test"])
+def test_configured_server_backfill_uses_online_batch_size(tmp_path, monkeypatch, provider_name):
+    from fastapi.testclient import TestClient
+
+    import powercontext.builtin.runtime.composition as composition
+    from powercontext.server.factory import create_server_app
+    from tests.builtin.runtime.test_vector_online_backfill import migrate, seed_history, settings, wait_ready
+
+    path = tmp_path / "backfill-batches.db"
+    seed_history(path, tuple(f"Historical entry {number}." for number in range(5)))
+    profile = EmbeddingProfile(profile_id="test-profile", model=f"{provider_name}:test-model", dimension=2)
+    migrate(path, profile)
+    captured = []
+
+    def provider_factory(base_url, headers, *, workload, resources):
+        def provider(name):
+            if name == "test":
+                return _NonOpenAIProvider()
+            sdk = AsyncOpenAI(
+                api_key="test-key", http_client=httpx2.AsyncClient(transport=_embedding_transport(captured))
+            )
+            resources.push_async_callback(sdk.close)
+            return OpenAIProvider(openai_client=sdk)
+
+        return provider
+
+    monkeypatch.setattr(composition, "_unbounded_provider_factory", provider_factory)
+    if provider_name == "test":
+        _install_non_openai_embedding(monkeypatch, captured)
+    config = settings(path).model_copy(
+        update={
+            "inference": InferenceConfig(
+                embedding_model=profile.model,
+                embedding_profile_id=profile.profile_id,
+                embedding_dimension=2,
+                embedding_batch_size=2,
+            ),
+        }
+    )
+    with TestClient(create_server_app(settings=config)) as client:
+        wait_ready(client)
+        assert [len(values) for values in captured if any("Historical" in value for value in values)] == [2, 2, 1]
+        response = client.post(
+            "/v1/memory/remember", json={"scope_id": "scope", "kind": "fact", "text": "Online write still works."}
+        )
+        assert response.status_code == 200
+    assert config.inference.embedding_batch_size == 2
+
+
+def test_complete_store_accepts_online_provider_with_fixed_client(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from powercontext.server.factory import create_server_app
+    from tests.builtin.runtime.test_vector_online_backfill import BACKFILL_CAPABILITIES, migrate, settings
+
+    path = tmp_path / "online-only.db"
+    profile = EmbeddingProfile(profile_id="test-profile", model="test-model", dimension=2)
+    migrate(path, profile)
+    captured = []
+    sdk = AsyncOpenAI(api_key="test-key", http_client=httpx2.AsyncClient(transport=_embedding_transport(captured)))
+
+    class FixedClientProvider(OpenAIProvider):
+        @property
+        def client(self) -> AsyncOpenAI:
+            return sdk
+
+    model = OpenAIEmbeddingModel("test-model", provider=FixedClientProvider(openai_client=sdk))
+    online = PydanticAIEmbeddingModel(embedder=Embedder(model, instrument=False), profile=profile, batch_size=2)
+    try:
+        # First boot initializes empty families. Restart reuses their completed state.
+        with TestClient(create_server_app(settings=settings(path), embedding_model=online)) as client:
+            scope = client.post("/v1/scopes", json={"title": "work", "summary": "work", "idempotency_key": "work"})
+            response = client.post(
+                "/v1/memory/remember",
+                json={"scope_id": scope.json()["scope_id"], "kind": "fact", "text": "Online write still works."},
+            )
+            assert response.status_code == 200 and captured
+        with TestClient(create_server_app(settings=settings(path), embedding_model=online)) as client:
+            statuses = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
+            assert all(value["status"] == "ready" for value in statuses.values())
+    finally:
+        asyncio.run(sdk.close())
