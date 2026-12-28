@@ -143,15 +143,9 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
                     version = await require_processing_enabled(connection, scope_id)
                     high = await sources.journal_position(connection, scope_id)
                     through = min(high, after + inputs.max_sources)
+                    # Plugins treat every entry as new work. Keep older context out of this incremental batch.
                     rows = await GenerationSourceAccess(sources).list_window_for_generation(
                         connection, scope_id, after=after, through=through
-                    )
-                    rows = await sources.with_predecessors(
-                        connection,
-                        scope_id,
-                        tuple(r for r in rows if r.ref.source_type in inputs.source_types),
-                        through=through,
-                        limit=inputs.max_sources,
                     )
             window = ()
             if inputs is not None:

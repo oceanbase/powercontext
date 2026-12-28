@@ -29,6 +29,7 @@ from powercontext.builtin.plugins.manifest import load_plugin
 from powercontext.builtin.runtime.composition import open_builtin_contexts
 from powercontext.builtin.runtime.config import BuiltinConfig, SQLiteConfig
 from powercontext.builtin.scope import ScopeDraft
+from powercontext.builtin.sources import ContentCapture
 from tests.plugin_support import current, invoke, write_plugin
 
 REPORTS = """
@@ -69,6 +70,29 @@ def runtime(tmp_path):
 async def _scope(contexts) -> str:
     draft = ScopeDraft(title="Plugins", summary="Plugins", idempotency_key=str(uuid4()))
     return (await contexts.scopes.create(draft)).scope_id
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_incremental_plugin_counts_each_source_once_across_a_reply(tmp_path, runtime, shared):
+    directory = write_plugin(tmp_path / "plugins", "reports", REPORTS)
+
+    async def scenario():
+        async with open_builtin_contexts(runtime) as contexts:
+            consumer = await _scope(contexts)
+            origin = await _scope(contexts) if shared else consumer
+            question = ContentCapture(source_id="Q", content="Ship on Friday?")
+            reply = ContentCapture(
+                source_id="R", content="Yes.", metadata={"context_ref": {"source_type": "content", "source_id": "Q"}}
+            )
+            for count, item in enumerate((question, reply), start=1):
+                await contexts.records.capture_sources(origin, [item])
+                if shared:
+                    await contexts.source_sharing.share(origin, "content", item.source_id, [{"scope_id": consumer}])
+                await invoke(contexts.database, directory, consumer)
+                summary = await current(contexts.database, "reports", consumer, "summary")
+                assert summary.content.content == {"count": count}
+
+    asyncio.run(scenario())
 
 
 def test_writes_commit_with_cursor_and_failures_leave_both_unchanged(tmp_path, runtime):

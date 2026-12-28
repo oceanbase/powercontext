@@ -77,6 +77,33 @@ class _Profile:
         return "# Preferences\n\nDeliver packages on Friday."
 
 
+def test_consumers_get_the_same_transcript_with_independent_perspectives():
+    async def run():
+        generator = _Profile()
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=generator) as runtime:
+            assert runtime.scopes is not None and runtime.profiles is not None and runtime.source_sharing is not None
+            origin, lin = await _scopes(runtime)
+            chen = await runtime.scopes.create(ScopeDraft(title="Chen", summary="Consumer", idempotency_key="chen"))
+            targets = [
+                {"scope_id": lin, "subject_id": "u17"},
+                {"scope_id": chen.scope_id, "subject_id": "u42", "purpose": "Delivery"},
+            ]
+            text = "Lin (u17): I receive the samples. Chen (u42): I arrange delivery."
+            await runtime.sources.for_scope(origin).capture(CaptureSource(source_id="call", content=text, metadata={}))
+            await runtime.source_sharing.share(origin, "content", "call", targets)
+            for target in targets:
+                scope = target["scope_id"]
+                await runtime.profiles.put_policy(scope, generation_enabled=True, expected_version=0)
+                assert (await runtime.profiles.flush(scope)).current_cursor == 1
+                (source,) = generator.inputs[-1]
+                assert source["content"] == text
+                perspective = source["metadata"]["scope_reference"]
+                assert perspective["subject_id"] == target["subject_id"]
+                assert perspective.get("purpose") == target.get("purpose")
+
+    asyncio.run(run())
+
+
 def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_cursor():
     async def run():
         generator = _Profile()

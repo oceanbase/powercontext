@@ -72,6 +72,7 @@ from powercontext.builtin.persistence.tables import (
     SOURCES_TABLE,
 )
 from powercontext.builtin.sharing_errors import SourceSharingError
+from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources.content import CONTENT_SOURCE_NAME, ContentSource
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
 from powercontext.errors import InvalidSourceReferenceError, SourceDefinitionNotFoundError
@@ -1644,7 +1645,7 @@ def _context_candidates(scope_id: str, rows: Sequence[StoredSource]) -> dict[str
     }
     candidates: dict[str, tuple[str, str, int]] = {}
     for item in rows:
-        if not isinstance(item.value, ContentSource) or item.unavailable:
+        if not isinstance(item.value, ContentSource) or item.unavailable or not is_generation_eligible(item.value):
             continue
         raw = item.value.metadata.get("context_ref")
         if not isinstance(raw, dict) or raw.get("source_type") != "content" or set(raw) != {"source_type", "source_id"}:
