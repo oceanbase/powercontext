@@ -73,7 +73,7 @@ Two facts about the existing implementation decide where a second, bounded look 
   (`sqlite/experience_index.py:156`, `oceanbase/experience_index.py:114`), and `min(MAX_TOPIC_MEMORY_SEARCH_LIMIT, limit
   * 4)` for Topic Memory (`persistence/topic_memory.py:441`) — and that pool is then filtered by an admission floor
   before it is fused: a lexical-evidence gate requiring enough distinct query terms (`search.py:104`, shared by all
-  families) and, for the vector channel, a fixed cosine baseline of `0.3` (`memory/fusion.py:29`,
+  families) and, for the vector channel, a configurable cosine floor that defaults to `0.3` (`memory/fusion.py:29`,
   `topic_memory/fusion.py:33`). A thin result is produced by that floor, not by the limit, and round 0 never revisits
   it.
 - **Switching `mode` is not an expansion lever either.** `_recall_scope` hard-codes `mode="auto"`
@@ -145,8 +145,8 @@ Cosine relevance is computed as `clamp(1 - d² / 2, -1, 1)` by the shared unit-v
 scores only for Scopes whose own first fused hit has vector evidence; lower-ranked vector hits cannot turn an
 FTS-only first hit into a weak score. Because Memory searches once per Scope, each Scope's fused ranking is judged
 independently, so the verdict is invariant to the order Scopes are prepared in. `top_relevance` is the maximum known
-cosine across those qualifying families. A gap requires at least two
-scored candidates in the same family at or above the base semantic floor (`0.3`); fewer candidates leave that family's
+cosine across those qualifying families. A gap requires at least two scored candidates in the same family at or
+above `recall_min_semantic_similarity` (default `0.3`), even during expansion. Fewer candidates leave that family's
 gap unknown. Strong top relevance (`>= 0.70`) bypasses the gap check, while the configured minimum top score still
 applies. Candidate-capture JSON retains the normalized fused rank at `assessments.candidates[].score` for external
 tooling; that value does not enter the gate's relevance thresholds.
@@ -373,7 +373,7 @@ the family's limit (`service.py:457`, `sqlite/experience_index.py:156` and `ocea
 lexical-evidence requirement — a candidate must cover enough distinct query terms (`search.py:104`, with the required
 count derived in `fts_query_requirements` at `search.py:78`) — applied to Memory at `memory/fusion.py:34-40`, to Topic
 Memory at `topic_memory/fusion.py:102-107`, and inside the Experience index at `persistence/experience_index.py:309` —
-and, for the vector channel, by a cosine baseline of `0.3` (`memory/fusion.py:29`, `topic_memory/fusion.py:33`,
+and, for the vector channel, by a cosine floor that defaults to `0.3` (`memory/fusion.py:29`, `topic_memory/fusion.py:33`,
 applied at `memory/fusion.py:43-52` and `topic_memory/fusion.py:110-117`).
 
 A pool that is already four times the delivered ceiling, filtered down to almost nothing, is the situation the gate
@@ -393,8 +393,9 @@ those three entry points, described next.
    the per-round admission floors. Constructed from Runtime
    configuration; defaults preserve today's behaviour when the feature is disabled.
 2. **`AdmissionFloor`** — the shared value threaded into each searchable family's search to override its lexical
-   coverage, minimum matched terms and minimum cosine similarity. Round zero passes `admission=None` to retain the
-   historical defaults: lexical coverage `0.25`, minimum matched terms `2` (bounded by query length), and cosine `0.3`.
+   coverage, minimum matched terms and minimum cosine similarity. Round zero keeps lexical coverage at `0.25` and
+   minimum matched terms at `2` (bounded by query length). It passes `admission=None` at the default cosine floor
+   of `0.3` and overrides only the cosine floor for other values of `recall_min_semantic_similarity`.
 3. **`AdmissionCounts`** — `(family, scope_id, retrieved, admitted)`, one per searchable family per scope per round.
 4. **`RecallSufficiencyGate`** — a pure function. It takes the round's per-family views, the query, the policy, and a
    budget view:
@@ -442,8 +443,11 @@ because `ContextAssemblySection.family` admits only `memory`, `experience`, `pro
 carrying the hits plus their `AdmissionCounts`, measured around `_admit_fts` and `_admit_vector`
 (`topic_memory/fusion.py:102-117`).
 
-**Round 0 behaviour is unchanged.** Round zero passes `admission=None` and uses the historical floors. Search results
-carry admission counts regardless of whether the Runtime gate is enabled; the disabled gate does not assess or expand.
+**Round 0 admission.** With or without the gate, `prepare` applies `recall_min_semantic_similarity` to Atomic Memory
+vectors in the current Scope and its context references and to Topic Memory vectors in the current Scope. Lexical
+matches, text-only Experience and explicit searches keep their own rules. With the gate enabled, startup requires
+`round2 <= round1 <= recall_min_semantic_similarity`. Each expansion uses its own floor and can recover weaker matches.
+The disabled gate skips assessment and expansion.
 
 ## Where the loop goes
 

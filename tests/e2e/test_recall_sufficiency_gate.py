@@ -162,6 +162,88 @@ async def _effort_rows(runtime: BuiltinRuntime) -> list[dict[str, Any]]:
         return [dict(row) for row in (await connection.execute(select(RECALL_EFFORT_DAILY_TABLE))).mappings()]
 
 
+class _RecallFloorEmbedding:
+    """Every document has cosine similarity 0.6 to the query."""
+
+    profile = EmbeddingProfile(profile_id="recall-floor", model="fixture", dimension=2)
+
+    async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+        return EmbeddingResult(vectors=tuple((1.0, 0.0) if text == _QUERY else (0.6, 0.8) for text in texts))
+
+
+@pytest.mark.parametrize("family", ["atomic-memory", "topic-memory"])
+def test_prepare_semantic_floor_filters_vector_only_hits_without_changing_search(tmp_path: Path, family: str) -> None:
+    async def scenario() -> None:
+        database = tmp_path / "floor.db"
+        embedding = _RecallFloorEmbedding()
+        request = _memory_request(assembly=_MEMORY_ONLY if family == "atomic-memory" else _TOPIC_MEMORY_ONLY)
+        search = {"query": _QUERY, "mode": "vector"}
+        async with _runtime(database, embedding_model=embedding) as runtime:
+            shared = await _create_scope(runtime, "shared")
+            scope = await _create_scope(runtime, "current", references=(shared,))
+            if family == "atomic-memory":
+                await _seed(runtime, scope, ["local travel plans"])
+                await _seed(runtime, shared, ["shared travel plans"])
+            else:
+                topic = TopicMemoryContent(title="local travel plans", summary="Itinerary", detail="Winter break")
+                await _seed_topic_memory(runtime, scope, "trip", topic, embedding)
+            baseline = await runtime.context.for_scope(scope).prepare(request)
+            assert isinstance(baseline, PreparedContext)
+            assert baseline.content and "local travel plans" in baseline.content
+            if family == "atomic-memory":
+                assert "shared travel plans" in baseline.content
+            explicit = await runtime.artifacts.for_scope(scope).search(family, search)
+            assert len(explicit.matches) == 1
+
+        for gate_enabled in (False, True):
+            default = RuntimeConfig(recall_min_semantic_similarity=0.3, recall_gate_enabled=gate_enabled)
+            async with _runtime(database, default, embedding_model=embedding) as runtime:
+                prepared = await runtime.context.for_scope(scope).prepare(request)
+                assert prepared.model_dump_json() == baseline.model_dump_json()
+
+        strict = RuntimeConfig(recall_min_semantic_similarity=0.7)
+        async with _runtime(database, strict, embedding_model=embedding) as runtime:
+            prepared = await runtime.context.for_scope(scope).prepare(request)
+            assert isinstance(prepared, PreparedContext)
+            assert prepared.status == "empty" and prepared.content is None
+            artifacts = runtime.artifacts.for_scope(scope)
+            assert (await artifacts.search(family, search)).matches == explicit.matches
+            stricter = {**search, "admission": {"min_semantic_similarity": 0.8}}
+            assert not (await artifacts.search(family, stricter)).matches
+
+        expanding = RuntimeConfig(
+            recall_min_semantic_similarity=0.7,
+            recall_gate_enabled=True,
+            recall_gate_round1_min_semantic_similarity=0.5,
+            recall_gate_max_rounds=1,
+        )
+        async with _runtime(database, expanding, embedding_model=embedding) as runtime:
+            recovered = await runtime.context.for_scope(scope).prepare(
+                request.model_copy(update={"include_receipt": True})
+            )
+            assert isinstance(recovered, PreparedContext) and recovered.receipt is not None
+            assert [item.round for item in recovered.receipt.retrieval.rounds] == [0, 1]
+            assert recovered.content == baseline.content
+
+    asyncio.run(scenario())
+
+
+def test_prepare_semantic_floor_preserves_lexical_matches_and_experience(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        embedding = _RecallFloorEmbedding()
+        config = RuntimeConfig(recall_min_semantic_similarity=1.0)
+        async with _runtime(tmp_path / "lexical.db", config, embedding_model=embedding) as runtime:
+            scope = await _seed_recall_scope(runtime, "local")
+            await _seed_topic_memories(runtime, scope, 1, embedding_model=embedding)
+            prepared = await runtime.context.for_scope(scope).prepare(PrepareContextRequest(query=_QUERY))
+            assert isinstance(prepared, PreparedContext) and prepared.content is not None
+            assert "local memory" in prepared.content
+            assert "alpha beta topic" in prepared.content
+            assert "Keep the local evidence" in prepared.content
+
+    asyncio.run(scenario())
+
+
 def test_atomic_vector_search_uses_the_provider_query_input(tmp_path) -> None:
     class QueryEmbedding:
         profile = EmbeddingProfile(profile_id="query-input", model="query-input", dimension=2)

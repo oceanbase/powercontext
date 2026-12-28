@@ -110,6 +110,7 @@ from powercontext.builtin.runtime.recall_sufficiency import (
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
 from powercontext.builtin.runtime.topic_memory_search import TopicMemorySearcher
 from powercontext.builtin.scope import ScopeDraft
+from powercontext.server.settings import ServerSettings
 
 MEMORY_REF = ArtifactRef(family="atomic-memory", artifact_id="memory", revision=3)
 
@@ -569,6 +570,25 @@ def test_policy_maps_every_threshold_when_enabled() -> None:
     assert policy.allow_expansion_with_rerank is True
 
 
+@pytest.mark.parametrize("value", [-0.01, 1.01, float("nan"), float("inf"), float("-inf"), True, False, "bad"])
+def test_runtime_config_rejects_invalid_recall_similarity(value: Any) -> None:
+    with pytest.raises(ValueError, match="recall_min_semantic_similarity"):
+        RuntimeConfig(recall_min_semantic_similarity=value)
+
+
+def test_server_validates_expansion_against_the_configured_recall_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert RuntimeConfig().recall_min_semantic_similarity == 0.3
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_RECALL_MIN_SEMANTIC_SIMILARITY", "0")
+    assert ServerSettings().runtime.recall_min_semantic_similarity == 0.0
+
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ENABLED", "true")
+    with pytest.raises(ValueError, match=r"recall_gate_round1_min_semantic_similarity.*recall_min_semantic_similarity"):
+        ServerSettings()
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_RECALL_MIN_SEMANTIC_SIMILARITY", "1")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ROUND1_MIN_SEMANTIC_SIMILARITY", "1")
+    assert ServerSettings().runtime.recall_min_semantic_similarity == 1.0
+
+
 def test_runtime_config_rejects_expansion_thresholds_stricter_than_round_zero() -> None:
     with pytest.raises(ValueError, match="round1_min_semantic_similarity"):
         RuntimeConfig(recall_gate_enabled=True, recall_gate_round1_min_semantic_similarity=0.31)
@@ -660,13 +680,17 @@ def test_gate_thresholds_use_cosine_relevance_independently_of_fused_rank() -> N
     assert gate.assess(flat_cosine, "alpha beta", policy).reason == REASON_SUFFICIENT
 
 
-def test_lower_floor_candidates_cannot_manufacture_a_top_gap() -> None:
-    policy = RecallSufficiencyPolicy(min_top_score=0.35, min_top_gap=0.02)
+@pytest.mark.parametrize(("floor", "weaker"), [(0.3, 0.15), (0.39, 0.31)])
+def test_lower_floor_candidates_cannot_manufacture_a_top_gap(floor: float, weaker: float) -> None:
+    policy = RecallSufficiencyPolicy.from_runtime_config(
+        RuntimeConfig(recall_gate_enabled=True, recall_min_semantic_similarity=floor)
+    )
+    assert policy is not None
     baseline = (
         _topic_candidate(1.0, text="alpha beta", relevance=0.4),
         _topic_candidate(0.9, artifact_id="topic-2", text="alpha beta", relevance=0.39),
     )
-    expanded = (*baseline, _topic_candidate(0.5, artifact_id="topic-3", text="alpha beta", relevance=0.15))
+    expanded = (*baseline, _topic_candidate(0.5, artifact_id="topic-3", text="alpha beta", relevance=weaker))
     gate = RecallSufficiencyGate()
     before = gate.assess(baseline, "alpha beta", policy)
     after = gate.assess(expanded, "alpha beta", policy)
