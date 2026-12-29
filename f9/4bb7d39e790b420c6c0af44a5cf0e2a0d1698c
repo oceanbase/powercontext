@@ -1,0 +1,29 @@
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_66dc6e3e69f00c 192-197,362-363,365,371,395-400,799,986-987,1408
+src/powercontext/service/launcher.py
+  s_0775e71aa8f89c::t_3fb877f0c5268f 59,120-122
+src/powercontext/service/model.py
+  s_0775e71aa8f89c::t_877f024d3e4935 146,152-153,182-183,218,239-240
+src/powercontext/service/startup_progress.py
+  s_0775e71aa8f89c::t_858d902ad2a676 60-62,112-114,124,224-226,230-231,233
+tests/test_service_maintenance.py
+  s_0775e71aa8f89c::t_290d4c1f8e9cd7 24,119-132,151,157-162
+tests/test_service_startup_progress.py
+  s_0775e71aa8f89c::t_d7557f8637d631 31-32,35,41,51-56,64-78,84-86,100-109,112-115,407-409
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "f94bb7d39e790b420c6c0af44a5cf0e2a0d1698c",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
