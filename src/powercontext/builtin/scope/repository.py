@@ -153,7 +153,17 @@ class ScopeRepository:
     ) -> tuple[ScopeDescriptor, ...]:
         if not scope_ids:
             return ()
-        return await self._load(connection, _scopes_by_id_query(), {"scope_ids": scope_ids})
+        statement = _scopes_by_id_query()
+        if len(scope_ids) <= SELECTION_BATCH_SIZE:
+            return await self._load(connection, statement, {"scope_ids": scope_ids})
+
+        # Preserve the global ordering and uniqueness of a single IN query.
+        descriptors = {}
+        for offset in range(0, len(scope_ids), SELECTION_BATCH_SIZE):
+            batch = scope_ids[offset : offset + SELECTION_BATCH_SIZE]
+            for scope in await self._load(connection, statement, {"scope_ids": batch}):
+                descriptors[scope.scope_id] = scope
+        return tuple(descriptors[key] for key in sorted(descriptors))
 
     async def navigation(self, connection, scope_ids):
         """Read only the names and parent links needed for Scope navigation."""

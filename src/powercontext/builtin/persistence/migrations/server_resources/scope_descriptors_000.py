@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Connection, column, distinct, inspect, select, table, text
+from sqlalchemy import Connection, column, inspect, select, table, text
 
 from powercontext.builtin.persistence.migrations.models import MigrationError
 
@@ -87,9 +87,13 @@ def _missing_scope_ids(connection: Connection) -> set[str]:
         src = table(name, column("scope_id"))
         # Filter against pc_scopes in SQL so detection uses the same database
         # collation as INSERT ... WHERE NOT EXISTS (e.g., seekDB/OceanBase trailing spaces).
-        stmt = select(distinct(src.c.scope_id)).where(
-            src.c.scope_id.is_not(None),
-            ~select(1).select_from(scopes).where(scopes.c.scope_id == src.c.scope_id).exists(),
+        stmt = (
+            select(src.c.scope_id)
+            .distinct()
+            .where(
+                src.c.scope_id.is_not(None),
+                ~select(1).select_from(scopes).where(scopes.c.scope_id == src.c.scope_id).exists(),
+            )
         )
         rows = connection.execute(stmt)
         scope_ids.update(str(row[0]) for row in rows if row[0])

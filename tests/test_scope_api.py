@@ -968,6 +968,36 @@ def test_scope_descriptors_allows_repairable_missing_scope_foreign_keys(tmp_path
         assert row == ("scp_missing_fk", "scp_missing_fk")
 
 
+def test_scope_descriptors_rejects_missing_referenced_scope_foreign_key(tmp_path) -> None:
+    from powercontext.builtin.persistence.migrations import MigrationError
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+
+    db_path = tmp_path / "missing_referenced_scope_fk.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_owner', 'Owner', 'Owner', 'scp_owner', 'Owner', 'Owner', 1)"
+        )
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO pc_scope_context_references (scope_id, referenced_scope_id) "
+            "VALUES ('scp_owner', 'scp_missing_ref')"
+        )
+        conn.commit()
+
+    runner = deployment_runner(settings, bundle="scope-descriptors")
+    with pytest.raises(MigrationError, match="verification_failed"):
+        runner.plan(backup_policy="skip")
+    with pytest.raises(MigrationError, match="verification_failed"):
+        runner.verify()
+
+
 def test_server_bundle_upgrade_from_v1_6_4_repairs_and_backfills_scope_descriptors(tmp_path) -> None:
     import json
     import shutil

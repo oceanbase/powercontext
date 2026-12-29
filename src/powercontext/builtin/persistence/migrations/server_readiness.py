@@ -165,8 +165,18 @@ def _check_sqlite_foreign_keys(connection, *, allow_missing_scopes: bool) -> Non
     from .scope_descriptors import _FROZEN_MODULE
 
     repairable = frozenset(_FROZEN_MODULE["AUTHORITATIVE_SCOPE_TABLES"])
+    fk_columns_by_table: dict[str, dict[int, set[str]]] = {}
     for row in fk_violations:
-        if row[2] != "pc_scopes" or row[0] not in repairable:
+        table_name, parent_table, fk_id = row[0], row[2], row[3]
+        if parent_table != "pc_scopes" or table_name not in repairable:
+            raise MigrationError("verification_failed", "A live foreign key is invalid.")
+        if table_name not in fk_columns_by_table:
+            quoted = table_name.replace('"', '""')
+            fk_map: dict[int, set[str]] = {}
+            for fk_row in connection.exec_driver_sql(f'PRAGMA foreign_key_list("{quoted}")').fetchall():
+                fk_map.setdefault(fk_row[0], set()).add(str(fk_row[3]))
+            fk_columns_by_table[table_name] = fk_map
+        if fk_columns_by_table[table_name].get(fk_id) != {"scope_id"}:
             raise MigrationError("verification_failed", "A live foreign key is invalid.")
 
 
