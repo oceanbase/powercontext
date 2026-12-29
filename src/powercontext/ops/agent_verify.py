@@ -82,7 +82,7 @@ def _native(target: Instance) -> tuple[str, int | None]:
             installer = MiniMaxInstaller(
                 minimax_data_dir=target.root, minimax_command=target.executable, read_only=True
             )
-            result = installer._native_snapshot(revalidate=lambda: _confirm(target))
+            result = installer._native_snapshot(node=target.node, revalidate=lambda: _confirm(target))
             _confirm(target)
             installer._verify_connections()
             _verify_discovery(result, installer.plugin)

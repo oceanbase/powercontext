@@ -265,18 +265,33 @@ def _installed_minimax(home: Path, endpoint: str) -> Path:
     return root
 
 
-def test_minimax_wal_preserves_private_mcp_and_verifies_only_snapshot(home):
+@pytest.mark.parametrize("npm", [False, True])
+def test_minimax_wal_preserves_private_mcp_and_verifies_only_snapshot(home, npm):
     with _service() as (endpoint, requests):
         root = _installed_minimax(home, endpoint)
+        launcher = home / ".local/bin/mcode"
+        if npm:
+            package = home / ".local/lib/node_modules/@minimax-ai/code"
+            script = package / "cli.js"
+            _write(package / "package.json", {"name": "@minimax-ai/code", "version": "0.8.8"})
+            _write(script, "#!/usr/bin/env node\n")
+            script.chmod(0o700)
+            launcher.unlink()
+            launcher.symlink_to(script)
+            launcher = home / ".local/bin/node"
         _write(
-            home / ".local/bin/mcode",
+            launcher,
             f"""#!{sys.executable} -S
 import json,os,pathlib,sys
 assert pathlib.Path(os.environ["MINIMAX_DATA_DIR"]).resolve() != pathlib.Path({str(root)!r})
-assert sys.argv[2] == "list"
+assert os.environ["PATH"] == ""
+if {npm}:
+    assert sys.argv.pop(1).endswith("/@minimax-ai/code/cli.js")
+assert sys.argv[1:] == ["plugin", "list", "--marketplace", "local", "--json"]
 print(json.dumps({{"installed":[{{"name":"powercontext","marketplaceName":"local","installed":True,"enabled":True,"version":"0.2.0","capabilities":{{"skillCount":1,"mcpServerCount":1}}}}]}}))
 """,
         )
+        launcher.chmod(0o700)
         db = root / "v2/sqlite/runtime-state.sqlite"
         db.parent.mkdir(parents=True)
         with closing(sqlite3.connect(db)) as live:

@@ -73,8 +73,10 @@ def _object(path: Path) -> dict[str, Any]:
     return value
 
 
-def _run(command: str, arguments: list[str], *, home: Path | None = None, deadline: float | None = None) -> object:
-    argv = [command, "plugin", *arguments, "--json"]
+def _run(
+    command: list[str], arguments: list[str], *, home: Path | None = None, deadline: float | None = None
+) -> object:
+    argv = [*command, "plugin", *arguments, "--json"]
     try:
         if home is not None and deadline is not None:
             environment = probe_environment(home)
@@ -123,7 +125,7 @@ def _data_dir(explicit: Path | None, saved: dict[str, Any], command: str | None,
     if command:
         if read_only:
             raise SetupError("Specify --minimax-data-dir for read-only doctor before the first setup")
-        marketplaces = _run(command, ["marketplace", "list"])
+        marketplaces = _run([command], ["marketplace", "list"])
         if isinstance(marketplaces, list):
             local = [entry for entry in marketplaces if isinstance(entry, dict) and entry.get("name") == "local"]
             path = local[0].get("path") if len(local) == 1 else None
@@ -489,7 +491,7 @@ class MiniMaxInstaller:
             ).fetchone()
         return bool(disabled)
 
-    def _native_snapshot(self, *, revalidate: Callable[[], None] | None = None):
+    def _native_snapshot(self, *, node: Path | None = None, revalidate: Callable[[], None] | None = None):
         """Run the native loader against a disposable copy of its local plugin state."""
         assert self.command is not None  # noqa: S101 - verify handles an unavailable launcher.
         deadline = monotonic() + PROBE_SECONDS
@@ -519,10 +521,12 @@ class MiniMaxInstaller:
                 revalidate()
             if monotonic() >= deadline:
                 raise TimeoutError("MiniMax snapshot timed out")
+            # Desktop resolves npm's interpreter alongside the launcher. Keep the probe PATH restricted.
+            command = [str(node), self.command] if node is not None else [self.command]
             if disabled:
                 # Reproduce only enablement through the native API, never real sessions/providers.
-                _run(self.command, ["disable", "powercontext@local"], home=home, deadline=deadline)
-            return _run(self.command, ["list", "--marketplace", "local"], home=home, deadline=deadline)
+                _run(command, ["disable", "powercontext@local"], home=home, deadline=deadline)
+            return _run(command, ["list", "--marketplace", "local"], home=home, deadline=deadline)
 
     def _verify_connections(self):
         private = _mcp_entry(_object(self.data_dir / "mcp.json"))
