@@ -118,6 +118,8 @@ Server 默认通过 `/metrics` 输出 Prometheus 指标（带 `Accept: applicati
 | --- | --- |
 | `transport_requests_total`、`transport_request_duration_seconds` | `transport`、`operation`、`outcome`：外部请求计数与耗时 |
 | `application_operations_total`、`application_operation_duration_seconds` | `operation`、`outcome`：应用操作计数与耗时 |
+| `gateway_epoch_reclaim_sweeps_total` | 按 `outcome` 统计 Epoch 定期清理次数：`success`（含空批次）或 `failure` |
+| `gateway_epoch_reclaimed_total` | 定期清理删除的 Epoch 记录数，不含网关启动时的清理 |
 | `service_role_info` | `role`：`all`、`api`、`background` 或 `server`，值为 `1` |
 | `runtime_ready` | 兼容性指标：Runtime 是否可接收操作（`degraded` 时仍可能为 `1`） |
 | `runtime_readiness_state` | `state`：`unobserved`、`ready`、`degraded`、`not_ready` |
@@ -216,8 +218,15 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 通过 UDS 转发到 Core 时，`/metrics` 继续沿用 Server 的认证和指标处理逻辑。
 [参考栈](reference-observability-stack.md)可使用 `job="powercontext-gateway"` 抓取网关指标。
 
+Server 在定期清理失败或删除了记录时写入 `gateway_epoch.reclaim.completed` 日志
+（`operation=gateway_epoch.reclaim`、`unit=background`）。成功时用 `result_count` 记录删除条数；
+失败时发出不含数据库错误原文的警告，下一次清理仍按常规间隔执行。
+
 以下网关指标名称以 `powercontext_gateway_` 开头。`route` 标签取值为 `chat_completions` 或 `responses`。
 
+- 启用 Epoch 后，`epoch_cleanup_attempts_total{outcome}` 统计释放执行权的尝试次数，包含重试。
+  结果为 `success`、`unavailable`（暂时失败）或 `rejected`（不再重试）。失败警告记录尝试的步骤和错误类别，
+  不记录会话或执行者身份。启动时清理失败会单独发出警告。
 - `calls_total` 按路由、回合类型、执行终态和发送结果统计受管理的模型调用。回合类型包括
   `user_turn`、`tool_continuation`、`assistant_only` 和 `empty`。`outcome` 标签包括 `no_send`（未尝试发送）、
   `definitely_not_sent`（确认未发送）、`possibly_sent`（可能已发送但未收到完整响应）、
@@ -405,3 +414,11 @@ Topic 处理通过以下无内容诊断码标识可恢复的生成拒绝（不�
 - **Rust Gateway**：模型调用、尝试、用量与 HTTP 框架观测使用独立的[有界证据输出](gateway-evidence.md)，不新增 Python 日志字段。
 
 </details>
+
+`vector_backfill.failed` 表示历史向量补算已因失败停止，包含 `operation=vector_backfill`、
+`unit=stage`、`outcome=failure`、`family` 和脱敏的 `error_code`，不包含模型响应或数据库异常原文。
+可通过 `/v1/capabilities` 查看该 family 的状态；该事件不会主动发送告警，也不改变 `/health/ready`。
+
+`vector_backfill.started` 记录后台执行开始，`vector_backfill.retry` 记录重启后对失败任务的自动重试，
+`vector_backfill.completed` 记录完整性核验结果已提交。这些事件使用相同的 operation、unit 和 family 字段，
+`outcome=success`；开始或重试事件不代表该 family 已就绪。已完成的任务不会重复记录完成事件。

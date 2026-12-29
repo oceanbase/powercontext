@@ -525,6 +525,7 @@ class TopicMemoryProcessor:
         history_max_candidates: int = 20,
         history_rrf_threshold: int = 70,
         history_min_candidates: int = 5,
+        vector_readiness=None,
         id_factory: Callable[[], str] | None = None,
         prompt_refs: Mapping[str, ArtifactRef] | None = None,
         tracing: RuntimeTracing | None = None,
@@ -560,6 +561,7 @@ class TopicMemoryProcessor:
         self._history_max = history_max_candidates
         self._history_threshold = history_rrf_threshold
         self._history_min = history_min_candidates
+        self._vector_readiness = vector_readiness
         self._id_factory = (lambda: str(uuid4())) if id_factory is None else id_factory
         self._prompt_refs: Mapping[str, ArtifactRef] = prompt_refs or {}
         self._used_stages: set[str] = set()
@@ -602,7 +604,8 @@ class TopicMemoryProcessor:
         vector_token = self._document_vectors.set({})
         self._used_stages.clear()
         try:
-            return await self._process_window(assignment, budget, commit_hook)
+            with nullcontext() if self._vector_readiness is None else self._vector_readiness.capture():
+                return await self._process_window(assignment, budget, commit_hook)
         except DependencyInterrupted as error:
             if budget.started:
                 error.attempt_id = budget.attempt_id
@@ -687,13 +690,17 @@ class TopicMemoryProcessor:
             # Keep that rejection for the supervisor to settle on reconnect.
             raise error from None
 
+    @property
+    def _vector_pending(self) -> bool:
+        return self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+
     async def _preflight_hint(self, hint: str | None, projected: tuple[TopicMemoryEvidence, ...]) -> None:
         # Only probe is unconditional. Its own guard runs before the first charge.
         # A previously interrupted branch may now be disabled or impossible.
         if hint is None or hint == "probe":
             return
         if hint in {"query_embedding", "document_embedding"}:
-            if self._embedding_model is not None:
+            if self._embedding_model is not None and (hint != "query_embedding" or not self._vector_pending):
                 await preflight(hint, capability="embedding")
             return
         if hint == "reduce" and self._stages.reducer is None:
@@ -1075,7 +1082,8 @@ class TopicMemoryProcessor:
         )
         semantic_queries = tuple(raw[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip() for raw in raw_queries if raw)
         vectors: dict[str, EmbeddingVector] = {}
-        if self._embedding_model is not None and semantic_queries:
+        pending = self._vector_pending
+        if self._embedding_model is not None and semantic_queries and not pending:
             async with topic_stage(
                 "query_embedding",
                 capability="embedding",
@@ -1155,7 +1163,8 @@ class TopicMemoryProcessor:
         *,
         query_vector: EmbeddingVector | None = None,
     ) -> tuple[TopicMemorySearchHit, ...]:
-        profile = None if self._embedding_model is None else self._embedding_model.profile
+        pending = self._vector_pending
+        profile = None if pending or self._embedding_model is None else self._embedding_model.profile
         async with self._database.transaction(consistent_snapshot=True) as connection:
             result = await self._topics.search(
                 connection,
@@ -1468,6 +1477,9 @@ class TopicMemoryProcessor:
         profile = None if self._embedding_model is None else self._embedding_model.profile
         query = signature or f"{content.title}\n{content.summary}"[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip()
         mode: TopicMemorySearchMode = "fts" if vector is None else "hybrid" if signature else "vector"
+        pending = self._vector_pending
+        if pending:
+            mode = "fts"
         async with self._database.transaction(consistent_snapshot=True) as connection:
             result = await self._topics.search(
                 connection,
@@ -1475,8 +1487,8 @@ class TopicMemoryProcessor:
                 query,
                 limit=self._history_max,
                 mode=mode,
-                query_vector=vector,
-                embedding_profile=profile,
+                query_vector=None if pending else vector,
+                embedding_profile=None if pending else profile,
             )
         return result.hits
 
@@ -2314,6 +2326,7 @@ async def _topic_memory_processor(
             embedding_batches=lambda texts: len(
                 plan_embedding_batches(inference.embedding_budget, texts, inference.embedding_batch_size)
             ),
+            vector_readiness=contexts.vector_readiness,
             # The runtime-owned recorder writes this window's usage, so the
             # worker's own deadline never covers a statistics transaction.
             usage_reporter=contexts.model_usage_reporter(scope_id),

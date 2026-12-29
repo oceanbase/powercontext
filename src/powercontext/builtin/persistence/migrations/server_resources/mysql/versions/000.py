@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Index Dream history and add nullable recovery state to processing leases."""
+"""Install the Dream history index, lease recovery and optional Gateway and vector backfill state."""
 
 from alembic import context
 

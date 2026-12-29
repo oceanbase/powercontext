@@ -160,7 +160,12 @@ def test_upgrade_refuses_retained_plugin_data_and_drops_only_empty_storage(tmp_p
         connection.execute("DELETE FROM pc_artifact_family_schemas")
     plan = upgraded.plan()
     assert old.bundle.revisions + plan.revisions == upgraded.bundle.revisions
-    assert plan.domain_steps == ("plugin_artifacts", "source_collection", "processing_lease_namespaces")
+    assert plan.domain_steps == (
+        "plugin_artifacts",
+        "source_collection",
+        "vector_backfill",
+        "processing_lease_namespaces",
+    )
     assert apply(upgraded).revision == upgraded.bundle.head
     assert upgraded.verify().state == "ready"
     with closing(sqlite3.connect(database)) as connection:

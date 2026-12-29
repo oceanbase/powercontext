@@ -114,6 +114,7 @@ fn managed_call(target: &str, turn: &str, input: Value, output: LiveOutput) -> M
     ]);
     ManagedCall {
         live: Some(output),
+        epoch: None,
         target_protocol: "openai-responses".into(),
         target_url: target.into(),
         credential_target: Some(target.into()),

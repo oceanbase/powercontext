@@ -183,7 +183,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
-| `000` | Unreleased | — | `000` | Dream history index and nullable dependency recovery state in processing leases |
+| `000` | Unreleased | — | `000` | Dream history index, dependency recovery, vector backfill state and optional Gateway conversation storage |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -193,6 +193,10 @@ Revision `v1_6_4` adds `claim_token`, `claim_expires_at`, `last_report` and `rep
 `pc_artifact_processing_intents`. Existing rows start with no claim or report and a report generation of zero.
 The migration creates an empty `pc_artifact_processing_queue` table and the `ix_pc_processing_queue_put` index.
 The Leader queues pending work from the intent rows. No queue backfill is needed.
+
+Revision `000` also includes `pc_vector_backfill_state`. SQLite creates this table when vector storage is enabled.
+MySQL-compatible backends create it during migration. When Gateway conversation state is enabled, the migration
+also creates `pc_gateway_conversations` and its expiry index.
 
 The cumulative revision `000` adds the nullable `recovery_state TEXT` column to
 `pc_artifact_processing_leases`. Existing scheduling rows retain their terms and get SQL `NULL` without a backfill.

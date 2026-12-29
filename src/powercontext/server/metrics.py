@@ -326,6 +326,17 @@ class ServerMetrics:
             ("outcome",),
             registry=self.registry,
         )
+        self.epoch_reclaim_sweeps = Counter(
+            "powercontext_server_gateway_epoch_reclaim_sweeps_total",
+            "Scheduled Gateway Epoch reclaim sweeps by outcome.",
+            ("outcome",),
+            registry=self.registry,
+        )
+        self.epoch_reclaimed = Counter(
+            "powercontext_server_gateway_epoch_reclaimed_total",
+            "Gateway Epoch records removed by scheduled reclaim sweeps.",
+            registry=self.registry,
+        )
         self.collection_failures = Counter(
             "powercontext_server_metrics_collection_failures_total",
             "Failed passive Runtime snapshot refreshes.",
@@ -356,6 +367,12 @@ class ServerMetrics:
             ).observe(duration, exemplar=_sampled_exemplar() if self._exemplars_enabled else None)
         with suppress(Exception):
             self.transport_in_progress.labels(transport=transport, operation=operation).dec()
+
+    def observe_epoch_reclaim(self, removed: int | None) -> None:
+        with suppress(Exception):
+            self.epoch_reclaim_sweeps.labels(outcome="failure" if removed is None else "success").inc()
+            if removed:
+                self.epoch_reclaimed.inc(removed)
 
     def observe_application(self, operation: str, outcome: str, started_at: float) -> None:
         duration = max(perf_counter() - started_at, 0)

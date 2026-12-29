@@ -116,11 +116,13 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
-| `000` | 未发布 | — | `000` | 增加 Dream 历史索引和调度租约表中的可空依赖恢复状态列 |
+| `000` | 未发布 | — | `000` | Dream 历史索引、依赖恢复状态、向量回填状态及可选的 Gateway 会话存储 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 
 迁移 `v1_6_4` 为 `pc_artifact_processing_intents` 新增 `claim_token`、`claim_expires_at`、`last_report` 和 `report_generation` 四列。现有记录初始没有认领信息和处理报告，报告代次为 0。迁移还会创建空表 `pc_artifact_processing_queue` 和索引 `ix_pc_processing_queue_put`。Leader 会根据处理意图记录将待处理任务放入队列，无需回填队列表。
+
+修订 `000` 还包含向量回填状态表 `pc_vector_backfill_state`。SQLite 在启用向量存储时创建该表，MySQL 兼容后端在迁移时创建。启用 Gateway 会话状态时，迁移还会创建 `pc_gateway_conversations` 和过期索引。
 
 累积修订 `000` 为 `pc_artifact_processing_leases` 增加可空列 `recovery_state TEXT`。已有调度租约保留原任期，新列为 SQL `NULL`，无需回填。每个共享依赖使用独立的 `dep:v1:` 键。Processing 模式切换、原子记忆和主题记忆维护仅撤销 `global` 和 `artifact:<family>` 的调度租约，包括已停用的组。若旧记录占用保留的 `dep:` 键空间，迁移会在写入前停止。所有实例须使用同一版表结构，不支持新旧版本混跑或原地降级。
 
