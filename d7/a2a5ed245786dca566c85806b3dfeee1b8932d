@@ -1,0 +1,44 @@
+docs/zh/docs/operate/upgrade.md
+  s_0775e71aa8f89c::t_faf201f37a7ab0 37,82-94
+  s_0775e71aa8f89c::t_2de016f8751958 14,25,27-36,58-59,78
+deploy/helm/powercontext/README.md
+  s_0775e71aa8f89c::t_32f264caafec49 242-243,250-251
+  s_0775e71aa8f89c::t_efaf3005cfbdea 36-40,65-71,136-140,252-253,300-302,314-318,358-360
+docs/zh/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_faf201f37a7ab0 322-324,346
+docker/README.md
+  s_0775e71aa8f89c::t_efaf3005cfbdea 344
+  s_0775e71aa8f89c::t_7dabc98c279247 276-277,281-282,295-296,300-303,306-308,325,339-341,358-360
+docs/en/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_faf201f37a7ab0 323,325,349
+docs/en/docs/operate/deploy-server.md
+  s_0775e71aa8f89c::t_2de016f8751958 47
+docs/en/docs/operate/upgrade.md
+  s_0775e71aa8f89c::t_2de016f8751958 14,25,27-36,58-59,78
+  s_0775e71aa8f89c::t_faf201f37a7ab0 37,82-94
+docs/zh/docs/operate/deploy-server.md
+  s_0775e71aa8f89c::t_2de016f8751958 41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "d7a2a5ed245786dca566c85806b3dfeee1b8932d",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_2de016f8751958": 11,
+    "t_32f264caafec49": 1,
+    "t_7dabc98c279247": 1,
+    "t_efaf3005cfbdea": 1,
+    "t_faf201f37a7ab0": 11
+  }
+}
