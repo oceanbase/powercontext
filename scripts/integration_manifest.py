@@ -102,10 +102,12 @@ class ToolSurfaceProbe(StrEnum):
     OPENCLAW_TOOLS = "openclaw_tools"
     OPENCLAW_LIFECYCLE = "openclaw_lifecycle"
     OPENCODE_TOOLS = "opencode_tools"
+    OPENCODE_LIFECYCLE = "opencode_lifecycle"
     PI_TOOLS = "pi_tools"
     PI_COMMANDS = "pi_commands"
     PI_LIFECYCLE = "pi_lifecycle"
     PYDANTIC_AI_TOOLS = "pydantic_ai_tools"
+    PYDANTIC_AI_LIFECYCLE = "pydantic_ai_lifecycle"
     LANGCHAIN_MIDDLEWARE = "langchain_middleware"
     DEEPAGENTS_ADAPTER = "deepagents_adapter"
     LANGGRAPH_TOOLS = "langgraph_tools"
@@ -642,6 +644,8 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
         return _typescript_operation_tools(
             root / "integrations/opencode/plugins/powercontext/src/index.ts", "operationTool"
         )
+    if probe is ToolSurfaceProbe.OPENCODE_LIFECYCLE:
+        return _opencode_lifecycle_ids(root)
     if probe is ToolSurfaceProbe.PI_TOOLS:
         return _typescript_operation_tools(
             root / "integrations/pi/plugins/powercontext/src/tools.ts", "registerOperationTool"
@@ -678,6 +682,15 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
         )
     if probe is ToolSurfaceProbe.PYDANTIC_AI_TOOLS:
         return _pydantic_ai_tool_ids(root)
+    if probe is ToolSurfaceProbe.PYDANTIC_AI_LIFECYCLE:
+        return _python_method_markers(
+            root / "integrations/pydantic-ai/src/powercontext_pydantic_ai/capability.py",
+            {
+                "before_model_request:prepare_context": ("before_model_request", "_prepare_context("),
+                "before_model_request:capture_content_source": ("before_model_request", "_capture_event("),
+                "after_run:flush_memory": ("after_run", "_flush_locked("),
+            },
+        )
     if probe is ToolSurfaceProbe.LANGCHAIN_MIDDLEWARE:
         return _python_method_markers(
             root / "integrations/langchain/src/powercontext_langchain/middleware.py",
@@ -1079,6 +1092,23 @@ def _typescript_event_markers(path: Path, markers: dict[str, str]) -> set[str]:
             raise ValueError(f"missing {event} surface for {marker}")
         actual.add(identifier)
     return actual
+
+
+def _opencode_lifecycle_ids(root: Path) -> set[str]:
+    source = _read(root, "integrations/opencode/plugins/powercontext/src/index.ts")
+
+    def require(owner: str, end: str, *markers: str) -> None:
+        match = re.search(rf"{re.escape(owner)}[\s\S]*?{end}", source)
+        if match is None or not all(marker in match.group(0) for marker in markers):
+            raise ValueError(f"missing {owner} surface for {', '.join(markers)}")
+
+    # The prompt hook prepares and captures the turn; the transform hook adds the prepared context to the request.
+    require("'chat.message': async", r"\n    \},\n", "prepareTurn(")
+    require("'experimental.chat.messages.transform': async", r"\n    \},\n", "${CONTEXT_PREFIX}\\n")
+    require("async function prepareTurn(", r"\n\}\n", "'prepare_context'", "capturePrompt(")
+    require("async function capturePrompt(", r"\n\}\n", "'capture_content_source'", "flushThrough(")
+    require("async function flushThrough(", r"\n\}\n", "'flush_memory'")
+    return {"chat.message:prepare_context", "chat.message:capture_content_source", "chat.message:flush_memory"}
 
 
 def _pydantic_ai_tool_ids(root: Path) -> set[str]:

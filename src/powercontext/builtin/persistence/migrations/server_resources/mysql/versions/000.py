@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add composite indexes on pc_access_relationships through the registered MySQL DDL executor."""
+"""Install the Dream history index, access relationship indexes, and optional Gateway and vector backfill state."""
 
 from alembic import context
 
