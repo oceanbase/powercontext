@@ -1530,17 +1530,19 @@ class RelationalContexts:
         /,
         *,
         on_commit: CandidateCommitHook | None = None,
+        scope_lock: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     ) -> GeneratedCandidateResult:
         """Snapshot an exact package, preserving import bytes or using LLM only for a fork."""
 
         if mode is ExternalSkillImportMode.FORK and self._skill_generator is None:
             raise GenerationCapabilityUnavailableError(Skill.family)
+        scope_lock = nullcontext if scope_lock is None else scope_lock
         scope = validate_scope_id(scope_id)
         capture = await self.external_skills(scope).snapshot(external_skill_id, fingerprint)
         source = await EXTERNAL_SKILL_SNAPSHOT_SOURCE_ADAPTER.resolve(
             ExternalSkillSnapshotCapture(snapshot=capture.as_source_snapshot(), mode=mode)
         )
-        async with self.database.transaction() as connection:
+        async with scope_lock(), self.database.transaction() as connection:
             await self.repositories.skill_packages.add(connection, scope, capture.package)
             stored, created = await self.repositories.sources.add_with_status(connection, scope, source)
             if created:
@@ -1572,6 +1574,7 @@ class RelationalContexts:
             target=None,
             reason=reason,
             on_commit=on_commit,
+            commit_lock=scope_lock(),
         )
 
     async def handoff_scope_ids(self) -> tuple[str, ...]:

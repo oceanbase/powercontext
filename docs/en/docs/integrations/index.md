@@ -89,7 +89,7 @@ when updating a plugin; this policy adds credential checks without changing capt
 
 | Host | Automatic input boundary | Disable capture |
 | --- | --- | --- |
-| Antigravity | `PreInvocation` `lastUserInput` text (unwrapped when `<USER_REQUEST>` is present) | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false` or setup `--no-capture-prompts` |
+| Antigravity | `PreInvocation` `lastUserInput` text (unwrapped when `<USER_REQUEST>` is present; matching `@[Quote]` `[Text Block]` entries from `<ADDITIONAL_METADATA>` resolved in order as bounded Markdown blockquotes, omitting other metadata and falling back unchanged on mismatch or missing/truncated transcript) | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false` or setup `--no-capture-prompts` |
 | Claude Code | `UserPromptSubmit` text | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS=false` or setup `--no-capture-prompts` |
 | Codex | `UserPromptSubmit` text | `POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false` |
 | DSH | User text of the messages before each model step | `POWERCONTEXT_DSH_CAPTURE_PROMPTS=false` |
