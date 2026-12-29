@@ -103,7 +103,47 @@ def _canonical_number_text(lexical: str) -> str:
         raise _InvalidCarrier from error
 
 
-def _parse_json_document(text: str, max_depth: int) -> tuple[object, tuple[str, ...], bool]:  # noqa: C901 - one bounded visitor preserves all JSON scalar evidence
+class _JsonVisitor:
+    """Collect scalar evidence without a recursive closure retaining decoded strings until cyclic GC."""
+
+    def __init__(self, max_depth: int, retained_limit: int) -> None:
+        self.max_depth = max_depth
+        self.retained_limit = retained_limit
+        self.retained_size = 0
+        self.strings: list[str] = []
+        self.duplicate = False
+
+    def record(self, text_value: str) -> None:
+        # Numeric exponent normalization must not amplify a bounded wire body
+        # into an unbounded collection of expanded decimal strings.
+        self.retained_size += len(text_value.encode("utf-8", errors="strict"))
+        if self.retained_size > self.retained_limit:
+            raise _InvalidCarrier
+        self.strings.append(text_value)
+
+    def visit(self, item: object, depth: int) -> object:
+        if depth > self.max_depth:
+            raise _InvalidCarrier
+        if isinstance(item, _Object):
+            normalized: dict[str, object] = {}
+            for key, child in item.pairs:
+                self.record(key)
+                self.duplicate = self.duplicate or key in normalized
+                normalized[key] = self.visit(child, depth + 1)
+            return normalized
+        if isinstance(item, list):
+            return [self.visit(child, depth + 1) for child in item]
+        if isinstance(item, _Number):
+            self.record(item.lexical)
+            self.record(_canonical_number_text(item.lexical))
+            return item
+        if isinstance(item, str):
+            # Reject lone surrogates: a later encoder must not reinterpret them.
+            self.record(item)
+        return item
+
+
+def _parse_json_document(text: str, max_depth: int) -> tuple[object, tuple[str, ...], bool]:
     """Retain scalar evidence from either a protocol object or nested JSON."""
 
     def reject_constant(_value: str) -> None:
@@ -112,43 +152,9 @@ def _parse_json_document(text: str, max_depth: int) -> tuple[object, tuple[str, 
     value = json.loads(
         text, object_pairs_hook=_Object, parse_int=_Number, parse_float=_Number, parse_constant=reject_constant
     )
-    strings: list[str] = []
-    duplicate = False
-    retained_size = 0
-    retained_limit = max(256, len(text.encode("utf-8"))) * 2
-
-    def record(text_value: str) -> None:
-        nonlocal retained_size
-        # Numeric exponent normalization must not amplify a bounded wire body
-        # into an unbounded collection of expanded decimal strings.
-        retained_size += len(text_value.encode("utf-8", errors="strict"))
-        if retained_size > retained_limit:
-            raise _InvalidCarrier
-        strings.append(text_value)
-
-    def visit(item: object, depth: int) -> object:
-        nonlocal duplicate
-        if depth > max_depth:
-            raise _InvalidCarrier
-        if isinstance(item, _Object):
-            normalized: dict[str, object] = {}
-            for key, child in item.pairs:
-                record(key)
-                duplicate = duplicate or key in normalized
-                normalized[key] = visit(child, depth + 1)
-            return normalized
-        if isinstance(item, list):
-            return [visit(child, depth + 1) for child in item]
-        if isinstance(item, _Number):
-            record(item.lexical)
-            record(_canonical_number_text(item.lexical))
-            return item
-        if isinstance(item, str):
-            # Reject lone surrogates: a later encoder must not reinterpret them.
-            record(item)
-        return item
-
-    return visit(value, 0), tuple(strings), duplicate
+    visitor = _JsonVisitor(max_depth, max(256, len(text.encode("utf-8"))) * 2)
+    normalized = visitor.visit(value, 0)
+    return normalized, tuple(visitor.strings), visitor.duplicate
 
 
 def parse_json_evidence(text: str, max_depth: int) -> tuple[dict[str, object], tuple[str, ...], bool]:

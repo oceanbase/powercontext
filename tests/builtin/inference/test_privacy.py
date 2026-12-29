@@ -15,7 +15,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
+import tracemalloc
 from collections.abc import Iterator
 from contextlib import AsyncExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,6 +67,26 @@ def config(endpoint: str = ENDPOINT, **profile_values: Any) -> InferenceProtecti
 def body(content: Any, **extra: Any) -> bytes:
     extra = {"max_tokens": 10, **extra}
     return json.dumps({"model": "test-model", "messages": [{"role": "user", "content": content}], **extra}).encode()
+
+
+def test_completed_checks_release_large_json_strings() -> None:
+    policy = PrivacyPolicy(config(context_window_tokens=2_000_000))
+    payload = body("x" * (256 * 1024))
+    gc.collect()
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        for _ in range(16):
+            assert policy.inspect_json(payload, phase="before_send", target_profile="test").decision == "allow"
+        retained = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+    # Completed checks should not keep a batch of decoded strings alive until the next cyclic collection.
+    assert retained < 2 * len(payload)
 
 
 @pytest.mark.parametrize(
