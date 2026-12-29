@@ -1,0 +1,23 @@
+docs/zh/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_87acc8d4390f56 10
+  s_0775e71aa8f89c::t_5d6bf70041e01a 12-49,123,161,229,375,476,490,498
+docs/en/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_87acc8d4390f56 10-11
+  s_0775e71aa8f89c::t_ab5a999721f271 9,12,15-76,191,260-261,393-396,863,906-908,926
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "5b984b62354a33cb0263bc3c4f1d53c88e2022de",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
