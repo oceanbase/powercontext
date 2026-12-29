@@ -1,0 +1,90 @@
+docs/zh/docs/operate/vector-backfill.md
+  s_0775e71aa8f89c::t_ab02de54761e86 8,14-18,21,24-25,28,31,35,39-43,50-51,56,58-63,67
+  s_0775e71aa8f89c::t_c7054503affe83 10,45
+  s_0775e71aa8f89c::t_759f5f29837ae2 65
+  s_0775e71aa8f89c::t_76735323cc22e9 44
+docs/en/docs/operate/database-backup-recovery.md
+  s_0775e71aa8f89c::t_c7054503affe83 80
+docs/zh/docs/operate/database-backup-recovery.md
+  s_0775e71aa8f89c::t_c7054503affe83 80
+deploy/helm/powercontext/README.md
+  s_0775e71aa8f89c::t_d049cd1aae5c5d 72-73,124-127,130-133,140-144,238,245-247,257
+docs/zh/docs/operate/configuration.md
+  s_0775e71aa8f89c::t_fdfc7a438f175d 324-325
+docs/en/docs/get-started/agent-install.md
+  s_0775e71aa8f89c::t_fdfc7a438f175d 466-468
+docs/en/docs/workflows/configure-vector-search.md
+  s_0775e71aa8f89c::t_ab02de54761e86 31,53
+docs/zh/docs/operate/managed-local-server.md
+  s_0775e71aa8f89c::t_5f93e502e47c2e 77-78,81
+docs/en/docs/operate/managed-local-server.md
+  s_0775e71aa8f89c::t_5f93e502e47c2e 122-124
+docs/en/docs/operate/upgrade.md
+  s_0775e71aa8f89c::t_5f93e502e47c2e 17-22,36
+  s_0775e71aa8f89c::t_759f5f29837ae2 14-15,38,40,43-45,64,71
+  s_0775e71aa8f89c::t_c7054503affe83 69
+  s_0775e71aa8f89c::t_4961a7a261e512 16,68
+  s_0775e71aa8f89c::t_e4975e8297c6fa 65
+docs/zh/docs/operate/deploy-server.md
+  s_0775e71aa8f89c::t_2c6f8c9e2aeddb 42-43
+  s_0775e71aa8f89c::t_5f93e502e47c2e 41
+docker/README.md
+  s_0775e71aa8f89c::t_d049cd1aae5c5d 265-266,308,317
+docs/zh/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_fdfc7a438f175d 312,321
+  s_0775e71aa8f89c::t_479cc40caf6133 311
+docs/en/docs/operate/kubernetes.md
+  s_0775e71aa8f89c::t_4df851a3ba4077 37-44
+docs/en/docs/operate/vector-backfill.md
+  s_0775e71aa8f89c::t_759f5f29837ae2 66
+  s_0775e71aa8f89c::t_ab02de54761e86 8-9,15-19,22,25-26,29,32,36,40-44,51-52,57,59-64,68
+  s_0775e71aa8f89c::t_c7054503affe83 11,46
+  s_0775e71aa8f89c::t_7afcbfdb658d79 45
+docs/zh/docs/get-started/agent-install.md
+  s_0775e71aa8f89c::t_fdfc7a438f175d 469-471
+docs/en/docs/operate/configuration.md
+  s_0775e71aa8f89c::t_fdfc7a438f175d 649-650
+docs/zh/docs/workflows/configure-vector-search.md
+  s_0775e71aa8f89c::t_ab02de54761e86 29,50
+docs/zh/docs/operate/upgrade.md
+  s_0775e71aa8f89c::t_759f5f29837ae2 14-15,38,40,42-45,64,71
+  s_0775e71aa8f89c::t_5f93e502e47c2e 17-22,36
+  s_0775e71aa8f89c::t_4961a7a261e512 16,68
+  s_0775e71aa8f89c::t_c7054503affe83 69
+  s_0775e71aa8f89c::t_9dbcafc5e73615 65
+docs/en/docs/operate/deploy-server.md
+  s_0775e71aa8f89c::t_2c6f8c9e2aeddb 49-51
+  s_0775e71aa8f89c::t_5f93e502e47c2e 47-48
+docs/zh/docs/operate/kubernetes.md
+  s_0775e71aa8f89c::t_4df851a3ba4077 18-19,38-39
+docs/en/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_fdfc7a438f175d 287,307,310-312,319-321
+  s_0775e71aa8f89c::t_1f0cd95f0d7c13 308-309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "3605af82872d625bde44388f0bf9f98905ac81ff",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_2c6f8c9e2aeddb": 8,
+    "t_4961a7a261e512": 3,
+    "t_4df851a3ba4077": 3,
+    "t_5f93e502e47c2e": 3,
+    "t_759f5f29837ae2": 3,
+    "t_ab02de54761e86": 3,
+    "t_c7054503affe83": 3,
+    "t_d049cd1aae5c5d": 3,
+    "t_fdfc7a438f175d": 3
+  }
+}
