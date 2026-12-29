@@ -77,7 +77,7 @@ Check the archive against the saved digest, extract it as the service owner and 
 
 ## Standalone seekDB
 
-Connect directly. Compare `SELECT VERSION(), @@server_uuid, DATABASE()` and `SHOW CREATE DATABASE powercontext` with the source inventory. The [seekDB logical export procedure](https://docs.seekdb.ai/seekdb/zh-CN/upgrading-via-mysqldump/) below skips triggers. Check `SHOW TRIGGERS FROM powercontext` first. Preserve grants, events, triggers and any excluded objects independently. If you cannot reproduce the full layout and data, use an engine-supported complete instance backup and restore with your administrator.
+Connect directly. Compare `SELECT VERSION(), @@server_uuid, DATABASE()` and `SHOW CREATE DATABASE powercontext` with the source inventory. The [seekDB logical export procedure](https://docs.seekdb.ai/seekdb/zh-CN/upgrading-via-mysqldump/) below skips triggers. Confirm that the account can see triggers on the target database before running `SHOW TRIGGERS FROM powercontext` on the source and after restore. Without `TRIGGER` access, an empty result is inconclusive. Preserve grants, events, triggers and any excluded objects independently. If you cannot reproduce the full layout and data, use an engine-supported complete instance backup and restore with your administrator.
 
 ```bash
 (

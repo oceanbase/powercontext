@@ -262,7 +262,8 @@ then start one upgraded Server with the existing storage configuration. Skip the
 Wait for readiness before restoring the remaining replicas, workers and traffic. Do not perform a rolling
 upgrade across a schema change. Reverting the image alone will not revert the database.
 
-Core and Gateway upgrade together through `PC_VERSION`. A new Server refuses to start on a database that needs
+Core and Gateway upgrade together through `PC_VERSION`. With startup migration, **skip steps 4 and 5** below.
+For earlier releases, a Server refuses to start on a database that needs
 migration, so a skipped migration makes Core exit and restart repeatedly while the Gateway waits; it does not modify
 data. Embedded seekdb admits one process at a time, so the maintenance commands below run only after `docker compose
 stop`. The `migrate` service
@@ -304,7 +305,7 @@ OLD=1.6.3
    `OLD` untouched and exits non-zero; continue only if it succeeds. An interrupted run can leave a
    `pc-data-*.tgz.tmp.*` file behind; it was never confirmed as the backup, so delete it.
 
-4. Check the schema with the new image and read `state` from the JSON output:
+4. **Earlier releases only.** Check the schema with the new image and read `state` from the JSON output:
 
    ```bash
    docker compose --profile maintenance run --rm migrate server db-migrate status
@@ -313,7 +314,7 @@ OLD=1.6.3
    `ready` needs no migration; continue with step 6. `migration_required` continues with step 5. For any other state,
    stop and follow [database migrations](../docs/en/docs/operate/database-migrations.md).
 
-5. Review a plan bound to the manual backup, then apply exactly that plan:
+5. **Earlier releases only.** Review a plan bound to the manual backup, then apply exactly that plan:
 
    ```bash
    docker compose --profile maintenance run --rm migrate server db-migrate plan --backup manual

@@ -34,16 +34,14 @@ stateless Streamable HTTP by the runtime; the chart does not configure that prop
 
 Follow the chart's installation, coordinated upgrade and acceptance-test instructions. SQLite
 and embedded seekdb remain single-process evaluation options outside this chart.
-Before the first install, initialize even an empty OceanBase database with the target image's
-full Server [database migration](database-migrations.md) and verify `server_ready=true`.
-OceanBase maintenance requires a persistent evidence directory and `--lock-coordination single-host`;
-all commands and retries use one fixed maintenance host, stable hostname and the same directory.
-The chart README provides the container commands and stages startup with one API Pod and zero background
-replicas to seed the static bearer Access bindings before restoring the desired replica counts.
-Existing databases also need a reviewed migration plan,
-backup and stopped writers; [Atomic Memory migration](atomic-memory-migration.md) and
-[processing migration](artifact-processing-migration.md) describe domain-specific compatibility paths.
-The chart does not run migrations automatically. Historical cluster evidence uses an older image and schema;
+
+The chart has no migration hook. Select the procedure for the target image before installation.
+
+- **[Startup migration](upgrade.md).** Provision the OceanBase database and [account privileges](../get-started/install-and-run.md#use-oceanbase). For an upgrade, stop all writers and automatic restarts. Take any required backup. Start one API Pod with zero background replicas and skip manual migration.
+- **Earlier releases.** Even an empty OceanBase database needs the target image's full Server [database migration](database-migrations.md) and `server_ready=true` before installation. Use a persistent evidence directory, `--lock-coordination single-host` and the same maintenance host and hostname for retries. Stop writers, review the plan and arrange backup for existing databases. See [Atomic Memory migration](atomic-memory-migration.md) and [processing migration](artifact-processing-migration.md) for dedicated paths.
+
+Follow the chart README to seed static bearer Access bindings on one API Pod. Wait for readiness before restoring the remaining replicas. With startup migration and embeddings enabled, also verify [both vector backfills](vector-backfill.md) are ready.
+Historical cluster evidence uses an older image and schema;
 validate initialization, replica startup and Pod replacement with the target application image separately.
 
 For cluster acceptance, use the chart's `values-acceptance.yaml` together with your local image and

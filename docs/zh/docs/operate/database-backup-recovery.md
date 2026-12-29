@@ -77,7 +77,7 @@ description: 在升级前准备 SQLite、seekDB、OceanBase 或 OceanSeek 的恢
 
 ## 独立 seekDB Server
 
-直连实例。核对 `SELECT VERSION(), @@server_uuid, DATABASE()` 和 `SHOW CREATE DATABASE powercontext`。以下 [seekDB 逻辑导出流程](https://docs.seekdb.ai/seekdb/zh-CN/upgrading-via-mysqldump/) 跳过触发器，先检查 `SHOW TRIGGERS FROM powercontext`。单独保存授权、事件、触发器和未导出的对象。如果无法还原完整结构和数据，请由管理员使用引擎支持的整实例备份与恢复方式。
+直连实例。核对 `SELECT VERSION(), @@server_uuid, DATABASE()` 和 `SHOW CREATE DATABASE powercontext`。以下 [seekDB 逻辑导出流程](https://docs.seekdb.ai/seekdb/zh-CN/upgrading-via-mysqldump/) 跳过触发器，在源库及恢复后的目标库上，都要先确认账号具备相应库的 `TRIGGER` 权限，再执行 `SHOW TRIGGERS FROM powercontext`。权限不足时，空结果不能证明库中没有触发器。单独保存授权、事件、触发器和未导出的对象。如果无法还原完整结构和数据，请由管理员使用引擎支持的整实例备份与恢复方式。
 
 ```bash
 (

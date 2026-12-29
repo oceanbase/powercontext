@@ -119,11 +119,9 @@ Admission performs no initialization, migration, restoration, model call, HTTP s
 | Unknown schema, empty existing file, older layout, future revision, unsupported profile, or missing target helper | Block startup and preserve storage. |
 | Interrupted maintenance/restore, rollback journal, active maintenance lock, orphan sidecars, unsafe location, or changing source | Block startup and preserve recovery evidence. |
 
-A revision marker or a partial domain check is insufficient. Required migrations and recovery remain explicit
-operator work under [Database migrations](database-migrations.md). `database_migration_required`,
-`database_recovery_required`, and `database_configuration_mismatch` identify those boundaries;
-`database_compatibility_unknown` means the exact target could not establish compatibility. Repair changes programs
-only and does not remove these requirements.
+Ops updates and program repair cannot bypass `database_migration_required`. Use a tool that supports the target release and its upgrade path. Otherwise, keep writers stopped and follow the manual procedure for the original deployment. Check the [startup migration guide](upgrade.md) or [earlier release instructions](database-migrations.md) as appropriate.
+
+`database_recovery_required` indicates unfinished recovery and `database_configuration_mismatch` indicates conflicting settings. `database_compatibility_unknown` means the exact target could not establish compatibility. A revision marker or partial domain check is insufficient.
 
 Admission copies and hashes the complete main file and WAL, then scans the snapshot using Server validators. Each
 preflight and apply revalidation repeats this work; it is not an incremental or cached check. The combined main/WAL

@@ -466,7 +466,9 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 
 ### 启动 Server 前初始化 OceanBase
 
-新建嵌入式 seekdb 或 SQLite 数据库可跳过本节，由正常 Server 启动流程初始化。OceanBase 应在上面的模型配置完成后再生成维护计划。下面的流程用于刚创建的空应用数据库。所选数据库已有数据时，先按[数据库迁移](../operate/database-migrations.md)检查兼容性、停止全部写入并选择已验证的备份方式，再执行维护。不要把已有库当成空库，也不要自动改用 `--backup skip`。
+支持[启动时升级](../operate/upgrade.md)的版本请先创建所选 OceanBase 数据库并核对[账号权限](install-and-run.md#使用-oceanbase)。空库跳过下列手工迁移命令，直接[启动 Server](#启动-server)。已有库请先按升级说明操作。
+
+**下列步骤仅适用于旧版。** 新建嵌入式 seekdb 或 SQLite 数据库可跳过本节，由正常 Server 启动流程初始化。OceanBase 应在上面的模型配置完成后再生成维护计划。下面的流程用于刚创建的空应用数据库。所选数据库已有数据时，先按[数据库迁移](../operate/database-migrations.md)检查兼容性、停止全部写入并选择已验证的备份方式，再执行维护。不要把已有库当成空库，也不要自动改用 `--backup skip`。
 
 全部维护命令使用同一台固定主机和同一个持久证据目录。初始化后保留该目录，后续对这个数据库的检查和维护继续使用它：
 

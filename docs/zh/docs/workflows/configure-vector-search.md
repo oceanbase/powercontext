@@ -26,7 +26,7 @@ export POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_SEND_DIMENSIONS=false
 
 ## 2. 启动 Server
 
-已有受管数据库首次启用 embedding 时，应先完成[在线向量补算](../operate/vector-backfill.md)中的存储准备，再启动 Server。
+已有受管数据库首次启用 embedding 时，先按[在线向量补算](../operate/vector-backfill.md)使用 `powercontext server prepare-vectors` 准备存储，再启动一个 Server。两步都使用同一份受保护的配置文件。新库配置好 profile 后可直接启动。
 
 ```bash
 powercontext server run
@@ -47,7 +47,7 @@ powercontext capabilities
 
 - **调用验收**：能力标记表示 Runtime 已加载向量通道；实际调用时还需核对 Source 抽取、向量写入与命中结果（检查方法见[配置模型](../get-started/configure-models.md)）。响应中的 `mode` 应与请求一致，目标身份位于 `hits[].memory.artifact`，`matched_by` 包含 `vector`。
 - **严格模式语义**：显式请求 `vector` 或 `hybrid` 时，如果向量服务不可用，接口直接报错，不会静默降级为文本检索。
-- **首次启用向量检索**：已有受管 Server 首次启用 embedding profile 时，应先通过 `db-migrate` 准备存储，再启动 Server，由 Runtime 在线补齐历史向量。完整流程见[在线向量补算](../operate/vector-backfill.md)。更换或停用 embedding profile 不在本流程范围内。不能修改 profile ID 或维度来绕过不匹配错误。
+- **补算进度**　用 `powercontext --json capabilities` 检查 `vector_backfill` 下的 `atomic-memory` 和 `topic-memory` 两项状态。不支持更换或停用 profile，不能修改 ID 或维度绕过不匹配错误。
 - **计算成本**：当前 Atomic Memory 的普通向量搜索与抽取阈值枚举均使用精确 L2 距离。普通搜索受返回条数限制，抽取枚举则返回全部符合过滤条件与阈值的结果；耗时随候选向量数和维度增长，评估容量时需计入扫描成本。
 
 `timeout`、`batch size`、存储设置及默认值见[配置](../operate/configuration.md)。

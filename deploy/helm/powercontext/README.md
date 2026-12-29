@@ -69,6 +69,8 @@ then start one upgraded Server with the existing storage configuration. Skip the
 Wait for readiness before restoring the remaining replicas, workers and traffic. Do not perform a rolling
 upgrade across a schema change. Reverting the image alone will not revert the database.
 
+### Earlier releases only
+
 OceanBase Server startup validates managed storage; it does not initialize an empty
 database or repair an old schema. Run the target application's `server db-migrate`
 commands before the first Helm install. Stop every writer before maintaining an existing
@@ -119,17 +121,27 @@ Require `state=ready`, `readiness_scope=server` and `server_ready=true` before s
 the Deployments. Keep the evidence directory and backup after the container exits.
 Unsupported historical layouts require a registered migration path; do not bypass
 admission or reuse the historical patched image below to initialize current storage.
-Then install the chart using that same image and configuration. Start one API Pod
+
+### Start the target image
+
+Install the chart using the target image and configuration. Start one API Pod
 first so its static bearer Access bindings are committed before other processes
 bootstrap the same preset. Schema maintenance does not seed those credential-specific
-bindings. After that API becomes Ready, restore the desired replica counts from your
-saved values file; do not retain the temporary overrides with `--reuse-values`:
+bindings. Wait for API readiness. With startup migration and embeddings enabled, check
+[vector backfill](../../../docs/en/docs/operate/vector-backfill.md) on that API Pod.
+Require both `atomic-memory` and `topic-memory` to report `ready` before scaling up.
+Restore the desired replica counts from your saved values file without `--reuse-values`.
 
 ```sh
 helm lint deploy/helm/powercontext -f values.local.yaml
 helm upgrade --install pc deploy/helm/powercontext \
   --namespace powercontext --create-namespace -f values.local.yaml \
   --set api.replicas=1 --set background.replicas=0 --wait --timeout 10m
+```
+
+After the checks above pass, restore the remaining replicas.
+
+```sh
 helm upgrade pc deploy/helm/powercontext \
   --namespace powercontext -f values.local.yaml --wait --timeout 10m
 kubectl -n powercontext port-forward service/pc-powercontext 8000:8000
@@ -223,14 +235,16 @@ directories; durable application state lives in OceanBase. Local skill publicati
 `Recreate` prevents rolling replacements within each Deployment. **It does not coordinate the two
 Deployments**. Do not assume an ordinary `helm upgrade` is a safe mixed-version upgrade.
 
-1. Pause client writes and explicit processing triggers. Back up OceanBase and record the deployed
+1. Pause client writes and explicit processing triggers. Record the deployed
    image, configuration and Secret versions.
 2. If uninterrupted completion is required, wait for accepted processing to finish and verify durable
    progress before stopping candidates. SIGTERM revokes leadership and stops child processes; it does
    not promise every model call will drain. A longer grace period alone does not guarantee draining.
 3. Scale both Deployments to zero and wait until all their Pods have terminated. Disable any external
    reconciler that would restore replicas during maintenance.
-4. Use the target image and configuration to run the full Server maintenance procedure
+4. Take any required backup. For a release with startup migration, [start the target image](#start-the-target-image)
+   and skip the following legacy steps. Check authentication and background progress before resuming traffic.
+5. **Earlier releases only.** Use the target image and configuration to run the full Server maintenance procedure
    above on the fixed maintenance host with its retained evidence directory. Review the
    plan and backup policy, apply the exact `plan_id` with the required confirmations, and
    require full Server readiness from `verify`. Complete any required Processing ownership
@@ -240,7 +254,7 @@ Deployments**. Do not assume an ordinary `helm upgrade` is a safe mixed-version 
    [processing migration](../../../docs/en/docs/operate/artifact-processing-migration.md)
    describe compatibility commands and their limits; partial domain readiness does not
    replace full Server readiness. There is no automatic Helm migration hook.
-5. Only after migration verification succeeds, start one API Pod with zero background replicas
+6. **Earlier releases only.** After migration verification succeeds, start one API Pod with zero background replicas
    using the target image and your saved values as shown above. After it is Ready, restore the
    desired replica counts from those values. Check readiness, authentication and background
    progress before resuming traffic.

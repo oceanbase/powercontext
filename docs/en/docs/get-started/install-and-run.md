@@ -284,7 +284,7 @@ After switching, keep the old database without writers for a retention period yo
 
 ## Use OceanBase
 
-Connect to an existing OceanBase **MySQL-compatible user tenant**. Prepare the selected database and initialize its full Server schema through explicit maintenance before starting the Server. PowerContext does not provision an OceanBase instance, tenant, or account. Ensure network access and complete the Server installation steps above, then configure the connection:
+Connect to an existing OceanBase **MySQL-compatible user tenant**. Prepare the selected database before starting the Server. PowerContext does not provision an OceanBase instance, tenant, or account. Ensure network access and complete the Server installation steps above, then configure the connection:
 
 ```bash
 export POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
@@ -304,16 +304,21 @@ For a new full Server deployment, create the selected database first. If SDK ini
 CREATE DATABASE IF NOT EXISTS `powercontext` CHARACTER SET utf8mb4;
 ```
 
-For the full Server, follow [database migrations](../operate/database-migrations.md) to plan, apply, and verify the registered Server bundle with an explicit evidence directory and coordination mode. Start `powercontext server run` only after the database is ready. Server startup checks readiness and does not initialize OceanBase schemas or automatically migrate existing databases. SDK callers can retry initialization using the same URL after provisioning. Creating missing tables requires table-creation privileges; an existing fully initialized database does not acquire a new database-creation privilege requirement. Initialization never drops or recreates an existing database, never switches to another database after a failure, and does not authorize schema upgrades. Concurrent creation uses idempotent database/table DDL and handles duplicate-index creation races. This does not provide coordination for existing-schema migrations or change embedded seekDB's process-ownership restrictions.
+For the full Server, choose the procedure supported by your target release.
+
+- **[Startup migration](../operate/upgrade.md).** The Server initializes an empty application database at startup. For existing data, follow the upgrade guide. On MySQL-compatible connections, grant `TRIGGER` on the target database and allow inspection of `information_schema.USER_PRIVILEGES` and `information_schema.SCHEMA_PRIVILEGES`. These checks also apply to OceanSeek and standalone seekDB. Check the [shared database identity and lock permissions](../operate/upgrade.md) before starting.
+- **Earlier releases.** Follow [database migrations](../operate/database-migrations.md) to plan, apply and verify the registered Server bundle with an explicit evidence directory and coordination mode. Start `powercontext server run` only after the database is ready.
+
+SDK callers can retry initialization using the same URL after provisioning. Creating missing tables requires table-creation privileges; an existing fully initialized database does not acquire a new database-creation privilege requirement. Initialization never drops or recreates an existing database, never switches to another database after a failure, and does not authorize schema upgrades. Concurrent creation uses idempotent database/table DDL and handles duplicate-index creation races. This does not provide coordination for existing-schema migrations or change embedded seekDB's process-ownership restrictions.
 
 ### Standalone seekdb server
 
 A standalone seekdb server uses this same `oceanbase` kind and `mysql+aoceanbase://` URL format; it is not a new
 storage kind. Maintenance recognizes it when `ob_compatibility_mode` is missing or empty and `VERSION()` contains
 `-OceanBase seekdb-`. No `pylibseekdb` installation or local engine path is needed. The selected database must
-already exist: PowerContext does not create it, does not enable embedded seekDB Code storage, and does not start
-`powercontext server run` until the explicit `db-migrate` commands with `--evidence-dir <path>` and
-`--lock-coordination single-host` report the database ready.
+already exist for the full Server. Follow the same version-specific steps above. Only earlier releases require
+`db-migrate` with `--evidence-dir <path>` and `--lock-coordination single-host` before startup.
+This configuration does not enable embedded seekDB Code storage.
 
 For Python callers, `OceanBaseProfile.open()` resolves an omitted URL database and provisions it when necessary. `OceanBaseProfile.open_existing()` connects only to an already provisioned database, and `attach()` requires a caller-owned engine that already selects an existing database; neither replaces that engine or provisions a different connection target. Read-only inspection (`plan`, `verify`, and the `db-migrate` inspection commands) never creates a missing OceanBase or embedded seekDB database; explicit writable seekDB maintenance can provision its configured database before applying its bundle.
 

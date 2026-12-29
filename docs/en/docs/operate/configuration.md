@@ -646,9 +646,8 @@ The table assumes the default `global` Supervisor mode. In `dedicated` mode each
 
 With several processes, start them all from one environment file, so that they share these settings:
 
-- **Database.** `DATABASE_KIND=oceanbase` and the same `DATABASE_URL`. Before the first start, prepare the database and
-  run `server db-migrate` with this file; see [Use OceanBase](../get-started/install-and-run.md#use-oceanbase).
-- **Processing configuration.** `db-migrate` records the Supervisor mode and the processing Families. Each process
+- **Database.** `DATABASE_KIND=oceanbase` and the same `DATABASE_URL`. Follow [Use OceanBase](../get-started/install-and-run.md#use-oceanbase) for the target release. With [startup migration](upgrade.md), start one Server first.
+- **Processing configuration.** The database records the Supervisor mode and the processing Families. Each process
   compares its own with that record at startup and stops with `Processing configuration differs from the completed
   maintenance manifest` when they differ. The Families are inferred from the model settings, so a process without a
   model infers none. Give every process the same model settings, or set the same `ARTIFACT_PROCESSING_FAMILIES` list

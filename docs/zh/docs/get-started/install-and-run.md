@@ -308,7 +308,8 @@ export POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encode
 CREATE DATABASE IF NOT EXISTS `powercontext` CHARACTER SET utf8mb4;
 ```
 
-- **完整 Server 部署**：建库后按[数据库迁移](../operate/database-migrations.md)对登记的 Server bundle 执行 `plan`、`apply` 和 `verify`，确认数据库就绪再运行 `powercontext server run`（Server 启动仅检查就绪，不自动建表或升级表结构）。
+- **支持[启动时升级](../operate/upgrade.md)的 Server** 在启动时初始化空库。已有库按升级说明操作。通过 MySQL 协议连接时，账号需有目标库的 `TRIGGER` 权限，并能查询 `information_schema.USER_PRIVILEGES`、`information_schema.SCHEMA_PRIVILEGES`。OceanSeek 和单机服务端 seekDB 同样需要上述检查。首次启动前请按[升级指南](../operate/upgrade.md)核对共享库的身份查询和锁表权限。
+- **旧版 Server** 建库后按[数据库迁移](../operate/database-migrations.md)对登记的 Server bundle 执行 `plan`、`apply` 和 `verify`，确认数据库就绪再运行 `powercontext server run`。
 - **Python SDK 初始化**：优先直接连接目标库；仅当收到明确的“数据库不存在”错误时，才尝试执行 `CREATE DATABASE IF NOT EXISTS` 并建表。认证或网络错误不会触发建库或切库。
 
 ### 独立 seekdb 服务器
@@ -317,7 +318,7 @@ CREATE DATABASE IF NOT EXISTS `powercontext` CHARACTER SET utf8mb4;
 
 当 `ob_compatibility_mode` 缺失或为空且 `VERSION()` 含 `-OceanBase seekdb-` 时，维护命令自动识别为独立 seekdb。
 
-- **预先建库与显式迁移**：所选数据库须预先存在，使用 `db-migrate` 带 `--evidence-dir <path>` 和 `--lock-coordination single-host` 确认就绪后再运行 `powercontext server run`。
+- **预先建库**：完整 Server 要求所选数据库预先存在，按上文对应版本的步骤操作。仅旧版需要使用 `db-migrate` 带 `--evidence-dir <path>` 和 `--lock-coordination single-host` 确认就绪后再运行 `powercontext server run`。
 - **只读巡检边界**：`OceanBaseProfile.open()` 可按需建库，`open_existing()` 与 `attach()` 只连已有库。只读巡检（`plan`、`verify` 等）不创建缺失库或目录；seekDB 只读巡检要求实例目录已初始化，路径缺失或目录为空时直接报错。
 
 ## 验证安装
