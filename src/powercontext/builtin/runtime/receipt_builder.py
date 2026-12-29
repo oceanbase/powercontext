@@ -164,6 +164,29 @@ class ReceiptEvidence:
         self.search_results: list[dict[str, Any]] = []
         self.rerank_results: list[dict[str, Any]] = []
 
+    def order_recall(self, scope_ids) -> None:
+        """Diagnostic arrays follow request order, irrespective of search completion order."""
+        order = {scope_id: index for index, scope_id in enumerate(scope_ids)}
+
+        def position(item):
+            family = item.get("family", "atomic-memory")
+            stage = {"topic-memory": 1, "profile": 2}.get(family, 0)
+            return item["round"], stage, order.get(item["scope_id"], 0), family
+
+        for results in (self.search_results, self.rerank_results, self.text_snapshots):
+            results.sort(key=position)
+        for item in self.search_results:
+            if item["outcome"] == "failed" and item["round"] == self.round:
+                family = item["family"]
+                if family == "atomic-memory" and any(
+                    rank["round"] == self.round and rank["scope_id"] == item["scope_id"] and rank["outcome"] == "failed"
+                    for rank in self.rerank_results
+                ):
+                    self.active_stage = "atomic-memory.rerank"
+                else:
+                    self.active_stage = "profile.read" if family == "profile" else f"{family}.search"
+                break
+
     def text_snapshot(
         self,
         stage: str,
