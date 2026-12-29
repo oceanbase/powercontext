@@ -733,13 +733,19 @@ class MySQLMigrationRunner:
                 connection, current, backend=identity.product, configuration=self.configuration
             )
         fingerprint = self.schema.fingerprint(inventory)
+        active = evidence is not None and evidence.state == "active"
         replay = (
             self.configuration.get("gateway_replay")
-            and self.schema.replay_recovery(
-                inventory, active=evidence is not None and evidence.state == "active"
-            ).pending_statements
+            and self.schema.replay_recovery(inventory, active=active).pending_statements
         )
-        if replay and current == self.bundle.head and not self.configuration.get("gateway_explicit_provision"):
+        # Server commits the head before provisioning Gateway tables. An active
+        # journal already binds this retry to the original bundle and configuration.
+        if (
+            replay
+            and current == self.bundle.head
+            and not active
+            and not self.configuration.get("gateway_explicit_provision")
+        ):
             raise MigrationError(
                 "incompatible_schema", "missing table pc_gateway_conversations: apply --bundle gateway-state"
             )
