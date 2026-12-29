@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A write that loses a database lock is answered as retryable, and the repeat stores it once."""
+"""A request that loses a database lock is answered as retryable only while it has stored nothing."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ from contextlib import closing, contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.pool import Pool
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import RuntimeConfig
@@ -29,13 +31,14 @@ from powercontext.server.factory import create_server_app
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, McpConfig, ServerSettings
 
 
-def _app(database):
+def _app(database, *, journal_mode="WAL", token=None):
+    """A Server that gives up on a lock quickly. A ``token`` turns access control on."""
     return create_server_app(
         settings=ServerSettings(
-            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}", busy_timeout_ms=50),
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}", busy_timeout_ms=50, journal_mode=journal_mode),
             runtime=RuntimeConfig(artifact_processing_families=()),
-            auth=BearerAuthConfig(enabled=False),
-            access=AccessControlConfig(mode="disabled"),
+            auth=BearerAuthConfig(enabled=token is not None, token=token),
+            access=AccessControlConfig(mode="disabled" if token is None else "enforced"),
             mcp=McpConfig(enabled=False),
         )
     )
@@ -48,6 +51,39 @@ def _write_lock(database):
         holder.execute("BEGIN IMMEDIATE")
         yield
         holder.execute("ROLLBACK")
+
+
+@contextmanager
+def _lock_after_first_commit(database):
+    """Another process that locks the database as soon as the Server has committed something."""
+    with closing(sqlite3.connect(database, isolation_level=None, check_same_thread=False)) as holder:
+
+        def data_version():
+            return holder.execute("PRAGMA data_version").fetchone()[0]
+
+        before = data_version()
+
+        def lock(_connection, _record):
+            if not holder.in_transaction and data_version() != before:
+                holder.execute("BEGIN EXCLUSIVE")
+
+        event.listen(Pool, "checkin", lock)
+        try:
+            yield
+        finally:
+            event.remove(Pool, "checkin", lock)
+        assert holder.in_transaction
+        holder.execute("ROLLBACK")
+
+
+@contextmanager
+def _open_read(database):
+    """Another process in the middle of a read, which stops a commit under a rollback journal."""
+    with closing(sqlite3.connect(database, isolation_level=None)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM pc_scopes").fetchone()
+        yield
+        reader.execute("ROLLBACK")
 
 
 def _topic(title):
@@ -127,3 +163,56 @@ def test_other_writes_answer_a_lost_lock_the_same_way(tmp_path, path, body) -> N
 
         _assert_retryable(rejected)
         assert client.post(path, json=body).is_success
+
+
+def test_a_commit_that_loses_the_lock_to_a_reader_stores_nothing_and_succeeds_when_repeated(tmp_path) -> None:
+    database = tmp_path / "powercontext.db"
+    with TestClient(_app(database, journal_mode="DELETE")) as client:
+        scope = client.get("/v1/scopes/default").json()["scope_id"]
+        path = f"/v1/scopes/{scope}/artifacts"
+        body = {"family": "topic-memory", "content": _topic("Build")}
+
+        with _open_read(database):
+            rejected = client.post(path, json=body)
+
+        _assert_retryable(rejected)
+        assert client.get(f"{path}/topic-memory").json()["items"] == []
+        assert client.post(path, json=body).status_code == 201
+        assert len(client.get(f"{path}/topic-memory").json()["items"]) == 1
+
+
+def test_a_stored_memory_whose_result_cannot_be_read_does_not_invite_a_repeat(tmp_path) -> None:
+    database = tmp_path / "powercontext.db"
+    # Under a rollback journal, another process that commits also stops reads.
+    app = _app(database, journal_mode="DELETE")
+    with TestClient(app, raise_server_exceptions=False) as client:
+        scope = client.get("/v1/scopes/default").json()["scope_id"]
+
+        with _lock_after_first_commit(database):
+            answer = client.post(
+                "/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": "The build uses uv."}
+            )
+
+        assert (answer.status_code, answer.json()["error"]["code"]) == (500, "internal_error")
+        assert "Retry-After" not in answer.headers
+        assert len(client.get(f"/v1/scopes/{scope}/artifacts/atomic-memory").json()["items"]) == 1
+
+
+def test_an_audited_request_that_loses_the_lock_stays_retryable(tmp_path) -> None:
+    database = tmp_path / "powercontext.db"
+    with TestClient(_app(database, token="administrator")) as client:  # noqa: S106
+        client.headers["Authorization"] = "Bearer administrator"
+        scope = client.get("/v1/scopes/default").json()["scope_id"]
+        path = f"/v1/scopes/{scope}/artifacts"
+        # The first request for a Scope also stores the static administrator's access to it.
+        assert client.post(path, json={"family": "topic-memory", "content": _topic("Test")}).status_code == 201
+        body = {"family": "topic-memory", "content": _topic("Build")}
+
+        # The audit of the request is committed before its business write.
+        with _lock_after_first_commit(database):
+            rejected = client.post(path, json=body)
+
+        _assert_retryable(rejected)
+        assert len(client.get(f"{path}/topic-memory").json()["items"]) == 1
+        assert client.post(path, json=body).status_code == 201
+        assert len(client.get(f"{path}/topic-memory").json()["items"]) == 2

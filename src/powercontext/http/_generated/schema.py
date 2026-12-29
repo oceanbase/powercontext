@@ -17623,8 +17623,9 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "capacity (error code "
                 "server_overloaded), or a lock "
                 "conflict with another database write "
-                "rolled the transaction back (error "
-                "code storage_lock_contention).",
+                "stopped the request before it stored "
+                "anything (error code "
+                "storage_lock_contention).",
                 "headers": {
                     "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
                     "Retry-After": {

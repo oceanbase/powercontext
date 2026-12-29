@@ -440,8 +440,8 @@ async def owner_recovery_session(recovery: OwnerRecovery | None) -> AsyncIterato
 async def flush_owner_writes(*, artifact: ResourceRef | None = None, candidate: tuple[str, str] | None = None) -> None:
     session = _SESSION.get()
     if session is not None:
-        # The domain write has committed. A database error here means a pending delivery, so it must not
-        # reach the caller as a rolled-back request that is safe to repeat.
+        # The domain write has committed, so a database error here only leaves the delivery pending.
+        # Report it like any other failed delivery.
         while session.operation_ids:
             await _access_call(session.recovery.replay(session.operation_ids[0]))
             session.operation_ids.pop(0)

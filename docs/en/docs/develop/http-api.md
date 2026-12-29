@@ -273,10 +273,11 @@ Common statuses are:
 
 Two `503` codes ask the client to retry and carry a `Retry-After` header with the delay in seconds.
 `server_overloaded` means that the Server had no free request slot and did not read the request.
-`storage_lock_contention` means that another write held the database lock, and the Server rolled the transaction
-back. After the delay, send the same request with the same `idempotency_key`, `source_id` or `If-Match`, where the
-operation has one. Do not repeat a create automatically after any other `5xx` answer, because the Server can have
-stored it already.
+`storage_lock_contention` means that another write held the database lock, and that the Server stored nothing from
+the request except audit and usage records. After the delay, send the same request with the same `idempotency_key`,
+`source_id` or `If-Match`, where the operation has one. Do not repeat a create automatically after any other `5xx`
+answer, because the Server can have stored it already. For example, a lock timeout while the Server reads a stored
+object back gives `500`.
 
 Every response includes `X-PowerContext-Request-ID`; record it when diagnosing a failed call. Keep the content ETag for Memory edits, and the exact ArtifactRef and state_version for forgetting. Candidate review writes require the current `expected_version`; after a `409`, read
 the Candidate again before deciding whether to retry.

@@ -6828,7 +6828,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description A required Runtime binding or dependency is unavailable, HTTP admission rejected the request at capacity (error code server_overloaded), or a lock conflict with another database write rolled the transaction back (error code storage_lock_contention). */
+        /** @description A required Runtime binding or dependency is unavailable, HTTP admission rejected the request at capacity (error code server_overloaded), or a lock conflict with another database write stopped the request before it stored anything (error code storage_lock_contention). */
         Unavailable: {
             headers: {
                 "X-PowerContext-Request-ID": components["headers"]["RequestId"];

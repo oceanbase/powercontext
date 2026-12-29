@@ -47,7 +47,8 @@ from pydantic import ValidationError as PydanticValidationError
 from scalar_fastapi import AgentScalarConfig, get_scalar_api_reference
 from sqlalchemy.exc import DBAPIError
 from starlette.middleware import Middleware
-from starlette.types import ASGIApp, Lifespan
+from starlette.types import ASGIApp, Lifespan, Receive, Send
+from starlette.types import Scope as AsgiScope
 from typing_extensions import override
 
 from powercontext._logging import current_log_context, error_category, log_context, log_safely
@@ -202,6 +203,7 @@ from powercontext.builtin.authz.profiles import (
     ARTIFACT_FAMILY_PROFILES,
     artifact_family_profile,
 )
+from powercontext.builtin.authz.repository import ACCESS_AUDIT_EVENTS_TABLE
 from powercontext.builtin.authz.service import _require_allowed
 from powercontext.builtin.catalog_changes.models import CatalogChangeCandidate as RuntimeTagCandidate
 from powercontext.builtin.code.application import CodeApplication
@@ -234,7 +236,12 @@ from powercontext.builtin.persistence.artifact_governance import (
 )
 from powercontext.builtin.persistence.atomic_memory_identity import legacy_entry_artifact_id
 from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
-from powercontext.builtin.persistence.database import is_transaction_contention
+from powercontext.builtin.persistence.database import (
+    is_transaction_contention,
+    mark_committed_write,
+    nothing_committed,
+    track_committed_writes,
+)
 from powercontext.builtin.persistence.errors import (
     PersistenceError,
     RepositoryNotFoundError,
@@ -1501,6 +1508,15 @@ class _PreconditionRequiredError(RuntimeError):
 
 
 class _ServerApp(FastAPI):
+    @override
+    async def __call__(self, scope: AsgiScope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await super().__call__(scope, receive, send)
+            return
+        # The access audit records every request, so a repeated request may write its rows again.
+        with track_committed_writes(ignoring=(ACCESS_AUDIT_EVENTS_TABLE,)):
+            await super().__call__(scope, receive, send)
+
     @override
     def build_middleware_stack(self) -> ASGIApp:
         stack = super().build_middleware_stack()
@@ -3805,6 +3821,8 @@ _PLUGIN_OUTCOMES = {
     "model_unavailable": (503, "model_unavailable", "The Server has no model of the kind the plugin needs."),
     "error": (500, "plugin_error", "The plugin failed."),
 }
+# Every other host method can commit a write in the plugin's own process.
+_PLUGIN_READS = frozenset({"project_source", "render_artifact", "search_artifacts"})
 
 
 async def _call_plugin_host(
@@ -3825,6 +3843,8 @@ async def _call_plugin_host(
     access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
     caller = None if access is None else _require_principal()
     audit = None if access is None else _access_audit_context(operation)
+    if method not in _PLUGIN_READS:
+        mark_committed_write()
     try:
         response = await host.call(
             method, scope_id=scope_id, caller=caller, audit=audit, payload=payload, body=body, timeout=timeout
@@ -7577,14 +7597,14 @@ def _application_error_response(error: Exception) -> JSONResponse:
 
 async def _database_error_response(request: Request, error: Exception) -> JSONResponse:
     if not _lost_database_lock(error):
-        # Another database error can leave the outcome unknown, so it stays an unexpected Server failure.
+        # The request may be stored in full or in part, so the client must not repeat it blindly.
         raise error
     return _application_error_response(error)
 
 
 def _lost_database_lock(error: Exception) -> bool:
-    """Whether the database rolled the transaction back because of a lock held by another write."""
-    return isinstance(error, DBAPIError) and is_transaction_contention(error)
+    """Whether a lock held by another write stopped the request before it stored anything."""
+    return isinstance(error, DBAPIError) and is_transaction_contention(error) and nothing_committed()
 
 
 def _error_response(
