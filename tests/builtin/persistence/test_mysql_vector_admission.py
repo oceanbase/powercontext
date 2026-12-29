@@ -481,8 +481,10 @@ def test_current_native_admission_avoids_full_audit_but_verify_checks_data(manag
     assert audits == [runner.bundle.head]
 
 
-@pytest.mark.parametrize("state", ["index_error", "unavailable"])
-def test_startup_rejects_unusable_fulltext_index_even_if_another_owner_finished(managed, monkeypatch, state):
+@pytest.mark.parametrize(
+    ("kind", "state"), [("fulltext", "index_error"), ("fulltext", "unavailable"), ("vector", "index_error")]
+)
+def test_startup_rechecks_index_availability_when_another_owner_finished(managed, monkeypatch, kind, state):
     with _seed(managed.database) as connection:
         connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
     waiter = managed.runner(startup=True)
@@ -490,16 +492,25 @@ def test_startup_rejects_unusable_fulltext_index_even_if_another_owner_finished(
     owner = managed.runner(startup=True)
     owner.plan()
     owner.upgrade_at_startup()
-    index = "ix_pc_atomic_memory_current_fts"
+    index = (
+        "ix_pc_atomic_memory_current_fts"
+        if kind == "fulltext"
+        else migration.NativeVectorEnablement(managed.bundle).vector_index_name
+    )
 
     def index_states(_connection, table, required):
         return {name: state if name == index else "available" for name in required}
 
     monkeypatch.setattr(mysql_schema, "_index_states", index_states)
-    with pytest.raises(MigrationError, match=index):
-        managed.runner(startup=True).plan(admission_only=True)
+    if kind == "fulltext":
+        with pytest.raises(MigrationError, match=index):
+            owner.plan(admission_only=True)
+    else:
+        assert owner.plan(admission_only=True).state == "ready"
     with pytest.raises(MigrationError, match=index):
         waiter.upgrade_at_startup()
+    with pytest.raises(MigrationError, match=index):
+        owner.verify()
 
 
 def test_explicit_verify_rejects_unavailable_index_on_current_schema(managed, monkeypatch):
