@@ -856,7 +856,12 @@ class MySQLMigrationRunner:
             final = mysql_inventory(connection)
             self._verify_revision(connection, final, revision, guard, previous=source)
             lock_write()
-            if self.startup and revision == self.bundle.head and self.bundle.vector_profile is not None:
+            # A specialized command can also complete the full Server upgrade.
+            if (
+                revision == self.bundle.head
+                and self.bundle.readiness_scope == "server"
+                and self.bundle.vector_profile is not None
+            ):
                 ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
             self.bundle.domains.apply(
                 connection,

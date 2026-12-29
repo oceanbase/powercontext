@@ -964,7 +964,12 @@ class SQLiteMigrationRunner:
                     command.upgrade(self._config(connection), revision)
             if self.bundle.vector_profile is not None:
                 self.bundle.vector_profile.sqlite_upgrade(connection, revision)
-            if self.startup and revision == self.bundle.head and self.bundle.vector_profile is not None:
+            # A specialized command can also complete the full Server upgrade.
+            if (
+                revision == self.bundle.head
+                and self.bundle.readiness_scope == "server"
+                and self.bundle.vector_profile is not None
+            ):
                 ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
             self.bundle.domains.apply(connection, revision, backend="sqlite", configuration=self._domain_configuration)
             self._verify_schema(connection, revision)

@@ -352,6 +352,9 @@ def test_prepare_vectors_retries_interrupted_publication_without_switching_on_st
 
 def test_current_native_startup_persists_missing_tasks_and_preserves_progress(managed):
     runner = managed.runner(startup=True)
+    # Model a current database created before the full upgrade registered these tasks.
+    with _seed(managed.database) as connection:
+        connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
     plan = runner.plan()
     assert plan.state == "migration_required" and plan.revisions == ()
     runner.upgrade_at_startup()
@@ -404,12 +407,27 @@ def test_prepare_vectors_rejects_unqualified_remote_backends_before_writes(full_
         runner.prepare_vectors()
 
 
+def test_specialized_server_upgrade_registers_native_tasks_before_verification(managed):
+    runner = managed.runner()
+    predecessor = runner.bundle.revisions[-2]
+    with _seed(managed.database) as connection:
+        connection.exec_driver_sql("UPDATE pc_schema_revision SET version_num=?", (predecessor,))
+        connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
+
+    def upgrade(connection, _identity, guard):
+        runner._upgrade(connection, runner._config(connection), predecessor, runner.bundle.head, guard)
+
+    runner.connections.run_startup(upgrade, expected_identity=BackendIdentity("seekdb", "fixture-vectors", "test"))
+    assert managed.runner(startup=True).verify().state == "ready"
+
+
 def test_startup_publishes_native_tasks_and_revision_together(managed, monkeypatch):
     runner = managed.runner(startup=True)
     predecessor = runner.bundle.revisions[-2]
     # Nontransactional DDL survived, but the old revision is still current.
     with _seed(managed.database) as connection:
         connection.exec_driver_sql("UPDATE pc_schema_revision SET version_num=?", (predecessor,))
+        connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
     assert runner.plan().revisions == (runner.bundle.head,)
 
     def interrupt(connection, profile):

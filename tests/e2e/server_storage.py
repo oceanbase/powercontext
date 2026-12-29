@@ -44,3 +44,28 @@ def prepare_server_database(
     )
     assert result.state == "ready"
     assert result.readiness_scope == "server"
+
+
+def interleave_startup_write(monkeypatch, entry, publish):
+    """Publish after a real read while the second startup's validation snapshot is still open."""
+    from powercontext.builtin.runtime import atomic_memory_rebuild, composition
+
+    if entry == "sdk":
+        # SDK opens still perform the complete paged audit.
+        pages = atomic_memory_rebuild._verification_pages
+
+        async def interleaved_pages(connection, *args, **kwargs):
+            async for page in pages(connection, *args, **kwargs):
+                await publish(connection)
+                yield page
+
+        monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", interleaved_pages)
+    else:
+        # Server and background startup reuse admission but still check the live Processing declaration.
+        check = composition.assert_processing_schema_ready
+
+        async def interleaved_check(connection, *args, **kwargs):
+            await check(connection, *args, **kwargs)
+            await publish(connection)
+
+        monkeypatch.setattr(composition, "assert_processing_schema_ready", interleaved_check)

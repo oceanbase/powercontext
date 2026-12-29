@@ -88,6 +88,13 @@ def test_release140_compatibility_commands_preserve_source_and_share_full_upgrad
     )
     assert applied.exit_code == 0, applied.output
     assert json.loads(applied.output)["readiness_scope"] == "server"
+    if vectors:
+        # A full Server upgrade through a specialized command must be verifiable before first start.
+        with closing(sqlite3.connect(runner.database)) as connection:
+            assert set(connection.execute("SELECT family FROM pc_vector_backfill_state")) == {
+                ("atomic-memory",),
+                ("topic-memory",),
+            }
     verified = CliRunner().invoke(cli, ["server", "db-migrate", "verify"])
     assert verified.exit_code == 0, verified.output
     assert json.loads(verified.output)["state"] == "ready"
