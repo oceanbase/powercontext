@@ -40,6 +40,7 @@ from powercontext.service.environment import (
     ProtectedEnvironmentFileError,
     load_protected_environment_file,
     read_protected_file,
+    require_absolute_sqlite_path,
     write_protected_file,
 )
 from powercontext.service.model import (
@@ -437,7 +438,14 @@ class ServiceController:
         record = self._maintenance_record()
         self._check_start_guard(record, registration, running=running, restart=restart)
         definition = registration.definition
-        expected = self._require_start_target(definition)
+        # Check existing registrations before stopping the service or writing a maintenance guard.
+        expected = (
+            self._preview_version_update(definition)
+            if definition is not None and (restart or not running)
+            else self._require_start_target(definition)
+        )
+        if expected == definition and expected.env_file is not None and (restart or not running):
+            self.preview_definition(Path(expected.env_file.path))
         if restart:
             self.stop()
             record = self._maintenance_record()
@@ -451,15 +459,14 @@ class ServiceController:
             # A failed start must also leave a durable activation guard;
             # systemd's condition alone is ineffective without this file.
             self._write_maintenance_record({"phase": "manual_stopped"})
-        if definition is not None and not running and definition != expected:
-            definition = self._preview_version_update(definition)
-            self._update_manually_stopped_definition(definition)
+        if not running and definition != expected:
+            self._update_manually_stopped_definition(expected)
         if record is not None and record.get("phase") in _LEGACY_MIGRATION_STOPS:
             # Keep native activation guarded while the Server rechecks the actual database.
             self._write_maintenance_record({"phase": "manual_stopped"})
         progress = StartupProgress.observe(self._adapter, expected, launch=not running, emit=on_progress)
         self._start_registered(
-            definition, wait_for_startup=True, on_wait=on_wait, already_running=running, progress=progress
+            expected, wait_for_startup=True, on_wait=on_wait, already_running=running, progress=progress
         )
         self.maintenance_path.unlink(missing_ok=True)
         return self.status()
@@ -1370,6 +1377,7 @@ class ServiceController:
                     environment=loaded_env.values if loaded_env is not None else None, observability=observability
                 ) as settings,
             ):
+                require_absolute_sqlite_path(settings.database)
                 if settings.http.uds is not None:
                     raise ServiceError(  # noqa: TRY003
                         "personal services require a TCP Server listener; use 'powercontext server run' for UDS",

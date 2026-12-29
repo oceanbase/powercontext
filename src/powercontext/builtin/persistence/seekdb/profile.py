@@ -196,7 +196,9 @@ class SeekDBProfile:
         _spawned_worker: bool = False,
     ) -> AsyncIterator[SeekDBProfile]:
         from powercontext.builtin.persistence.migrations.locking import read_migration_lock
+        from powercontext.builtin.persistence.migrations.server_readiness import current_startup
 
+        provision = provision and current_startup() is None
         path = config.path.expanduser().resolve()
         if provision:
             path.parent.mkdir(parents=True, exist_ok=True)

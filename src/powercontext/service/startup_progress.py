@@ -29,8 +29,13 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from .adapters.base import NativeServiceAdapter
-from .environment import load_protected_environment_file, read_protected_file, write_protected_file
-from .model import ServiceDefinition
+from .environment import (
+    load_protected_environment_file,
+    read_protected_file,
+    require_absolute_sqlite_path,
+    write_protected_file,
+)
+from .model import ServiceDefinition, ServiceError
 from .native_command import native_process_exited
 
 _STALE_SECONDS = 120
@@ -124,6 +129,7 @@ class StartupProgress:
                 data_dir=data_dir,
                 observability=definition.observability_home is not None,
             ) as settings:
+                require_absolute_sqlite_path(settings.database)
                 target = _target(settings.database)
             if launch:
                 event = _Event(
@@ -135,7 +141,7 @@ class StartupProgress:
                 if event is None or (event.service, event.target) != (service, target):
                     return None
             return cls(path, event, emit)
-        except (ImportError, OSError, ValueError):
+        except (ImportError, OSError, ServiceError, ValueError):
             return None
 
     def _latest(self) -> _Event | None:

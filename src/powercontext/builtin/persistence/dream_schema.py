@@ -64,11 +64,12 @@ async def assert_dream_schema_ready(
 def check_dream_schema(
     connection: Connection, *, _archive_recovery: bool = False, _spawned_worker: bool = False
 ) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema, check_startup_target
+
     inspector = inspect(connection)
     names = set(inspector.get_table_names())
+    check_startup_target(connection, names)
     if "pc_schema_revision" in names:
-        from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
-
         check_server_schema(
             connection, _archive_recovery=_archive_recovery, _startup=True, _spawned_worker=_spawned_worker
         )

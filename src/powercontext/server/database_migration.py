@@ -41,6 +41,7 @@ from powercontext.builtin.persistence.migrations.mysql import (
 from powercontext.builtin.persistence.migrations.revision_names import describe_revision
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner, read_maintenance_evidence
 from powercontext.server.configuration import (
+    DatabaseTargetConflict,
     ServerConfigurationError,
     resolve_server_environment_file,
     server_settings_context,
@@ -104,7 +105,10 @@ app = typer.Typer(
 
 def prepare_vectors(env_file: EnvFile = None) -> None:
     """Prepare vector storage on a current database. Stop all writers first. No automatic backup."""
-    with _operator_errors(), server_settings_context(env_file=_environment_file(env_file)) as settings:
+    with (
+        _operator_errors(),
+        server_settings_context(env_file=_environment_file(env_file), check_database_target=True) as settings,
+    ):
         if settings.runtime.artifact_processing_role == "background":
             raise MigrationError("unsupported_option", "Use the main Server configuration to prepare vector storage.")
         runner = deployment_runner(settings, startup=True)
@@ -162,7 +166,10 @@ def _revision_status(settings: ServerSettings) -> tuple[str, str | None, str, tu
 @app.command()
 def status(env_file: EnvFile = None) -> None:
     """Show committed revision progress. Use verify to check database integrity."""
-    with _operator_errors(), server_settings_context(env_file=_environment_file(env_file)) as settings:
+    with (
+        _operator_errors(),
+        server_settings_context(env_file=_environment_file(env_file), check_database_target=True) as settings,
+    ):
         state, source, target, pending = _revision_status(settings)
         # A committed revision proves neither data integrity nor a live process.
         typer.echo(
@@ -182,7 +189,10 @@ def status(env_file: EnvFile = None) -> None:
 @app.command("verify")
 def verify_database(env_file: EnvFile = None) -> None:
     """Check database readiness without starting a Server or changing storage."""
-    with _operator_errors(), server_settings_context(env_file=_environment_file(env_file)) as settings:
+    with (
+        _operator_errors(),
+        server_settings_context(env_file=_environment_file(env_file), check_database_target=True) as settings,
+    ):
         runner = deployment_runner(settings, startup=True)
         try:
             result = runner.verify()
@@ -506,6 +516,8 @@ def _operator_errors() -> Iterator[None]:
         yield
     except MigrationError as error:
         _fail(error.code, str(error))
+    except DatabaseTargetConflict as error:
+        _fail("configuration_invalid", str(error))
     except ServerConfigurationError:
         _fail("configuration_invalid", "The Server configuration is invalid; check the environment file and settings.")
     except SQLAlchemyError as error:

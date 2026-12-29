@@ -26,8 +26,12 @@ from typing import TYPE_CHECKING, TextIO
 from urllib.parse import urlsplit
 
 from powercontext.env_file import environment_context
-from powercontext.service.environment import ProtectedEnvironmentFileError, load_protected_environment_file
-from powercontext.service.model import EnvironmentFileIdentity, ProbeState
+from powercontext.service.environment import (
+    ProtectedEnvironmentFileError,
+    load_protected_environment_file,
+    require_absolute_sqlite_path,
+)
+from powercontext.service.model import EnvironmentFileIdentity, ProbeState, ServiceError
 from powercontext.transport import is_loopback_host
 
 if TYPE_CHECKING:
@@ -92,6 +96,7 @@ def main(arguments: list[str] | None = None) -> int:
                     observability=options.observability_home is not None,
                 ) as settings,
             ):
+                require_absolute_sqlite_path(settings.database)
                 if settings.http.uds is not None:
                     raise ServerConfigurationError(  # noqa: TRY301
                         ValueError(
@@ -122,7 +127,7 @@ def main(arguments: list[str] | None = None) -> int:
                 ):
                     server_cli._run_configured_server(settings)
                 return 0
-    except (ProtectedEnvironmentFileError, ServerConfigurationError) as error:
+    except (ProtectedEnvironmentFileError, ServerConfigurationError, ServiceError) as error:
         logger.error("Personal service configuration is invalid: %s", error)  # noqa: TRY400
         return 1
     except SystemExit as error:

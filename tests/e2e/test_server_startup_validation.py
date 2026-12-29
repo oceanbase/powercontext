@@ -175,14 +175,16 @@ def test_server_rejects_inconsistent_keys_in_nonempty_sqlite_search_indexes(tmp_
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("restore_original", [False, True], ids=["replace-after-plan", "restore-after-plan"])
-def test_server_rechecks_sqlite_replaced_after_preflight(tmp_path, monkeypatch, restore_original):
+@pytest.mark.parametrize("change", ["empty", "current", "restore-original"])
+def test_server_rejects_sqlite_replaced_after_preflight(tmp_path, monkeypatch, sqlite_search_database, change):
     path = tmp_path / "managed.db"
     replacement = tmp_path / "replacement.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
-    prepare_server_storage(settings)
-    prepare_server_storage(ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{replacement}")))
-    _damage_artifact_fts(path if restore_original else replacement)
+    path.write_bytes(sqlite_search_database)
+    replacement.write_bytes(b"" if change == "empty" else sqlite_search_database)
+    restore_original = change == "restore-original"
+    if restore_original:
+        _damage_artifact_fts(path)
     plan = SQLiteMigrationRunner.plan
 
     def replace_after_audit(runner, **kwargs):
@@ -195,8 +197,10 @@ def test_server_rechecks_sqlite_replaced_after_preflight(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(SQLiteMigrationRunner, "plan", replace_after_audit)
     app = create_server_app(settings=settings)
-    with pytest.raises(MigrationError, match="projection_verification_failed"), TestClient(app):
+    with pytest.raises(MigrationError, match="target_identity_unavailable"), TestClient(app):
         pytest.fail("Server admitted an unaudited replacement database")
+    if change == "empty":
+        assert path.read_bytes() == b""
 
 
 def test_startup_discards_an_empty_plan_when_another_instance_finished(tmp_path):
@@ -267,11 +271,12 @@ def test_startup_scope_cannot_authorize_another_open(tmp_path, change):
                 async with SQLiteProfile.open(database, tables=()):
                     pytest.fail("Startup scope admitted a replaced database file")
 
-    with pytest.raises(MigrationError, match="projection_verification_failed"):
+    expected = "target_identity_unavailable" if change == "replaced_database" else "projection_verification_failed"
+    with pytest.raises(MigrationError, match=expected):
         asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("change", ["schema", "revision", "maintenance", "lock", "restore"])
+@pytest.mark.parametrize("change", ["schema", "revision", "missing-revision", "maintenance", "lock", "restore"])
 def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
     path = tmp_path / "managed.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
@@ -290,10 +295,12 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
                 evidence = json.loads(journal.read_text())
                 evidence["state"] = "active"
                 journal.write_text(json.dumps(evidence))
-            elif change in {"schema", "revision", "restore"}:
+            elif change in {"schema", "revision", "missing-revision", "restore"}:
                 with closing(sqlite3.connect(path)) as connection, connection:
                     if change == "schema":
                         connection.execute("DROP INDEX ix_pc_dream_runs_proposal_fingerprint")
+                    elif change == "missing-revision":
+                        connection.execute("DROP TABLE pc_schema_revision")
                     elif change == "revision":
                         connection.execute("UPDATE pc_schema_revision SET version_num='future_unknown'")
                     else:
@@ -310,6 +317,7 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
     expected = {
         "schema": "incompatible_schema",
         "revision": "migration_required",
+        "missing-revision": "migration_required",
         "maintenance": "recovery_required",
         "lock": "migration_locked",
         "restore": None,

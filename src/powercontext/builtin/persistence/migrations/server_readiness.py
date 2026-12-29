@@ -84,11 +84,8 @@ def _connection_target(connection, identity=None) -> tuple[object, ...] | None:
             return None
         return ("seekdb", inode, connection.exec_driver_sql("SELECT DATABASE()").scalar_one())
     if url.drivername == "mysql+aoceanbase":
-        # The driver merges query overrides into the URL authority. Options
-        # read from a defaults file and socket destinations are not stable here.
+        # Driver options can override the URL authority. Always include the actual server identity.
         _, options = connection.dialect.create_connect_args(url)
-        if options.get("read_default_file") or options.get("unix_socket"):
-            return None
         # A single endpoint can reach another tenant or standalone seekDB instance.
         if identity is None:
             from .connections import _oceanbase_identity
@@ -98,22 +95,47 @@ def _connection_target(connection, identity=None) -> tuple[object, ...] | None:
     return None
 
 
-def _record_validated_startup(target, revision: str, profile) -> _ValidatedStartup | None:
+def _record_validated_startup(target, revision: str, profile) -> _ValidatedStartup:
     if target is None:
-        return None
+        raise MigrationError("target_identity_unavailable", "Cannot confirm the admitted Server database.")
     return _ValidatedStartup(target, revision, None if profile is None else profile.model_copy(deep=True))
 
 
-def startup_data_validated(connection, *, embedding_profile, revision=None) -> bool:
-    """Return whether this startup already admitted the same store and embedding profile."""
+def current_startup() -> _ValidatedStartup | None:
+    """Only the task opening this Server's runtime owns the admission."""
     validated = _STARTUP_DATA_VALIDATION.get()
-    return (
+    if (
         validated is not None
         and validated.active
         and validated.pid == os.getpid()
         and validated.task is not None
         and _current_task() is validated.task
-        and (revision is None or validated.revision == revision)
+    ):
+        return validated
+    return None
+
+
+def check_startup_target(connection, names: set[str]) -> None:
+    """A Server must never fall back to SDK initialization after admission."""
+    validated = current_startup()
+    if validated is None:
+        return
+    if _connection_target(connection) != validated.target:
+        raise MigrationError("target_identity_unavailable", "The Server database changed after startup checks.")
+    if "pc_schema_revision" not in names:
+        raise MigrationError("migration_required", "The Server revision table disappeared after startup checks.")
+
+
+def startup_data_validated(connection, *, embedding_profile, revision=None) -> bool:
+    """Return whether this startup already admitted the same store and embedding profile."""
+    validated = current_startup()
+    if validated is None:
+        return False
+    # Socket and defaults-file destinations cannot safely reuse a prior data audit.
+    if connection.engine.url.query.keys() & {"read_default_file", "unix_socket"}:
+        return False
+    return (
+        (revision is None or validated.revision == revision)
         and validated.embedding_profile == embedding_profile
         and _connection_target(connection) == validated.target
     )

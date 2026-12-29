@@ -53,6 +53,18 @@ class ServerConfigurationError(ValueError):
         self.cause = cause
 
 
+class DatabaseTargetConflict(ServerConfigurationError):
+    """The foreground and file-authoritative commands would open different databases."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            ValueError(
+                "Conflicting database targets. Align the database settings and POWERCONTEXT_HOME "
+                "in the environment file and process, or unset the conflicting overrides."
+            )
+        )
+
+
 class _EnvironmentMappingSource(EnvSettingsSource):
     """Read Server settings from the strict environment-file parser's mapping."""
 
@@ -133,6 +145,32 @@ def _server_environment_file_context(environment: Mapping[str, str]) -> Iterator
         _SERVER_ENVIRONMENT_FILE.reset(token)
 
 
+def _check_database_target(loaded: Mapping[str, str], server_environment: set[str]) -> None:
+    """Compare only database settings, using the same source precedence as the two CLI paths."""
+    prefix = "POWERCONTEXT_SERVER_DATABASE"
+    overrides = {name for name in server_environment if name.upper().startswith(prefix)}
+    home = {name: value for name, value in loaded.items() if name == POWERCONTEXT_HOME_ENV}
+    if not overrides and not any(os.environ.get(key, value) != value for key, value in home.items()):
+        return
+
+    # Filter unrelated settings so HTTP, provider and role overrides keep their own semantics.
+    file_database = {name: value for name, value in loaded.items() if name.upper().startswith(prefix)}
+    try:
+        with environment_context({**file_database, **home}, override=True, clear=server_environment):
+            configured = ServerSettings().database
+        with (
+            environment_context(home, clear=server_environment - overrides),
+            _server_environment_file_context(file_database),
+        ):
+            foreground = _ServerSettingsWithEnvironmentFile().database
+    except (SettingsError, ValidationError) as error:
+        raise ServerConfigurationError(error) from error
+
+    fields = {"kind", "url", "path", "database"}
+    if configured.model_dump(include=fields) != foreground.model_dump(include=fields):
+        raise DatabaseTargetConflict()
+
+
 def resolve_server_environment_file(
     env_file: Path | None,
     *,
@@ -172,6 +210,7 @@ def server_settings_context(
     environment: Mapping[str, str] | None = None,
     data_dir: Path | None = None,
     process_environment_overrides: bool = False,
+    check_database_target: bool = False,
     observability: bool = False,
 ) -> Iterator[ServerSettings]:
     """Load one reproducible Server configuration for the lifetime of a process operation.
@@ -194,6 +233,8 @@ def server_settings_context(
         raise ServerConfigurationError(error) from error
     loaded = _with_observability(loaded, enabled=observability)
     server_environment = {name for name in os.environ if _is_server_environment_name(name)}
+    if env_file is not None and check_database_target:
+        _check_database_target(loaded, server_environment)
     settings_class: type[ServerSettings] = ServerSettings
     settings_context = nullcontext()
     if env_file is not None or observability:
@@ -237,6 +278,7 @@ def server_settings_context(
 
 __all__ = [
     "DEFAULT_SERVER_ENV_FILE",
+    "DatabaseTargetConflict",
     "ServerConfigurationError",
     "has_uds_configuration",
     "resolve_http_configuration",

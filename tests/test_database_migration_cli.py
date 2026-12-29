@@ -121,6 +121,43 @@ def test_retired_upgrade_interface_is_rejected_before_loading_configuration(tmp_
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("command", ["run", "db-migrate status", "db-migrate verify", "prepare-vectors"])
+def test_server_commands_reject_conflicting_database_targets(tmp_path, monkeypatch, command):
+    database, _ = _configure(tmp_path, monkeypatch)
+    other = tmp_path / "private.db"
+    if command in {"run", "db-migrate status"}:
+        monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"sqlite+aiosqlite:///{other}")
+    else:
+        monkeypatch.setenv("powercontext_server_database", json.dumps({"url": f"sqlite+aiosqlite:///{other}"}))
+    monkeypatch.setattr("powercontext.server.cli._run_configured_server", lambda _: pytest.fail("started wrong Server"))
+    result = CliRunner().invoke(
+        create_cli([app]), ["server", *command.split(), "--env-file", str(tmp_path / "deployment.env")]
+    )
+    assert result.exit_code == (2 if command == "run" else 1), result.output
+    assert "database target" in result.output
+    assert "private.db" not in result.output
+    assert not database.exists() and not other.exists()
+
+
+def test_server_commands_compare_effective_database_paths(tmp_path, monkeypatch):
+    database, _ = _configure(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "process"))
+    env = tmp_path / ".env"
+    home = f"POWERCONTEXT_HOME={tmp_path / 'file'}\n"
+    env.write_text(home)
+    cli = create_cli([app])
+    args = ["server", "db-migrate", "status"]
+    blocked = CliRunner().invoke(cli, args)
+    assert json.loads(blocked.stdout)["error"] == "configuration_invalid"
+    # Different home directories and diagnostic settings can still select the same explicit database.
+    env.write_text(home + (tmp_path / "deployment.env").read_text())
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_ECHO", "true")
+    result = CliRunner().invoke(cli, args)
+    assert json.loads(result.stdout)["state"] == "uninitialized"
+    assert not database.exists()
+
+
 @pytest.mark.parametrize("backend", ["sqlite", "seekdb", "oceanbase"])
 def test_read_only_server_inspection_of_empty_database(tmp_path, monkeypatch, backend):
     database, _ = _configure(tmp_path, monkeypatch)

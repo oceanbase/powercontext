@@ -874,6 +874,7 @@ def run(
                 uds=uds,
                 env_file=selected_env_file,
                 process_environment_overrides=True,
+                check_database_target=True,
                 observability=observability,
             ) as settings,
         ):

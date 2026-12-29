@@ -213,6 +213,9 @@ class OceanBaseProfile:
         _archive_recovery: bool = False,
         _spawned_worker: bool = False,
     ) -> AsyncIterator[OceanBaseProfile]:
+        from powercontext.builtin.persistence.migrations.server_readiness import current_startup
+
+        provision = provision and current_startup() is None
         _register_official_dialect()
         url = _validate_oceanbase_url(config.url.get_secret_value())
         name = url.database or DEFAULT_DATABASE

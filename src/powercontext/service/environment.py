@@ -25,11 +25,28 @@ import tempfile
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from powercontext.env_file import EnvironmentFileError, parse_environment
 from powercontext.service._windows_command import current_windows_user, run_windows_command
-from powercontext.service.model import EnvironmentFileIdentity
+from powercontext.service.model import EnvironmentFileIdentity, ServiceError
+
+if TYPE_CHECKING:
+    from powercontext.builtin.runtime.config import DatabaseConfig
+
+
+def require_absolute_sqlite_path(database: DatabaseConfig) -> None:
+    """The native manager and the terminal can start in different directories."""
+    if database.kind == "sqlite" and database.is_persistent:
+        from sqlalchemy.engine import make_url
+
+        if not Path(make_url(database.url).database or "").is_absolute():
+            raise ServiceError(  # noqa: TRY003
+                "Personal services require an absolute SQLite database path. "
+                "Update POWERCONTEXT_SERVER_DATABASE_URL to point to the original database, "
+                "then run `powercontext service install --env-file <path>`.",
+                exit_code=2,
+            )
 
 
 class ProtectedEnvironmentFileError(EnvironmentFileError):
