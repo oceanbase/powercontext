@@ -72,15 +72,11 @@ class _NativeProgress(BaseModel):
     operations: tuple[str, ...]
     external: bool = False
     completed: int = 0
-    pending: dict[str, str | None] | None = None
+    pending: dict[str, str] | None = None
 
     def reconcile(self, observed: dict[str, str]) -> None:
         if self.pending is not None and all(observed.get(table) == after for table, after in self.pending.items()):
-            for table, after in self.pending.items():
-                if after is None:
-                    self.tables.pop(table, None)
-                else:
-                    self.tables[table] = after
+            self.tables.update(self.pending)
             self.completed += 1
             self.pending = None
         if observed != self.tables or not 0 <= self.completed <= len(self.operations):
@@ -648,7 +644,6 @@ class MySQLMigrationRunner:
                 definitions,
                 database,
                 start,
-                resuming=progress is not None,
                 reviewed=reviewed,
             )
         else:
@@ -681,25 +676,14 @@ class MySQLMigrationRunner:
             guard()
             if progress.tables.get(operation.table) != operation.before:
                 raise MigrationError("recovery_required", "The native DDL precondition changed.")
-            progress.pending = operation.effects
+            progress.pending = {operation.table: operation.after}
             journal.write(evidence)
-            operation.prepare(connection)
             guard()
             if self.external_ddl is not None:
                 write_ddl(self.external_ddl, (operation.sql,))
                 raise _ExternalDDLRequested
             execute_registered_ddl(connection, operation.sql)
             guard()
-            if operation.swap or operation.after is None:
-                definitions = {}
-                mysql_inventory(connection, definitions=definitions)
-                progress.reconcile({
-                    key: Table.reflect(ddl, database).fingerprint() for key, ddl in definitions.items()
-                })
-                if progress.pending is not None:
-                    raise MigrationError("recovery_required", f"Unconfirmed vector transition on {operation.table}.")
-                journal.write(evidence)
-                continue
             ddl = connection.exec_driver_sql("SHOW CREATE TABLE " + _quote(operation.table)).one()[1]
             actual = Table.reflect(ddl, database).fingerprint()
             if actual != operation.after:

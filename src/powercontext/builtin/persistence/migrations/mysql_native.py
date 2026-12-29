@@ -113,6 +113,15 @@ class Table:
         changes = []
         for column, value in catalog["columns"].items():
             if not self.comments[column]:
+                # Restating a NOT NULL VECTOR in MODIFY can fail with 1138. Leave the
+                # two existing Topic embeddings untouched, even when adding other comments.
+                if (
+                    column == "embedding"
+                    and name in {"pc_topic_memory_vector_chunks", "pc_topic_memory_vector_topics"}
+                    and self.layout["columns"][column]["type"][0] == "vector"
+                    and not self.layout["columns"][column]["nullable"]
+                ):
+                    continue
                 definition = self.columns[column]
                 if "comment" in _tokens(definition)[2:]:
                     raise MigrationError("incompatible_schema", f"Remove the empty COMMENT clause on {name}.{column}.")
@@ -129,102 +138,11 @@ class Operation:
     table: str
     sql: str
     before: str | None
-    after: str | None
-    swap: bool = False
+    after: str
 
     @property
     def checksum(self) -> str:
         return digest([self.table, self.sql, self.before, self.after])
-
-    @property
-    def effects(self) -> dict[str, str | None]:
-        effects = {self.table: self.after}
-        if self.swap:
-            effects[_temporary(self.table)] = None
-            effects[_original(self.table)] = self.before
-        return effects
-
-    def prepare(self, connection) -> None:
-        if self.swap:
-            _copy_vectors(connection, self.table, _temporary(self.table), copy_rows=True)
-        elif self.after is None:
-            _copy_vectors(connection, self.table, self.table.removeprefix("pc_saved_"), copy_rows=False)
-
-
-def _temporary(name: str) -> str:
-    return "pc_new_" + name
-
-
-def _original(name: str) -> str:
-    return "pc_saved_" + name
-
-
-def _copy_vectors(connection, source: str, target: str, *, copy_rows: bool) -> None:
-    # VECTOR values have no portable SQL equality operator. Compare both
-    # ordered result sets, including all local columns, in bounded pages.
-    ddl = connection.exec_driver_sql("SHOW CREATE TABLE " + _quote(source)).one()[1]
-    table = Table.reflect(ddl)
-    if table.layout["primary_key"] != [["vector_id", None, "asc"]]:
-        raise MigrationError("incompatible_schema", "The vector copy requires the registered primary key.")
-    fields = ", ".join(_quote(key) for key in table.columns)
-    left, right = _quote(source), _quote(target)
-    if copy_rows and not connection.exec_driver_sql(f"SELECT 1 FROM {right} LIMIT 1").first():  # noqa: S608 -- quoted identities
-        connection.exec_driver_sql(f"INSERT INTO {right} ({fields}) SELECT {fields} FROM {left}")  # noqa: S608 -- quoted identities
-    predicate = ""
-    while True:
-        pages = [
-            connection
-            .exec_driver_sql(
-                f"SELECT {fields} FROM {name} {predicate} ORDER BY vector_id LIMIT 256"  # noqa: S608 -- quoted columns, integer cursor
-            )
-            .mappings()
-            .all()
-            for name in (left, right)
-        ]
-        if pages[0] != pages[1]:
-            raise MigrationError("data_integrity_error", f"Vector copy verification failed for {source}.")
-        if not pages[0]:
-            break
-        predicate = f"WHERE vector_id > {int(pages[0][-1]['vector_id'])}"
-    if copy_rows:
-        connection.commit()
-
-
-def vector_rebuild(
-    name: str, ddl: str, catalog: dict[str, Any], definitions: dict[str, str], *, resuming: bool
-) -> list[Operation]:
-    """A NOT NULL VECTOR cannot be restated with MODIFY on seekdb (1138)."""
-    original, temporary = _original(name), _temporary(name)
-    if {original, temporary} & definitions.keys() and not resuming:
-        raise MigrationError("extension_conflict", f"Move the conflicting vector recovery tables for {name}.")
-    if original in definitions:
-        return [
-            Operation(
-                original, "DROP TABLE " + _quote(original), Table.reflect(definitions[original]).fingerprint(), None
-            )
-        ]
-    table = Table.reflect(ddl)
-    if table.comments["embedding"]:
-        return []
-    before = table.fingerprint()
-    parts, suffix = _clauses(ddl)
-    for i, part in enumerate(parts):
-        key = _tokens(part)[0]
-        if key in catalog["columns"] and not table.comments[key]:
-            parts[i] += " " + _comment(catalog["columns"][key])
-    if not table.comments[""]:
-        suffix += " " + _comment(catalog["comment"])
-    create = f"CREATE TABLE {_quote(temporary)} (" + ", ".join(parts) + ") " + suffix
-    after = Table.reflect(create).fingerprint()
-    operations = []
-    if temporary not in definitions:
-        operations.append(Operation(temporary, _without_native_defaults(create), None, after))
-    rename = f"RENAME TABLE {_quote(name)} TO {_quote(original)}, {_quote(temporary)} TO {_quote(name)}"
-    operations.extend((
-        Operation(name, rename, before, after, swap=True),
-        Operation(original, "DROP TABLE " + _quote(original), before, None),
-    ))
-    return operations
 
 
 def _resource(schema: MySQLSchema, revision: str, kind: str) -> dict[str, Any]:
@@ -310,7 +228,6 @@ def upgrade_operations(
     database: str,
     start: int,
     *,
-    resuming: bool = False,
     reviewed: list[str] | None = None,
 ) -> list[Operation]:
     catalog = _resource(schema, revision, "comments")
@@ -327,24 +244,19 @@ def upgrade_operations(
         raise MigrationError("incompatible_schema", "The native transition does not cover the final layout.")
     for name in names:
         table = tables[name]
-        if name in {"pc_topic_memory_vector_chunks", "pc_topic_memory_vector_topics"}:
-            steps = vector_rebuild(name, definitions[name], catalog[name], definitions, resuming=resuming)
-            if steps:
-                operations.extend(steps)
-                continue
         before = table.fingerprint()
         if sql := table.annotate(name, catalog[name]):
             operations.append(Operation(name, sql, before, table.fingerprint()))
-    _verify_review(reviewed, operations, names)
+    _verify_review(reviewed, operations)
     return operations
 
 
-def _verify_review(reviewed: list[str] | None, operations: list[Operation], names: list[str]) -> None:
+def _verify_review(reviewed: list[str] | None, operations: list[Operation]) -> None:
     if reviewed is not None:
         if len(reviewed) != len(operations):
             raise MigrationError("invalid_review", "The number of reviewed operations changed.")
         for sql, op in zip(reviewed, operations, strict=True):
-            if sql != op.sql and (op.before is not None or op.table not in names):
+            if sql != op.sql and op.before is not None:
                 raise MigrationError("invalid_review", "Only registered new business tables can be extended.")
 
 

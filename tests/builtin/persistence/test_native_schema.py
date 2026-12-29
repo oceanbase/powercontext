@@ -166,42 +166,69 @@ def test_reviewed_initialization_and_interrupted_seed(short_tmp_path: Path):
 
 
 @pytest.mark.skipif(os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1", reason="real seekdb probe not enabled")
-def test_non_nullable_vector_copy_survives_both_ddl_boundaries(short_tmp_path: Path):
+def test_released_topic_vectors_and_indexes_are_annotated_in_place(short_tmp_path: Path):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.persistence.migrations.connections import MaintenanceConnections
-    from powercontext.builtin.persistence.migrations.mysql_native import vector_rebuild
+    from powercontext.builtin.persistence.migrations.mysql_native import initialization_sql, upgrade_operations
     from powercontext.builtin.persistence.migrations.mysql_schema import execute_registered_ddl, mysql_inventory
 
+    profile = EmbeddingProfile(profile_id="native-vectors", model="fixture", dimension=3)
+    bundle = server_bundle(embedding_profile=profile)
+    schema = MySQLSchema(bundle)
+    assert bundle.vector_profile is not None
+    released = bundle.vector_profile.mysql_tables()
+    names = {"pc_topic_memory_vector_chunks", "pc_topic_memory_vector_topics"}
+
     def migrate(connection, *_):
-        name = "pc_topic_memory_vector_chunks"
-        catalog = {"comment": "chunks", "columns": {"vector_id": "identifier", "embedding": "vector"}}
+        for name in names:
+            assert _parse_table(released[name])[1] == schema.required("v1_6_4")["tables"][name]
+            execute_registered_ddl(connection, released[name])
         connection.exec_driver_sql(
-            "CREATE TABLE pc_topic_memory_vector_chunks "
-            "(vector_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, embedding VECTOR(3) NOT NULL, "
-            "actor VARCHAR(16) DEFAULT 'owner' COMMENT 'local', KEY local_idx(actor))"
+            "ALTER TABLE pc_topic_memory_vector_chunks ADD COLUMN actor VARCHAR(16) DEFAULT 'owner' COMMENT 'local', "
+            "ADD KEY local_idx(actor)"
         )
         connection.exec_driver_sql(
-            "INSERT INTO pc_topic_memory_vector_chunks(vector_id,embedding,actor) VALUES(9,'[0.1,2,3]','test')"
+            "INSERT INTO pc_topic_memory_vector_chunks VALUES (9,'scope','topic',1,0,'profile','[1,0,0]','test')"
         )
-        for remaining in (3, 2, 1):
-            definitions = {}
-            mysql_inventory(connection, definitions=definitions)
-            operations = vector_rebuild(name, definitions[name], catalog, definitions, resuming=remaining != 3)
-            assert len(operations) == remaining
-            if remaining == 2:
-                with pytest.raises(MigrationError, match="conflicting vector"):
-                    vector_rebuild(name, definitions[name], catalog, definitions, resuming=False)
-            operation = operations[0]
-            operation.prepare(connection)
-            if remaining == 2:
-                operation.prepare(connection)  # Interrupted after a committed copy, before the swap.
+        connection.exec_driver_sql(
+            "INSERT INTO pc_topic_memory_vector_topics VALUES (8,'scope','topic',1,'profile','[0,1,0]')"
+        )
+        connection.commit()
+
+        def ids():
+            return dict(
+                connection.exec_driver_sql(
+                    "SELECT table_name,table_id FROM oceanbase.__all_table "
+                    "WHERE table_name IN ('pc_topic_memory_vector_chunks','pc_topic_memory_vector_topics')"
+                ).all()
+            )
+
+        # Reproduce the comment phase with every other table already at head.
+        definitions = initialization_sql(schema)
+        database = connection.exec_driver_sql("SELECT DATABASE()").scalar_one()
+        start = len(schema.statements(bundle.head))
+        original = ids()
+        assert original.keys() == names
+        before = mysql_inventory(connection, definitions=definitions)
+        operations = upgrade_operations(schema, bundle.head, definitions, database, start)
+        assert {op.table for op in operations} == names
+        for operation in operations:
+            assert operation.sql.startswith("ALTER TABLE ") and "embedding" not in operation.sql.lower()
             execute_registered_ddl(connection, operation.sql)
-        assert connection.exec_driver_sql("SHOW TABLES").scalars().all() == [name]
+        assert ids() == original
+        assert mysql_inventory(connection, definitions=definitions) == before
+        assert not upgrade_operations(schema, bundle.head, definitions, database, start)
+        for name in names:
+            comments = Table.reflect(definitions[name]).comments
+            assert {column for column, value in comments.items() if not value} == {"embedding"}
+        assert Table.reflect(definitions["pc_topic_memory_vector_chunks"]).comments["actor"] == "local"
         assert connection.exec_driver_sql(
             "SELECT vector_id,embedding,actor FROM pc_topic_memory_vector_chunks"
-        ).one() == (9, "[0.1,2,3]", "test")
-        table = Table.reflect(connection.exec_driver_sql("SHOW CREATE TABLE pc_topic_memory_vector_chunks").one()[1])
-        assert table.comments == {"": "chunks", "vector_id": "identifier", "embedding": "vector", "actor": "local"}
-        assert "local_idx" in table.layout["indexes"]
+        ).one() == (9, "[1,0,0]", "test")
+        assert connection.exec_driver_sql("SELECT vector_id,embedding FROM pc_topic_memory_vector_topics").one() == (
+            8,
+            "[0,1,0]",
+        )
 
     MaintenanceConnections(SeekDBConfig(path=short_tmp_path / "vector")).run(
         migrate, writable=True, allow_missing_database=True

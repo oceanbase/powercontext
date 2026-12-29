@@ -166,17 +166,17 @@ Rehearse on a copy and use a released build containing the change for production
 
 On these managed MySQL-compatible databases, only writes through the application's managed transactions enforce the registered references. A direct SQL insert can leave a child row without a parent. Restrict direct writes and run `verify` after imports. Verification reports orphaned rows without deleting them. Parent lookups can add network round trips, so compare representative writes on a copy before rollout.
 
-MySQL-compatible databases receive missing managed table and column comments. Existing descriptions and compatible local
-extensions stay in place. Existing `DATETIME` and `DATETIME(6)` columns retain their precision. Separate audit columns may use `DATETIME(3)`.
-Upgrading from `v1_6_4` with vectors disabled requires no business data transfer or backfill. Creating indexes and
-changing comments may lock or rebuild tables. Measure duration and temporary space on a copy.
+Direct upgrades from `v1_6_4` require no business data transfer or backfill with or without vector storage.
+MySQL-compatible databases receive missing managed table and column comments with the two exceptions below.
+Existing descriptions and compatible local extensions stay in place. Existing `DATETIME` and `DATETIME(6)` columns
+retain their precision. Separate audit columns may use `DATETIME(3)`. Creating indexes and changing comments may
+lock tables or trigger an internal rebuild. Measure duration and temporary space on a copy.
 
-**Reserve additional space when vectors are enabled.** The non-null `VECTOR` columns in
-`pc_topic_memory_vector_topics` and `pc_topic_memory_vector_chunks` cannot receive comments in place.
-When `embedding` needs a comment, the migrator copies the original data by column into a temporary table,
-validates the copy and swaps tables atomically. It removes the old copy only after a second successful check.
-Existing vectors are preserved without recomputing embeddings. Back up the database and maintenance evidence before
-upgrading and reserve space for the temporary tables and indexes in addition to the backup.
+**Comment exceptions for existing vector columns.** The non-null `embedding` columns on
+`pc_topic_memory_vector_topics` and `pc_topic_memory_vector_chunks` stay unchanged. Missing comments on these
+columns stay absent. The migrator neither copies nor replaces vector tables to add comments and does not recompute
+embeddings. It adds missing table comments and comments on the remaining columns as usual. New installations
+include comments on every managed table and column.
 
 **To upgrade existing storage**, use `status` and `plan` from the target build to review the source, target and backup
 policy. Stop writers on every node, including workers and SDK clients, and disable automatic restarts. Follow

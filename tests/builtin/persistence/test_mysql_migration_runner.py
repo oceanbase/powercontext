@@ -49,6 +49,7 @@ from powercontext.builtin.persistence.migrations.connections import BackendIdent
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, production_bundle, server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError, MigrationPlan
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
+from powercontext.builtin.persistence.migrations.mysql_native import Table
 from powercontext.builtin.persistence.migrations.mysql_schema import execute_registered_ddl, mysql_inventory
 from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
@@ -810,8 +811,13 @@ def test_mysql_vector_upgrade_preserves_space_and_registered_indexes(
 
     def verify(connection, _identity, _guard):
         check_server_schema(connection)
-        inventory = mysql_inventory(connection)
+        definitions = {}
+        inventory = mysql_inventory(connection, definitions=definitions)
         for name in ("pc_atomic_memory_current", "pc_topic_memory_vector_topics", "pc_topic_memory_vector_chunks"):
+            comments = Table.reflect(definitions[name]).comments
+            missing = {column for column, value in comments.items() if not value}
+            existing_topic = origin == "released" and name != "pc_atomic_memory_current"
+            assert missing == ({"embedding"} if existing_topic else set())
             table = inventory["tables"][name]
             assert table["columns"]["embedding"]["type"] == ["vector", [str(dimension)]]
             assert any(index.get("kind") == "vector" for index in table["indexes"].values())
