@@ -270,10 +270,10 @@ const OPERATIONS = {
 	get_capabilities: {
 		method: "GET",
 		path: "/v1/capabilities",
-		location: null,
+		location: "query",
 		scopeMode: "none",
 		pathParameters: [],
-		queryParams: [],
+		queryParams: ["include_vector_backfill"],
 		headerParams: ["X-PowerContext-Check-Limits"],
 		successStatuses: [200],
 		emptyStatuses: []

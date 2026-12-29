@@ -88,6 +88,10 @@ struct Peers {
     stall_next: AtomicBool,
     fixed_preparation: Mutex<bool>,
     captures: Mutex<Vec<Value>>,
+    epoch: Mutex<(&'static str, u64)>,
+    epoch_steps: Mutex<Vec<String>>,
+    fail_epoch_step: Mutex<Option<&'static str>>,
+    epoch_unknown: tokio::sync::Notify,
     deny: Option<(&'static str, &'static str)>,
     reject_check: Mutex<Option<(u16, Value)>>,
 }
@@ -268,9 +272,25 @@ async fn capture(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) ->
     Json(json!({}))
 }
 
+async fn advance_epoch(
+    State(peers): State<Arc<Peers>>,
+    Json(request): Json<Value>,
+) -> axum::http::StatusCode {
+    let step = request["step"].as_str().unwrap();
+    peers.epoch_steps.lock().unwrap().push(step.to_owned());
+    if Some(step) == *peers.fail_epoch_step.lock().unwrap() {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE;
+    }
+    if step == "unknown" {
+        peers.epoch_unknown.notify_one();
+    }
+    axum::http::StatusCode::NO_CONTENT
+}
+
 struct Gateway {
     child: Child,
     server: tokio::task::JoinHandle<()>,
+    uds: Option<tokio::task::JoinHandle<()>>,
     peers: Arc<Peers>,
     client: reqwest::Client,
     base: String,
@@ -282,6 +302,9 @@ impl Drop for Gateway {
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.server.abort();
+        if let Some(uds) = &self.uds {
+            uds.abort();
+        }
     }
 }
 
@@ -352,11 +375,30 @@ impl Gateway {
         let peers = Arc::new(Peers {
             replies: Mutex::new(replies.into()),
             deny,
+            epoch: Mutex::new(("epoch", 1)),
             ..Default::default()
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let peer_base = format!("http://{}", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        let peer_base = format!("http://{address}");
+        let epochs = settings
+            .iter()
+            .any(|(name, _)| *name == "PC_GATEWAY_STATE_TOKEN");
         let router = Router::new()
+            .route("/_powercontext/private/gateway-epochs/process", post(|| async { Json(json!({"generation":"current"})) }))
+            .route("/_powercontext/private/gateway-epochs/cleanup", post(|| async { axum::http::StatusCode::NO_CONTENT }))
+            .route("/_powercontext/private/gateway-epochs/resolve", post(|State(peers): State<Arc<Peers>>| async move {
+                let (handle, version) = *peers.epoch.lock().unwrap();
+                Json(json!({
+                    "handle": handle, "version": version, "execution_state": "idle",
+                    "compatibility": json!(["openai-chat", "chat", "gpt-4o-mini", "epoch-v1"]).to_string()
+                }))
+            }))
+            .route("/_powercontext/private/gateway-epochs/acquire", post(|Json(command): Json<Value>| async move { Json(json!({
+                "handle": command["handle"], "version": command["version"].as_u64().unwrap() + 1,
+                "owner": command["owner"], "process_generation": command["generation"]
+            })) }))
+            .route("/_powercontext/private/gateway-epochs/advance", post(advance_epoch))
             .route("/v1/access/me", axum::routing::get(|| async {
                 Json(json!({"principal": {"type": "service", "id": "behavior-fixture"},
                     "mode": "enforced",
@@ -374,6 +416,8 @@ impl Gateway {
                     Json(json!({"context_protection": {
                         "check_versions": if target_support {
                             vec!["powercontext.context-check.v1", "powercontext.context-target.v1"]
+                        } else if epochs && !enforcing {
+                            vec!["powercontext.context-check.v1", "powercontext.gateway-independent.v1"]
                         } else {
                             vec!["powercontext.context-check.v1"]
                         },
@@ -428,6 +472,19 @@ impl Gateway {
             )
             .envs(required.then_some(("PC_GATEWAY_TARGET_BINDING", "required")))
             .envs(settings.iter().copied());
+        let uds = epochs.then(|| {
+            let path = files.path().join("core.sock");
+            command.env("PC_GATEWAY_CORE_UDS", &path);
+            let socket = tokio::net::UnixListener::bind(path).unwrap();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = socket.accept().await {
+                    tokio::spawn(async move {
+                        let mut peer = tokio::net::TcpStream::connect(address).await.unwrap();
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut peer).await;
+                    });
+                }
+            })
+        });
         files.configure(&mut command);
         // Keep evidence separate from stderr, which identifies this child's actual listener.
         command.stdout(Stdio::from(
@@ -436,6 +493,7 @@ impl Gateway {
         let mut gateway = Self {
             child: command.spawn().unwrap(),
             server,
+            uds,
             peers,
             client,
             base: String::new(),
@@ -985,30 +1043,34 @@ async fn managed_sse_continuation_waits_for_release_and_refreshes_after_withhold
         );
         assert_eq!(gateway.post_turn(&next).await.status(), 200);
 
-        let checks = peers.checks.lock().unwrap();
-        let sent = peers.sent.lock().unwrap();
-        assert_eq!(checks.len(), 6);
-        assert_eq!(sent.len(), 3);
         let expected = if allowed { 1 } else { 2 };
-        let prompt = echo["messages"][1]["content"].as_str().unwrap();
-        for (i, preparation) in [1, expected, expected].into_iter().enumerate() {
-            let send = &checks[i * 2];
-            assert_eq!(send["phase"], "before_send");
-            assert_eq!(checks[i * 2 + 1]["phase"], "before_release");
-            assert_eq!(
-                send["prepared_contexts"][0]["binding"],
-                format!("reuse-{preparation}")
-            );
-            assert_eq!(
-                send["payload"]["body"].as_str().unwrap().as_bytes(),
-                sent[i].1.as_ref()
-            );
-            let outgoing: Value = serde_json::from_slice(&sent[i].1).unwrap();
-            assert_eq!(
-                outgoing["messages"][1]["content"],
-                format!("{prompt}\n\nPrepared context {preparation}")
-            );
-        }
+        assert_tool_preparations(peers, &echo, &[1, expected, expected]);
+    }
+}
+
+fn assert_tool_preparations(peers: &Peers, request: &Value, expected: &[usize]) {
+    let checks = peers.checks.lock().unwrap();
+    let sent = peers.sent.lock().unwrap();
+    assert_eq!(checks.len(), 2 * expected.len());
+    assert_eq!(sent.len(), expected.len());
+    let prompt = request["messages"][1]["content"].as_str().unwrap();
+    for (i, preparation) in expected.iter().enumerate() {
+        let send = &checks[i * 2];
+        assert_eq!(send["phase"], "before_send");
+        assert_eq!(checks[i * 2 + 1]["phase"], "before_release");
+        assert_eq!(
+            send["prepared_contexts"][0]["binding"],
+            format!("reuse-{preparation}")
+        );
+        assert_eq!(
+            send["payload"]["body"].as_str().unwrap().as_bytes(),
+            sent[i].1.as_ref()
+        );
+        let outgoing: Value = serde_json::from_slice(&sent[i].1).unwrap();
+        assert_eq!(
+            outgoing["messages"][1]["content"],
+            format!("{prompt}\n\nPrepared context {preparation}")
+        );
     }
 }
 
@@ -2605,6 +2667,295 @@ async fn codex_omits_unsupported_options_before_send_check() {
         }
         assert_eq!(checked, expected, "before_send body for {subscription:?}");
         assert!(gateway.peers.sent.lock().unwrap().is_empty());
+    }
+}
+
+async fn epoch_gateway_with_recall(replies: Vec<Reply>) -> Gateway {
+    Gateway::start_with_target_support(
+        replies,
+        None,
+        &[
+            ("PC_GATEWAY_STATE_TOKEN", "test-state"),
+            ("PC_GATEWAY_INJECTION", "on"),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        true,
+        false,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn epoch_replay_reuses_a_binding_only_within_the_same_handle() {
+    let turns = [("first", 1, 1), ("first", 3, 1), ("replacement", 1, 2)];
+    let gateway = epoch_gateway_with_recall(
+        turns
+            .iter()
+            .map(|_| Reply::fixture("fantasy_chat_simple", 0))
+            .collect(),
+    )
+    .await;
+    let body = request("chat", "simple", false);
+    for (handle, version, preparation) in turns {
+        *gateway.peers.epoch.lock().unwrap() = (handle, version);
+        let response = gateway.post_turn(&body).await;
+        assert_eq!(response.status(), 200);
+        response.bytes().await.unwrap();
+        let checks = gateway.peers.checks.lock().unwrap();
+        let send = checks
+            .iter()
+            .rev()
+            .find(|call| call["phase"] == "before_send")
+            .unwrap();
+        assert_eq!(
+            send["prepared_contexts"][0]["binding"],
+            format!("reuse-{preparation}")
+        );
+        let sent = gateway.peers.sent.lock().unwrap();
+        let payload: Value = serde_json::from_slice(&sent.last().unwrap().1).unwrap();
+        assert_eq!(
+            payload["messages"][1]["content"],
+            format!("Say 'Hello' in Portuguese.\n\nPrepared context {preparation}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn epoch_tool_replay_isolates_identical_call_ids_across_handles() {
+    // The replacement Epoch receives identical history and the same provider tool ID.
+    let gateway = epoch_gateway_with_recall(vec![
+        Reply::fixture("fantasy_chat_tool_streaming", 0),
+        Reply::fixture("fantasy_chat_tool", 1),
+        Reply::fixture("fantasy_chat_tool_streaming", 0),
+        Reply::fixture("fantasy_chat_tool", 1),
+    ])
+    .await;
+    let initial = request("chat", "tool", true);
+    for handle in ["first", "replacement"] {
+        *gateway.peers.epoch.lock().unwrap() = (handle, 1);
+        let response = gateway.post_turn(&initial).await;
+        assert_eq!(response.status(), 200);
+        let echo = continue_tool_stream(&response.bytes().await.unwrap());
+        *gateway.peers.epoch.lock().unwrap() = (handle, 3);
+        let response = gateway.post_turn(&echo).await;
+        assert_eq!(response.status(), 200);
+        response.bytes().await.unwrap();
+    }
+
+    assert_tool_preparations(&gateway.peers, &initial, &[1, 1, 2, 2]);
+}
+
+#[tokio::test]
+async fn epoch_requires_a_valid_session_identity_for_internal_requests() {
+    let body = request("chat", "simple", false);
+    let gateway = Gateway::start_with_target_support(
+        vec![],
+        None,
+        &[("PC_GATEWAY_STATE_TOKEN", "test-state")],
+        true,
+        false,
+    )
+    .await;
+    for (identity, status, code) in [
+        (None, 409, "epoch_conflict"),
+        (Some("invalid id"), 400, "invalid_epoch_context"),
+    ] {
+        let mut call = gateway
+            .client
+            .post(format!("{}/chat/completions", gateway.base))
+            .bearer_auth("gateway-test-key")
+            .header("X-PowerContext-Turn", "internal");
+        if let Some(identity) = identity {
+            call = call.header("X-PowerContext-Conversation-ID", identity);
+        }
+        let response = call.json(&body).send().await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
+    }
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn epoch_completion_failure_preserves_authorized_provider_responses() {
+    for enforcing in [true, false] {
+        let body = br#"{"error":"rate limit"}"#;
+        let gateway = Gateway::start_with_target_support(
+            vec![Reply {
+                body: body.to_vec(),
+                content_type: "application/problem+json",
+                status: 429,
+            }],
+            None,
+            &[("PC_GATEWAY_STATE_TOKEN", "test-state")],
+            enforcing,
+            false,
+        )
+        .await;
+        *gateway.peers.fail_epoch_step.lock().unwrap() = Some("completed");
+        let response = gateway.post_turn(&request("chat", "simple", false)).await;
+        assert_eq!(response.status(), 429);
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/problem+json"
+        );
+        assert_eq!(response.bytes().await.unwrap().as_ref(), body);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            gateway.peers.epoch_unknown.notified(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+        assert!(gateway.metrics().await.lines().any(|line| line
+            == r#"powercontext_gateway_epoch_cleanup_attempts_total{outcome="unavailable"} 1"#));
+        let log = gateway.files.read_log();
+        assert!(log.contains("Gateway Epoch ownership cleanup failed"));
+        assert!(!log.contains("test-state"));
+    }
+}
+
+#[tokio::test]
+async fn epoch_authorization_failure_never_releases_the_response() {
+    for enforcing in [true, false] {
+        let gateway = Gateway::start_with_target_support(
+            vec![Reply::fixture("fantasy_chat_simple", 0)],
+            None,
+            &[("PC_GATEWAY_STATE_TOKEN", "test-state")],
+            enforcing,
+            false,
+        )
+        .await;
+        *gateway.peers.fail_epoch_step.lock().unwrap() = Some("release_authorized");
+        let response = gateway.post_turn(&request("chat", "simple", false)).await;
+        assert_eq!(response.status(), 503);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["detail"],
+            "epoch_state_unavailable"
+        );
+    }
+}
+
+#[tokio::test]
+async fn epoch_keeps_the_original_block_without_sending() {
+    let gateway = Gateway::start_with_target_support(
+        vec![],
+        Some(("before_send", "block")),
+        &[("PC_GATEWAY_STATE_TOKEN", "test-state")],
+        true,
+        false,
+    )
+    .await;
+    let response = gateway.post_turn(&request("chat", "simple", false)).await;
+    assert_eq!(response.status(), 403);
+    assert_eq!(response.json::<Value>().await.unwrap()["decision"], "block");
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn epoch_captures_use_normal_extraction_without_a_second_model_call() {
+    let gateway = Gateway::start_with_target_support(
+        vec![Reply::fixture("fantasy_chat_simple", 0)],
+        None,
+        &[
+            ("PC_GATEWAY_STATE_TOKEN", "test-state"),
+            ("PC_GATEWAY_PREFIX_EXTRACTION", "on"),
+            ("PC_GATEWAY_SEDIMENT", "on"),
+        ],
+        true,
+        false,
+    )
+    .await;
+    let response = gateway.post_turn(&request("chat", "simple", false)).await;
+    assert_eq!(response.status(), 200);
+    let capture = gateway.peers.captures.lock().unwrap()[0].clone();
+    let metadata = &capture["sources"][0]["metadata"];
+    assert!(metadata.get("prefix_handle").is_none());
+    let response = gateway
+        .post(
+            "extract",
+            &json!({"handle": "unknown", "instruction": "Extract."}),
+        )
+        .await;
+    assert_eq!(response.status(), 404);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"],
+        "prefix_extraction_disabled"
+    );
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn epoch_requires_a_terminal_chat_stream_event_before_release() {
+    let partial = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n".to_vec();
+    let complete = Reply::fixture("fantasy_chat_simple_streaming", 0);
+    for (enforcing, target_support) in [(false, false), (false, true), (true, true)] {
+        let gateway = Gateway::start_with_binding(
+            vec![
+                Reply {
+                    body: partial.clone(),
+                    content_type: "text/event-stream",
+                    status: 200,
+                },
+                Reply {
+                    body: complete.body.clone(),
+                    content_type: complete.content_type,
+                    status: complete.status,
+                },
+            ],
+            None,
+            &[("PC_GATEWAY_STATE_TOKEN", "test-state")],
+            enforcing,
+            target_support,
+            false,
+        )
+        .await;
+        let body = request("chat", "simple", true);
+        let response = gateway.post_turn(&body).await;
+        let case = format!("enforcing={enforcing}, target_support={target_support}");
+        assert_eq!(response.status(), 502, "{case}");
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["decision"],
+            "send_indeterminate"
+        );
+        let steps = gateway.peers.epoch_steps.lock().unwrap().clone();
+        assert!(steps.iter().any(|step| step == "unknown"), "{steps:?}");
+        assert!(
+            !steps
+                .iter()
+                .any(|step| step == "release_authorized" || step == "completed"),
+            "{steps:?}"
+        );
+        assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+
+        gateway.peers.epoch_steps.lock().unwrap().clear();
+        let response = gateway.post_turn(&body).await;
+        assert_eq!(response.status(), 200, "{case}");
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            complete.body.as_slice()
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if gateway
+                    .peers
+                    .epoch_steps
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|step| step == "completed")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let steps = gateway.peers.epoch_steps.lock().unwrap().clone();
+        assert!(
+            steps.iter().any(|step| step == "release_authorized"),
+            "{steps:?}"
+        );
     }
 }
 

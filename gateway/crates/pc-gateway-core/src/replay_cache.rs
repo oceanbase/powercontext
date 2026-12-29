@@ -14,13 +14,13 @@
 
 //! 会话内复用准备结果（RFC 2199：新用户消息最多触发一次准备，工具续写精确重放）。
 //!
-//! 状态按 Scope + 重放会话 ID 分区；没有会话 ID 的请求
+//! 状态按 Scope、重放会话 ID 和启用协调时的 Epoch 句柄分区；没有会话 ID 的请求
 //! 不读也不写这里，不会继承任何旧注入。会话内用"消息锚点"（截至最后一条用户消息的原始消息摘要）
 //! 区分工具续写（锚点相同 → 重放同一内容与绑定）和新的用户消息（锚点变化 → 准备一次）。
 //! 锚点只在同一重放会话内比较，不用作会话身份。
 
 use crate::turn_message::last_user_index;
-use crate::{ExecutionObservation, LocalDeliveryState};
+use crate::{EpochGuard, ExecutionObservation, LocalDeliveryState};
 use pc_gateway_protocol::CanonicalRequest;
 use pc_gateway_transport::LiveProgress;
 use std::collections::hash_map::DefaultHasher;
@@ -31,7 +31,41 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{watch, Mutex as AsyncMutex};
 use tokio::time::Instant;
-type TurnKey = (String, String, u64);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct TurnKey {
+    scope_id: String,
+    conversation_id: String,
+    pub anchor: u64,
+    epoch_handle: Option<String>,
+}
+
+impl TurnKey {
+    fn same_session(&self, other: &Self) -> bool {
+        self.scope_id == other.scope_id
+            && self.conversation_id == other.conversation_id
+            && self.epoch_handle == other.epoch_handle
+    }
+
+    pub fn for_branch(mut self, branch: ManagedKey) -> Self {
+        self.anchor = branch.anchor;
+        self
+    }
+
+    pub(crate) fn new(
+        scope_id: &str,
+        conversation_id: &str,
+        anchor: u64,
+        epoch: Option<&EpochGuard>,
+    ) -> Self {
+        Self {
+            scope_id: scope_id.into(),
+            conversation_id: conversation_id.into(),
+            anchor,
+            epoch_handle: epoch.map(|guard| guard.handle().to_owned()),
+        }
+    }
+}
 
 struct ActiveStream {
     progress: LiveProgress,
@@ -93,7 +127,7 @@ enum BranchCompletion {
 
 pub(crate) struct ReplayBranch<'a> {
     cache: &'a ReplayCache,
-    key: TurnKey,
+    key: &'a TurnKey,
     pub preparing: Arc<AsyncMutex<()>>,
     continuing: bool,
     completed: Option<BranchCompletion>,
@@ -117,7 +151,7 @@ impl ReplayBranch<'_> {
 impl Drop for ReplayBranch<'_> {
     fn drop(&mut self) {
         let mut active = lock(&self.cache.active);
-        let Some(turn) = active.get_mut(&self.key) else {
+        let Some(turn) = active.get_mut(self.key) else {
             return;
         };
         // A consumed parent may reach HTTP EOF after another turn has already
@@ -166,18 +200,17 @@ impl Drop for ReplayBranch<'_> {
         let finished = turn.finished();
         if turn.calls == 0 || finished {
             // Persist distinct forks with the bounded snapshot, not in the in-flight map.
-            let (scope, id, anchor) = &self.key;
             if finished {
-                self.cache.forget(scope, id, *anchor, None);
+                self.cache.forget(self.key, None);
             } else if !turn.pending.is_empty() && (turn.forked || turn.pending.len() > 1) {
                 // Guidance-only turns have no prepared entry until the first
                 // omission. Save just the fork IDs across gaps in that case.
                 // Linear tool loops still tolerate rewritten IDs.
                 let mut entries = lock(&self.cache.entries);
-                let entry = ReplayCache::entry(&mut entries, scope, id, *anchor, None, u64::MAX);
+                let entry = ReplayCache::entry(&mut entries, self.key, None, u64::MAX);
                 entry.pending = std::mem::take(&mut turn.pending);
             }
-            active.remove(&self.key);
+            active.remove(self.key);
         }
     }
 }
@@ -254,8 +287,7 @@ struct ManagedBranch {
 // Live delivery can precede both upstream EOF and Core's release check.
 // Keep only in-flight streams here. They never grant replay on their own.
 struct EarlyStream {
-    scope: String,
-    id: String,
+    turn: TurnKey,
     key: ManagedKey,
     progress: LiveProgress,
     finished: watch::Sender<()>,
@@ -292,9 +324,7 @@ impl Drop for PendingRelease<'_> {
 }
 
 struct Entry {
-    scope_id: String,
-    conversation_id: String,
-    anchor: u64,
+    key: TurnKey,
     /// `None` 表示 Core 返回空上下文：同样复用，不重复检索。
     prepared: Option<PreparedBlock>,
     expires_ms: u64,
@@ -419,15 +449,13 @@ impl ReplayCache {
     fn retire_delivered(&self, active: &mut HashMap<TurnKey, ActiveTurn>, key: &TurnKey) {
         if active.get_mut(key).is_some_and(ActiveTurn::finished) {
             active.remove(key);
-            self.forget(&key.0, &key.1, key.2, None);
+            self.forget(key, None);
         }
     }
 
     pub(crate) fn omit_guidance(
         &self,
-        scope: &str,
-        id: &str,
-        anchor: u64,
+        turn_key: impl FnOnce() -> TurnKey,
         model: &str,
         exceeds: bool,
     ) -> bool {
@@ -435,12 +463,12 @@ impl ReplayCache {
             return false;
         }
         let model = fingerprint(model);
-        let key = (scope.to_owned(), id.to_owned(), anchor);
+        let key = turn_key();
         let mut active = lock(&self.active);
         self.retire_delivered(&mut active, &key);
         let mut entries = lock(&self.entries);
         if exceeds {
-            let entry = Self::entry(&mut entries, scope, id, anchor, None, u64::MAX);
+            let entry = Self::entry(&mut entries, &key, None, u64::MAX);
             entry.omitted_model = Some(model);
             self.has_omissions.store(true, Ordering::Release);
             return true;
@@ -448,11 +476,7 @@ impl ReplayCache {
         let mut any_omitted = false;
         for entry in entries.iter().filter(|e| e.omitted_model.is_some()) {
             any_omitted = true;
-            if entry.scope_id == scope
-                && entry.conversation_id == id
-                && entry.anchor == anchor
-                && entry.omitted_model == Some(model)
-            {
+            if entry.key == key && entry.omitted_model == Some(model) {
                 return true;
             }
         }
@@ -460,23 +484,20 @@ impl ReplayCache {
         false
     }
 
-    pub(crate) fn branch(
-        &self,
-        scope: &str,
-        id: &str,
-        anchor: u64,
+    pub(crate) fn branch<'a>(
+        &'a self,
+        key: &'a TurnKey,
         continuation: Option<&CanonicalRequest>,
         stream: Option<(LiveProgress, ExecutionObservation)>,
-    ) -> ReplayBranch<'_> {
+    ) -> ReplayBranch<'a> {
         let parent = continuation.and_then(crate::transcript::parent_tool);
-        let key = (scope.to_owned(), id.to_owned(), anchor);
         let mut active = lock(&self.active);
-        self.retire_delivered(&mut active, &key);
+        self.retire_delivered(&mut active, key);
         let turn = active.entry(key.clone()).or_default();
         if turn.calls == 0 {
             if let Some(entry) = lock(&self.entries)
                 .iter_mut()
-                .find(|e| e.scope_id == scope && e.conversation_id == id && e.anchor == anchor)
+                .find(|entry| entry.key == *key)
             {
                 turn.pending = std::mem::take(&mut entry.pending);
                 turn.forked = !turn.pending.is_empty();
@@ -504,14 +525,12 @@ impl ReplayCache {
 
     pub(crate) fn pending_release(
         &self,
-        scope: &str,
-        id: &str,
+        turn: &TurnKey,
         key: ManagedKey,
         progress: LiveProgress,
     ) -> PendingRelease<'_> {
         lock(&self.early).push(EarlyStream {
-            scope: scope.to_owned(),
-            id: id.to_owned(),
+            turn: turn.clone(),
             key,
             progress: progress.clone(),
             finished: watch::Sender::new(()),
@@ -533,23 +552,13 @@ impl ReplayCache {
         }
         let mut entries = lock(&self.entries);
         let now = crate::executor::now_ms();
-        if Self::lookup(
-            &mut entries,
-            &stream.scope,
-            &stream.id,
-            stream.key.anchor,
-            now,
-        )
-        .is_none_or(|entry| !entry.recoverable)
-        {
+        if Self::lookup(&mut entries, &stream.turn, now).is_none_or(|entry| !entry.recoverable) {
             return;
         }
         let key = stream.key.fork(stream.key.budget);
         let marker = Self::entry(
             &mut entries,
-            &stream.scope,
-            &stream.id,
-            key.anchor,
+            &stream.turn.clone().for_branch(key),
             None,
             now,
         );
@@ -559,7 +568,7 @@ impl ReplayCache {
 
     pub(crate) fn record_release(
         &self,
-        (scope, id): (&str, &str),
+        turn: &TurnKey,
         mut key: ManagedKey,
         parent: Option<u64>,
         sent_block: Option<&Arc<str>>,
@@ -568,7 +577,7 @@ impl ReplayCache {
     ) {
         let mut entries = lock(&self.entries);
         let now_ms = crate::executor::now_ms();
-        let Some(entry) = Self::lookup(&mut entries, scope, id, key.anchor, now_ms) else {
+        let Some(entry) = Self::lookup(&mut entries, turn, now_ms) else {
             return;
         };
         // A sibling may have renewed the proof while the provider was running.
@@ -586,9 +595,7 @@ impl ReplayCache {
             key = key.fork(recovery.budget);
             let branch = Self::entry(
                 &mut entries,
-                scope,
-                id,
-                key.anchor,
+                &turn.clone().for_branch(key),
                 Some(recovery.prepared),
                 recovery.expires_ms,
             );
@@ -621,8 +628,7 @@ impl ReplayCache {
 
     pub(crate) async fn continuation_key(
         &self,
-        scope: &str,
-        id: &str,
+        turn: &TurnKey,
         user: u64,
         parent: Option<u64>,
     ) -> Option<ManagedKey> {
@@ -632,8 +638,7 @@ impl ReplayCache {
             lock(&self.early)
                 .iter()
                 .filter(|stream| {
-                    stream.scope == scope
-                        && stream.id == id
+                    stream.turn.same_session(turn)
                         && stream.key.user == user
                         && stream.progress.replay_tools().contains(&Some(tool))
                 })
@@ -655,7 +660,7 @@ impl ReplayCache {
         entries.retain_mut(|entry| entry.retain(now_ms, now));
         let mut candidates = entries
             .iter()
-            .filter(|e| e.scope_id == scope && e.conversation_id == id)
+            .filter(|e| e.key.same_session(turn))
             .filter_map(|e| e.managed.as_ref())
             .filter(|r| r.key.user == user);
         // When several results were released, only the actual tool call
@@ -678,9 +683,7 @@ impl ReplayCache {
 
     pub(crate) async fn managed_prepare(
         &self,
-        scope: &str,
-        id: &str,
-        anchor: u64,
+        key: &TurnKey,
         continuation_only: bool,
     ) -> ManagedPrepare<'_> {
         loop {
@@ -689,7 +692,7 @@ impl ReplayCache {
                 let mut entries = lock(&self.entries);
                 let now_ms = crate::executor::now_ms();
                 let mut query = None;
-                match Self::lookup(&mut entries, scope, id, anchor, now_ms) {
+                match Self::lookup(&mut entries, key, now_ms) {
                     Some(entry) if !entry.recovery_marker() => {
                         if !continuation_only || !entry.needs_renewal(now_ms) {
                             return ManagedPrepare::Replay(entry.prepared.clone());
@@ -704,15 +707,14 @@ impl ReplayCache {
                     None if continuation_only => return ManagedPrepare::Miss,
                     _ => {}
                 }
-                let key = (scope.to_owned(), id.to_owned(), anchor);
-                if let Some(signal) = pending.get(&key) {
+                if let Some(signal) = pending.get(key) {
                     signal.subscribe()
                 } else {
                     pending.insert(key.clone(), watch::Sender::new(()));
                     return ManagedPrepare::Leader(
                         Preparation {
                             cache: self,
-                            key,
+                            key: key.clone(),
                             fallback: false,
                         },
                         query,
@@ -728,43 +730,28 @@ impl ReplayCache {
     }
 
     /// 同一会话、同一锚点、未过期的结果：`Some(None)` 表示已知为空，`None` 表示需要准备。
-    pub(crate) fn get(
-        &self,
-        scope_id: &str,
-        conversation_id: &str,
-        anchor: u64,
-        now_ms: u64,
-    ) -> Option<Option<PreparedBlock>> {
-        Self::lookup(
-            &mut lock(&self.entries),
-            scope_id,
-            conversation_id,
-            anchor,
-            now_ms,
-        )
-        .filter(|e| !e.recovery_marker())
-        .map(|e| e.prepared.clone())
+    pub(crate) fn get(&self, key: &TurnKey, now_ms: u64) -> Option<Option<PreparedBlock>> {
+        Self::lookup(&mut lock(&self.entries), key, now_ms)
+            .filter(|e| !e.recovery_marker())
+            .map(|e| e.prepared.clone())
     }
 
     fn lookup<'a>(
         entries: &'a mut VecDeque<Entry>,
-        scope_id: &str,
-        conversation_id: &str,
-        anchor: u64,
+        key: &TurnKey,
         now_ms: u64,
     ) -> Option<&'a mut Entry> {
         let now = Instant::now();
         entries.retain_mut(|e| e.retain(now_ms, now));
-        entries.iter_mut().find(|e| {
-            e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
-        })
+        entries.iter_mut().find(|entry| entry.key == *key)
     }
 
     // Only an actual, admitted injection can make a future tool call eligible.
-    pub(crate) fn admit(&self, scope: &str, id: &str, anchor: u64, binding: &str) {
-        if let Some(entry) = lock(&self.entries).iter_mut().find(|entry| {
-            entry.scope_id == scope && entry.conversation_id == id && entry.anchor == anchor
-        }) {
+    pub(crate) fn admit(&self, key: &TurnKey, binding: &str) {
+        if let Some(entry) = lock(&self.entries)
+            .iter_mut()
+            .find(|entry| entry.key == *key)
+        {
             entry.recoverable |= entry
                 .prepared
                 .as_ref()
@@ -772,29 +759,23 @@ impl ReplayCache {
         }
     }
 
-    pub(crate) fn omit(&self, scope: &str, id: &str, anchor: u64) {
-        if let Some(entry) = lock(&self.entries).iter_mut().find(|entry| {
-            entry.scope_id == scope && entry.conversation_id == id && entry.anchor == anchor
-        }) {
+    pub(crate) fn omit(&self, key: &TurnKey) {
+        if let Some(entry) = lock(&self.entries)
+            .iter_mut()
+            .find(|entry| entry.key == *key)
+        {
             entry.prepared = None;
         }
     }
 
     pub(crate) fn forget_scope(&self, scope: &str) {
-        lock(&self.entries).retain(|e| e.scope_id != scope);
+        lock(&self.entries).retain(|entry| entry.key.scope_id != scope);
     }
 
     // A delayed refresh verdict must not evict a sibling's newer binding.
-    pub(crate) fn forget(
-        &self,
-        scope_id: &str,
-        conversation_id: &str,
-        anchor: u64,
-        rejected_binding: Option<&str>,
-    ) {
+    pub(crate) fn forget(&self, key: &TurnKey, rejected_binding: Option<&str>) {
         lock(&self.entries).retain_mut(|e| {
-            if e.scope_id != scope_id || e.conversation_id != conversation_id || e.anchor != anchor
-            {
+            if e.key != *key {
                 return true;
             }
             let Some(binding) = rejected_binding else {
@@ -819,44 +800,32 @@ impl ReplayCache {
     /// 同一会话的不同锚点并存，上一回合迟到完成的准备不会挤掉当前回合。
     pub(crate) fn put_if_absent(
         &self,
-        scope_id: &str,
-        conversation_id: &str,
-        anchor: u64,
+        key: &TurnKey,
         prepared: Option<PreparedBlock>,
         expires_ms: u64,
     ) -> Option<PreparedBlock> {
-        Self::entry(
-            &mut lock(&self.entries),
-            scope_id,
-            conversation_id,
-            anchor,
-            prepared,
-            expires_ms,
-        )
-        .prepared
-        .clone()
+        Self::entry(&mut lock(&self.entries), key, prepared, expires_ms)
+            .prepared
+            .clone()
     }
 
     fn entry<'a>(
         entries: &'a mut VecDeque<Entry>,
-        scope_id: &str,
-        conversation_id: &str,
-        anchor: u64,
+        key: &TurnKey,
         prepared: Option<PreparedBlock>,
         expires_ms: u64,
     ) -> &'a mut Entry {
         let mut managed = None;
-        if let Some(index) = entries.iter().position(|e| {
-            e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
-        }) {
+        if let Some(index) = entries.iter().position(|e| e.key == *key) {
             let current = &entries[index];
             if !current.recovery_marker() && !current.needs_renewal(crate::executor::now_ms()) {
                 return &mut entries[index];
             }
             managed = entries.remove(index).and_then(|entry| entry.managed);
         }
-        let same_conversation =
-            |e: &Entry| e.scope_id == scope_id && e.conversation_id == conversation_id;
+        let same_conversation = |entry: &Entry| {
+            entry.key.scope_id == key.scope_id && entry.key.conversation_id == key.conversation_id
+        };
         if entries.iter().filter(|e| same_conversation(e)).count() >= MAX_ANCHORS_PER_CONVERSATION {
             if let Some(oldest) = entries.iter().position(same_conversation) {
                 entries.remove(oldest);
@@ -866,9 +835,7 @@ impl ReplayCache {
             entries.pop_front();
         }
         entries.push_back(Entry {
-            scope_id: scope_id.into(),
-            conversation_id: conversation_id.into(),
-            anchor,
+            key: key.clone(),
             prepared,
             expires_ms,
             stored_at: Instant::now(),
@@ -900,48 +867,57 @@ mod tests {
     #[test]
     fn entries_expire_and_are_bounded() {
         let cache = ReplayCache::default();
-        cache.put_if_absent("s", "c", 1, block("x"), 100);
-        assert_eq!(cache.get("s", "c", 1, 50), Some(block("x")));
-        assert_eq!(cache.get("s", "c", 1, 100), None);
-        for i in 0..=MAX_ENTRIES {
-            cache.put_if_absent("s", &format!("c{i}"), 1, None, 1_000);
+        let key = TurnKey::new("s", "c", 1, None);
+        cache.put_if_absent(&key, block("x"), 100);
+        assert_eq!(cache.get(&key, 50), Some(block("x")));
+        assert_eq!(cache.get(&key, 100), None);
+        let conversation = |index| TurnKey::new("s", &format!("c{index}"), 1, None);
+        for index in 0..=MAX_ENTRIES {
+            cache.put_if_absent(&conversation(index), None, 1_000);
         }
         assert_eq!(
-            cache.get("s", "c0", 1, 0),
+            cache.get(&conversation(0), 0),
             None,
             "the oldest entry is evicted"
         );
-        assert_eq!(cache.get("s", &format!("c{MAX_ENTRIES}"), 1, 0), Some(None));
+        assert_eq!(cache.get(&conversation(MAX_ENTRIES), 0), Some(None));
     }
 
     #[tokio::test(start_paused = true)]
     async fn expiry_preserves_only_a_bounded_admitted_turn_key() {
         let cache = ReplayCache::default();
+        let key = TurnKey::new("s", "c", 1, None);
         let now = crate::executor::now_ms();
         let mut prepared = block("private").unwrap();
         prepared.rewritten_query = Some("rewrite".into());
-        cache.put_if_absent("s", "c", 1, Some(prepared), now + 30_000);
-        cache.admit("s", "c", 1, "b");
-        cache.put_if_absent("s", "c", 2, None, now + 30_000);
-        cache.put_if_absent("s", "c", 3, block("unapproved"), now + 30_000);
+        cache.put_if_absent(&key, Some(prepared), now + 30_000);
+        cache.admit(&key, "b");
+        cache.put_if_absent(&TurnKey::new("s", "c", 2, None), None, now + 30_000);
+        cache.put_if_absent(
+            &TurnKey::new("s", "c", 3, None),
+            block("unapproved"),
+            now + 30_000,
+        );
         assert!(matches!(
-            cache.managed_prepare("s", "c", 1, true).await,
+            cache.managed_prepare(&key, true).await,
             ManagedPrepare::Replay(Some(_))
         ));
-        assert_eq!(cache.get("s", "c", 1, now + 30_000), None);
+        assert_eq!(cache.get(&key, now + 30_000), None);
         for anchor in [2, 3] {
             assert!(matches!(
-                cache.managed_prepare("s", "c", anchor, true).await,
+                cache
+                    .managed_prepare(&TurnKey::new("s", "c", anchor, None), true)
+                    .await,
                 ManagedPrepare::Miss
             ));
         }
         assert!(matches!(
-            cache.managed_prepare("s", "c", 1, true).await,
+            cache.managed_prepare(&key, true).await,
             ManagedPrepare::Leader(_, None)
         ));
-        assert_eq!(cache.get("s", "c", 1, now + 30_000 + MAX_RECOVERY_MS), None);
+        assert_eq!(cache.get(&key, now + 30_000 + MAX_RECOVERY_MS), None);
         assert!(matches!(
-            cache.managed_prepare("s", "c", 1, true).await,
+            cache.managed_prepare(&key, true).await,
             ManagedPrepare::Miss
         ));
     }
@@ -949,18 +925,19 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_short_binding_is_reused_for_the_first_minute_before_renewal() {
         let cache = ReplayCache::default();
+        let key = TurnKey::new("s", "c", 1, None);
         let expires = crate::executor::now_ms() + 120_000;
-        cache.put_if_absent("s", "c", 1, block("initial"), expires);
-        cache.admit("s", "c", 1, "b");
+        cache.put_if_absent(&key, block("initial"), expires);
+        cache.admit(&key, "b");
 
         tokio::time::advance(Duration::from_secs(59)).await;
         assert!(matches!(
-            cache.managed_prepare("s", "c", 1, true).await,
+            cache.managed_prepare(&key, true).await,
             ManagedPrepare::Replay(Some(_))
         ));
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(matches!(
-            cache.managed_prepare("s", "c", 1, true).await,
+            cache.managed_prepare(&key, true).await,
             ManagedPrepare::Leader(_, _)
         ));
     }
@@ -968,24 +945,23 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn cancelled_renewal_keeps_the_rewrite_only_until_expiry() {
         let cache = ReplayCache::default();
+        let key = TurnKey::new("s", "c", 1, None);
         let mut prepared = block("private").unwrap();
         prepared.rewritten_query = Some("rewrite".into());
         cache.put_if_absent(
-            "s",
-            "c",
-            1,
+            &key,
             Some(prepared),
             crate::executor::now_ms() + MAX_REPLAY_MS,
         );
-        cache.admit("s", "c", 1, "b");
+        cache.admit(&key, "b");
         tokio::time::advance(Duration::from_secs(241)).await;
         for _ in 0..2 {
-            assert!(matches!(cache.managed_prepare("s", "c", 1, true).await,
+            assert!(matches!(cache.managed_prepare(&key, true).await,
                 ManagedPrepare::Leader(_, Some(q)) if q == "rewrite"));
         }
         tokio::time::advance(Duration::from_secs(60)).await;
         assert!(matches!(
-            cache.managed_prepare("s", "c", 1, true).await,
+            cache.managed_prepare(&key, true).await,
             ManagedPrepare::Leader(_, None)
         ));
     }
@@ -993,12 +969,13 @@ mod tests {
     #[test]
     fn the_first_value_for_an_anchor_wins() {
         let cache = ReplayCache::default();
+        let key = TurnKey::new("s", "c", 1, None);
         assert_eq!(
-            cache.put_if_absent("s", "c", 1, block("first"), 1_000),
+            cache.put_if_absent(&key, block("first"), 1_000),
             block("first")
         );
         assert_eq!(
-            cache.put_if_absent("s", "c", 1, block("second"), 1_000),
+            cache.put_if_absent(&key, block("second"), 1_000),
             block("first")
         );
     }
@@ -1006,24 +983,25 @@ mod tests {
     #[test]
     fn conversations_and_scopes_are_isolated() {
         let cache = ReplayCache::default();
-        cache.put_if_absent("s", "a", 1, block("a"), 1_000);
-        assert_eq!(cache.get("s", "b", 1, 0), None);
-        assert_eq!(cache.get("other", "a", 1, 0), None);
+        cache.put_if_absent(&TurnKey::new("s", "a", 1, None), block("a"), 1_000);
+        assert_eq!(cache.get(&TurnKey::new("s", "b", 1, None), 0), None);
+        assert_eq!(cache.get(&TurnKey::new("other", "a", 1, None), 0), None);
     }
 
     #[test]
     fn anchors_of_one_conversation_coexist_within_a_bound() {
         let cache = ReplayCache::default();
-        cache.put_if_absent("s", "c", 2, block("current"), 1_000);
+        let turn = |anchor| TurnKey::new("s", "c", anchor, None);
+        cache.put_if_absent(&turn(2), block("current"), 1_000);
         // A late completion for an earlier anchor must not replace the current one.
-        cache.put_if_absent("s", "c", 1, block("late"), 1_000);
-        assert_eq!(cache.get("s", "c", 2, 0), Some(block("current")));
-        assert_eq!(cache.get("s", "c", 1, 0), Some(block("late")));
+        cache.put_if_absent(&turn(1), block("late"), 1_000);
+        assert_eq!(cache.get(&turn(2), 0), Some(block("current")));
+        assert_eq!(cache.get(&turn(1), 0), Some(block("late")));
         for anchor in 10..(10 + MAX_ANCHORS_PER_CONVERSATION as u64) {
-            cache.put_if_absent("s", "c", anchor, None, 1_000);
+            cache.put_if_absent(&turn(anchor), None, 1_000);
         }
         assert_eq!(
-            cache.get("s", "c", 2, 0),
+            cache.get(&turn(2), 0),
             None,
             "the conversation keeps its newest anchors"
         );

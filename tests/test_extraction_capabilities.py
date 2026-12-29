@@ -72,6 +72,7 @@ def test_capabilities_reports_unconfigured_extraction_without_claiming_health(tm
     with TestClient(app) as client:
         response = client.get("/v1/capabilities")
         assert response.status_code == 200
+        assert "vector_backfill" not in response.json()
         assert response.json()["memory_extraction"] is False
         extraction = response.json()["extraction"]
         assert extraction["configuration"] == "unconfigured"
@@ -91,6 +92,9 @@ def test_capabilities_reports_unconfigured_extraction_without_claiming_health(tm
                 capabilities = await sdk.get_capabilities()
                 assert capabilities.extraction is not None
                 assert capabilities.extraction.model_dump(mode="json") == extraction
+                extended = await sdk.get_capabilities(include_vector_backfill=True)
+                assert extended.vector_backfill is not None
+                assert extended.vector_backfill["atomic-memory"].status == "absent"
 
         assert client.portal is not None
         client.portal.call(read_with_sdk)
@@ -105,13 +109,19 @@ def test_capabilities_only_advertise_the_http_check_limit_to_opted_in_callers(tm
         )
     )
     with TestClient(app) as client:
-        for headers in ({}, {"X-PowerContext-Check-Limits": "1"}, {}):
-            response = client.get("/v1/capabilities", headers=headers)
+        for backfill, check_limits in [(False, False), (False, True), (True, True), (True, False), (False, False)]:
+            response = client.get(
+                "/v1/capabilities",
+                params={"include_vector_backfill": "true"} if backfill else {},
+                headers={"X-PowerContext-Check-Limits": "1"} if check_limits else {},
+            )
             assert response.status_code == 200
             assert "x-powercontext-check-limits" in response.headers["vary"].lower()
-            limits = response.json()["context_protection"]["limits"]
+            body = response.json()
+            assert ("vector_backfill" in body) == backfill
+            limits = body["context_protection"]["limits"]
             assert limits["payload_bytes"] == 1_048_576
-            if headers:
+            if check_limits:
                 assert limits["check_request_bytes"] == 321_000
             else:
                 assert "check_request_bytes" not in limits

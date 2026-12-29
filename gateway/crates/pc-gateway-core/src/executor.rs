@@ -27,7 +27,7 @@ use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
 use crate::replay_cache::{
     fingerprint, message_anchor, ConstrainedRecovery, ManagedKey, ManagedPrepare, PreparedBlock,
-    ReplayCache, MAX_REPLAY_MS,
+    ReplayCache, TurnKey, MAX_REPLAY_MS,
 };
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
@@ -91,6 +91,7 @@ pub struct ManagedCall {
     /// The host marked this request as a non-turn (`X-PowerContext-Turn: internal`).
     pub internal: bool,
     pub prepared_contexts: Vec<PreparedContextLocation>,
+    pub epoch: Option<crate::EpochGuard>,
     /// 调用方能在响应到达时接收它的出口。只有 Core 对这次请求许可提前交付时才会用到；用到时，返回的
     /// [`ManagedOutcome`] 说明放行记录与沉淀的结果，响应正文已经从这个出口交付。
     pub live: Option<pc_gateway_transport::LiveOutput>,
@@ -388,8 +389,20 @@ where
         model: &str,
         exceeds: bool,
     ) -> bool {
+        self.omit_turn_guidance_with_epoch(scope, id, anchor, model, exceeds, None)
+    }
+
+    pub fn omit_turn_guidance_with_epoch(
+        &self,
+        scope: &str,
+        id: &str,
+        anchor: u64,
+        model: &str,
+        exceeds: bool,
+        epoch: Option<&crate::EpochGuard>,
+    ) -> bool {
         self.replays
-            .omit_guidance(scope, id, anchor, model, exceeds)
+            .omit_guidance(|| TurnKey::new(scope, id, anchor, epoch), model, exceeds)
     }
 
     pub fn capture_stats(&self) -> CaptureStats {
@@ -457,15 +470,26 @@ where
 
     /// Commit handoff under the same lock used to close admission. Constructing the
     /// transport future is the public transport boundary; no async wait holds the lock.
+    #[allow(clippy::too_many_arguments)]
     async fn send_attempt(
         &self,
         send: AdmittedSend,
         has_context: bool,
         requested_chat_choices: Option<u64>,
         continuation: Option<pc_gateway_transport::Continuation>,
+        valid_until_ms: Option<u64>,
         execution: &mut Execution,
         recording: &mut CallRecorder<'_>,
     ) -> Result<SendOutcome, ManagedOutcome> {
+        if valid_until_ms.is_some_and(|deadline| now_ms() >= deadline) {
+            return Err(ManagedOutcome::AdmissionExpired);
+        }
+        if let Some(epoch) = &mut execution.epoch {
+            epoch.sending().await.map_err(epoch_outcome)?;
+        }
+        if valid_until_ms.is_some_and(|deadline| now_ms() >= deadline) {
+            return Err(ManagedOutcome::AdmissionExpired);
+        }
         let evidence = recording.sink();
         let timer;
         let work = {
@@ -627,9 +651,11 @@ where
             },
             call.internal,
         );
+        let mut call = call;
         let mut execution = control.start();
+        execution.epoch = call.epoch.take();
         let lifecycle = execution.lifecycle();
-        let outcome = match lifecycle
+        let mut outcome = match lifecycle
             .run(self.execute(
                 call,
                 renderer,
@@ -649,6 +675,24 @@ where
         if let ManagedOutcome::Withheld { retryable, .. } = &outcome {
             evidence.record_withhold(*retryable);
         }
+        if let Some(epoch) = execution.epoch.take() {
+            let send_state = lifecycle.observation().snapshot().model_send;
+            if matches!(outcome, ManagedOutcome::Released { .. }) {
+                let expired = || {
+                    execution
+                        .release_deadline_ms
+                        .is_some_and(|deadline| now_ms() >= deadline)
+                };
+                if expired() {
+                    let _ = epoch.finish(send_state, false).await;
+                    outcome = ManagedOutcome::AdmissionExpired;
+                } else {
+                    lifecycle.retain_epoch_until_delivery(epoch);
+                }
+            } else if let Err(error) = epoch.finish(send_state, false).await {
+                outcome = epoch_outcome(error);
+            }
+        }
         recording.finish(&outcome);
         execution.finish(&outcome);
         outcome
@@ -665,6 +709,14 @@ where
     ) -> ManagedOutcome {
         if let Err(stop) = self.attempt_checkpoint(execution) {
             return stop;
+        }
+        if let Some(epoch) = &execution.epoch {
+            if let Err(error) = epoch.preparing().await {
+                return epoch_outcome(error);
+            }
+            if let Err(stop) = execution.checkpoint() {
+                return stop;
+            }
         }
         let mut call = call;
         // Preserve the uninjected request for replay, capture and explicitly permitted
@@ -685,25 +737,31 @@ where
             CallPurpose::Disambiguation => (None, None, 1),
         };
 
-        let conversation = call.conversation_id.clone();
-        let identity = conversation.as_deref().or(replay_identity);
+        let identity = call.conversation_id.as_deref().or(replay_identity);
         let turn = identity.and_then(|id| {
             let anchor = match guidance_anchor {
                 Some(anchor) => anchor,
                 None if call.inject_context => message_anchor(&pristine_request)?,
                 None => return None,
             };
-            Some((id, anchor))
+            Some(TurnKey::new(
+                &call.scope_id,
+                id,
+                anchor,
+                execution.epoch.as_ref(),
+            ))
         });
         let independent = self.independent();
         let mut original = None;
         let mut managed_key = None;
         let mut parent_tool = None;
-        let replay = match turn.filter(|_| call.inject_context) {
-            None => None,
-            Some(turn) if independent => Some(turn),
-            Some((id, anchor)) => {
-                let user = fingerprint((anchor, call.include_code, conversation.is_some()));
+        let turn = match turn {
+            Some(turn) if call.inject_context && !independent => {
+                let user = fingerprint((
+                    turn.anchor,
+                    call.include_code,
+                    call.conversation_id.is_some(),
+                ));
                 let key = if kind == TurnKind::UserTurn {
                     // Only initial requests share by rendered budget. A tool result can
                     // legitimately change or omit the original tool definitions.
@@ -714,13 +772,16 @@ where
                 } else {
                     parent_tool = crate::transcript::parent_tool(&pristine_request);
                     self.replays
-                        .continuation_key(&call.scope_id, id, user, parent_tool)
+                        .continuation_key(&turn, user, parent_tool)
                         .await
                 };
-                managed_key = key.map(|key| (id, key));
-                key.map(|key| (id, key.anchor))
+                managed_key = key;
+                key.map(|key| turn.for_branch(key))
             }
+            other => other,
         };
+        let replay = turn.as_ref().filter(|_| call.inject_context);
+        let managed_key = replay.zip(managed_key);
         let mut refreshed = false;
         let optional_recall =
             !independent && call.inject_context && call.prepared_contexts.is_empty();
@@ -734,16 +795,15 @@ where
             reprepare: false,
             rewritten_query: None,
             query_evidence: (self.context_disambiguation
+                && execution.epoch.is_none()
                 && matches!(purpose, CallPurpose::Turn { .. })
                 && kind == TurnKind::UserTurn
                 && !call.internal)
                 .then_some(evidence),
         };
-        let mut branch = turn.filter(|_| independent).map(|(id, anchor)| {
+        let mut branch = turn.as_ref().filter(|_| independent).map(|key| {
             self.replays.branch(
-                &call.scope_id,
-                id,
-                anchor,
+                key,
                 (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
                 call.live
                     .as_ref()
@@ -815,8 +875,8 @@ where
                 // Never truncate an image, user text or tool output to fit optional recall.
                 call.request = pristine_request.clone();
                 call.prepared_contexts.clear();
-                if let Some((id, anchor)) = replay {
-                    self.replays.omit(&call.scope_id, id, anchor);
+                if let Some(key) = replay {
+                    self.replays.omit(key);
                 }
                 if let Ok(original) = renderer.render(&call.request, None) {
                     payload = original;
@@ -945,15 +1005,9 @@ where
                         refreshed = true;
                         recall.reprepare = true;
                         evidence.record_context_refresh();
-                        if let (Some((conversation, anchor)), Some(context)) =
-                            (replay, call.prepared_contexts.last())
+                        if let (Some(key), Some(context)) = (replay, call.prepared_contexts.last())
                         {
-                            self.replays.forget(
-                                &call.scope_id,
-                                conversation,
-                                anchor,
-                                Some(&context.binding),
-                            );
+                            self.replays.forget(key, Some(&context.binding));
                         }
                         call.request = pristine_request.clone();
                         call.prepared_contexts.clear();
@@ -964,9 +1018,8 @@ where
                     }
                 },
             };
-            if let (Some((id, anchor)), Some(context)) = (replay, call.prepared_contexts.last()) {
-                self.replays
-                    .admit(&call.scope_id, id, anchor, &context.binding);
+            if let (Some(key), Some(context)) = (replay, call.prepared_contexts.last()) {
+                self.replays.admit(key, &context.binding);
             }
             evidence.record_admission(
                 call.prepared_contexts.len(),
@@ -1036,12 +1089,11 @@ where
                 let pending = managed_key
                     .filter(|_| !without_recall)
                     .zip(send.live.as_ref())
-                    .map(|((id, mut key), live)| {
+                    .map(|((turn, mut key), live)| {
                         if let Some(recovery) = &constrained {
                             key.budget = recovery.budget;
                         }
-                        self.replays
-                            .pending_release(&call.scope_id, id, key, live.progress())
+                        self.replays.pending_release(turn, key, live.progress())
                     });
 
                 let outcome = match self
@@ -1057,6 +1109,7 @@ where
                             scope_id: call.scope_id.clone(),
                             conversation_id: call.conversation_id.clone(),
                         }),
+                        current.map(|admission| admission.valid_until_ms),
                         execution,
                         recording,
                     )
@@ -1155,6 +1208,11 @@ where
         if let Err(stop) = execution.checkpoint() {
             return stop;
         }
+        if let Some(epoch) = &execution.epoch {
+            if let Err(error) = epoch.before_release().await {
+                return epoch_outcome(error);
+            }
+        }
         let original_body = raw.body.clone();
         let raw = match restore_protocol_response(&call.request, renderer, raw, independent) {
             Ok(raw) => raw,
@@ -1177,6 +1235,19 @@ where
                     // The model already received the request, so never retry it.
                     if list_key == "messages" && call.request.stream && !state.complete {
                         return ManagedOutcome::SendIndeterminate;
+                    }
+                }
+                // An SSE EOF without the protocol terminal event is uncertain even
+                // though the HTTP exchange succeeded. Never authorize its release.
+                if execution.epoch.is_some()
+                    && call.request.stream
+                    && recording.stream_ended() == Some(false)
+                {
+                    return ManagedOutcome::SendIndeterminate;
+                }
+                if let Some(epoch) = &mut execution.epoch {
+                    if let Err(error) = epoch.release_authorized().await {
+                        return epoch_outcome(error);
                     }
                 }
                 let terminal = recording.stream_terminal().unwrap_or(state.terminal)
@@ -1218,6 +1289,10 @@ where
                         );
                     }
                 }
+            } else if let Some(epoch) = &mut execution.epoch {
+                if let Err(error) = epoch.release_authorized().await {
+                    return epoch_outcome(error);
+                }
             }
             return ManagedOutcome::Released {
                 binding: None,
@@ -1227,6 +1302,15 @@ where
             };
         };
         let send_binding_for_release = admission.binding;
+        let incomplete_epoch_stream = execution.epoch.is_some()
+            && (200..300).contains(&raw.status)
+            && call.request.stream
+            && !crate::transcript::stream_protocol_complete(
+                &raw.body,
+                &raw.content_type,
+                list_key,
+                requested_choices.unwrap_or(1),
+            );
         let release_body = match String::from_utf8(raw.body.clone().to_vec()) {
             Ok(text) => text,
             Err(_) => {
@@ -1272,11 +1356,30 @@ where
                 self.gate.check(release_check).await
             };
             recording.release_decision();
+            let verdict = verdict.map_err(|error| {
+                check_outcome(error, recording, "before_release", &call.target_profile)
+            });
+            if let Some(epoch) = &mut execution.epoch {
+                let refused = match &verdict {
+                    Ok(result) => {
+                        result.phase == CheckPhase::BeforeRelease
+                            && result.schema == pc_gateway_types::CONTEXT_CHECK_SCHEMA
+                            && matches!(
+                                result.decision,
+                                CheckDecision::Block | CheckDecision::Withhold
+                            )
+                    }
+                    Err(outcome) => matches!(outcome, ManagedOutcome::GateRejected { .. }),
+                };
+                if refused && !incomplete_epoch_stream {
+                    epoch.release_refused();
+                }
+            }
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
             return match verdict {
-                Err(e) => check_outcome(e, recording, "before_release", &call.target_profile),
+                Err(outcome) => outcome,
                 Ok(result) => match result.decision {
                     CheckDecision::Allow => {
                         // Release requires its own valid admission under the configured mode.
@@ -1294,9 +1397,21 @@ where
                         if now_ms() >= release_deadline {
                             return ManagedOutcome::AdmissionExpired;
                         }
+                        execution.release_deadline_ms = Some(release_deadline);
                         if inspect_original {
                             inspect_original = false;
                             continue;
+                        }
+                        if let Some(epoch) = &mut execution.epoch {
+                            if incomplete_epoch_stream {
+                                return ManagedOutcome::SendIndeterminate;
+                            }
+                            if let Err(error) = epoch.release_authorized().await {
+                                return epoch_outcome(error);
+                            }
+                        }
+                        if now_ms() >= release_deadline {
+                            return ManagedOutcome::AdmissionExpired;
                         }
                         // 同一回合的不同终止记录各自沉淀；工具循环的中间响应不沉淀。
                         // 记录取自注入前的请求，不含准备结果（防止旧记忆被当成新用户证据）。
@@ -1367,7 +1482,7 @@ where
                         if let Err(stop) = execution.checkpoint() {
                             return stop;
                         }
-                        if let Some((id, key)) = managed_key.filter(|_| {
+                        if let Some((turn, key)) = managed_key.filter(|_| {
                             !without_recall
                                 && (200..300).contains(&raw.status)
                                 && recording.stream_complete() != Some(false)
@@ -1384,7 +1499,7 @@ where
                                 .tools
                             };
                             self.replays.record_release(
-                                (&call.scope_id, id),
+                                turn,
                                 key,
                                 parent_tool,
                                 sent_block.as_ref(),
@@ -1442,7 +1557,7 @@ where
         &self,
         call: &ManagedCall,
         policy: &mut RecallPolicy<'_>,
-        replay: Option<(&str, u64)>,
+        replay: Option<&TurnKey>,
         renderer: &R,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
@@ -1458,18 +1573,12 @@ where
         // Both the leader and waiters must recheck validity after the await.
         // A failed renewal never extends a binding or revives a rejected one.
         let renewal_fallback = || {
-            let (id, anchor) = replay.filter(|_| continuation_only)?;
-            self.replays
-                .get(&call.scope_id, id, anchor, now_ms())
-                .flatten()
+            let key = replay.filter(|_| continuation_only)?;
+            self.replays.get(key, now_ms()).flatten()
         };
         let cached = match replay {
-            Some((id, anchor)) if managed_prepare => {
-                match self
-                    .replays
-                    .managed_prepare(&call.scope_id, id, anchor, continuation_only)
-                    .await
-                {
+            Some(key) if managed_prepare => {
+                match self.replays.managed_prepare(key, continuation_only).await {
                     ManagedPrepare::Replay(value) => Some(value),
                     ManagedPrepare::Miss => None,
                     ManagedPrepare::Leader(guard, rewrite) => {
@@ -1492,7 +1601,7 @@ where
                     }
                 }
             }
-            Some((id, anchor)) => self.replays.get(&call.scope_id, id, anchor, now_ms()),
+            Some(key) => self.replays.get(key, now_ms()),
             None => None,
         };
         if cached.is_none() && leader.is_none() && continuation_only {
@@ -1545,6 +1654,7 @@ where
                     return None;
                 };
                 let decision = if self.context_disambiguation
+                    && execution.epoch.is_none()
                     && !policy.reprepare
                     && policy.kind == TurnKind::UserTurn
                     && !call.internal
@@ -1625,7 +1735,7 @@ where
                     }
                 };
                 match replay {
-                    Some((conversation, anchor)) => {
+                    Some(key) => {
                         let now = now_ms();
                         let expires = if self.independent() {
                             // A deployment-authorized turn snapshot ends with the user turn.
@@ -1647,13 +1757,7 @@ where
                                 });
                             return prepared;
                         }
-                        self.replays.put_if_absent(
-                            &call.scope_id,
-                            conversation,
-                            anchor,
-                            prepared,
-                            expires,
-                        )
+                        self.replays.put_if_absent(key, prepared, expires)
                     }
                     None => prepared,
                 }
@@ -1672,6 +1776,7 @@ where
         let list_key = renderer.message_list_key();
         let auxiliary = ManagedCall {
             live: None,
+            epoch: None,
             scope_id: call.scope_id.clone(),
             target_profile: call.target_profile.clone(),
             request: auxiliary_request(&call.request, list_key),
@@ -1938,7 +2043,7 @@ where
             stream: call.request.stream,
         };
         let outcome = match self
-            .send_attempt(send, false, None, None, execution, recording)
+            .send_attempt(send, false, None, None, None, execution, recording)
             .await
         {
             Ok(outcome) => outcome,
@@ -2032,6 +2137,22 @@ fn restore_protocol_response<R: WireRenderer>(
 
 // Capacity failure withholds the incomplete body without clearing possible billing.
 // Other uncertain sends keep their existing indeterminate terminal; none is retried.
+pub fn epoch_outcome(error: crate::EpochError) -> ManagedOutcome {
+    match error {
+        crate::EpochError::Conflict => ManagedOutcome::GateRejected {
+            status: 409,
+            code: Some("epoch_conflict".into()),
+            reason_codes: vec!["epoch_conflict".into()],
+        },
+        crate::EpochError::StaleGeneration => {
+            ManagedOutcome::GatePaused("gateway_restart_required".into())
+        }
+        crate::EpochError::Unavailable | crate::EpochError::Malformed => {
+            ManagedOutcome::GatePaused("epoch_state_unavailable".into())
+        }
+    }
+}
+
 fn indeterminate_outcome(reason: SendIndeterminateReason) -> ManagedOutcome {
     match reason {
         SendIndeterminateReason::BufferLimitExceeded => ManagedOutcome::Withheld {
@@ -2306,6 +2427,7 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
                 &mut execution,
                 &mut recording,
             )
@@ -2322,6 +2444,7 @@ mod tests {
             .send_attempt(
                 send("https://unattempted.example/model"),
                 false,
+                None,
                 None,
                 None,
                 &mut execution,
