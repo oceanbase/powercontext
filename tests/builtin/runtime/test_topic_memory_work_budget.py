@@ -17,9 +17,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import subprocess
 import sys
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
@@ -33,8 +34,9 @@ from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WIND
 from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGenerationError, TopicMemoryProbeOutput
 from powercontext.builtin.inference import GenerationResult, TokenEstimator, character_token_estimator
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
-from powercontext.builtin.inference.recovery import DependencyInterrupted, processing_calls
+from powercontext.builtin.inference.recovery import DependencyInterrupted, bind_child, model_call, processing_calls
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
+from powercontext.builtin.persistence.dependency_recovery import read_states, report
 from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
@@ -47,6 +49,7 @@ from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_TOKENS,
     TopicMemoryWorkBudget,
     record_topic_memory_interruption,
+    spent_attempts,
 )
 from powercontext.builtin.persistence.topic_memory_recovery import read_topic_memory_processing_status
 from powercontext.builtin.processing_diagnostics import (
@@ -54,7 +57,7 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingStage,
     classify_processing_error,
 )
-from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingWorkerOutcome
+from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingWorkerOutcome, _read_worker_result
 from powercontext.builtin.runtime.composition import (
     BuiltinConfigurationError,
     _artifact_processing_bindings,
@@ -81,6 +84,7 @@ from powercontext.builtin.sources import (
 )
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import SOURCE_ADAPTERS
+from tests.builtin.runtime.test_cluster_recovery import _controller, _expire
 from tests.builtin.runtime.test_topic_memory_processing import _assignment, _repositories, _stages
 from tests.processing_claims import claim_intent, hold_claim
 
@@ -103,7 +107,7 @@ class _FastProbe:
         return GenerationResult(output=TopicMemoryProbeOutput())
 
 
-def _processor(profile, sources, topics, fake, *, limit=100_000, requests=2, reserve=None):
+def _processor(profile, sources, topics, fake, *, limit=100_000, requests=2, reserve=None, concurrency=1):
     stages = replace(
         _stages(probe=TopicMemoryProbeOutput(), global_output=None, limit=limit),
         probe=fake,
@@ -115,6 +119,7 @@ def _processor(profile, sources, topics, fake, *, limit=100_000, requests=2, res
         sources=sources,
         topics=topics,
         stages=stages,
+        generation_concurrency=concurrency,
         publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
     )
 
@@ -996,6 +1001,95 @@ def test_topic_interruption_preserves_costs_and_is_fenced_by_attempt_claim_and_a
             row = await _row(profile)
             assert row["attempts"] == 1 and row["requests"] == 4 and row["tokens"] == 40
             assert row["last_error_code"] is None and row["attempt_id"] != current.attempt_id
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@asynccontextmanager
+async def _worker_channel(control):
+    parent, child = socket.socketpair()
+    with parent, child, bind_child(child):
+        parent.setblocking(False)
+        reader = asyncio.create_task(_read_worker_result(parent, control))
+        try:
+            yield
+        finally:
+            reader.cancel()
+            with suppress(asyncio.CancelledError):
+                await reader
+
+
+@pytest.mark.parametrize("cluster", [False, True], ids=["node", "cluster"])
+@pytest.mark.parametrize("fails", [False, True], ids=["recovered", "still-down"])
+def test_parallel_probes_share_the_last_attempt_and_let_one_recovery_trial_finish(tmp_path, cluster, fails):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+
+    async def scenario():
+        manager, profile, _, topics = await _repositories(
+            SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'trial.db'}")
+        )
+        try:
+            sources, assignment = await _capture(profile, metadata={"text": "界" * 3500})
+            for _ in range(2):
+                prior = _allowance(profile)
+                await prior.reserve(requests=1, tokens=500)
+                await prior.record_failure("prior_business")
+            db = profile.database
+            db.processing_recovery = control = _controller(db)
+            target = control.targets["generation"]
+            key = target.key
+            assert key is not None
+            if cluster:
+                async with db.transaction() as connection:
+                    await report(connection, key, identity="absent", result="shared")
+                await control.prime()
+                await _expire(db, key)
+                await control.refresh()
+            else:
+                async with processing_calls(db):
+                    for _ in range(3):
+                        with pytest.raises(DependencyInterrupted):
+                            async with model_call("generation"):
+                                raise exc.ModelHTTPError(503, "fixture")
+                target.model.until = 0
+
+            class Probe(_FastProbe):
+                async def generate(self, value, /):
+                    async with model_call("generation"):
+                        result = await super().generate(value)
+                        if self.calls == 1:
+                            row = await _row(profile)
+                            assert row["attempts"] == 3 and row["requests"] == 4
+                            if fails:
+                                raise exc.ModelHTTPError(503, "fixture")
+                        return result
+
+            probe = Probe()
+            processor = _processor(profile, sources, topics, probe, limit=1000, concurrency=2)
+            async with _worker_channel(control):
+                if fails:
+                    with pytest.raises(DependencyInterrupted) as interrupted:
+                        await processor.process(assignment)
+                    assert interrupted.value.reason == "5xx" and probe.calls == 1
+                    # Cancelling the sibling must not lose the stage report on the shared socket.
+                    assert target.stages["probe"].count == 1
+                    assert interrupted.value.attempt_id is not None
+                    allowance = _allowance(profile)
+                    allowance.attempt_id = interrupted.value.attempt_id
+                    async with db.transaction() as connection:
+                        await _interrupt(connection, allowance, "probe")
+                    row = await _row(profile)
+                    assert spent_attempts(row) == 2 and row["requests"] == 4 and row["tokens"] == 3500
+                    await _assert_unpublished(profile, topics)
+                else:
+                    assert (await processor.process(assignment)).outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+                    assert probe.calls > 1 and (await _cursor(profile)).cursor.sequence == 1
+            if cluster:
+                async with db.transaction() as connection:
+                    rows, _ = await read_states(connection, (key,))
+                assert rows[key].state.phase == ("cooldown" if fails else "healthy")
         finally:
             await manager.__aexit__(None, None, None)
 

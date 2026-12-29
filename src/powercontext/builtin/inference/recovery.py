@@ -23,8 +23,8 @@ import socket
 import ssl
 import struct
 import time
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
@@ -182,30 +182,47 @@ class _WorkerControl:
         async with self.lock:
             if self.closed:
                 raise DependencyInterrupted("control")
-            encoded = json.dumps({"op": op, **data}, allow_nan=False).encode()
-            if len(encoded) > 65536:
-                raise DependencyInterrupted("control")
-            previous = self.channel.gettimeout()
+            window = _window.get()
+            if window is None or window.admission is None:
+                return await self._exchange(op, data)
+
+            # A failed batch cancels its siblings. Drain an in-flight reply before
+            # reusing the socket for the final stage report. Never shield a model call.
+            exchange = asyncio.create_task(self._exchange(op, data))
             try:
-                self.channel.setblocking(False)
-                async with asyncio.timeout(5):
-                    frame = struct.pack("!Q", len(encoded) | (1 << 63)) + encoded
-                    await asyncio.get_running_loop().sock_sendall(self.channel, frame)
-                    (size,) = struct.unpack("!Q", await self._read(8))
-                    reply = json.loads(await self._read(size))
+                return await asyncio.shield(exchange)
             except asyncio.CancelledError:
-                self.closed = True
+                with suppress(DependencyInterrupted):
+                    reply = await exchange
+                    if op == "prepare" and "token" in reply:
+                        await self._exchange(
+                            "finish", {"token": reply["token"], "trial": None, "result": "unused", "retry_after": 0}
+                        )
                 raise
-            except (ValueError, EOFError, OSError) as exc:
-                self.closed = True
-                raise DependencyInterrupted("control") from exc
-            finally:
-                self.channel.settimeout(previous)
-            if "denied" in reply:
-                raise DependencyInterrupted(
-                    reply["denied"], stage=reply.get("stage"), capability=reply.get("capability")
-                )
-            return reply
+
+    async def _exchange(self, op: str, data: dict[str, Any]) -> dict[str, Any]:
+        encoded = json.dumps({"op": op, **data}, allow_nan=False).encode()
+        if len(encoded) > 65536:
+            raise DependencyInterrupted("control")
+        previous = self.channel.gettimeout()
+        try:
+            self.channel.setblocking(False)
+            async with asyncio.timeout(5):
+                frame = struct.pack("!Q", len(encoded) | (1 << 63)) + encoded
+                await asyncio.get_running_loop().sock_sendall(self.channel, frame)
+                (size,) = struct.unpack("!Q", await self._read(8))
+                reply = json.loads(await self._read(size))
+        except asyncio.CancelledError:
+            self.closed = True
+            raise
+        except (ValueError, EOFError, OSError) as exc:
+            self.closed = True
+            raise DependencyInterrupted("control") from exc
+        finally:
+            self.channel.settimeout(previous)
+        if "denied" in reply:
+            raise DependencyInterrupted(reply["denied"], stage=reply.get("stage"), capability=reply.get("capability"))
+        return reply
 
 
 _child: ContextVar[Control | None] = ContextVar("processing_child_control", default=None)
@@ -235,6 +252,7 @@ async def processing_calls(database: object) -> AsyncIterator[None]:
 
 @dataclass(slots=True)
 class _Window:
+    admission: asyncio.Lock | None
     identity: str = field(default_factory=lambda: uuid4().hex)
     results: dict[tuple[str, str], str] = field(default_factory=dict)
     epochs: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -244,8 +262,8 @@ _window: ContextVar[_Window | None] = ContextVar("processing_topic_window", defa
 
 
 @asynccontextmanager
-async def topic_window() -> AsyncIterator[None]:
-    window = _Window()
+async def topic_window(*, parallel: bool = False) -> AsyncIterator[None]:
+    window = _Window(asyncio.Lock() if parallel else None)
     token = _window.set(window)
     active = _active.set(_child.get() or _active.get())
     try:
@@ -328,22 +346,39 @@ async def _prepare(capability: str, stage: str | None, batches: int) -> Permit:
 
 
 @asynccontextmanager
-async def topic_stage(stage: str, *, capability: str = "generation", batches: int = 1) -> AsyncIterator[Permit]:
-    try:
-        permit = await _prepare(capability, stage, batches)
-    except DependencyInterrupted:
-        # An earlier batch cannot establish the health of an unfinished stage.
-        window = _window.get()
-        if window and window.results.get((capability, stage)) == "success":
-            window.results[capability, stage] = "unused"
-        raise
-    token = _stage.set(permit)
-    try:
-        yield permit
-    finally:
-        _stage.reset(token)
-        if not permit.used:
-            await permit.finish("unused")
+async def topic_stage(
+    stage: str,
+    *,
+    capability: str = "generation",
+    batches: int = 1,
+    reserve: Callable[[Permit], Awaitable[None]] | None = None,
+) -> AsyncIterator[Permit]:
+    window = _window.get()
+    async with AsyncExitStack() as admission:
+        # Parallel batches share one attempt. Let its first reservation commit and
+        # finish updating the in-memory budget before another batch can start.
+        if window and window.admission is not None and reserve is not None:
+            await admission.enter_async_context(window.admission)
+        try:
+            permit = await _prepare(capability, stage, batches)
+        except DependencyInterrupted:
+            # An earlier batch cannot establish the health of an unfinished stage.
+            if window and window.results.get((capability, stage)) == "success":
+                window.results[capability, stage] = "unused"
+            raise
+        token = _stage.set(permit)
+        try:
+            if reserve is not None:
+                await reserve(permit)
+            # Healthy calls can overlap. A sibling denied by an active trial
+            # would cancel the trial itself when the parallel group unwinds.
+            if not permit.data.get("exclusive"):
+                await admission.aclose()
+            yield permit
+        finally:
+            _stage.reset(token)
+            if not permit.used:
+                await permit.finish("unused")
 
 
 @dataclass(slots=True)

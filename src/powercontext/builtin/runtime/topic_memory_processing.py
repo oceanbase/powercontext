@@ -103,6 +103,7 @@ from powercontext.builtin.inference.budget import TOPIC_MEMORY_STAGES, plan_embe
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.inference.recovery import (
     DependencyInterrupted,
+    Permit,
     preflight,
     topic_stage,
     topic_window,
@@ -670,7 +671,7 @@ class TopicMemoryProcessor:
                 projected = await _project_window(stored, self._sources)
                 operations: tuple[PreparedTopicMemoryOperation, ...] = ()
                 if projected:
-                    async with topic_window():
+                    async with topic_window(parallel=self._concurrency > 1):
                         await self._preflight_hint(hint, projected)
                         proposals, candidates = await self._generate(assignment.scope_id, projected)
                         operations = await self._prepare_operations(
@@ -749,10 +750,13 @@ class TopicMemoryProcessor:
             reserve = max(1, self._stages.input_tokens_limit // 4)
         limit = self._stages.input_limit(stage)
         capacity = limit + reserve
-        async with topic_stage(stage) as guard:
+
+        async def charge(guard: Permit) -> None:
             await self._reserve(
                 requests=self._stages.max_requests, tokens=self._stages.max_requests * capacity, authorize=guard.reserve
             )
+
+        async with topic_stage(stage, reserve=charge):
             yield
 
     def _estimate_stage_input(self, value: BaseModel, stage: str) -> int:

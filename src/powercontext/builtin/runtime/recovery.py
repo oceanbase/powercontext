@@ -521,6 +521,8 @@ class RecoveryController:
         target.model.acquire(token, expires)
         data: dict[str, Any] = {"token": token, "until": target.valid_until if target.key else expires}
         if stage and window:
+            if call.cluster or target.model.owner == token or target.path.owner == token:
+                data["exclusive"] = True
             gate = target.stages.setdefault(stage, _Gate())
             gate.acquire(window, now + self.stage_timeout + 60)
             call.window = window
