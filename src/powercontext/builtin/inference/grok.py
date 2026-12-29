@@ -33,14 +33,13 @@ from typing import Any
 import httpx2
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.httpx_client import AsyncOAuth2Client
-from filelock import AsyncFileLock, AsyncSoftFileLock, Timeout
 from openai import AsyncOpenAI
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.profiles.grok import grok_model_profile
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from typing_extensions import override
 
-from powercontext.builtin.inference.oauth import apply_oauth_token, atomic_save_json
+from powercontext.builtin.inference.oauth import apply_oauth_token, atomic_save_json, credential_lock
 
 _ISSUER = "https://auth.x.ai"
 _CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
@@ -77,17 +76,7 @@ class GrokCliAuth(httpx2.Auth):
         try:
             data, stored = self._read()
             if self._expires_at(stored) <= self._clock() + 60:
-                lock = AsyncFileLock(
-                    self._path.with_name("auth.json.lock"),
-                    timeout=30,
-                    mode=0o600,
-                    run_in_executor=False,
-                    fallback_to_soft=False,
-                )
-                if isinstance(lock, AsyncSoftFileLock):
-                    message = "Grok credential renewal requires an OS file lock"
-                    raise UserError(message)
-                async with lock:
+                async with credential_lock(self._path.with_name("auth.json.lock")):
                     # Another process may have spent the single-use refresh grant.
                     data, stored = self._read()
                     if self._expires_at(stored) <= self._clock() + 60:
@@ -95,7 +84,7 @@ class GrokCliAuth(httpx2.Auth):
                         data[_SCOPE] = replacement
                         self._save(data)
                         stored = replacement
-        except (OSError, Timeout, ValueError, TypeError, OverflowError):
+        except (OSError, ValueError, TypeError, OverflowError):
             message = "Grok CLI credentials are unavailable or malformed; run grok login"
             raise UserError(message) from None
         apply_oauth_token(request, {"access_token": stored["key"], "token_type": "Bearer"})

@@ -23,18 +23,20 @@ no-replay contract without depending on that private lifecycle.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx2
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.httpx_client import AsyncOAuth2Client, OAuth2Auth
-from filelock import AsyncFileLock, AsyncSoftFileLock, BaseAsyncFileLock
+from filelock import AsyncFileLock, AsyncSoftFileLock
 from pydantic import BaseModel, Field, field_validator
 from pydantic_ai.exceptions import UserError
 
@@ -101,6 +103,30 @@ def complete_token_response(response: httpx2.Response) -> httpx2.Response:
     return response
 
 
+@asynccontextmanager
+async def credential_lock(path: Path) -> AsyncIterator[None]:
+    lock = AsyncFileLock(path, timeout=30, mode=0o600, run_in_executor=False, fallback_to_soft=False)
+    if isinstance(lock, AsyncSoftFileLock):
+        message = "Credential updates require operating-system file locks"
+        raise UserError(message)
+    try:
+        acquired = await lock.acquire()
+    except OSError as error:
+        if error.errno in {
+            errno.ENOSYS,
+            getattr(errno, "ENOTSUP", errno.ENOSYS),
+            getattr(errno, "EOPNOTSUPP", errno.ENOSYS),
+        }:
+            message = (
+                "The credential directory does not support native file locks. Use a filesystem that supports them."
+            )
+        else:
+            message = "Could not acquire the credential file lock. Check directory access and try again."
+        raise UserError(message) from None
+    async with acquired:
+        yield
+
+
 class OAuthCredentialsFile:
     """The PowerContext-owned file format shared by the coding device grants.
 
@@ -116,11 +142,6 @@ class OAuthCredentialsFile:
         self.path = path
         self._subscription = subscription
         self._clock = clock
-
-    def _lock(self) -> BaseAsyncFileLock:
-        return AsyncFileLock(
-            self.path.with_suffix(".lock"), timeout=30, mode=0o600, run_in_executor=False, fallback_to_soft=False
-        )
 
     def _read(self) -> dict[str, Any]:
         data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -140,7 +161,7 @@ class OAuthCredentialsFile:
         try:
             data = self._read()
             if data["expires_at"] <= self._clock() + 60:
-                async with self._lock():
+                async with credential_lock(self.path.with_suffix(".lock")):
                     data = self._read()
                     if data["expires_at"] <= self._clock() + 60:
                         token = _TokenResponse.model_validate(await refresh(data)).model_dump()
@@ -163,7 +184,7 @@ class OAuthCredentialsFile:
                 "expires_at": self._clock() + float(token["expires_in"]),
             }
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            async with self._lock():
+            async with credential_lock(self.path.with_suffix(".lock")):
                 self.require_new()
                 atomic_save_json(self.path, data)
         except (OSError, TimeoutError, ValueError, KeyError, TypeError):
