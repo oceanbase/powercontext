@@ -449,6 +449,7 @@ async def test_member_shares_and_manages_project_subscriptions(tmp_path: Path, c
         await _login(page, EMAIL, password, personal_scope=scope)
         assert (await admin.get("/dashboard/sharing/options?slug=example&mode=source")).status_code in (401, 403)
         await page.get_by_role("link", name="Memory sharing").click()
+        await expect(page.locator("#my-id")).not_to_be_empty()
         member_id = await page.locator("#my-id").inner_text()
         await page.get_by_role("button", name="New share").click()
         await page.get_by_label("Share name").fill("Load testing")
