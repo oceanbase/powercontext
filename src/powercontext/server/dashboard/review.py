@@ -54,8 +54,7 @@ async def load_review(api: DashboardAPI, request: Request, ctx: dict[str, Any]) 
         grouped: dict[str, list[dict[str, Any]]] = {}
         for item in result["candidates"]:
             grouped.setdefault(item["candidate_kind"], []).append(item)
-        # The inbox keeps both group headings visible so an empty group is
-        # distinguishable from a filtered page.
+        # Keep both groups for an unfiltered page, even when only one has candidates.
         for candidate_kind in ("artifact", "tag") if kind == "all" else (kind,):
             view["sections"].append({
                 "kind": candidate_kind,

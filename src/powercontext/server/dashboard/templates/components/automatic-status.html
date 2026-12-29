@@ -16,15 +16,22 @@ limitations under the License.
 {% from 'components/artifact-type.html' import artifact_type %}
 <section class="card mb-4 automatic-status" aria-labelledby="automatic-status-heading">
   <style>
-    me .automatic-columns, me .automatic-row > summary { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(10rem, 1.2fr) minmax(8rem, 1fr) 3rem; gap: 1rem; align-items: center; }
-    me .automatic-columns { padding: .5rem 1.25rem; color: var(--tblr-secondary-color); font-size: .8rem; }
-    me .automatic-row { border-top: 1px solid var(--tblr-border-color); }
-    me .automatic-row > summary { padding: .875rem 1.25rem; cursor: pointer; list-style: none; }
+    me .automatic-columns, me .automatic-row > summary { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(10rem, 1.2fr) minmax(8rem, 1fr) 4rem; gap: 1rem; align-items: center; }
+    /* Align the status columns with the source text and ID below. */
+    @media (min-width: 1100px) {
+      me .automatic-columns, me .automatic-row > summary { grid-template-columns: 10.5rem minmax(0, 1fr) 18rem 4rem; }
+    }
+    me .automatic-columns { padding: .5rem 1rem; color: var(--tblr-secondary-color); font-size: .8rem; }
+    me .automatic-columns { font-weight: 500; }
+    me .automatic-row > summary { padding: .5rem 1rem; min-height: 2.75rem; align-items: center; cursor: pointer; list-style: none; }
     me .automatic-row > summary::-webkit-details-marker { display: none; }
-    me .automatic-row > summary:hover, me .automatic-row[open] > summary { background: var(--tblr-bg-surface-secondary); }
+    me .automatic-row:is(:hover, [open]) > summary :is(.automatic-family, .automatic-more) { color: var(--tblr-primary); }
     me summary:focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: -2px; }
-    me .automatic-more { color: var(--tblr-primary); font-size: .8rem; }
-    me .automatic-detail { padding: 1rem 2rem; background: var(--tblr-bg-surface-secondary); border-top: 1px solid var(--tblr-border-color); }
+    me .automatic-family { font-weight: 600; }
+    me .automatic-input { font-variant-numeric: tabular-nums; }
+    me .automatic-input-state { margin-inline-start: .5rem; font-size: .8125rem; }
+    me .automatic-more { text-align: end; }
+    me .automatic-detail { padding: .5rem 1rem 1rem; }
     me .automatic-diagnosis { max-width: 64rem; margin-inline: auto; }
     me .automatic-facts { display: grid; grid-template-columns: 1fr 1.6fr 1.4fr 1fr; gap: 1.5rem; margin: 0 0 .875rem; }
     me .automatic-facts > div { min-width: 0; }
@@ -35,6 +42,7 @@ limitations under the License.
     me .automatic-guidance { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .4rem 1rem; margin: 0; font-size: .85rem; }
     me .automatic-guidance dt { color: var(--tblr-secondary-color); font-weight: normal; }
     me .automatic-guidance dd { margin: 0; overflow-wrap: anywhere; }
+    me .automatic-actions a:not(:hover, :focus-visible) { color: inherit; text-decoration: underline; text-underline-offset: .25rem; }
     me .automatic-actions { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-top: .75rem; font-size: .8rem; }
     me .automatic-evidence-panel { margin-left: auto; }
     me .automatic-evidence-panel > summary { cursor: pointer; color: var(--tblr-secondary-color); width: fit-content; }
@@ -46,10 +54,12 @@ limitations under the License.
       me .automatic-columns { display: none; }
       me .automatic-row > summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem; }
       me .automatic-family { grid-column: 1; }
+      me .automatic-input-state { margin: 0; }
+      me .automatic-input { display: flex; flex-wrap: wrap; gap: .25rem .5rem; }
       me .automatic-input { grid-column: 1; grid-row: 2; font-size: .85rem; }
-      me .automatic-executor { grid-column: 2; grid-row: 2; font-size: .85rem; }
+      me .automatic-executor { text-align: end; grid-column: 2; grid-row: 2; font-size: .85rem; }
       me .automatic-more { grid-column: 2; grid-row: 1; text-align: right; }
-      me .automatic-detail { padding: 1rem 1.25rem; }
+      me .automatic-detail { padding-top: .25rem; }
       me .automatic-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .875rem 1rem; font-size: .85rem; }
       me .automatic-position { font-size: 1rem; }
       me .automatic-guidance { gap: .4rem .75rem; }
@@ -73,10 +83,10 @@ limitations under the License.
   {% set recorded_reason = t.get('auto_block_' ~ status.block.error_code, t.get('processing_error_' ~ status.block.error_code)) if blocked else none %}
   <details class="automatic-row" data-auto-family="{{ row.family }}">
     <summary>
-      <span class="automatic-family">{{ artifact_type('atomic-memory' if row.family == 'memory' else row.family) }}{% if blocked %} <span class="badge bg-red-lt">{{ t.processing_topic_blocked }}</span>{% endif %}</span>
-      <span class="automatic-input">{% if row.error %}{{ t.auto_unavailable }}{% elif status.progress %}<span class="fw-medium">{{ status.progress.source_cursor }} / {{ status.progress.source_head }}</span><span class="text-secondary ms-2">{{ t.auto_unavailable if input_unavailable else t.auto_pending_inputs if status.progress.pending_inputs else t.auto_caught_up_short }}</span>{% else %}{{ t.unknown_value }}{% endif %}</span>
-      <span class="automatic-executor">{% if execution %}{{ t.get('auto_execution_' ~ execution.state, t.auto_unobserved) }}{% else %}<span class="text-secondary">{{ t.auto_unobserved }}</span>{% endif %}</span>
-      <span class="automatic-more">{{ t.home_record_details }} <span aria-hidden="true">⌄</span></span>
+      <span class="automatic-family">{{ artifact_type('atomic-memory' if row.family == 'memory' else row.family, language) }}{% if blocked %} <span class="badge bg-red-lt">{{ t.processing_topic_blocked }}</span>{% endif %}</span>
+      <span class="automatic-input">{% if row.error %}{{ t.auto_unavailable }}{% elif status.progress %}<span class="fw-medium">{{ status.progress.source_cursor }} / {{ status.progress.source_head }}</span><span class="automatic-input-state">{{ t.auto_unavailable if input_unavailable else t.auto_pending_inputs if status.progress.pending_inputs else t.auto_caught_up_short }}</span>{% else %}{{ t.unknown_value }}{% endif %}</span>
+      <span class="automatic-executor">{% if execution %}{{ t.get('auto_execution_' ~ execution.state, t.auto_unobserved) }}{% else %}{{ t.auto_unobserved }}{% endif %}</span>
+      <span class="automatic-more"><span class="visually-hidden">{{ t.home_record_details }}</span></span>
     </summary>
     <div class="automatic-detail">
       <div class="automatic-diagnosis">

@@ -14,17 +14,21 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 {% from 'components/artifact-type.html' import artifact_type %}
+<section class="card processing-records" aria-labelledby="processing-records-heading">
+<div class="card-header"><h2 class="card-title" id="processing-records-heading">{{ t.processing_sources }}</h2></div>
 <div id="automatic-source-list" class="table-responsive" role="region" aria-label="{{ t.processing_sources }}" tabindex="0">
 <table class="processing-sources-table">
-  <thead><tr><th scope="col">{{ t.processing_source_saved_time }}</th><th scope="col">{{ t.processing_table_source_id }}</th><th scope="col">{{ t.processing_table_original }}</th><th scope="col">{{ t.processing_source_type }}</th><th scope="col">{{ t.auto_related_artifacts }}</th><th scope="col">{{ t.home_record_action }}</th></tr></thead>
+  <thead><tr><th scope="col">{{ t.processing_source_saved_time }}</th><th scope="col">{{ t.processing_table_original }}</th><th scope="col">{{ t.processing_table_source_id }}</th><th scope="col">{{ t.auto_related_artifacts }}</th><th scope="col"><span class="visually-hidden">{{ t.home_record_action }}</span></th></tr></thead>
   <tbody>{% for item in processing_items %}
     <tr class="processing-source-row">
       <td>{% if item.saved_at %}<time>{{ item.saved_at|display_time }}</time>{% else %}<span class="text-secondary">{{ t.unknown_value }}</span>{% endif %}</td>
-      <td><span class="processing-source-id">{{ t.source_label }} #{{ item.position }}</span></td>
       <td><div class="processing-table-input">{{ item.preview }}</div></td>
-      <td>{{ t.processing_source_content if item.source_type == 'content' else item.source_type }}</td>
-      <td><div class="d-flex flex-wrap gap-1">{% for family in item.artifact_families or [] %}<a class="badge bg-green-lt" data-artifact-family="{{ family }}" href="{{ link(source_id=item.source_id, artifact_family=family, processing_artifacts_cursor=none, processing_artifacts_history=none, fragment='artifact-' ~ family) }}">{{ artifact_type(family) }}</a>{% else %}<span class="text-secondary">{{ 'Unknown' if item.artifact_families is none else 'None' }}</span>{% endfor %}</div></td>
-      <td><a class="btn btn-sm btn-primary" href="{{ link(source_id=item.source_id) }}">{{ t.home_record_details }}</a></td>
+      <td><span class="processing-source-id"><span class="visually-hidden">{{ t.source_label }} </span>#{{ item.position }}</span>
+        <span class="{{ 'visually-hidden' if item.source_type == 'content' else 'd-block small text-secondary' }}"><span class="visually-hidden">{{ t.processing_source_type }} </span>{{ t.processing_source_content if item.source_type == 'content' else item.source_type }}</span>
+      </td>
+      <td><div class="d-flex flex-wrap gap-1">{% for family in item.artifact_families or [] %}<a class="processing-family-link" data-artifact-family="{{ family }}" href="{{ link(source_id=item.source_id, artifact_family=family, processing_artifacts_cursor=none, processing_artifacts_history=none, fragment='artifact-' ~ family) }}">{{ artifact_type(family, language) }}</a>{% else %}<span class="text-secondary">{{ 'Unknown' if item.artifact_families is none else 'None' }}</span>{% endfor %}</div></td>
+      <td><a class="processing-details-link" href="{{ link(source_id=item.source_id) }}"><span class="visually-hidden">{{ t.home_record_details }} #{{ item.position }}</span></a></td>
     </tr>
   {% endfor %}</tbody>
 </table></div>
+</section>

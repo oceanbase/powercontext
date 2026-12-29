@@ -16,18 +16,14 @@ limitations under the License.
 {% if candidate.status == 'pending' %}
 {% set permissions = candidate.get('permissions') %}
 {% set decision_url = link('review/decision', candidate_id=candidate.candidate_id, candidate_kind=detail.kind, review_status=review.status, lang=language) %}
-<section class="card mb-3" aria-label="{{ t.review_decide }}">
-  <div class="card-header"><h2 class="card-title mb-0">{{ t.review_decide }}</h2></div>
-  <div class="card-body">
-    <p class="text-secondary small">{{ t.review_decision_version.format(version=candidate.version) }}</p>
-    {% if permissions is none or permissions.can_approve %}
-    <form method="post" action="{{ decision_url }}" hx-boost="false">
-      <input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="candidate_kind" value="{{ detail.kind }}"><input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}"><input type="hidden" name="expected_version" value="{{ candidate.version }}">
-      <button type="submit" name="action" value="approve" class="btn btn-primary w-100">{{ t.review_approve }}</button>
-    </form>
-    {% endif %}
+<section class="review-decision" aria-label="{{ t.review_decide }}">
+  <div>
+    <p class="mb-2" aria-label="{{ t.review_effect_heading }}">{% if detail.kind == 'tag' %}{{ t.review_effect_tag }}{% elif candidate.family in ['prompt', 'skill', 'handoff'] %}{{ t['review_effect_' ~ candidate.family] }}{% elif candidate.get('target') %}{{ t.review_effect_replace }}{% else %}{{ t.review_effect_create }}{% endif %}</p>
+    <p class="text-secondary small mb-0">{{ t.review_decision_version.format(version=candidate.version) }}</p>
+  </div>
+  <div class="review-controls">
     {% if permissions is none or permissions.can_reject %}
-    <details class="mt-3"><summary>{{ t.review_reject }}</summary>
+    <details name="review-action"><summary class="btn">{{ t.review_reject }}</summary>
       <form method="post" action="{{ decision_url }}" hx-boost="false" class="mt-3">
         <input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="candidate_kind" value="{{ detail.kind }}"><input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}"><input type="hidden" name="expected_version" value="{{ candidate.version }}">
         <label class="form-label" for="rejection-reason">{{ t.review_reject_reason }}</label><textarea id="rejection-reason" class="form-control mb-2" name="reason" maxlength="2000" rows="3" required></textarea><button type="submit" name="action" value="reject" class="btn">{{ t.review_reject }}</button>
@@ -35,7 +31,7 @@ limitations under the License.
     </details>
     {% endif %}
     {% if permissions is none or permissions.can_revise %}
-    <details class="mt-3"><summary>{{ t.review_edit }}</summary>
+    <details name="review-action"><summary class="btn">{{ t.review_edit }}</summary>
       <p class="text-secondary small mt-2">{{ t.review_edit_notice }}</p>
       <form method="post" action="{{ decision_url }}" hx-boost="false">
         <input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="candidate_kind" value="{{ detail.kind }}"><input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}"><input type="hidden" name="expected_version" value="{{ candidate.version }}">
@@ -43,6 +39,12 @@ limitations under the License.
         <button type="submit" name="action" value="revise" class="btn">{{ t.review_revise }}</button>
       </form>
     </details>
+    {% endif %}
+    {% if permissions is none or permissions.can_approve %}
+    <form method="post" action="{{ decision_url }}" hx-boost="false">
+      <input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="candidate_kind" value="{{ detail.kind }}"><input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}"><input type="hidden" name="expected_version" value="{{ candidate.version }}">
+      <button type="submit" name="action" value="approve" class="btn btn-primary">{{ t.review_approve }}</button>
+    </form>
     {% endif %}
     {% if permissions is not none and not permissions.can_approve and not permissions.can_reject and not permissions.can_revise %}<p class="text-secondary mb-0">{{ t.review_read_only }}</p>{% endif %}
   </div>

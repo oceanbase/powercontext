@@ -15,17 +15,66 @@ limitations under the License.
 -->
 <article class="monitoring-guide" data-observability-guide>
   <style>
-    me { max-width: 58rem; margin-inline: auto; font-size: .875rem; line-height: 1.8; }
-    me h1 { font-size: 1.5rem; margin: 0 0 1rem; }
-    me h2 { font-size: 1rem; margin: 2rem 0 .75rem; }
-    me h3 { font-size: .875rem; margin: 1rem 0 .5rem; }
-    me pre { color: var(--tblr-body-color); font-size: .8125rem; line-height: 1.7; padding: 1rem; overflow-x: auto; border: 1px solid var(--tblr-border-color); border-radius: .375rem; background: var(--tblr-bg-surface-secondary); }
-    me pre code { color: inherit; background: transparent; padding: 0; }
-    me table { width: 100%; margin-block: 1rem; }
-    me th, me td { padding: .5rem .75rem; text-align: left; border-bottom: 1px solid var(--tblr-border-color); vertical-align: top; }
-    me details { border-top: 1px solid var(--tblr-border-color); margin-top: 1.5rem; padding-top: 1rem; }
-    me summary { cursor: pointer; font-weight: 500; }
+    me { max-width: 68rem; font-size: .875rem; line-height: 1.6; }
+    :root:not([data-bs-theme="dark"]) .monitoring-guide { color: #111; }
+    me header, me .command-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+    me header { margin-bottom: 1.5rem; }
+    me header a { color: inherit; font-size: .8125rem; }
+    me .monitoring-overview { padding: 1rem; margin-bottom: 1rem; border-radius: .5rem; box-shadow: 0 0 0 1px rgb(0 0 0 / 6%), 0 2px 8px rgb(0 0 0 / 5%); }
+    me h2 { font-size: 1rem; margin: 0; }
+    me h3 { font-size: .9375rem; margin: 1rem 0 .5rem; }
+    me .command-heading button { padding: .25rem 0; color: var(--tblr-primary); background: transparent; border: 0; font-weight: 600; }
+    me .command-heading button:hover { text-decoration: underline; }
+    me pre, me code { color: inherit; background: transparent; padding: 0; font-size: .8125rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    me pre { line-height: 1.6; margin: .5rem 0; }
+    me .monitoring-overview pre code { font-size: .9375rem; font-weight: 600; user-select: all; }
+    me .monitoring-overview p, me .login-note { font-size: .8125rem; margin: 0; }
+    me .login-note { display: block; margin-top: .25rem; }
+    me table { width: 100%; margin-top: 1rem; }
+    me th, me td { padding: .5rem .75rem .5rem 0; text-align: start; vertical-align: top; }
+    me tr > :first-child { font-weight: 600; width: 15%; }
+    me th { font-size: .8125rem; font-weight: 500; }
+    me .monitoring-tools tr > :last-child { width: 32%; padding-inline-end: 0; }
+    me details { padding-inline: 1rem; }
+    me summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3rem; cursor: pointer; font-size: .9375rem; font-weight: 600; list-style: none; }
+    me details + details > summary { box-shadow: inset 0 1px var(--tblr-border-color); }
+    me summary::-webkit-details-marker { display: none; }
+    me summary::after { content: ""; width: .5rem; height: .5rem; flex: none; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin-inline-end: .25rem; }
+    me details[open] summary::after { transform: rotate(45deg); }
+    me details[open] { padding-bottom: 1rem; }
+    me details[open] summary, me summary:hover, me header a:hover { color: var(--tblr-primary); }
+    me :is(button,summary,a):focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: 2px; }
+    me details pre { padding: .75rem 1rem; border-radius: .375rem; box-shadow: 0 0 0 1px rgb(0 0 0 / 8%); margin: .75rem 0; }
+    me details :is(p,table,pre) { max-width: 52rem; }
+    me p { overflow-wrap: anywhere; }
+    @media (max-width: 767px) {
+      .page-body:has(.monitoring-guide) > .container-xl { padding-inline: 1rem; }
+      me .monitoring-overview pre code { font-size: .8125rem; }
+      me .monitoring-tools, me .monitoring-tools tbody { display: block; }
+      me .monitoring-tools thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+      me .monitoring-tools tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; margin-top: 1rem; }
+      me .monitoring-tools tbody tr > td, me .monitoring-tools tbody tr > td:last-child { width: auto; padding: 0; }
+      me td[data-label]::before { content: attr(data-label); display: block; font-size: .8125rem; }
+    }
   </style>
-  <h1>{{ t.observability }}</h1>
   {% if language == 'en' %}{% include 'components/observability-guide.en.html' %}{% else %}{% include 'components/observability-guide.zh.html' %}{% endif %}
+  <script>
+    me().run(guide => {
+      const button = guide.querySelector('[data-copy-command]');
+      const command = guide.querySelector('.monitoring-overview pre code');
+      const label = button.textContent;
+      let reset;
+      button.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(command.textContent);
+          button.textContent = button.dataset.copied;
+        } catch {
+          window.getSelection()?.selectAllChildren(command);
+          button.textContent = button.dataset.manual;
+        }
+        clearTimeout(reset);
+        reset = setTimeout(() => { button.textContent = label; }, 3000);
+      });
+    });
+  </script>
 </article>

@@ -27,20 +27,30 @@ limitations under the License.
       const days = JSON.parse(element.dataset.days);
       const labels = JSON.parse(element.dataset.labels);
       const compact = element.dataset.compact === 'true';
+      const usage = !!element.closest('.usage-view');
       const singleDay = days.length === 1;
-      const style = getComputedStyle(document.documentElement);
+      // Keep both endpoints visible when the plot resizes, including sparse periods.
+      function usageTick(label) {
+        const capacity = Math.max(2, Math.floor((element.clientWidth - 48) / 48));
+        const count = days.length === 7 && capacity < 7 ? Math.min(4, capacity) : Math.min(days.length, capacity);
+        const index = days.findIndex(day => day.label === label);
+        const step = (days.length - 1) / (count - 1);
+        return index >= 0 && Math.round(Math.round(index / step) * step) === index ? label : '';
+      }
+      const style = getComputedStyle(element);
       const numbers = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
       const chart = new ApexCharts(element, {
         chart: {
-          type: 'bar', height: compact ? 160 : 240, fontFamily: 'inherit', background: 'transparent',
+          type: 'bar', foreColor: style.color, height: compact ? 160 : usage ? 196 : 240, fontFamily: 'inherit', background: 'transparent',
           toolbar: { show: false }, zoom: { enabled: false }, animations: { enabled: false },
           parentHeightOffset: 0,
         },
         theme: { mode: document.documentElement.dataset.bsTheme || 'light' },
         series: ['baseline_tokens', 'recalled_tokens'].map((field, index) => ({
-          name: labels[index], data: days.map(day => singleDay ? day[field] : { x: Date.parse(`${day.date}T00:00:00Z`), y: day[field] }),
+          name: labels[index], data: days.map(day => usage || singleDay ? day[field] : { x: Date.parse(`${day.date}T00:00:00Z`), y: day[field] }),
         })),
-        colors: [style.getPropertyValue('--tblr-gray-400').trim(), style.getPropertyValue('--tblr-primary').trim()],
+        colors: ['#80acff', style.getPropertyValue('--tblr-primary').trim()],
+        fill: { opacity: 1 },
         plotOptions: { bar: { columnWidth: '50%' } },
         dataLabels: { enabled: false },
         legend: {
@@ -48,16 +58,18 @@ limitations under the License.
           markers: { width: 10, height: 10, radius: 100 },
           itemMargin: { horizontal: 8, vertical: 8 },
         },
-        grid: { show: !compact, borderColor: style.getPropertyValue('--tblr-border-color').trim(), strokeDashArray: 4 },
+        grid: { show: false },
         xaxis: {
-          type: singleDay ? 'category' : 'datetime',
-          categories: singleDay ? days.map(day => day.label) : [],
-          tooltip: { enabled: false }, axisBorder: { show: false }, axisTicks: { show: false }, labels: { rotate: 0, hideOverlappingLabels: true, datetimeUTC: true, format: 'M/d' },
+          type: usage || singleDay ? 'category' : 'datetime',
+          categories: usage || singleDay ? days.map(day => day.label) : [],
+          tooltip: { enabled: false }, axisBorder: { show: false }, axisTicks: { show: false }, labels: {
+            ...(usage && !singleDay ? { formatter: usageTick } : {}),
+            rotate: 0, hideOverlappingLabels: true, datetimeUTC: true, format: 'M/d' },
         },
         yaxis: { show: !compact, min: 0, labels: { formatter: value => numbers.format(value) } },
         tooltip: {
           fixed: { enabled: true, position: 'topLeft' },
-          x: { format: 'yyyy-MM-dd' }, y: { formatter: value => `${value.toLocaleString()} tokens` },
+          x: usage ? { formatter: (value, opts) => days[opts.dataPointIndex]?.date ?? value } : { format: 'yyyy-MM-dd' }, y: { formatter: value => `${value.toLocaleString()} tokens` },
         },
       });
       chart.render();

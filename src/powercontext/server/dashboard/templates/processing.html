@@ -35,17 +35,10 @@ limitations under the License.
     me .processing-step:nth-child(3) .processing-step-heading { background: color-mix(in srgb, var(--tblr-primary) 18%, var(--tblr-bg-surface)); }
     me .processing-step-body { padding: 1.25rem; }
     me .processing-step .processing-outcome { border: 0; border-radius: 0; padding: 0; }
-    me .processing-output-entry { padding: 1rem 0; }
-    me .processing-output-entry:first-child { padding-top: 0; }
-    me .processing-output-entry:last-child { padding-bottom: 0; }
-    me .processing-output-entry + .processing-output-entry { border-top: 1px solid var(--tblr-border-color); }
-    me .processing-output-text { margin: .75rem 0 0; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
-    me .processing-reading { max-width: 960px; margin-inline: auto; padding-top: .5rem; }
     me .processing-back { display: inline-block; margin: 0 0 1.5rem; font-size: .875rem; }
     me .processing-outcome { padding: 2rem 2.25rem; background: var(--tblr-bg-surface); border: 1px solid var(--tblr-border-color); border-radius: 10px; }
     me .processing-section-title { margin: 0 0 .75rem; font-size: 1rem; font-weight: 650; color: var(--tblr-body-color); line-height: 1.5; }
     me .processing-caption { margin-bottom: 0; color: var(--tblr-secondary-color); font-size: .8125rem; line-height: 1.7; overflow-wrap: anywhere; }
-    me .processing-input-body { margin: 0; border-left: 3px solid var(--tblr-border-color); padding: .25rem 0 .25rem 1.25rem; color: var(--tblr-body-color); font-size: 1.0625rem; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
     me .processing-record-details { border-top: 1px solid var(--tblr-border-color); margin-top: 1.75rem; padding-top: 1rem; }
     me .processing-record-details > summary, me .processing-more > summary { color: var(--tblr-secondary-color); font-size: .875rem; cursor: pointer; }
     me .processing-details-body { margin-top: 1.25rem; color: var(--tblr-secondary-color); font-size: .8125rem; line-height: 1.8; overflow-wrap: anywhere; }
@@ -61,30 +54,50 @@ limitations under the License.
     me .dream-run-reading .dream-input-text { font-size: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
     me .dream-run-reading :is(.processing-caption, .document-meta, .processing-details-body) { font-size: .75rem; }
 
-    me .processing-reading { font-size: .875rem; line-height: 1.8; }
-    me .processing-reading-title { font-size: 1.5rem; line-height: 1.4; font-weight: 600; }
-    me .processing-reading .processing-step-heading h2 { font-size: 1.25rem; line-height: 1.5; font-weight: 600; }
-    me .processing-reading .processing-section-title { font-size: 1rem; line-height: 1.5; font-weight: 600; }
-    me .processing-reading h3.processing-section-title { font-size: 1.125rem; }
-    me .processing-reading .processing-input-body,
-    me .processing-reading .processing-output-text { font-size: .875rem; line-height: 1.8; font-weight: 400; }
-    me .processing-reading .processing-caption,
-    me .processing-reading .processing-details-body,
-    me .processing-reading .document-meta { font-size: .75rem; line-height: 1.7; }
-    me .processing-reading .processing-more > summary,
-    me .processing-reading .processing-record-details > summary { font-size: .875rem; }
-    me .processing-reading > .processing-outcome > h2.processing-section-title {
-      margin: -2rem -2.25rem 1.25rem;
-      padding: 1rem 2.25rem;
-      background: var(--tblr-primary-lt);
-      border-bottom: 1px solid var(--tblr-border-color);
-      border-radius: 9px 9px 0 0;
+    me .processing-reading { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; }
+    me .source-toolbar, me .source-heading, me .source-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
+    me .source-toolbar { justify-content: space-between; margin-bottom: 1rem; }
+    me .source-toolbar a { color: inherit; font-size: .875rem; }
+    me .source-toolbar a:hover { color: var(--tblr-primary); }
+    me .source-heading { margin-bottom: 1.5rem; }
+    me .source-heading h1 { margin: 0; font-size: 1.625rem; line-height: 2.25rem; }
+    me .source-heading time, me .source-meta { font-size: .8125rem; line-height: 1.25rem; }
+    me .source-result { scroll-margin-top: 9rem; padding: 1.5rem; border-radius: .75rem; box-shadow: 0 0 0 1px rgba(0,0,0,.07), 0 2px 8px rgba(0,0,0,.05); }
+    me .source-result + .source-result { margin-top: 1.5rem; }
+    me .source-result > h2 { margin-bottom: 1rem; }
+    @media (min-width: 768px) {
+      me .source-result:has(> .processing-output-entry:only-of-type) > h2 { float: inline-start; margin: 0 1rem 0 0; }
     }
+    me .source-meta { min-height: 1.5rem; align-items: center; margin-bottom: .75rem; }
+    me .source-meta summary { list-style: none; }
+    me .source-meta summary::-webkit-details-marker { display: none; }
+    me .source-meta summary::after { display: inline-block; content: ""; width: .375rem; height: .375rem; margin: 0 .25rem .1875rem .5rem; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+    me .source-meta [open] summary::after { transform: rotate(225deg); margin-bottom: 0; }
+    me .source-meta code { overflow-wrap: anywhere; color: inherit; }
+    me .processing-output-entry + .processing-output-entry { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--tblr-border-color); }
+
+    me .source-meta a { margin-inline-start: auto; color: inherit; font-weight: 500; }
+    me .source-meta a:hover { color: var(--tblr-primary); }
+    me .source-meta summary, me .source-original summary { cursor: pointer; }
+    me .source-meta details { min-width: 0; }
+    me .source-lead { color: var(--tblr-primary); margin: 0 0 .5rem; font-size: 1.125rem; line-height: 1.75rem; font-weight: 600; }
+    me .source-text { white-space: pre-wrap; margin: 0; line-height: 1.75; }
+    me .source-markdown { line-height: 1.75; }
+    me .source-markdown :is(h1,h2,h3,h4,h5,h6) { font-size: .9375rem; margin: 1rem 0 .5rem; }
+    me .source-markdown > :first-child { margin-top: 0; }
+    me .source-markdown > :last-child { margin-bottom: 0; }
+    me .source-markdown ul { padding-left: 1.25rem; }
+    me .source-original { margin-top: 1.5rem; padding: 1.25rem 1.5rem; border-radius: .75rem; box-shadow: 0 0 0 1px rgba(0,0,0,.09); }
+    me .source-original summary { font-size: 1rem; font-weight: 600; line-height: 1.5rem; list-style: none; }
+    me .source-original summary::-webkit-details-marker { display: none; }
+    me .source-original summary::after { content: ""; float: right; width: .5rem; height: .5rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin: .5rem .25rem; }
+    me .source-original[open] summary::after { transform: rotate(45deg); }
+    me .processing-input-body { max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: .75rem 0 0; line-height: 1.75; }
+    me .source-code { font-family: var(--tblr-font-monospace, monospace); font-size: .8125rem; }
+    :root:not([data-bs-theme="dark"]) .processing-reading { color: #141414; --tblr-body-color: #141414; }
     @media (max-width: 575px) {
-      me .processing-reading > .processing-outcome > h2.processing-section-title {
-        margin: -1.5rem -1.25rem 1rem;
-        padding: .875rem 1.25rem;
-      }
+      me .source-result { padding: 1rem; }
+      me .source-original { padding-inline: 1rem; }
     }
   </style>
   {% if not processing_source and not processing_run %}
@@ -97,34 +110,43 @@ limitations under the License.
   {% if processing_source %}
     {% set source = processing_source %}
     <div class="processing-reading">
-      <a class="processing-back" href="{{ link(source_id=none, artifact_family=none, processing_artifacts_cursor=none, processing_artifacts_history=none) }}">← {{ t.processing_sources }}</a>
-      <h1 class="processing-reading-title mb-4">{{ t.source_label }} #{{ source.position }}</h1>
-      <section class="processing-outcome">
-        <h2 class="processing-section-title">{{ t.source_original }}</h2>
-        <p class="processing-input-body">{{ source.text }}</p>
-        {% if source.saved_at %}<p class="processing-caption mt-3">{{ t.processing_source_saved_time }} {{ source.saved_at|display_time }}</p>{% endif %}
-      </section>
-      {% if request.query_params.get('artifact_family') %}<a class="d-inline-block mt-4" href="{{ link(artifact_family=none, processing_artifacts_cursor=none, processing_artifacts_history=none) }}">{{ t.processing_all_types }}</a>{% endif %}
+      <nav class="source-toolbar">
+        <a href="{{ link(source_id=none, artifact_family=none, processing_artifacts_cursor=none, processing_artifacts_history=none) }}">← {{ t.processing_sources }}</a>
+        {% if request.query_params.get('artifact_family') %}<a href="{{ link(artifact_family=none, processing_artifacts_cursor=none, processing_artifacts_history=none) }}">{{ t.processing_all_types }} →</a>{% endif %}
+      </nav>
+      <header class="source-heading">
+        <h1>{{ t.source_label }} #{{ source.position }}</h1>
+        {% if source.saved_at %}<time>{{ t.processing_source_saved_time }} {{ source.saved_at|display_time }}</time>{% endif %}
+      </header>
       {% for family, refs in (source_artifacts or [])|groupby('family') %}
-      <section class="processing-outcome mt-4" id="artifact-{{ family }}">
-        <h2 class="processing-section-title">{{ artifact_type(family) }}</h2>
+      <section class="source-result" id="artifact-{{ family }}">
+        <h2 class="processing-section-title">{{ artifact_type(family, language) }}</h2>
         {% for ref in refs %}
           {% set preview = processing_memory_previews.get(ref.family ~ '/' ~ ref.artifact_id ~ '@' ~ ref.revision) %}
+          {% set destination = artifact_destination(ref) %}
           <div class="processing-output-entry">
-            {% if preview and preview.error %}{{ read_error(preview.error, artifact_type(family)) }}
+            <div class="source-meta">
+              {% if preview and preview.description and preview.title %}<span>{{ preview.title }}</span>{% endif %}
+              <details><summary>{{ t.revision }} {{ ref.revision }}</summary><code>{{ ref.artifact_id }}</code></details>
+              {% if destination %}<a href="{{ destination }}">{{ t.home_record_details }} →</a>{% endif %}
+            </div>
+            {% if preview and preview.error %}{{ read_error(preview.error, artifact_type(family, language)) }}
             {% elif preview %}
-              {% if preview.title %}<h3 class="processing-section-title">{{ preview.title }}</h3>{% endif %}
-              {% if preview.description %}<p class="processing-output-text">{{ preview.description }}</p>{% endif %}
-              {% if preview.text and preview.text != preview.title %}<p class="processing-output-text">{{ preview.text }}</p>{% endif %}
+              {% if preview.description or preview.title %}<h3 class="source-lead">{{ preview.description or preview.title }}</h3>{% endif %}
+              {% if preview.text and preview.text != preview.title %}
+                {% if family == 'skill' %}<div class="source-markdown">{{ preview.text|replace('\n## Validation\n', '\n## ' ~ t.validation ~ '\n')|markdown }}</div>
+                {% else %}<p class="source-text">{{ preview.text }}</p>{% endif %}
+              {% endif %}
             {% endif %}
-            {% set destination = artifact_destination(ref) %}
-            {% if destination %}<a href="{{ destination }}">{{ t.home_record_details }} →</a>{% endif %}
-            <div class="processing-caption mt-2">{{ t.revision }} {{ ref.revision }} · {{ ref.artifact_id }}</div>
           </div>
         {% endfor %}
       </section>
       {% endfor %}
       {% if processing_artifacts_pager %}{{ pagination(processing_artifacts_pager, t) }}{% endif %}
+      <details open class="source-original">
+        <summary>{{ t.source_original }}</summary>
+        <p class="processing-input-body{% if source.text is string and source.text.lstrip().startswith(('{', '[')) %} source-code{% endif %}">{{ source.text }}</p>
+      </details>
     </div>
   {% elif processing_run %}
     {% include 'components/dream-run-detail.html' %}
@@ -133,8 +155,13 @@ limitations under the License.
       {% if processing_kind == 'sources' %}{% include 'components/processing-sources-table.html' %}
       {% else %}{% include 'components/processing-runs-table.html' %}{% endif %}
     {% elif not errors.get('processing') %}
-      <div class="empty"><h2 class="empty-title">{{ t.processing_sources_empty if processing_kind == 'sources' else t.processing_runs_filtered_empty if processing_status else t.processing_runs_empty }}</h2></div>
+      <div class="empty processing-empty">
+        <h2 class="empty-title">{{ t.processing_sources_empty if processing_kind == 'sources' else t.processing_runs_filtered_empty if processing_status else t.processing_runs_empty }}</h2>
+        {% if processing_kind == 'dreams' and not processing_status %}
+          <p class="empty-subtitle">{{ t.processing_dream_examples }}</p>
+        {% endif %}
+      </div>
     {% endif %}
-    {% if processing_pager %}<div class="card-footer">{{ pagination(processing_pager, t, always=true) }}</div>{% endif %}
+    {% if processing_pager and (processing_pager.previous or processing_pager.next) %}<div class="card-footer">{{ pagination(processing_pager, t) }}</div>{% endif %}
   {% endif %}
 </div>

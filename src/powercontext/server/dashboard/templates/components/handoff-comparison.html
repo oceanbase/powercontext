@@ -1,0 +1,60 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% macro value(field, content) %}
+  {% if not content %}—
+  {% elif field in ['state', 'omissions'] %}
+    <ul class="ps-3 mb-0">{% for entry in content %}<li>{{ entry.text if entry is mapping else entry }}</li>{% endfor %}</ul>
+  {% elif field == 'next_action' %}{{ content.text }}
+  {% elif field == 'disposition' %}{{ t.get('home_handoff_' ~ content, content) }}
+  {% else %}{{ content }}{% endif %}
+{% endmacro %}
+{% set fields = {'objective': t.handoff_objective, 'next_action': t.next_action, 'state': t.recorded_state, 'disposition': t.handoff_status, 'omissions': t.handoff_omissions} %}
+{% set changes = history.rows | selectattr('changed') | list %}
+<section class="handoff-compare">
+  <a href="{{ link(none, compare=none) }}">← {{ t['handoff-detail'] }}</a>
+  <h1>{{ '交接版本对比' if language == 'zh' else 'Compare handoff revisions' }}</h1>
+  <div class="handoff-pair handoff-labels">
+    {% for version in [history.selected, history.compare]|sort %}
+      <strong{% if loop.last %} class="text-primary"{% endif %}>{{ t.revision }} {{ version }}{% if version == history.head %} · {{ t.revision_current }}{% endif %}</strong>
+    {% endfor %}
+  </div>
+  {% for name, label in fields.items() %}
+    {% for row in changes if row.name == name %}
+      <h2 class="h4 mb-2">{{ label }}</h2>
+      {% if value(name, row.left) == value(name, row.right) %}
+        <p>{{ t.source_references }} · {{ t.handoff_raw_diff }} ↓</p>
+      {% else %}
+      <div class="handoff-pair">
+        {% for version, content in [(history.selected, row.left), (history.compare, row.right)]|sort(attribute=0) %}
+          <div><strong class="handoff-mobile-label mb-1">{{ t.revision }} {{ version }}</strong>{{ value(name, content) }}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% endfor %}
+  {% endfor %}
+  {% if changes %}
+    <details class="supporting-details">
+      <summary>{{ t.handoff_raw_diff }}</summary>
+      <p>{{ t.revision }} {{ history.selected }} → {{ t.revision }} {{ history.compare }}</p>
+      {% for row in changes %}
+        <h4>{{ fields[row.name] }}</h4>
+        <pre class="page-body-pre text-break">{% for line in row.diff %}{% if line.kind == "add" %}+ {% elif line.kind == "remove" %}- {% else %}  {% endif %}{{ line.text }}
+{% endfor %}</pre>
+      {% endfor %}
+    </details>
+  {% else %}<p>{{ t.review_field_unchanged }}</p>{% endif %}
+</section>

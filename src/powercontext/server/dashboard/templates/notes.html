@@ -17,6 +17,68 @@ limitations under the License.
 <div class="notes-view" id="notes-browser">
 {% include 'components/collection-style.html' %}
 <style>
+  me .notes-search form { margin-bottom: 1rem !important; }
+  me .notes-search .form-label { color: inherit; }
+  me mark { background: transparent; color: var(--tblr-primary); padding: 0; font-weight: 600; }
+  me .note-selector:not([aria-current]) mark { color: inherit; }
+  me .note-provenance { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: baseline; font-size: .8125rem; margin-bottom: 1rem; }
+  me .note-provenance time { font-variant-numeric: tabular-nums; }
+  me .note-source-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; margin-block: .75rem; }
+  me .note-source-row a:not(:hover,:focus-visible) { color: inherit; text-decoration: underline; text-underline-offset: .25rem; }
+  me .note-source-row details { width: 100%; }
+  me .note-single-source { margin: 0; padding-block: 1rem; border-top: 1px solid var(--tblr-border-color); }
+  me .accordion-button[aria-expanded="true"] .note-excerpt { display: none !important; }
+  me .accordion-button[aria-expanded="true"] .note-kind-mobile { margin-bottom: 0 !important; }
+  :root:not([data-bs-theme="dark"]) .notes-view .accordion-body .note-body { color: #111; line-height: 1.625rem; }
+  me .accordion-body .note-detail-grid > .document-meta > span:first-child { display: none; }
+  @media (min-width: 1200px) {
+    :root:not([data-bs-theme="dark"]) .notes-columns { color: #111; --tblr-secondary: #111; }
+    me .notes-columns .note-selector [data-memory-channel] { background: transparent !important; color: inherit !important; padding: 0; font: inherit; }
+    me .notes-columns .note-selector .small.d-flex { gap: .5rem !important; font-variant-numeric: tabular-nums; }
+    me .notes-columns .note-selector .small.d-flex > :first-child { position: absolute; clip-path: inset(50%); }
+    me .notes-columns .note-selector .small.d-flex > :last-child { margin-inline-start: auto !important; }
+    me .notes-columns .memory-directory { box-shadow: none !important; border: 0; border-radius: 0; }
+    me .notes-columns .note-single-source { padding-inline: 1rem; }
+    me .notes-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); grid-template-rows: auto 1fr; }
+    me .notes-columns > * { width: auto; min-width: 0; }
+    me .notes-columns > aside { grid-row: span 2; }
+    me .notes-columns > :is(#note-reading, .notes-history) { padding-inline-start: .5rem; }
+    me .notes-columns .note-detail-grid { max-width: none; }
+    me .notes-columns .note-detail-grid > .document-meta {
+      justify-content: space-between;
+      margin: 0 !important;
+      padding: .75rem 1rem 0;
+      color: var(--tblr-primary);
+      font-weight: 600;
+    }
+    me .notes-columns .note-detail-grid > .document-meta .badge {
+      background: transparent !important;
+      color: var(--tblr-secondary) !important;
+      font-size: .75rem;
+      font-weight: 400;
+      padding: 0;
+    }
+    me .notes-columns #note-reading .result-lead { margin: 0; padding: .75rem 1rem 1rem; }
+    me .notes-columns #note-reading .note-body { font-size: 1rem; line-height: 1.75rem; font-weight: 600; text-wrap: pretty; }
+    me .notes-columns .note-detail-grid > section.mb-4 { margin: 0 1rem !important; }
+    me .notes-columns :is(.note-detail-grid, .notes-history) > .supporting-details { padding: .75rem 1rem; }
+    me .notes-columns :is(.note-detail-grid, .notes-history) > .supporting-details > summary { list-style: none; color: inherit; font-weight: 500; }
+    me .notes-columns :is(.note-detail-grid, .notes-history) > .supporting-details > summary::-webkit-details-marker { display: none; }
+    me .notes-columns :is(.note-detail-grid, .notes-history) > .supporting-details > summary::after {
+      content: "";
+      float: right;
+      width: .4375rem;
+      height: .4375rem;
+      margin: .25rem .125rem;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(45deg);
+    }
+    me .notes-columns :is(.note-detail-grid, .notes-history) > .supporting-details[open] > summary::after { transform: rotate(225deg); }
+    me .notes-columns > .notes-history { grid-column: 2; margin-top: 0; }
+  }
+  me #revision-history { margin-top: 0 !important; }
+  me .result-lead { border: 0; padding: 0; margin-block: 1rem; }
   me .note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   me .note-detail-grid { display: block; }
   me .note-detail-grid > * { min-width: 0; }
@@ -29,16 +91,20 @@ limitations under the License.
 {% from 'components/pagination.html' import pagination %}
 {% from 'components/page-heading.html' import page_heading %}
 {% from 'components/search.html' import search_form with context %}
+
 {% from 'components/memory-search-evidence.html' import search_evidence %}
-{% if not record_only %}{{ page_heading(t.notes, t.notes_subtitle) }}
-{% include 'components/source-consumption.html' %}
-{% with processing_family='atomic-memory' %}{% include 'components/artifact-processing.html' %}{% endwith %}
-{{ search_form(t.search_notes, 8192, mode=search_mode) }}
+{% if not record_only %}{{ page_heading(t.notes) }}
+<div class="notes-search">{{ search_form(t.search_notes, 8192, mode=search_mode) }}</div>
 {% if not search_query %}<div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
 <nav class="nav nav-pills mb-3" aria-label="{{ t.note_state }}">
   {% for state in ['active', 'forgotten', 'merged', 'retired'] %}<a class="nav-link {% if note_state == state %}active{% endif %}" href="{{ link('notes', note_state=state, artifact=none, revision=none, notes_cursor=none, notes_history=none, notes_page=none) }}">{{ t['memory_state_' ~ state] }}</a>{% endfor %}
 </nav></div>{% endif %}
-{% if search_query and not errors.get('notes') %}<p class="text-secondary memory-search-mode">{{ t.memory_requested_mode }}: {{ t.get('memory_mode_' ~ search_mode, search_mode) }} · {{ t.memory_used_mode }}: {{ t.get('memory_mode_' ~ search_used_mode, search_used_mode) if search_used_mode else t.unknown_value }}</p>{% endif %}
+{% if search_query and not errors.get('notes') %}
+  {% set same_mode = search_mode == search_used_mode or (search_mode == 'fts' and search_used_mode == 'text') %}
+  {% if not same_mode or search_mode == 'auto' %}
+  <p class="text-secondary memory-search-mode">{{ t.memory_requested_mode }}: {{ t.get('memory_mode_' ~ search_mode, search_mode) }} · {{ t.memory_used_mode }}: {{ t.get('memory_mode_' ~ search_used_mode, search_used_mode) if search_used_mode else t.unknown_value }}</p>
+  {% endif %}
+{% endif %}
 {% endif %}
 {% if record_only %}<h1 class="page-title mb-4">{{ t.notes }}</h1>{% endif %}
 {% include 'components/operation-outcomes.html' %}
@@ -46,34 +112,87 @@ limitations under the License.
 {% if errors.get('notes') %}{{ read_error(errors.notes, t.notes) }}{% endif %}
 {% if not errors.get('notes') or data.notes or selected_note %}
 {% if record_only %}<a class="d-inline-block mb-3" href="{{ link('notes', artifact=none, revision=none, compare=none, notes_revision_cursor=none, fragment='') }}">← {{ t.notes_list }}</a>{% endif %}
-<div class="row row-cards">
+<div class="row row-cards{% if not record_only %} notes-columns{% endif %}">
   {% if not record_only or search_query %}<aside class="{{ 'col-12' if record_only else 'col-xl-4' }}">
   {% if record_only %}{% if search_query %}{{ search_form(t.search_notes, 8192, mode=search_mode) }}{% endif %}<details><summary class="mb-3">{{ t.note_search_results }}</summary>{% endif %}
   <div class="card memory-directory">
     <style>
-      me .memory-items { display: block; }
+      me .memory-items { display: block; max-height: max(22rem, 100dvh - 19rem); overflow-y: auto; }
+      me .note-selector[aria-current] { background: color-mix(in srgb, var(--tblr-primary) 4%, var(--tblr-bg-surface)); }
+      me .note-kind { color: var(--tblr-secondary); font-weight: 500; }
+      me .note-selector[aria-current] .note-kind { color: var(--tblr-primary); }
       me .memory-empty { grid-row: 1 / -1; }
-      me .note-selector { min-width: 0; }
-      me .note-summary { line-height: 1.5; min-height: 3em; max-height: 3em; overflow: hidden; }
-      me .note-recall-count { min-height: 1.25rem; }
-
+      me .note-selector { min-width: 0; padding: .75rem 2.25rem .75rem 1rem; }
+      me .note-selector::after {
+        content: "";
+        position: absolute;
+        inset-inline-end: 1rem;
+        top: 50%;
+        width: .4375rem;
+        height: .4375rem;
+        border: solid var(--tblr-secondary);
+        border-width: 0 1.5px 1.5px 0;
+        transform: translateY(-50%) rotate(-45deg);
+      }
+      me .note-selector:is(:hover, :focus-visible, [aria-current])::after { border-color: var(--tblr-primary); }
+      me .note-selector:focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: -2px; }
+      me .note-selector[aria-current] { border-inline-start: 0; box-shadow: inset 2px 0 var(--tblr-primary); }
+      me .note-summary { display: -webkit-box !important; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25rem; min-height: 2.5rem; max-height: 2.5rem; overflow: hidden; }
     </style>
     <nav class="list-group list-group-flush memory-items d-none d-xl-grid" aria-label="{{ t.notes_list }}">
       {% for item in data.notes %}<a class="list-group-item list-group-item-action note-selector {% if selected_note and selected_note.note_key == item.note_key %}active{% endif %}" href="{{ link('notes', artifact=item.artifact_id, revision=item.revision, fragment='') }}" hx-target="#notes-browser" hx-select="#notes-browser" hx-swap="outerHTML show:none" {% if selected_note and selected_note.note_key == item.note_key %}aria-current="true"{% endif %}>
-        {% if item.kind is defined %}<span class="small d-block mb-2">{{ t.get(item.kind, item.kind) }}</span>{% endif %}<span class="note-summary d-block fw-normal">{{ item.text|truncate(48, true) }}</span>
+        {% if item.kind is defined %}<span class="note-kind small d-block mb-1">{{ t.get(item.kind, item.kind) }}</span>{% endif %}<span class="note-summary d-block fw-normal">{{ item.text|truncate(48, true) }}</span>
         {{ search_evidence(item, t) }}
       </a>{% else %}<div class="empty memory-empty d-flex flex-column justify-content-center"><h2 class="empty-title">{{ t.notes_no_match if search_query else t.notes_empty }}</h2></div>{% endfor %}
+      <script>
+        me().run(list => {
+          const current = list.querySelector('[aria-current]');
+          if (!current) return;
+          requestAnimationFrame(() => {
+            const row = current.getBoundingClientRect();
+            const viewport = list.getBoundingClientRect();
+            if (row.bottom > viewport.bottom || row.top < viewport.top) {
+              list.scrollTop += row.top - viewport.top - (viewport.height - row.height) / 2;
+            }
+          });
+        });
+      </script>
     </nav>
     {% include 'components/memory-accordion.html' %}
-    <div class="card-footer collection-footer">{{ pagination(notes_pager, t, compact=true, always=true) }}</div>
+    {% if notes_pager and (search_query or notes_pager.previous or notes_pager.next) %}
+    <div class="note-pager">{{ pagination(notes_pager, t, compact=true, always=true) }}</div>
+    {% endif %}
   </div>{% if record_only %}</details>{% endif %}</aside>{% endif %}
   <section class="{{ 'col-12 note-full-detail' if record_only else 'col-xl-8 d-none d-xl-block' }}" id="note-reading" tabindex="-1" aria-label="{{ t.full_detail }}">
       {% if selected_note %}
       {% set item = selected_note %}{% include 'components/note-detail.html' %}
       {% elif data.notes %}<div class="empty"><h2>{{ t.not_found }}</h2><a class="btn" href="{{ link('notes') }}">{{ t.notes_list }}</a></div>{% else %}<div class="empty"><p class="empty-subtitle">{{ t.notes_no_match if search_query else t.notes_empty_body }}</p></div>{% endif %}
   </section>
+  {% if history %}<div class="notes-history">{% include 'components/revision-history.html' %}</div>{% endif %}
 </div>
-{% include 'components/revision-history.html' %}
 {% include 'components/evidence-modal.html' %}
+{% endif %}
+{% if not record_only and scope %}
+<details class="supporting-details mt-4">
+  <summary>{{ t.processing_table_status }}</summary>
+{% include 'components/source-consumption.html' %}
+{% with processing_family='atomic-memory' %}{% include 'components/artifact-processing.html' %}{% endwith %}
+</details>
+{% endif %}
+{% if search_query %}
+<script>
+  me().run(browser => {
+    const query = browser.querySelector('#content-query')?.value.trim();
+    if (!query) return;
+    for (const text of browser.querySelectorAll('.note-summary, .note-body, .note-excerpt')) {
+      const start = text.textContent.indexOf(query);
+      if (start < 0) continue;
+      const value = text.textContent;
+      const match = document.createElement('mark');
+      match.textContent = query;
+      text.replaceChildren(value.slice(0, start), match, value.slice(start + query.length));
+    }
+  });
+</script>
 {% endif %}
 </div>

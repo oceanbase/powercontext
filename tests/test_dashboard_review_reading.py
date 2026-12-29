@@ -204,6 +204,15 @@ def test_review_revise_and_reject_keep_version_guards(dashboard):
     assert 'name="action" value="approve"' not in page.text
 
 
+@pytest.mark.parametrize("status", ["pending", "approved", "rejected"])
+def test_review_empty_inbox_reports_selected_status_once(dashboard, status):
+    scope = create_scope(dashboard, "Empty inbox")["scope_id"]
+    page = dashboard.get("/dashboard/review", params={"scope": scope, "review_status": status, "lang": "zh"})
+    assert page.status_code == 200
+    assert page.text.count(LABELS[f"review_empty_{status}"]) == 1
+    assert LABELS["review_empty"] not in page.text
+
+
 def test_review_directory_failure_and_scope_isolation(dashboard, monkeypatch):
     scope = create_scope(dashboard, "Review scope")["scope_id"]
     other = create_scope(dashboard, "Separate review scope")["scope_id"]
@@ -220,6 +229,7 @@ def test_review_directory_failure_and_scope_isolation(dashboard, monkeypatch):
     assert page.status_code == 200, page.text
     assert LABELS["retry"] in page.text
     assert LABELS["review_empty"] not in page.text
+    assert LABELS["review_empty_pending"] not in page.text
     assert "Private candidate text." in page.text
 
 
