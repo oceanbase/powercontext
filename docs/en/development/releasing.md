@@ -316,7 +316,9 @@ uvx --from twine twine check dist/*
 
 Use the supported Node/pnpm environment for website checks. Run integration-specific checks for independently
 changed plugins or adapters. Test compatibility and data migrations required by the actual release changes; a
-version consistency check does not establish backward compatibility.
+version consistency check does not establish backward compatibility. Apply the `ci:full` label to release
+preparation pull requests (before pushing or reopening) so GitHub-hosted Windows portability, native service,
+and managed-resource candidate suites run against the release candidate.
 
 On a clean checkout of the intended release tag, verify the actual package version before building final artifacts:
 

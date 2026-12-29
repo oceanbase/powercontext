@@ -217,6 +217,7 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
                 open_worker_security(spec.worker_security, contexts.database)
             )
         generator = None
+        dream_pending = True
         operations = operations_for_binding(assignment.binding_name)
         if operations and config.runtime.dream_enabled:
             from powercontext.builtin.persistence.dream import DreamRepository
@@ -230,10 +231,16 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
                     through_generation=assignment.claimed_request_generation,
                     binding=assignment.binding_name,
                 )
+            dream_pending = record is not None
             if record is not None:
                 generator = await _dream_generator(config.inference, record.run.budget, resources, instrumentation)
         return await process_family_invocation(
-            contexts, assignment, config=config, security=security, dream_generator=generator
+            contexts,
+            assignment,
+            config=config,
+            security=security,
+            dream_generator=generator,
+            dream_pending=dream_pending,
         )
 
 
@@ -244,6 +251,7 @@ async def process_family_invocation(
     config: BuiltinConfig,
     security: WorkerSecurity | None = None,
     dream_generator: DreamGenerator | None = None,
+    dream_pending: bool = True,
 ) -> ArtifactProcessingWorkerCompletion:
     """Run one bounded domain window, preserving its own Review/Cursor rules."""
 
@@ -264,7 +272,12 @@ async def process_family_invocation(
     ):
         try:
             return await _process_family_invocation(
-                contexts, assignment, config=config, security=security, dream_generator=dream_generator
+                contexts,
+                assignment,
+                config=config,
+                security=security,
+                dream_generator=dream_generator,
+                dream_pending=dream_pending,
             )
         finally:
             # A completed window leaves its own usage readable.
@@ -278,6 +291,7 @@ async def _process_family_invocation(  # noqa: C901 - one guarded dispatch per r
     config: BuiltinConfig,
     security: WorkerSecurity | None,
     dream_generator: DreamGenerator | None,
+    dream_pending: bool = True,
 ) -> ArtifactProcessingWorkerCompletion:
     from powercontext.builtin.dream.bindings import operations_for_binding
 
@@ -292,7 +306,7 @@ async def _process_family_invocation(  # noqa: C901 - one guarded dispatch per r
         if operations_for_binding(assignment.binding_name):
             from powercontext.builtin.runtime.dream_processing import process_dream_invocation
 
-            if await process_dream_invocation(
+            if dream_pending and await process_dream_invocation(
                 contexts, assignment, config=config, generator=dream_generator, security=security
             ):
                 return ArtifactProcessingWorkerCompletion()
