@@ -86,7 +86,7 @@ from powercontext.builtin.persistence.processing_migration import (
     bootstrap_processing_schema,
 )
 from powercontext.builtin.persistence.revision_metadata_schema import ensure_artifact_revision_metadata_schema
-from powercontext.builtin.persistence.schema import ensure_portable_timestamp_precision
+from powercontext.builtin.persistence.schema import ensure_portable_timestamp_precision, ensure_profile_attribute_config
 from powercontext.builtin.persistence.scope_search_schema import ensure_scope_search_schema
 from powercontext.builtin.persistence.skill_distribution_schema import ensure_skill_distribution_schema
 from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
@@ -649,6 +649,7 @@ async def open_builtin_runtime(  # noqa: C901
         configured_reranker = generated_reranker if memory_reranker is None else memory_reranker
         components = (
             ("profile.generate", profile_generator, generated_profile),
+            ("profile.generate_structured", profile_generator, generated_profile),
             ("atomic_memory.extract", candidate_pipeline, generated_memory),
             ("atomic_memory.reconcile", candidate_pipeline, generated_memory),
             ("memory.rerank", memory_reranker, generated_reranker),
@@ -1386,6 +1387,7 @@ async def open_builtin_contexts(
                         recovery=_archive_recovery,
                     )
             contexts = RelationalContexts(
+                profile_default_policy=config.runtime.profile_default_policy,
                 model_usage_observer=model_usage_observer,
                 database=profile.database,
                 topic_memory_index=topic_index,
@@ -1479,6 +1481,7 @@ async def open_builtin_contexts(
                     recovery=_archive_recovery,
                 )
         contexts = RelationalContexts(
+            profile_default_policy=config.runtime.profile_default_policy,
             model_usage_observer=model_usage_observer,
             database=profile.database,
             topic_memory_index=topic_index,
@@ -1581,6 +1584,7 @@ async def _bootstrap_unmanaged_runtime_storage(
     await ensure_topic_memory_tag_schema(connection)
     await ensure_scope_search_schema(connection)
     await ensure_artifact_revision_metadata_schema(connection)
+    await ensure_profile_attribute_config(connection)
     await ensure_portable_timestamp_precision(connection, BUILTIN_TABLES)
     # A Topic child reuses its parent's schema. It never reads or
     # writes Memory/Experience projections; rebuilding their FTS
@@ -1669,6 +1673,7 @@ async def _initialize_archive_aware_topics(
 
 _GENERATION_PROMPT_KEYS = (
     "profile.generate",
+    "profile.generate_structured",
     "atomic_memory.extract",
     "atomic_memory.reconcile",
     "experience.incubate",
@@ -1939,7 +1944,15 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                 ProfileGenerationInput,
                 ProfileGenerationOutput,
             )
+            from powercontext.builtin.artifacts.profile.structured import (
+                STRUCTURED_PROFILE_INSTRUCTIONS,
+                STRUCTURED_PROFILE_OPERATION,
+                StructuredProfileInput,
+            )
 
+            structured_limits = settings.generation_limits(STRUCTURED_PROFILE_OPERATION).model_copy(
+                update={"max_requests": 1, "allow_continuations": False}
+            )
             generated_profile = LLMProfileGenerator(
                 UsageReportingStructuredGenerator(
                     PydanticAIStructuredGenerator(
@@ -1956,6 +1969,21 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                     )
                 ),
                 timeout_seconds=settings.generation_limits("profile.generate").timeout_seconds,
+                structured=UsageReportingStructuredGenerator(
+                    PydanticAIStructuredGenerator(
+                        model=generation_model,
+                        instructions=STRUCTURED_PROFILE_INSTRUCTIONS,
+                        input_type=StructuredProfileInput,
+                        output_type=str,
+                        limits=structured_limits,
+                        model_settings=generation_request_settings,
+                        name="structured_profile_generation",
+                        prompt_key=STRUCTURED_PROFILE_OPERATION,
+                        budget=settings.generation_budget(STRUCTURED_PROFILE_OPERATION),
+                        operation=STRUCTURED_PROFILE_OPERATION,
+                    )
+                ),
+                structured_timeout_seconds=structured_limits.timeout_seconds,
             )
         if worker_family in {None, "memory"}:
             from powercontext.builtin.artifacts.atomic_memory.extraction import (

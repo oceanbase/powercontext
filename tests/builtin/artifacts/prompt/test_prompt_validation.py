@@ -75,6 +75,22 @@ def _case(key: str) -> dict[str, Any]:  # noqa: C901 - one branch per prompt key
                 "reason": "The supplied Source supports this independent preference.",
             },
         }
+    if key == "profile.generate_structured":
+        return {
+            "input": {
+                "previous_content": None,
+                "previous_attributes": {},
+                "fields": {"budget": {"description": "Budget in dollars", "type": "integer"}},
+                "sources": {"E1": {"content": "My budget is $350."}},
+                "eligible_evidence": {"budget": ["E1"]},
+            },
+            "expected_output": {
+                "content": None,
+                "attribute_updates": {"budget": 350},
+                "remove": [],
+                "evidence": {"budget": ["E1"]},
+            },
+        }
     if key == "profile.generate":
         return {
             "input": {
@@ -403,6 +419,8 @@ def test_custom_handoff_demonstrations_allow_descriptive_rollover_mentions() -> 
         ("handoff.generate", ("expected_output", "state", 0, "evidence_ids"), ["source:99"]),
         ("handoff.generate", ("expected_output", "omissions"), [{"text": "Unknown.", "evidence_id": "source:99"}]),
         ("profile.generate", ("expected_output", "content"), "   "),
+        ("profile.generate_structured", ("expected_output", "evidence", "budget"), ["E2"]),
+        ("profile.generate_structured", ("expected_output", "attribute_updates", "budget"), "350"),
         ("topic_memory.probe", ("expected_output", "probes", 0, "evidence_ids"), ["e99"]),
         (
             "topic_memory.global",

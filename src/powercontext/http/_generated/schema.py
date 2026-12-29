@@ -410,6 +410,80 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
             },
         },
+        "/v1/scopes/{scope_id}/profile/attributes": {
+            "patch": {
+                "tags": ["profile"],
+                "summary": "Update Profile attributes and locks",
+                "description": "Immediately "
+                "commit one "
+                "atomic edit "
+                "without running "
+                "a model or "
+                "moving the "
+                "processing "
+                "cursor. Requires "
+                "artifact.read "
+                "and either "
+                "scope.contribute "
+                "for creation or "
+                "artifact.write "
+                "for an existing "
+                "Profile. A "
+                "matching "
+                "idempotent retry "
+                "returns the "
+                "original "
+                "revision and "
+                "ETag, even after "
+                "later updates. "
+                "Omit If-Match to "
+                "merge into the "
+                "latest revision. "
+                "Only set may "
+                "introduce a new "
+                "key.",
+                "operationId": "patch_profile_attributes",
+                "x-powercontext-access": {"resolver": "profile_attributes_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "If-Match",
+                        "in": "header",
+                        "required": False,
+                        "schema": {"type": "string", "pattern": '^"revision:[1-9][0-9]{0,18}"$'},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/PatchProfileAttributesRequest"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "The committed, unchanged or replayed Profile revision.",
+                        "headers": {
+                            "ETag": {"$ref": "#/components/headers/ArtifactETag"},
+                            "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                        },
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactRevision"}}},
+                    },
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "412": {"$ref": "#/components/responses/PreconditionFailed"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
         "/v1/profile/flush": {
             "post": {
                 "tags": ["profile"],
@@ -6770,6 +6844,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                                 "topic_memory.reduce",
                                 "topic_memory.reconcile",
                                 "profile.generate",
+                                "profile.generate_structured",
                             ],
                         },
                     },
@@ -7931,6 +8006,100 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["subject_key", "subject_type", "subject_scope_id", "sources"],
             },
+            "ProfileAttributeType": {
+                "type": "string",
+                "enum": ["string", "integer", "number", "boolean", "enum"],
+                "default": "string",
+            },
+            "ProfileAttributeOrigin": {"type": "string", "enum": ["model", "manual", "external"]},
+            "ProfileAttributeReason": {"type": "string", "enum": ["conflict", "withdrawn"]},
+            "ProfileWriteSchema": {"type": "string", "enum": ["powercontext.profile.v2"]},
+            "ProfileAttributeValue": {
+                "oneOf": [
+                    {"type": "string", "nullable": True},
+                    {"type": "integer"},
+                    {"not": {"type": "integer"}, "type": "number"},
+                    {"type": "boolean"},
+                ],
+                "description": "A nonempty string, a finite number, a boolean, or null for conflicting evidence.",
+            },
+            "ProfileAttributeDefinition": {
+                "properties": {
+                    "description": {"type": "string", "minLength": 1, "pattern": ".*\\S.*"},
+                    "type": {"$ref": "#/components/schemas/ProfileAttributeType"},
+                    "values": {
+                        "items": {"type": "string"},
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": True,
+                        "description": "Required only for enum. Values must be distinct.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["description"],
+            },
+            "ProfileSourceKey": {
+                "properties": {
+                    "source_type": {"type": "string", "maxLength": 128, "minLength": 1},
+                    "source_id": {"type": "string", "maxLength": 256, "minLength": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["source_type", "source_id"],
+            },
+            "ProfileEvidence": {
+                "properties": {
+                    "source_type": {"type": "string"},
+                    "source_id": {"type": "string"},
+                    "content_digest": {"type": "string"},
+                    "locator": {"$ref": "#/components/schemas/SourceLocator", "nullable": True},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["source_type", "source_id", "content_digest"],
+            },
+            "ProfileAttributeDetail": {
+                "properties": {
+                    "origin": {"$ref": "#/components/schemas/ProfileAttributeOrigin", "nullable": True},
+                    "updated_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "reason": {"$ref": "#/components/schemas/ProfileAttributeReason", "nullable": True},
+                    "locked": {"type": "boolean", "default": False},
+                    "sources": {"items": {"$ref": "#/components/schemas/ProfileEvidence"}, "type": "array"},
+                    "evidence_after": {"type": "integer", "minimum": 0.0},
+                    "analysis_fingerprint": {"type": "string"},
+                    "last_receipt": {"$ref": "#/components/schemas/SourceTypeReference", "nullable": True},
+                },
+                "additionalProperties": False,
+                "type": "object",
+            },
+            "PatchProfileAttributesRequest": {
+                "properties": {
+                    "set": {
+                        "additionalProperties": {
+                            "anyOf": [{"type": "string"}, {"type": "integer"}, {"type": "number"}, {"type": "boolean"}]
+                        },
+                        "type": "object",
+                        "description": "Only nonempty scalar values are accepted. Use remove to withdraw a value.",
+                    },
+                    "remove": {"items": {"type": "string"}, "type": "array", "uniqueItems": True},
+                    "lock": {"items": {"type": "string"}, "type": "array", "uniqueItems": True},
+                    "unlock": {"items": {"type": "string"}, "type": "array", "uniqueItems": True},
+                    "idempotency_key": {"type": "string", "minLength": 1, "pattern": ".*\\S.*"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "description": "At least one "
+                "operation must be "
+                "nonempty. Lists must "
+                "have unique keys. "
+                "Only set may share a "
+                "key with lock or "
+                "unlock. Set locks by "
+                "default. Remove "
+                "withdraws a value "
+                "and locks the key.",
+            },
             "PutProfilePolicyRequest": {
                 "properties": {
                     "generation_enabled": {"type": "boolean"},
@@ -7940,6 +8109,41 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "default": "automatic",
                     },
                     "expected_version": {"type": "integer", "minimum": 0.0},
+                    "attributes": {
+                        "oneOf": [
+                            {"type": "boolean"},
+                            {
+                                "additionalProperties": {
+                                    "oneOf": [
+                                        {"type": "string"},
+                                        {"$ref": "#/components/schemas/ProfileAttributeDefinition"},
+                                    ]
+                                },
+                                "type": "object",
+                                "minProperties": 1,
+                            },
+                        ],
+                        "description": "False "
+                        "disables "
+                        "attributes, "
+                        "true "
+                        "follows "
+                        "the "
+                        "deployment "
+                        "definition, "
+                        "and "
+                        "a "
+                        "map "
+                        "replaces "
+                        "all "
+                        "fields. "
+                        "Omit "
+                        "to "
+                        "preserve "
+                        "the "
+                        "current "
+                        "selection.",
+                    },
                 },
                 "additionalProperties": False,
                 "type": "object",
@@ -7953,6 +8157,36 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "pending_candidate_id": {"type": "string", "nullable": True},
                     "version": {"type": "integer", "minimum": 1.0},
                     "updated_at": {"type": "string", "format": "date-time"},
+                    "attributes": {
+                        "oneOf": [
+                            {"type": "boolean"},
+                            {
+                                "additionalProperties": {
+                                    "oneOf": [
+                                        {"type": "string"},
+                                        {"$ref": "#/components/schemas/ProfileAttributeDefinition"},
+                                    ]
+                                },
+                                "type": "object",
+                                "minProperties": 1,
+                            },
+                        ],
+                        "description": "False "
+                        "disables "
+                        "attributes, "
+                        "true "
+                        "follows "
+                        "the "
+                        "deployment "
+                        "definition, "
+                        "and "
+                        "a "
+                        "map "
+                        "replaces "
+                        "all "
+                        "fields.",
+                        "default": False,
+                    },
                 },
                 "additionalProperties": False,
                 "type": "object",
@@ -7966,7 +8200,28 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 ],
             },
             "FlushProfileRequest": {
-                "properties": {"scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"}},
+                "properties": {
+                    "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
+                    "initial_sources": {
+                        "items": {"$ref": "#/components/schemas/ProfileSourceKey"},
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "Select "
+                        "already "
+                        "consumed "
+                        "Sources "
+                        "for "
+                        "the "
+                        "first "
+                        "Profile "
+                        "only. "
+                        "Does "
+                        "not "
+                        "advance "
+                        "the "
+                        "cursor.",
+                    },
+                },
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["scope_id"],
@@ -7987,12 +8242,36 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "ProfileWriteContent": {
                 "properties": {
-                    "content": {"type": "string", "minLength": 1},
+                    "schema": {"$ref": "#/components/schemas/ProfileWriteSchema"},
+                    "content": {"type": "string"},
+                    "attribute_updates": {
+                        "additionalProperties": {"$ref": "#/components/schemas/ProfileAttributeValue"},
+                        "type": "object",
+                    },
+                    "remove": {"items": {"type": "string"}, "type": "array", "uniqueItems": True},
+                    "evidence": {
+                        "additionalProperties": {
+                            "items": {"$ref": "#/components/schemas/ProfileSourceKey"},
+                            "type": "array",
+                            "minItems": 1,
+                        },
+                        "type": "object",
+                    },
                     "restored_from_revision": {"type": "integer", "minimum": 1.0, "nullable": True},
                 },
                 "additionalProperties": False,
                 "type": "object",
-                "required": ["content"],
+                "description": "Text Profiles require nonblank "
+                "content. For a structured "
+                "Profile, supply "
+                "attribute_updates or remove "
+                "with original evidence per "
+                "changed key. Omit content to "
+                "keep the summary. Use schema "
+                "powercontext.profile.v2 for a "
+                "summary-only edit. Locks and "
+                "server-maintained provenance "
+                "cannot be edited here.",
             },
             "ProfileSourceWindow": {
                 "properties": {
@@ -8007,6 +8286,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "properties": {
                     "format_version": {"type": "integer", "enum": [1], "default": 1},
                     "generation_enabled": {"type": "boolean"},
+                    "field_fingerprints": {"additionalProperties": {"type": "string"}, "type": "object"},
                 },
                 "additionalProperties": False,
                 "type": "object",
@@ -8014,8 +8294,33 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "ProfileCandidateProposal": {
                 "properties": {
-                    "schema": {"type": "string", "enum": ["powercontext.profile-candidate.v1"]},
-                    "content": {"type": "string", "minLength": 1},
+                    "schema": {
+                        "type": "string",
+                        "enum": ["powercontext.profile-candidate.v1", "powercontext.profile-candidate.v2"],
+                    },
+                    "content": {"type": "string"},
+                    "attributes": {
+                        "additionalProperties": {
+                            "anyOf": [
+                                {"type": "string", "nullable": True},
+                                {"type": "integer"},
+                                {"type": "number"},
+                                {"type": "boolean"},
+                            ]
+                        },
+                        "type": "object",
+                        "nullable": True,
+                    },
+                    "attribute_details": {
+                        "additionalProperties": {"$ref": "#/components/schemas/ProfileAttributeDetail"},
+                        "type": "object",
+                    },
+                    "field_fingerprints": {"additionalProperties": {"type": "string"}, "type": "object"},
+                    "initial_sources": {
+                        "items": {"$ref": "#/components/schemas/SourceTypeReference"},
+                        "type": "array",
+                        "nullable": True,
+                    },
                     "source_window": {"$ref": "#/components/schemas/ProfileSourceWindow", "nullable": True},
                     "dream_run_id": {"type": "string", "nullable": True},
                     "policy_snapshot": {"$ref": "#/components/schemas/ProfileDreamPolicy", "nullable": True},
@@ -8180,7 +8485,58 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "family": {"$ref": "#/components/schemas/ArtifactReadFamily"},
                     "artifact_id": {"type": "string", "maxLength": 128, "minLength": 1, "pattern": "^[\\x21-\\x7E]+$"},
                     "revision": {"type": "integer", "minimum": 1.0},
-                    "content": {"additionalProperties": True, "type": "object"},
+                    "content": {
+                        "additionalProperties": True,
+                        "type": "object",
+                        "description": "Profile "
+                        "content "
+                        "has "
+                        "schema "
+                        "powercontext.profile.v1 "
+                        "for "
+                        "text "
+                        "or "
+                        "powercontext.profile.v2 "
+                        "for "
+                        "structured "
+                        "snapshots. "
+                        "Both "
+                        "include "
+                        "content "
+                        "(Markdown), "
+                        "media_type "
+                        "and "
+                        "generation. "
+                        "A v2 "
+                        "summary "
+                        "may be "
+                        "empty. "
+                        "The "
+                        "attributes "
+                        "map "
+                        "holds "
+                        "scalars "
+                        "or "
+                        "null. "
+                        "Each "
+                        "optional "
+                        "attribute_details "
+                        "entry "
+                        "gives "
+                        "the "
+                        "value "
+                        "origin, "
+                        "timestamp, "
+                        "evidence, "
+                        "withdrawal "
+                        "or "
+                        "conflict "
+                        "reason, "
+                        "and "
+                        "current "
+                        "lock "
+                        "state.",
+                    },
                     "sources": {"items": {"$ref": "#/components/schemas/SourceTypeReference"}, "type": "array"},
                     "artifacts": {"items": {"$ref": "#/components/schemas/ArtifactReference"}, "type": "array"},
                     "content_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
@@ -16187,6 +16543,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "topic_memory.reduce",
                     "topic_memory.reconcile",
                     "profile.generate",
+                    "profile.generate_structured",
                 ],
             },
             "PromptContent": {

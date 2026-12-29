@@ -177,7 +177,10 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
                 ("atomic_memory.reconcile", None, uses_generation or None),
             ),
             "experience": (("experience.incubate", None, experience),),
-            "profile": (("profile.generate", None, uses_generation or None),),
+            "profile": (
+                ("profile.generate", None, uses_generation or None),
+                ("profile.generate_structured", None, uses_generation or None),
+            ),
         }
         prompts = (
             _prompt_dream_registry(config)

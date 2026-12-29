@@ -1,0 +1,276 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Profile v2 through the HTTP boundary and a migrated OceanBase database."""
+
+import asyncio
+import os
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+from powercontext.builtin.profile_config import ProfileDefaultPolicy
+from powercontext.builtin.runtime.config import RuntimeConfig
+from powercontext.server.factory import create_server_app
+from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, McpConfig, ServerSettings
+
+_URL = os.environ.get("POWERCONTEXT_TEST_OCEANBASE_URL")
+pytestmark = pytest.mark.skipif(
+    not _URL, reason="requires a disposable OceanBase database with Server migrations applied"
+)
+_FIELDS = {"budget": {"type": "integer", "description": "Budget in CNY"}, "channel": "Contact method"}
+
+
+class _Generator:
+    def __init__(self):
+        self.output = None
+        self.inputs = []
+
+    async def generate(self, value):
+        return None
+
+    async def generate_structured(self, value):
+        self.inputs.append(value)
+        return self.output
+
+
+def _delta(*, source_id="E1", **updates):
+    return {
+        "content": None,
+        "attribute_updates": updates,
+        "remove": [],
+        "evidence": {key: [source_id] for key in updates},
+    }
+
+
+@asynccontextmanager
+async def _client(generator, *, fields=_FIELDS, enabled=True, lock=True, invalid="block"):
+    assert _URL
+    policy = ProfileDefaultPolicy.model_validate({
+        "enabled": enabled,
+        "attributes": fields,
+        "lock_on_set": lock,
+        "on_invalid_output": invalid,
+    })
+    token = uuid4().hex
+    app = create_server_app(
+        settings=ServerSettings(
+            database=OceanBaseConfig(url=SecretStr(_URL)),
+            runtime=RuntimeConfig(profile_default_policy=policy),
+            auth=BearerAuthConfig(enabled=True, token=SecretStr(token)),
+            access=AccessControlConfig(mode="enforced"),
+            mcp=McpConfig(enabled=False),
+        ),
+        profile_generator=generator,
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test/v1/",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as client,
+    ):
+        yield client
+
+
+async def _request(client, method, path, data=None, *, code=200, revision=None):
+    headers = {} if revision is None else {"If-Match": f'"revision:{revision}"'}
+    response = await client.request(method, path, json=data, headers=headers)
+    assert response.status_code == code, response.text
+    if method == "PATCH" and code == 200:
+        assert response.headers["ETag"] == f'"revision:{response.json()["revision"]}"'
+    return response.json()
+
+
+async def _subject(client, user, *, content="Budget 300000", target=None, code=201):
+    group = (await _request(client, "GET", "scopes/default"))["scope_id"]
+    body = {"subject_key": user, "content": content}
+    if target:
+        body["subject_scope_id"] = target
+    return await _request(client, "POST", f"scopes/{group}/subject-sources", body, code=code)
+
+
+async def _review_policy(client, scope):
+    path = f"scopes/{scope}/profile-policy"
+    version = (await _request(client, "GET", path))["version"]
+    return await _request(
+        client,
+        "PUT",
+        path,
+        {"generation_enabled": True, "activation_mode": "review_required", "expected_version": version},
+    )
+
+
+def test_assignment_commit_replay_and_evidence_boundary():
+    async def run():
+        model = _Generator()
+        user = uuid4().hex
+        async with _client(model) as client:
+            scope = (await _subject(client, user))["subject_scope_id"]
+            await _subject(client, uuid4().hex, target=scope, code=409)
+            path = f"scopes/{scope}/profile/attributes"
+            first = {"set": {"budget": 400000, "tier": "gold"}, "idempotency_key": "first"}
+            results = await asyncio.gather(*(_request(client, "PATCH", path, first) for _ in range(2)))
+            assert results[0] == results[1]
+            assert results[0]["revision"] == 1 and results[0]["content"]["content"] == ""
+            detail = results[0]["content"]["attribute_details"]["budget"]
+            assert detail["origin"] == "external" and detail["locked"]
+            await _request(client, "PATCH", path, {"set": {"budget": True}}, code=422)
+            await _request(client, "PATCH", path, {"set": {"budget": 1}, "lock": ["missing"]}, code=409)
+            await _request(client, "PATCH", path, {**first, "set": {"budget": 200000}}, code=409)
+            unlocked = await _request(client, "PATCH", path, {"unlock": ["budget"]}, revision=1)
+            assert unlocked["content"]["attribute_details"]["budget"]["sources"] == detail["sources"]
+            await _request(client, "PATCH", path, {"lock": ["budget"]}, revision=1, code=412)
+            assert not model.inputs
+            await _subject(client, user, content="Call me")
+            assert (await _request(client, "PATCH", path, {"unlock": ["budget"]}))["revision"] == 2
+            model.output = _delta(channel="phone", source_id="E2")
+            data = {"scope_id": scope}
+            flush = await _request(client, "POST", "profile/flush", data)
+            assert flush["processed_source_count"] == 2
+            assert list(model.inputs[-1].eligible_evidence["budget"]) == ["E2"]
+            assert "400000" not in model.inputs[-1].model_dump_json()
+            current = await _request(client, "GET", f"scopes/{scope}/artifacts/profile/profile")
+            assert current["content"]["attributes"] == {"budget": 400000, "channel": "phone", "tier": "gold"}
+            withdrawn = await _request(client, "PATCH", path, {"remove": ["channel", "tier"]})
+            assert "tier" not in withdrawn["content"]["attributes"]
+            assert withdrawn["content"]["attribute_details"]["channel"]["reason"] == "withdrawn"
+            assert withdrawn == await _request(client, "PATCH", path, {"remove": ["channel", "tier"]})
+        async with _client(model, enabled=False, lock=False) as client:
+            assert await _request(client, "PATCH", path, first) == results[0]
+            await _request(client, "PATCH", path, {"lock": ["budget"]}, code=409)
+            assert (await _request(client, "POST", "profile/flush", data))["status"] == "disabled"
+
+    asyncio.run(run())
+
+
+def test_stale_rejection_preserves_window_and_correction_preserves_provenance():
+    async def run():
+        model = _Generator()
+        model.output = _delta(budget=30000)
+        async with _client(model) as client:
+            pair = await _subject(client, uuid4().hex)
+            scope = pair["subject_scope_id"]
+            await _review_policy(client, scope)
+            data = {"scope_id": scope}
+            pending = await _request(client, "POST", "profile/flush", data)
+            decision = {**data, "candidate_id": pending["candidate_id"], "expected_version": 1}
+        async with _client(model, fields={"budget": _FIELDS["budget"]}) as client:
+            await _request(client, "POST", "candidates/reject", {**decision, "reason": "Incorrect"}, code=409)
+            policy = await _request(client, "GET", f"scopes/{scope}/profile-policy")
+            assert policy["pending_candidate_id"] is None
+            next_run = await _request(client, "POST", "profile/flush", data)
+            assert next_run["previous_cursor"] == 0 and next_run["candidate_id"] != decision["candidate_id"]
+            decision["candidate_id"] = next_run["candidate_id"]
+            source = pair["sources"][1]
+            correction = {
+                "attribute_updates": {"budget": 300000},
+                "evidence": {"budget": [{"source_type": "content", "source_id": source["source_id"]}]},
+            }
+            revised = await _request(
+                client, "POST", "candidates/revise", {**decision, "proposal": correction, "reason": "Correct amount"}
+            )
+            assert revised["version"] == 2
+            await _request(client, "POST", "candidates/approve", {**decision, "expected_version": 2})
+            path = f"scopes/{scope}/artifacts/profile/profile"
+            current = await _request(client, "GET", path)
+            detail = current["content"]["attribute_details"]["budget"]
+            assert detail["origin"] == "manual" and detail["sources"][0]["content_digest"] == source["content_digest"]
+            await _request(client, "PUT", path, {"content": {"content": "v1 overwrite"}}, code=409, revision=1)
+            correction["attribute_updates"]["budget"] = 320000
+            edited = await _request(client, "PUT", path, {"content": correction}, revision=1)
+            assert edited["content"]["attributes"]["budget"] == 320000
+            assert (await _request(client, "POST", "profile/flush", data))["previous_cursor"] == 1
+
+    asyncio.run(run())
+
+
+def test_invalid_output_modes_and_initial_selection():
+    async def run():
+        model = _Generator()
+        model.output = "malformed"
+        async with _client(model) as client:
+            pair = await _subject(client, uuid4().hex)
+            scope = pair["subject_scope_id"]
+            data = {"scope_id": scope}
+            await _request(client, "POST", "profile/flush", data, code=503)
+        async with _client(model, invalid="skip") as client:
+            result = await _request(client, "POST", "profile/flush", data)
+            assert result["status"] == "noop" and (result["previous_cursor"], result["current_cursor"]) == (0, 1)
+            await _request(client, "GET", f"scopes/{scope}/artifacts/profile/profile", code=404)
+            model.output = _delta(budget=300000)
+            await _review_policy(client, scope)
+            selected = [{"source_type": "content", "source_id": pair["sources"][1]["source_id"]}]
+            for action in ["reject", "approve"]:
+                pending = await _request(client, "POST", "profile/flush", {**data, "initial_sources": selected})
+                assert pending["current_cursor"] == 1 and pending["status"] == "review_pending"
+                request = {**data, "candidate_id": pending["candidate_id"], "expected_version": 1}
+                if action == "reject":
+                    request["reason"] = "Check again"
+                await _request(client, "POST", f"candidates/{action}", request)
+                assert (await _request(client, "POST", "profile/flush", data))["current_cursor"] == 1
+            await _request(client, "POST", "profile/flush", {**data, "initial_sources": selected}, code=409)
+
+    asyncio.run(run())
+
+
+def test_locked_patch_supersedes_review_without_losing_unconsumed_evidence():
+    async def run():
+        model = _Generator()
+        user = uuid4().hex
+        async with _client(model, lock=False) as client:
+            scope = (await _subject(client, user))["subject_scope_id"]
+            path = f"scopes/{scope}/profile/attributes"
+            original = await _request(client, "PATCH", path, {"set": {"budget": 300000}})
+            assert not original["content"]["attribute_details"]["budget"]["locked"]
+            await _review_policy(client, scope)
+            await _subject(client, user, content="400000, by phone")
+            model.output = {
+                "content": None,
+                "attribute_updates": {"budget": 400000, "channel": "phone"},
+                "remove": [],
+                "evidence": {"budget": ["E2"], "channel": ["E2"]},
+            }
+            data = {"scope_id": scope}
+            pending = await _request(client, "POST", "profile/flush", data)
+            assert pending["status"] == "review_pending"
+            locked = await _request(client, "PATCH", path, {"lock": ["budget"]}, revision=1)
+            assert locked["revision"] == 2 and locked["content"]["attributes"]["budget"] == 300000
+            await _request(
+                client,
+                "POST",
+                "candidates/approve",
+                {**data, "candidate_id": pending["candidate_id"], "expected_version": 1},
+                code=409,
+            )
+            model.output = _delta(channel="phone", source_id="E2")
+            retry = await _request(client, "POST", "profile/flush", data)
+            assert "budget" not in model.inputs[-1].fields
+            assert retry["previous_cursor"] == 0 and retry["candidate_id"] != pending["candidate_id"]
+            await _request(
+                client,
+                "POST",
+                "candidates/approve",
+                {**data, "candidate_id": retry["candidate_id"], "expected_version": 1},
+            )
+            head = await _request(client, "GET", f"scopes/{scope}/artifacts/profile/profile")
+            assert head["content"]["attributes"] == {"channel": "phone", "budget": 300000}
+
+    asyncio.run(run())

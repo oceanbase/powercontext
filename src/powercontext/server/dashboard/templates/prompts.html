@@ -291,7 +291,7 @@ limitations under the License.
   ('memory', ['atomic_memory.extract', 'atomic_memory.reconcile', 'memory.rerank']),
   ('topics', ['topic_memory.probe', 'topic_memory.global', 'topic_memory.planner', 'topic_memory.evolve', 'topic_memory.temporary', 'topic_memory.reduce', 'topic_memory.reconcile']),
   ('experience', ['experience.incubate', 'experience.generate']),
-  ('skill', ['skill.generate']), ('handoff', ['handoff.generate']), ('profile', ['profile.generate'])
+  ('skill', ['skill.generate']), ('handoff', ['handoff.generate']), ('profile', ['profile.generate', 'profile.generate_structured'])
 ] %}
 {% for group, keys in groups %}{% set prompts = data.prompts|selectattr('prompt_key', 'in', keys)|list %}
 {% if prompts %}<details class="supporting-details prompt-group mb-3" {% if prompt_key in keys %}open{% endif %}>

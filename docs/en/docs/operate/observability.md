@@ -93,6 +93,11 @@ declaration bodies, or requested content. Its `unit` is the retained fact (`sour
 `evidence_mismatch`. Integrity causes are emitted at `WARNING`; expected historical gaps stay at `INFO` or `DEBUG`.
 Integrity causes such as `manifest_conflict` are alertable and distinct from an absent declaration.
 
+When `profile.generate_structured` receives a complete but invalid Profile response, it logs one
+`profile.invalid_output` warning with `error_code=invalid_model_output`. The outcome is `blocked` when the
+window is retained or `skipped` once the cursor advances. The warning omits attribute values, model output,
+evidence text and exception messages. Transport failures and truncated responses keep their usual diagnostics.
+
 The `dashboard.processing.failed` warning explains an unsuccessful processing-inspection fragment without logging
 its request or response content. Its `reason` distinguishes `deadline_expired` (the fragment's three-second read
 deadline actually expired), `api_error` (the internal API returned a read failure), and `unexpected_timeout`

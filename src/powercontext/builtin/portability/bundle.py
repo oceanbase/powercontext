@@ -76,14 +76,17 @@ from powercontext.builtin.artifacts.experience.recurrence import (
     selection_key,
     verdict_key,
 )
+from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING, ProfileCandidateProposal
 from powercontext.builtin.artifacts.skill.package import SkillPackageError, capture_skill_archive
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import (
     ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE,
     SOURCE_EVIDENCE_BINDINGS_TABLE,
 )
 from powercontext.builtin.persistence.candidates import decode_candidate_proposal_envelope
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
+    GenerationConflictError,
     IdentityMismatchError,
     InvalidStoredPayloadError,
     RepositoryNotFoundError,
@@ -117,8 +120,11 @@ from powercontext.builtin.persistence.tables import (
     SOURCES_TABLE,
     TOPIC_MEMORY_REVISION_PUBLICATIONS_TABLE,
 )
+from powercontext.builtin.profile_config import decode_attribute_config
 from powercontext.builtin.records import ArtifactRevisionActor, InvalidBaseAccessRequestError
-from powercontext.builtin.scope.models import ScopeExternalReference
+from powercontext.builtin.review.models import Candidate, CandidateStatus
+from powercontext.builtin.scope.models import ScopeBindingKey, ScopeExternalReference
+from powercontext.builtin.sources import SourceCursor
 from powercontext.builtin.sources.observation_validation import (
     validate_source_definition_manifest,
     validate_source_observation,
@@ -473,7 +479,11 @@ _SPECS: dict[RecordType, _RecordSpec] = {
     "profile_policy": _RecordSpec(
         PROFILE_POLICIES_TABLE,
         ("scope_id",),
-        ("generation_enabled", "activation_mode", "pending_candidate_id", "version", "updated_at"),
+        ("generation_enabled", "activation_mode", "pending_candidate_id", "version", "updated_at", "attribute_config"),
+        schema_version=2,
+        earlier_payloads={
+            1: ("generation_enabled", "activation_mode", "pending_candidate_id", "version", "updated_at")
+        },
     ),
     "artifact_tag": _RecordSpec(
         ARTIFACT_TAGS_TABLE,
@@ -654,11 +664,18 @@ class PortableBundleService:
     ) -> BundleValidation:
         """Verify bundle integrity, dependencies, and optional adapter support."""
 
+        validation, _ = await self._validate(source, supported_source_types=supported_source_types, progress=progress)
+        return validation
+
+    async def _validate(
+        self, source: Path, /, *, supported_source_types: Iterable[str] | None, progress: ProgressObserver | None
+    ) -> tuple[BundleValidation, dict[str, int]]:
         inspection = _parse_bundle(source, progress=progress, phase="validate")
         with _validate_dependencies(source, candidate_decoder=self._candidate_decoder, maximum=self._tag_limit) as (
             required_sources,
             required_families,
             index,
+            profile_positions,
         ):
             configured = (
                 self._supported_source_types if supported_source_types is None else frozenset(supported_source_types)
@@ -676,7 +693,7 @@ class PortableBundleService:
                 progress=progress,
                 dependency_index=index,
             )
-        return BundleValidation(
+        validation = BundleValidation(
             bundle_id=inspection.bundle_id,
             scopes=inspection.scopes,
             record_count=inspection.record_count,
@@ -694,6 +711,7 @@ class PortableBundleService:
             unsupported_artifact_families=missing_families,
             reader_version=_producer_version(),
         )
+        return validation, profile_positions
 
     async def restore(
         self,
@@ -731,7 +749,9 @@ class PortableBundleService:
     async def _restore_snapshot(
         self, source: Path, /, *, supported_source_types: Iterable[str] | None, progress: ProgressObserver | None
     ) -> BundleReceipt:
-        validation = await self.validate(source, supported_source_types=supported_source_types, progress=progress)
+        validation, profile_positions = await self._validate(
+            source, supported_source_types=supported_source_types, progress=progress
+        )
         if validation.conflicts:
             raise BundleConflictError(f"target contains {validation.conflicts} conflicting record identities")
         if not validation.compatible:
@@ -740,7 +760,11 @@ class PortableBundleService:
             with _staged_records(source) as staged:
                 async with self._database.transaction() as connection:
                     inserted, existing = await self._write_records(
-                        connection, staged, total=validation.record_count, progress=progress
+                        connection,
+                        staged,
+                        total=validation.record_count,
+                        progress=progress,
+                        profile_positions=profile_positions,
                     )
                     await self._write_restore_receipt(
                         connection,
@@ -749,7 +773,7 @@ class PortableBundleService:
                         already_present=existing,
                         projections_ready=False,
                     )
-        except IntegrityError as error:
+        except (IntegrityError, GenerationConflictError) as error:
             raise BundleConflictError("target constraint conflict during transactional restore") from error
         projections_ready = False
         if self._projection_rebuilder is not None:
@@ -951,6 +975,7 @@ class PortableBundleService:
         staged: sqlite3.Connection,
         /,
         *,
+        profile_positions: Mapping[str, int],
         total: int,
         progress: ProgressObserver | None,
     ) -> tuple[int, int]:
@@ -960,6 +985,17 @@ class PortableBundleService:
         processed = 0
         for record in _ordered_scope_records(_staged_type_records(staged, "scope")):
             added, skipped = await self._write_batch(connection, "scope", (record,))
+            # General scheduler cursors are not portable. A newly restored Scope must still
+            # be able to decide its exact pending Profile window without consuming it.
+            scope = str(record.identity["scope_id"])
+            if added and (after := profile_positions.get(scope)):
+                await SourceCursorRepository().save(
+                    connection,
+                    scope,
+                    PROFILE_SOURCE_WINDOW_BINDING,
+                    SourceCursor(sequence=after),
+                    expected_generation=None,
+                )
             inserted += added
             existing += skipped
             processed += 1
@@ -1785,7 +1821,22 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
     elif kind == "profile_policy":
         if not isinstance(payload["generation_enabled"], bool):
             raise BundleFormatError("profile policy has invalid generation state")
-        strings("activation_mode", "pending_candidate_id", "updated_at", nullable=("pending_candidate_id",))
+        strings(
+            "activation_mode",
+            "pending_candidate_id",
+            "updated_at",
+            "attribute_config",
+            nullable=("pending_candidate_id", "attribute_config"),
+        )
+        config = payload["attribute_config"]
+        if config is not None:
+            try:
+                selection = decode_attribute_config(config)
+                if selection.subject_key is not None:
+                    ScopeBindingKey(integration="subject", kind="user", external_id=selection.subject_key)
+            except ValueError as error:
+                raise BundleFormatError("profile policy has invalid attribute configuration") from error
+            _validate_safe_value(selection.model_dump(mode="json"), host_paths=True)
         _validate_datetime_text(payload["updated_at"])
         integers("version", positive=True)
         if payload["activation_mode"] not in {"automatic", "review_required"}:
@@ -1973,10 +2024,11 @@ def _validate_dependencies(
     *,
     candidate_decoder: Callable[[Mapping[str, Any]], object] | None = None,
     maximum: int = MAX_TARGET_TAGS,
-) -> Iterator[tuple[set[str], set[str], sqlite3.Connection]]:
+) -> Iterator[tuple[set[str], set[str], sqlite3.Connection, dict[str, int]]]:
     """Validate dependencies with disk-backed identities and bounded metadata."""
 
-    heads, packages = _dependency_metadata(source)
+    heads, packages, pending_profiles = _dependency_metadata(source)
+    profile_positions: dict[str, int] = {}
     required_sources: set[str] = set()
     required_families: set[str] = set()
     with _identity_index(source) as index:
@@ -1992,7 +2044,11 @@ def _validate_dependencies(
 
         for record in _iter_records(source):
             _validate_record_dependencies(record, contains)
-            _validate_candidate_record(record, index, candidate_decoder)
+            candidate = _validate_candidate_record(record, index, candidate_decoder)
+            if record.record_type == "candidate_head" and candidate_decoder is not None:
+                scope = str(record.identity["scope_id"])
+                if pending_profiles.get(scope) == record.identity["candidate_id"]:
+                    profile_positions[scope] = _pending_profile_position(scope, candidate, index, contains)
             _validate_observation_record(record, index)
             _validate_skill_package_dependency(record, packages)
             if record.record_type == "source":
@@ -2003,7 +2059,7 @@ def _validate_dependencies(
             required_families.update(_required_artifact_families((record,)))
         _validate_publication_chains(index)
         _validate_tag_sets(index, maximum=maximum)
-        yield required_sources, required_families, index
+        yield required_sources, required_families, index, profile_positions
 
 
 def _index_publication_dependencies(index: sqlite3.Connection, record: _Record, /) -> None:
@@ -2155,9 +2211,9 @@ def _validate_candidate_record(
     record: _Record,
     index: sqlite3.Connection,
     decoder: Callable[[Mapping[str, Any]], object] | None,
-) -> None:
+) -> object | None:
     if decoder is None or record.record_type not in {"candidate_version", "candidate_head"}:
-        return
+        return None
     version = record
     if record.record_type == "candidate_head":
         identity = {**record.identity, "version": record.payload["version"]}
@@ -2179,9 +2235,40 @@ def _validate_candidate_record(
     if record.record_type == "candidate_head":
         values.update(_row_values(record))
     try:
-        decoder(values)
+        return decoder(values)
     except (InvalidStoredPayloadError, ValueError) as error:
         raise BundleFormatError("Candidate proposal or envelope does not match the target decoder") from error
+
+
+def _pending_profile_position(
+    scope: str,
+    candidate: object,
+    index: sqlite3.Connection,
+    contains: Callable[[str, Mapping[str, object]], bool],
+) -> int:
+    """Recover only a pending proposal's lower bound, verified against its own archived Sources."""
+    if (
+        not isinstance(candidate, Candidate)
+        or candidate.status != CandidateStatus.PENDING
+        or not isinstance(candidate.proposal, ProfileCandidateProposal)
+        or candidate.proposal.dream_run_id is not None
+        or not candidate.sources
+    ):
+        raise BundleFormatError("profile policy references an invalid pending Candidate")
+    window = candidate.proposal.source_window
+    if window is None:
+        return 0
+    for bound in (window.after, window.through):
+        if bound and not contains("source:unique", {"scope_id": scope, "journal_position": bound}):
+            raise BundleFormatError("pending Profile window is outside its Source journal")
+    for ref in candidate.sources:
+        key = _identity_key({"scope_id": scope, "source_type": ref.source_type, "source_id": ref.source_id})
+        row = index.execute(
+            "SELECT document FROM identities WHERE record_type = 'source' AND identity = ?", (key,)
+        ).fetchone()
+        if row is None or not window.after < row[0] <= window.through:
+            raise BundleFormatError("pending Profile window excludes a cited Source")
+    return window.after
 
 
 def _validate_record_dependencies(  # noqa: C901 - logical record kinds have distinct dependency edges.
@@ -2477,8 +2564,11 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
     _validate_embedded_references(record, contains)
 
 
-def _dependency_metadata(source: Path, /) -> tuple[dict[str, int], dict[tuple[str, str], tuple[str, int, int, int]]]:
+def _dependency_metadata(
+    source: Path, /
+) -> tuple[dict[str, int], dict[tuple[str, str], tuple[str, int, int, int]], dict[str, str]]:
     heads: dict[str, int] = {}
+    pending_profiles: dict[str, str] = {}
     packages: dict[tuple[str, str], tuple[str, int, int, int]] = {}
     scopes: list[_Record] = []
     for record in _iter_records(source):
@@ -2486,6 +2576,8 @@ def _dependency_metadata(source: Path, /) -> tuple[dict[str, int], dict[tuple[st
             scopes.append(record)
         if record.record_type == "source_journal_head":
             heads[str(record.identity["scope_id"])] = int(record.payload["position"])
+        if record.record_type == "profile_policy" and record.payload["pending_candidate_id"] is not None:
+            pending_profiles[str(record.identity["scope_id"])] = record.payload["pending_candidate_id"]
         if record.record_type != "skill_package":
             continue
         try:
@@ -2510,7 +2602,7 @@ def _dependency_metadata(source: Path, /) -> tuple[dict[str, int], dict[tuple[st
             snapshot.reference.archive_size,
         )
     _ordered_scope_records(scopes)
-    return heads, packages
+    return heads, packages, pending_profiles
 
 
 def _validate_skill_package_dependency(
@@ -2613,7 +2705,7 @@ def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
                         _identity_key(record.identity),
                         _canonical_json(_record_document(record))
                         if record.record_type in {"candidate_version", "source_definition"}
-                        else None,
+                        else record.payload.get("journal_position"),
                     ),
                 )
                 for identity in _unique_identities(record):

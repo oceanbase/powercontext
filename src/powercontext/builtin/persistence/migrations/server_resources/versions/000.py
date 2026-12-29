@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the Dream history index and optional Gateway and vector backfill state."""
+"""Add Profile attribute settings, the Dream history index and optional Gateway and vector backfill state."""
 
 import json
 from pathlib import Path

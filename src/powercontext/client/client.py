@@ -141,6 +141,7 @@ from powercontext.http import (
     ListSourcesRequest,
     MemoryCapacity,
     MemoryMutationResponse,
+    PatchProfileAttributesRequest,
     PrepareContextRequest,
     PreparedContext,
     PreparedContextWithReuse,
@@ -311,6 +312,7 @@ from powercontext.http._generated.operations import (
     LIST_REMOTE_SKILL_TARGETS,
     LIST_SCOPES,
     LIST_SOURCES,
+    PATCH_PROFILE_ATTRIBUTES,
     PREPARE_BOOTSTRAP_CONTEXT,
     PREPARE_CONTEXT,
     PREPARE_HANDOFF,
@@ -720,6 +722,21 @@ class PowerContextClient:
 
     async def put_profile_policy(self, scope_id: str, request: PutProfilePolicyRequest) -> ProfilePolicyResponse:
         return await self._request(PUT_PROFILE_POLICY, request, path_parameters={"scope_id": scope_id})
+
+    async def patch_profile_attributes(
+        self,
+        scope_id: str,
+        request: PatchProfileAttributesRequest,
+        *,
+        expected_etag: str | None = None,
+    ) -> ArtifactRevision:
+        """Set, withdraw, lock or unlock Profile attributes and return the exact revision."""
+        return await self._request(
+            PATCH_PROFILE_ATTRIBUTES,
+            request,
+            path_parameters={"scope_id": scope_id},
+            extra_headers=None if expected_etag is None else {"If-Match": expected_etag},
+        )
 
     async def flush_profile(self, request: FlushProfileRequest) -> FlushProfileResponse:
         return await self._request(FLUSH_PROFILE, request)

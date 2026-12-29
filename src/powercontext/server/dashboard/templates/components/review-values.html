@@ -15,6 +15,7 @@ limitations under the License.
 -->
 {% macro review_value(value, name=none) %}
 {% if value is none or value == '' or value == [] or value == {} %}<span class="text-secondary">{{ t.review_no_tags if name == 'tags' else t.review_not_set }}</span>
+{% elif name is string and name.startswith('attribute:') and value is mapping and 'detail' in value and 'value' in value %}{% from 'components/profile-attribute.html' import profile_attribute with context %}{{ profile_attribute(name[10:], value) }}
 {% elif value is string and name in ['instructions','content','detail'] %}<div class="document-body">{{ value|markdown }}</div>
 {% elif value is string %}<div class="review-text">{{ t.get(value, value) if name in ['kind', 'disposition'] else value }}</div>
 {% elif value is boolean %}{{ t.review_yes if value else t.review_no }}

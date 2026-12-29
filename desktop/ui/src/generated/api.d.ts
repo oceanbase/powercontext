@@ -190,6 +190,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/scopes/{scope_id}/profile/attributes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Profile attributes and locks
+         * @description Immediately commit one atomic edit without running a model or moving the processing cursor. Requires artifact.read and either scope.contribute for creation or artifact.write for an existing Profile. A matching idempotent retry returns the original revision and ETag, even after later updates. Omit If-Match to merge into the latest revision. Only set may introduce a new key.
+         */
+        patch: operations["patch_profile_attributes"];
+        trace?: never;
+    };
     "/v1/profile/flush": {
         parameters: {
             query?: never;
@@ -3046,6 +3066,58 @@ export interface components {
             subject_scope_id: string;
             sources: components["schemas"]["SourceRecord"][];
         };
+        /**
+         * @default string
+         * @enum {string}
+         */
+        ProfileAttributeType: "string" | "integer" | "number" | "boolean" | "enum";
+        /** @enum {string} */
+        ProfileAttributeOrigin: "model" | "manual" | "external";
+        /** @enum {string} */
+        ProfileAttributeReason: "conflict" | "withdrawn";
+        /** @enum {string} */
+        ProfileWriteSchema: "powercontext.profile.v2";
+        /** @description A nonempty string, a finite number, a boolean, or null for conflicting evidence. */
+        ProfileAttributeValue: (string | null) | number | boolean;
+        ProfileAttributeDefinition: {
+            description: string;
+            type?: components["schemas"]["ProfileAttributeType"];
+            /** @description Required only for enum. Values must be distinct. */
+            values?: string[];
+        };
+        ProfileSourceKey: {
+            source_type: string;
+            source_id: string;
+        };
+        ProfileEvidence: {
+            source_type: string;
+            source_id: string;
+            content_digest: string;
+            locator?: components["schemas"]["SourceLocator"];
+        };
+        ProfileAttributeDetail: {
+            origin?: components["schemas"]["ProfileAttributeOrigin"];
+            /** Format: date-time */
+            updated_at?: string | null;
+            reason?: components["schemas"]["ProfileAttributeReason"];
+            /** @default false */
+            locked: boolean;
+            sources?: components["schemas"]["ProfileEvidence"][];
+            evidence_after?: number;
+            analysis_fingerprint?: string;
+            last_receipt?: components["schemas"]["SourceTypeReference"];
+        };
+        /** @description At least one operation must be nonempty. Lists must have unique keys. Only set may share a key with lock or unlock. Set locks by default. Remove withdraws a value and locks the key. */
+        PatchProfileAttributesRequest: {
+            /** @description Only nonempty scalar values are accepted. Use remove to withdraw a value. */
+            set?: {
+                [key: string]: string | number | boolean;
+            };
+            remove?: string[];
+            lock?: string[];
+            unlock?: string[];
+            idempotency_key?: string;
+        };
         PutProfilePolicyRequest: {
             generation_enabled: boolean;
             /**
@@ -3054,6 +3126,10 @@ export interface components {
              */
             activation_mode: "automatic" | "review_required";
             expected_version: number;
+            /** @description False disables attributes, true follows the deployment definition, and a map replaces all fields. Omit to preserve the current selection. */
+            attributes?: boolean | {
+                [key: string]: string | components["schemas"]["ProfileAttributeDefinition"];
+            };
         };
         ProfilePolicyResponse: {
             scope_id: string;
@@ -3064,9 +3140,18 @@ export interface components {
             version: number;
             /** Format: date-time */
             updated_at: string;
+            /**
+             * @description False disables attributes, true follows the deployment definition, and a map replaces all fields.
+             * @default false
+             */
+            attributes: boolean | {
+                [key: string]: string | components["schemas"]["ProfileAttributeDefinition"];
+            };
         };
         FlushProfileRequest: {
             scope_id: string;
+            /** @description Select already consumed Sources for the first Profile only. Does not advance the cursor. */
+            initial_sources?: components["schemas"]["ProfileSourceKey"][];
         };
         FlushProfileResponse: {
             /** @enum {string} */
@@ -3078,8 +3163,17 @@ export interface components {
             artifact?: components["schemas"]["ArtifactReference"];
             candidate_id?: string | null;
         };
+        /** @description Text Profiles require nonblank content. For a structured Profile, supply attribute_updates or remove with original evidence per changed key. Omit content to keep the summary. Use schema powercontext.profile.v2 for a summary-only edit. Locks and server-maintained provenance cannot be edited here. */
         ProfileWriteContent: {
-            content: string;
+            schema?: components["schemas"]["ProfileWriteSchema"];
+            content?: string;
+            attribute_updates?: {
+                [key: string]: components["schemas"]["ProfileAttributeValue"];
+            };
+            remove?: string[];
+            evidence?: {
+                [key: string]: components["schemas"]["ProfileSourceKey"][];
+            };
             restored_from_revision?: number | null;
         };
         ProfileSourceWindow: {
@@ -3093,11 +3187,24 @@ export interface components {
              */
             format_version: 1;
             generation_enabled: boolean;
+            field_fingerprints?: {
+                [key: string]: string;
+            };
         };
         ProfileCandidateProposal: {
             /** @enum {string} */
-            schema: "powercontext.profile-candidate.v1";
+            schema: "powercontext.profile-candidate.v1" | "powercontext.profile-candidate.v2";
             content: string;
+            attributes?: {
+                [key: string]: (string | null) | number | boolean;
+            } | null;
+            attribute_details?: {
+                [key: string]: components["schemas"]["ProfileAttributeDetail"];
+            };
+            field_fingerprints?: {
+                [key: string]: string;
+            };
+            initial_sources?: components["schemas"]["SourceTypeReference"][] | null;
             source_window?: components["schemas"]["ProfileSourceWindow"];
             dream_run_id?: string | null;
             policy_snapshot?: components["schemas"]["ProfileDreamPolicy"];
@@ -3184,6 +3291,7 @@ export interface components {
             family: components["schemas"]["ArtifactReadFamily"];
             artifact_id: string;
             revision: number;
+            /** @description Profile content has schema powercontext.profile.v1 for text or powercontext.profile.v2 for structured snapshots. Both include content (Markdown), media_type and generation. A v2 summary may be empty. The attributes map holds scalars or null. Each optional attribute_details entry gives the value origin, timestamp, evidence, withdrawal or conflict reason, and current lock state. */
             content: {
                 [key: string]: unknown;
             };
@@ -6148,7 +6256,7 @@ export interface components {
             cursor?: string | null;
         };
         /** @enum {string} */
-        PromptKey: "memory.extract" | "memory.rerank" | "atomic_memory.extract" | "atomic_memory.reconcile" | "experience.incubate" | "experience.generate" | "skill.generate" | "handoff.generate" | "topic_memory.probe" | "topic_memory.global" | "topic_memory.planner" | "topic_memory.evolve" | "topic_memory.temporary" | "topic_memory.reduce" | "topic_memory.reconcile" | "profile.generate";
+        PromptKey: "memory.extract" | "memory.rerank" | "atomic_memory.extract" | "atomic_memory.reconcile" | "experience.incubate" | "experience.generate" | "skill.generate" | "handoff.generate" | "topic_memory.probe" | "topic_memory.global" | "topic_memory.planner" | "topic_memory.evolve" | "topic_memory.temporary" | "topic_memory.reduce" | "topic_memory.reconcile" | "profile.generate" | "profile.generate_structured";
         /** @description Canonical content is limited to 256 KiB. Auto requires empty instructions and demonstrations; Custom requires non-blank trimmed NFC instructions. Demonstrations must match the registered operation types. */
         PromptContent: {
             /** @enum {string} */
@@ -7228,6 +7336,44 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    patch_profile_attributes: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string;
+            };
+            path: {
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchProfileAttributesRequest"];
+            };
+        };
+        responses: {
+            /** @description The committed, unchanged or replayed Profile revision. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ArtifactETag"];
+                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactRevision"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["Unavailable"];
@@ -11385,7 +11531,7 @@ export interface operations {
             header?: never;
             path: {
                 scope_id: string;
-                prompt_key: "memory.extract" | "memory.rerank" | "atomic_memory.extract" | "atomic_memory.reconcile" | "experience.incubate" | "experience.generate" | "skill.generate" | "handoff.generate" | "topic_memory.probe" | "topic_memory.global" | "topic_memory.planner" | "topic_memory.evolve" | "topic_memory.temporary" | "topic_memory.reduce" | "topic_memory.reconcile" | "profile.generate";
+                prompt_key: "memory.extract" | "memory.rerank" | "atomic_memory.extract" | "atomic_memory.reconcile" | "experience.incubate" | "experience.generate" | "skill.generate" | "handoff.generate" | "topic_memory.probe" | "topic_memory.global" | "topic_memory.planner" | "topic_memory.evolve" | "topic_memory.temporary" | "topic_memory.reduce" | "topic_memory.reconcile" | "profile.generate" | "profile.generate_structured";
             };
             cookie?: never;
         };

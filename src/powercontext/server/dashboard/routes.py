@@ -289,6 +289,8 @@ def reading_link_context(
     if destination == "methods" and "kind" in params and params["kind"] != ctx["method_kind"]:
         for key in ("outcome_operation", "outcome_run", "operation_runs_cursor", "operation_runs_history"):
             query.pop(key, None)
+    if destination.startswith("evidence/") and ctx["page"] == "profile":
+        query["profile_attribute"] = request.query_params.get("profile_attribute")
     if destination.startswith("evidence/") and ctx["page"] == "notes":
         query["lang"] = ctx["language"]
     if (
@@ -532,6 +534,25 @@ async def index(request: Request) -> RedirectResponse:
     return RedirectResponse("/dashboard/home" + ("?" + str(request.query_params) if request.query_params else ""))
 
 
+def _profile_evidence(value, references):
+    for ref in references:
+        if (
+            ref["source_id"] != value["source_id"]
+            or ref["source_type"] != value["source_type"]
+            or ref.get("content_digest") != value["content_digest"]
+        ):
+            continue
+        locator = ref.get("locator")
+        if locator is None or (locator["kind"] == "sequence" and locator["sequence"] == value["position"]):
+            return value
+        if locator["kind"] == "line_range" and isinstance(value["content"], str):
+            lines = value["content"].splitlines(keepends=True)
+            start, end = locator["start_line"], locator["end_line"]
+            if 1 <= start <= end <= len(lines):
+                return {**value, "content": "".join(lines[start - 1 : end])}
+    raise ReadError(404, "not_found")
+
+
 @router.get("/evidence/{source_id:path}")
 async def evidence(request: Request, source_id: str) -> HTMLResponse:
     origin = request.query_params.get("origin", "experience")
@@ -561,6 +582,8 @@ async def evidence(request: Request, source_id: str) -> HTMLResponse:
         value = await api.read(
             f"/v1/scopes/{segment(ctx['scope'])}/sources/{segment(ctx['source_type'])}/{segment(source_id)}"
         )
+        if ctx["page"] == "profile" and "profile_attribute" in request.query_params:
+            value = _profile_evidence(value, ctx["related_sources"])
         ctx["source"] = source_view(value)
     except ReadError as error:
         if error.status == 401:

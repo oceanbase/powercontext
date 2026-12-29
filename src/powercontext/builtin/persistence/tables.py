@@ -507,6 +507,7 @@ PROFILE_POLICIES_TABLE = Table(
     Column("pending_candidate_id", identity_string(MAX_ARTIFACT_ID_LENGTH)),
     Column("version", BigInteger, nullable=False),
     Column("updated_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
+    Column("attribute_config", Text().with_variant(MEDIUMTEXT(charset="utf8mb4", collation="utf8mb4_bin"), "mysql")),
     ForeignKeyConstraint(("scope_id",), ("pc_scopes.scope_id",), ondelete="CASCADE"),
     ForeignKeyConstraint(
         ("scope_id", "pending_candidate_id"),

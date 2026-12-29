@@ -149,7 +149,11 @@ export type ArtifactFamilyAccessCapability = { family: string, enabled: boolean,
 export type ArtifactInventoryStatistics = { total: number, by_family: Array<FamilyCount>, };
 export type ArtifactReadFamily = string;
 export type ArtifactReference = { family: string, artifact_id: string, revision: number, };
-export type ArtifactRevision = { scope_id: string, family: string, artifact_id: string, revision: number, content: Record<string, unknown>, sources: Array<SourceTypeReference>, artifacts: Array<ArtifactReference>, content_digest: string,
+export type ArtifactRevision = { scope_id: string, family: string, artifact_id: string, revision: number,
+/**
+ * Profile content has schema powercontext.profile.v1 for text or powercontext.profile.v2 for structured snapshots. Both include content (Markdown), media_type and generation. A v2 summary may be empty. The attributes map holds scalars or null. Each optional attribute_details entry gives the value origin, timestamp, evidence, withdrawal or conflict reason, and current lock state.
+ */
+content: Record<string, unknown>, sources: Array<SourceTypeReference>, artifacts: Array<ArtifactReference>, content_digest: string,
 /**
  * When this revision was committed. Absent for revisions stored before this field existed.
  */
@@ -409,7 +413,10 @@ last_error_trace_id?: string | null, };
 export type ProcessingReason = "unobserved" | "waiting_schedule" | "waiting_dispatch" | "waiting_capacity" | "executing" | "retry_backoff" | "policy_block" | "idle";
 export type ProcessingState = "idle" | "dirty" | "pending" | "acknowledged" | "queued" | "running" | "retry_wait" | "blocked";
 export type Product = "powercontext";
-export type ProfileWriteContent = { content: string, restored_from_revision?: number | null, };
+export type ProfileAttributeValue = string | null | number | number | boolean;
+export type ProfileSourceKey = { source_type: string, source_id: string, };
+export type ProfileWriteContent = { schema?: ProfileWriteSchema, content?: string, attribute_updates?: Record<string, unknown>, remove?: Array<string>, evidence?: { [key in string]: Array<ProfileSourceKey> }, restored_from_revision?: number | null, };
+export type ProfileWriteSchema = "powercontext.profile.v2";
 export type PromptCapability = { status: PromptCapabilityStatus, reason: Reason | null, definition_version: string, builtin_version: string, builtin_profile: BuiltinProfile | null, };
 export type PromptCapabilityStatus = "supported" | "disabled" | "unsupported";
 export type PromptContent = { schema_version: SchemaVersion, mode: PromptContentMode, instructions: string, demonstrations: Array<PromptDemonstration>, };

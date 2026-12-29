@@ -14,12 +14,19 @@
 
 """Fixed, tool-free Dream generation with one provider request per attempt."""
 
-from collections.abc import Mapping
-from typing import Protocol
+from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Protocol
 
-from powercontext.builtin.artifacts.profile.models import ProfileDreamPolicy
+from pydantic import BaseModel, Field, field_serializer
+
+from powercontext.builtin.artifacts.profile.models import ProfileDreamPolicy, ProfileSnapshot, ProfileSourceKey
+from powercontext.builtin.artifacts.profile.structured import (
+    ProfileFieldContext,
+    generation_base,
+    profile_field_context,
+)
 from powercontext.builtin.catalog_changes.models import TagDreamTarget
 from powercontext.builtin.dream.models import (
     DREAM_PROMPT_VERSION,
@@ -32,6 +39,11 @@ from powercontext.builtin.evidence.models import EvidenceProjection
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
 from powercontext.builtin.inference.models import GenerationResult
 from powercontext.builtin.inference.protocols import StructuredGenerator
+from powercontext.builtin.profile_config import AttributeMap
+from powercontext.builtin.source_eligibility import is_generation_eligible
+
+if TYPE_CHECKING:
+    from powercontext.builtin.persistence.sources import StoredSource
 
 # Keep the exact v1.4 instructions for runs admitted before an upgrade.
 LEGACY_DREAM_INSTRUCTIONS = """
@@ -138,6 +150,13 @@ Attribute every person's facts correctly in multi-person scopes; never merge spe
 Do not invent sensitive attributes or infer lasting preferences from temporary instructions.
 Retain supported information and do not infer what an isolated agreement refers to.
 Distinguish temporary plans from durable facts. Use correct and leave restored_from_revision null.
+If profile_context is absent, propose only content. When present, set proposal.schema to powercontext.profile.v2.
+Keep unchanged content by omitting it. Supply only changed attribute_updates or explicit withdrawals in remove.
+Use only profile_context.fields with their exact JSON types. Use null for unresolved conflicts only.
+Cite the exact {source_type, source_id} objects from profile_context.source_refs in proposal.evidence for every
+changed or removed key. Choose only IDs in that key's eligible_evidence and include them in the plan evidence_ids.
+Only use statements attributable to the subject. Never use the summary or previous attributes as a base for
+arithmetic. Omit relative changes whose base cannot be independently established from eligible Sources.
 """,
     "revise_memory": """
 For revise_memory, revise the kind and text of the one exact active Atomic Memory target.
@@ -179,6 +198,28 @@ def dream_instructions(operation: DreamOperation) -> str:
     return f"{DREAM_COMMON_INSTRUCTIONS}\n{DREAM_OPERATION_INSTRUCTIONS[operation].strip()}"
 
 
+class DreamProfileContext(ProfileFieldContext):
+    """Use Dream's projected IDs without copying any evidence text or business metadata."""
+
+    source_refs: dict[str, ProfileSourceKey]
+
+
+def dream_profile_context(
+    current: ProfileSnapshot, fields: AttributeMap, sources: Sequence[StoredSource], *, subject_key: str | None = None
+) -> DreamProfileContext:
+    from powercontext.builtin.evidence.resolver import evidence_id
+
+    available = {evidence_id(item.ref): item for item in sources if is_generation_eligible(item.value)}
+    context = profile_field_context(generation_base(current, fields), fields, available, subject_key)
+    return DreamProfileContext(
+        **context.model_dump(),
+        source_refs={
+            key: ProfileSourceKey(source_type=item.ref.source_type, source_id=item.ref.source_id)
+            for key, item in available.items()
+        },
+    )
+
+
 class DreamGenerationInput(BaseModel):
     operation: DreamOperation
     target_evidence_id: str | None = Field(
@@ -186,10 +227,16 @@ class DreamGenerationInput(BaseModel):
     )
     evidence: EvidenceProjection
     profile_policy: ProfileDreamPolicy | None = None
+    profile_context: DreamProfileContext | None = Field(default=None, exclude_if=lambda value: value is None)
     prompt_definition: dict[str, object] | None = None
     tag_target: TagDreamTarget | None = None
     before_tags: tuple[str, ...] = ()
     prompt_version: str = Field(default=DREAM_PROMPT_VERSION, exclude=True)
+
+    @field_serializer("profile_policy", when_used="json-unless-none")
+    def model_policy(self, policy: ProfileDreamPolicy) -> dict[str, object]:
+        # Audit fingerprints include locked keys. Only profile_context describes writable fields to the model.
+        return policy.model_dump(exclude={"field_fingerprints"})
 
 
 class DreamGenerator(Protocol):

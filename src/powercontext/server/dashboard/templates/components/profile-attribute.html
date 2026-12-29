@@ -1,0 +1,42 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% macro profile_attribute(key, item, linked=false) %}
+  {% set detail = item.detail %}
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <strong class="text-break">{% if item.value is none %}{{ t['profile_reason_' ~ detail.reason] if detail.get('reason') else t.profile_unknown }}{% elif item.value is boolean %}{{ item.value|tojson }}{% else %}{{ item.value }}{% endif %}</strong>
+    <span class="badge {{ 'bg-blue-lt' if detail.get('locked') else 'bg-secondary-lt' }}">{{ t.profile_locked if detail.get('locked') else t.profile_unlocked }}</span>
+  </div>
+  {% if detail.get('origin') %}
+    <div class="small text-secondary">{{ t['profile_origin_' ~ detail.origin] }}{% if detail.get('updated_at') %} · {{ detail.updated_at|display_time }}{% endif %}</div>
+  {% endif %}
+  {% if detail.get('sources') %}
+    <details class="mt-1"><summary class="small">{{ t.profile_evidence }} · {{ detail.sources|length }}</summary>
+      <ul class="ps-3 mb-0">
+      {% for ref in detail.sources %}
+        <li class="small text-break">
+          {% if linked and detail.get('origin') in ['manual', 'model'] %}
+            {% set url = link('evidence/' ~ ref.source_id, origin='profile', source_type=ref.source_type, profile_attribute=key) %}
+            <a class="evidence-link" href="{{ url }}" hx-get="{{ url }}" hx-target="#evidence-content" hx-select="unset" hx-swap="innerHTML" hx-push-url="false" hx-indicator="#evidence-loading" data-bs-toggle="modal" data-bs-target="#evidence" data-evidence>{{ t.read_material }} · {{ ref.source_id }}</a>
+          {% else %}{{ ref.source_type }} · {{ ref.source_id }}{% endif %}
+          <code class="d-block">{{ ref.content_digest }}</code>
+          {% if ref.get('locator') %}<code>{{ ref.locator|tojson }}</code>{% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
+{% endmacro %}

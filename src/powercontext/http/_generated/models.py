@@ -213,6 +213,87 @@ class CreateSubjectSourceRequest(BaseModel):
     content: Annotated[Any, Field(description="JSON value stored identically in both scopes.")]
 
 
+class ProfileAttributeType(StrEnum):
+    STRING = "string"
+    INTEGER = "integer"
+    NUMBER = "number"
+    BOOLEAN = "boolean"
+    ENUM = "enum"
+
+
+class ProfileAttributeOrigin(StrEnum):
+    MODEL = "model"
+    MANUAL = "manual"
+    EXTERNAL = "external"
+
+
+class ProfileAttributeReason(StrEnum):
+    CONFLICT = "conflict"
+    WITHDRAWN = "withdrawn"
+
+
+class ProfileWriteSchema(StrEnum):
+    POWERCONTEXT_PROFILE_V2 = "powercontext.profile.v2"
+
+
+class ProfileAttributeValue(RootModel[StrictStr | StrictInt | StrictFloat | StrictBool | None]):
+    root: Annotated[
+        StrictStr | StrictInt | StrictFloat | StrictBool | None,
+        Field(description="A nonempty string, a finite number, a boolean, or null for conflicting evidence."),
+    ]
+
+
+class ProfileAttributeDefinition(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    description: Annotated[StrictStr, Field(min_length=1, pattern=".*\\S.*")]
+    type: ProfileAttributeType | None = ProfileAttributeType.STRING
+    values: Annotated[
+        list[StrictStr] | None, Field(description="Required only for enum. Values must be distinct.", min_length=1)
+    ] = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _validate_optional_fields(self):
+        for key in ("values",):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                message = f"{key} may be omitted but cannot be null"
+                raise ValueError(message)
+        return self
+
+
+class ProfileSourceKey(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_type: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+    source_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+
+
+class PatchProfileAttributesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    set: Annotated[
+        dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None,
+        Field(description="Only nonempty scalar values are accepted. Use remove to withdraw a value."),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
+    remove: list[StrictStr] | None = Field(default=None, exclude_if=lambda value: value is None)
+    lock: list[StrictStr] | None = Field(default=None, exclude_if=lambda value: value is None)
+    unlock: list[StrictStr] | None = Field(default=None, exclude_if=lambda value: value is None)
+    idempotency_key: Annotated[StrictStr | None, Field(min_length=1, pattern=".*\\S.*")] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _validate_optional_fields(self):
+        for key in ("set", "remove", "lock", "unlock", "idempotency_key"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                message = f"{key} may be omitted but cannot be null"
+                raise ValueError(message)
+        return self
+
+
 class ActivationMode(StrEnum):
     AUTOMATIC = "automatic"
     REVIEW_REQUIRED = "review_required"
@@ -225,6 +306,20 @@ class PutProfilePolicyRequest(BaseModel):
     generation_enabled: StrictBool
     activation_mode: ActivationMode = ActivationMode.AUTOMATIC
     expected_version: Annotated[StrictInt, Field(ge=0)]
+    attributes: Annotated[
+        StrictBool | dict[str, StrictStr | ProfileAttributeDefinition] | None,
+        Field(
+            description="False disables attributes, true follows the deployment definition, and a map replaces all fields. Omit to preserve the current selection."
+        ),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _validate_optional_fields(self):
+        for key in ("attributes",):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                message = f"{key} may be omitted but cannot be null"
+                raise ValueError(message)
+        return self
 
 
 class ProfilePolicyResponse(BaseModel):
@@ -237,6 +332,13 @@ class ProfilePolicyResponse(BaseModel):
     pending_candidate_id: Annotated[StrictStr | None, Field(...)]
     version: Annotated[StrictInt, Field(ge=1)]
     updated_at: AwareDatetime
+    attributes: Annotated[
+        StrictBool | dict[str, StrictStr | ProfileAttributeDefinition],
+        Field(
+            description="False disables attributes, true follows the deployment definition, and a map replaces all fields.",
+            validate_default=True,
+        ),
+    ] = False
 
 
 class FlushProfileRequest(BaseModel):
@@ -244,6 +346,21 @@ class FlushProfileRequest(BaseModel):
         extra="forbid",
     )
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    initial_sources: Annotated[
+        list[ProfileSourceKey] | None,
+        Field(
+            description="Select already consumed Sources for the first Profile only. Does not advance the cursor.",
+            min_length=1,
+        ),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _validate_optional_fields(self):
+        for key in ("initial_sources",):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                message = f"{key} may be omitted but cannot be null"
+                raise ValueError(message)
+        return self
 
 
 class Status(StrEnum):
@@ -258,8 +375,24 @@ class ProfileWriteContent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    content: Annotated[StrictStr, Field(min_length=1)]
+    schema_: Annotated[ProfileWriteSchema | None, Field(alias="schema")] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    content: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
+    attribute_updates: dict[str, ProfileAttributeValue] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    remove: list[StrictStr] | None = Field(default=None, exclude_if=lambda value: value is None)
+    evidence: dict[str, list[ProfileSourceKey]] | None = Field(default=None, exclude_if=lambda value: value is None)
     restored_from_revision: Annotated[StrictInt | None, Field(ge=1)] = None
+
+    @model_validator(mode="after")
+    def _validate_optional_fields(self):
+        for key in ("schema_", "content", "attribute_updates", "remove", "evidence"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                message = f"{key} may be omitted but cannot be null"
+                raise ValueError(message)
+        return self
 
 
 class ProfileSourceWindow(BaseModel):
@@ -280,25 +413,12 @@ class ProfileDreamPolicy(BaseModel):
     )
     format_version: FormatVersion
     generation_enabled: StrictBool
+    field_fingerprints: dict[str, StrictStr] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Schema(StrEnum):
     POWERCONTEXT_PROFILE_CANDIDATE_V1 = "powercontext.profile-candidate.v1"
-
-
-class ProfileCandidateProposal(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    schema_: Annotated[Schema, Field(alias="schema")]
-    content: Annotated[StrictStr, Field(min_length=1)]
-    source_window: ProfileSourceWindow | None = None
-    dream_run_id: StrictStr | None = None
-    policy_snapshot: ProfileDreamPolicy | None = None
-    policy_digest: StrictStr | None = None
-    generator_id: Annotated[StrictStr, Field(min_length=1)]
-    generator_version: Annotated[StrictStr, Field(min_length=1)]
-    created_at: AwareDatetime
+    POWERCONTEXT_PROFILE_CANDIDATE_V2 = "powercontext.profile-candidate.v2"
 
 
 class TopicMemoryDreamProposal(BaseModel):
@@ -3955,6 +4075,7 @@ class PromptKey(StrEnum):
     TOPIC_MEMORY_REDUCE = "topic_memory.reduce"
     TOPIC_MEMORY_RECONCILE = "topic_memory.reconcile"
     PROFILE_GENERATE = "profile.generate"
+    PROFILE_GENERATE_STRUCTURED = "profile.generate_structured"
 
 
 class SchemaVersion(StrEnum):
@@ -5240,6 +5361,32 @@ class GetMemoryEntryResponse(RootModel[AtomicMemoryRecord]):
     root: AtomicMemoryRecord
 
 
+class ProfileEvidence(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_type: StrictStr
+    source_id: StrictStr
+    content_digest: StrictStr
+    locator: SourceLocator | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ProfileAttributeDetail(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    origin: ProfileAttributeOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
+    updated_at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: ProfileAttributeReason | None = Field(default=None, exclude_if=lambda value: value is None)
+    locked: StrictBool = False
+    sources: list[ProfileEvidence] | None = Field(default=None, exclude_if=lambda value: value is None)
+    evidence_after: Annotated[StrictInt | None, Field(ge=0)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    analysis_fingerprint: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
+    last_receipt: SourceTypeReference | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class FlushProfileResponse(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -5251,6 +5398,29 @@ class FlushProfileResponse(BaseModel):
     processed_source_count: Annotated[StrictInt, Field(ge=0)]
     artifact: ArtifactReference | None = None
     candidate_id: StrictStr | None = None
+
+
+class ProfileCandidateProposal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    schema_: Annotated[Schema, Field(alias="schema")]
+    content: StrictStr
+    attributes: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool | None] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    attribute_details: dict[str, ProfileAttributeDetail] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    field_fingerprints: dict[str, StrictStr] | None = Field(default=None, exclude_if=lambda value: value is None)
+    initial_sources: list[SourceTypeReference] | None = Field(default=None, exclude_if=lambda value: value is None)
+    source_window: ProfileSourceWindow | None = None
+    dream_run_id: StrictStr | None = None
+    policy_snapshot: ProfileDreamPolicy | None = None
+    policy_digest: StrictStr | None = None
+    generator_id: Annotated[StrictStr, Field(min_length=1)]
+    generator_version: Annotated[StrictStr, Field(min_length=1)]
+    created_at: AwareDatetime
 
 
 class ArtifactCollectionItem(BaseModel):
@@ -5302,7 +5472,12 @@ class ArtifactRevision(BaseModel):
     family: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern="^[a-z][a-z0-9-]*$")]
     artifact_id: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern="^[\\x21-\\x7E]+$")]
     revision: Annotated[StrictInt, Field(ge=1)]
-    content: dict[str, Any]
+    content: Annotated[
+        dict[str, Any],
+        Field(
+            description="Profile content has schema powercontext.profile.v1 for text or powercontext.profile.v2 for structured snapshots. Both include content (Markdown), media_type and generation. A v2 summary may be empty. The attributes map holds scalars or null. Each optional attribute_details entry gives the value origin, timestamp, evidence, withdrawal or conflict reason, and current lock state."
+        ),
+    ]
     sources: list[SourceTypeReference]
     artifacts: list[ArtifactReference]
     content_digest: Annotated[StrictStr, Field(pattern="^sha256:[0-9a-f]{64}$")]

@@ -285,10 +285,20 @@ class SourceRepository:
                 )
                 .values(payload=payload)
             )
-        if new_rows:
+        # An attribute write records its own lineage. It must not schedule model work.
+        scheduled = sum(
+            1
+            for item in new_sources
+            if not (
+                isinstance(item.source, ContentSource)
+                and item.source.internal is not None
+                and item.source.internal.operation == "profile_patch"
+            )
+        )
+        if scheduled:
             intents = ArtifactProcessingIntentRepository()
-            await intents.mark_dirty_many(connection, scope_id, SOURCE_PROCESSING_BINDINGS, increment=len(new_rows))
-            await _mark_plugin_bindings_dirty(connection, scope_id, intents, increment=len(new_rows))
+            await intents.mark_dirty_many(connection, scope_id, SOURCE_PROCESSING_BINDINGS, increment=scheduled)
+            await _mark_plugin_bindings_dirty(connection, scope_id, intents, increment=scheduled)
         return tuple(results)
 
     def _encode(self, source: Source, *, saved_at: datetime) -> _PreparedSource:

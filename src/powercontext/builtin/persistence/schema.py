@@ -21,11 +21,12 @@ from collections.abc import Sequence
 from sqlalchemy import Connection, MetaData, Table, inspect, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.schema import CreateTable, sort_tables
+from sqlalchemy.schema import CreateColumn, CreateTable, sort_tables
 
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import ATOMIC_MEMORY_EVIDENCE_TABLES
 from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.migrations.atomic_memory_evidence import apply_atomic_memory_evidence_migration
+from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE
 
 
 async def create_tables(connection: AsyncConnection, tables: Sequence[Table], /) -> None:
@@ -89,6 +90,16 @@ def _create_mysql_tables(connection: Connection, tables: Sequence[Table]) -> Non
                         for item in actual
                     ):
                         raise
+
+
+async def ensure_profile_attribute_config(connection: AsyncConnection, /) -> None:
+    """Upgrade pre-attribute policies only on the unmanaged Runtime bootstrap path."""
+
+    table = PROFILE_POLICIES_TABLE
+    columns = await connection.run_sync(lambda sync: inspect(sync).get_columns(table.name))
+    if not any(column["name"] == "attribute_config" for column in columns):
+        declaration = CreateColumn(table.c.attribute_config).compile(dialect=connection.dialect)
+        await connection.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {declaration}")
 
 
 async def ensure_portable_timestamp_precision(connection: AsyncConnection, tables: Sequence[Table]) -> None:

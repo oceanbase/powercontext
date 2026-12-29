@@ -57,6 +57,11 @@ from powercontext.builtin.artifacts.memory import (
 )
 from powercontext.builtin.artifacts.profile.generation import PROFILE_INSTRUCTIONS, PROFILE_INSTRUCTIONS_VERSION
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
+from powercontext.builtin.artifacts.profile.structured import (
+    STRUCTURED_PROFILE_INSTRUCTIONS,
+    StructuredProfileInput,
+    StructuredProfileOutput,
+)
 from powercontext.builtin.artifacts.prompt.definitions import PromptDefinition
 from powercontext.builtin.artifacts.prompt.models import PromptKey
 from powercontext.builtin.artifacts.skill import (
@@ -254,6 +259,17 @@ Do not change the objective or claim the draft is committed.
                 "or facts about people in reference material as the user's own facts or preferences. "
                 "Do not infer psychological characteristics from behavior, wording, or discussion topics."
             ),
+            noop_field="content",
+        ),
+        PromptDefinition(
+            key="profile.generate_structured",
+            definition_version="powercontext.prompt.profile.generate_structured.v1",
+            input_type=StructuredProfileInput,
+            output_type=StructuredProfileOutput,
+            builtin_version="powercontext.profile.generate_structured.v1",
+            invariant_instructions=STRUCTURED_PROFILE_INSTRUCTIONS,
+            default_instructions=STRUCTURED_PROFILE_INSTRUCTIONS,
+            deployment_configurable=True,
             noop_field="content",
         ),
     )

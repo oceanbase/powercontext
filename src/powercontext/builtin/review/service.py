@@ -48,7 +48,12 @@ from powercontext.builtin.artifacts.handoff.models import (
     HandoffSourceCitation,
 )
 from powercontext.builtin.artifacts.profile.models import ProfileCandidateProposal, ProfileWriteContent
-from powercontext.builtin.artifacts.profile.review import decide_profile, revise_profile
+from powercontext.builtin.artifacts.profile.review import (
+    StaleProfileCandidate,
+    decide_profile,
+    lock_policy,
+    revise_profile,
+)
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptRegistry
 from powercontext.builtin.artifacts.prompt.models import PROMPT_KEYS
 from powercontext.builtin.artifacts.skill import Skill, SkillContent, SkillDraft, build_instruction_skill_package
@@ -63,7 +68,6 @@ from powercontext.builtin.persistence.errors import RepositoryError, RepositoryN
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
 from powercontext.builtin.persistence.family_management import HandoffManagementWriter, PromptManagementWriter
 from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess
-from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.skill_packages import SkillPackageRepository
 from powercontext.builtin.persistence.sources import StoredSource
 from powercontext.builtin.persistence.topic_memory_management import TopicMemoryManagementWriter
@@ -109,6 +113,7 @@ class ReviewService:
     def __init__(
         self,
         *,
+        profiles=None,
         database: AsyncDatabase,
         scope_id: str,
         candidates: CandidateRepository,
@@ -125,6 +130,7 @@ class ReviewService:
         authorization_context: Callable[[], AbstractAsyncContextManager[None]] = nullcontext,
         connection: AsyncConnection | None = None,
     ) -> None:
+        self.profiles = profiles
         self._database = database
         self._scope_id = scope_id
         self._candidates = candidates
@@ -155,8 +161,16 @@ class ReviewService:
 
     @asynccontextmanager
     async def _connection(self) -> AsyncIterator[AsyncConnection]:
+        # A stale Profile proposal has already been rejected in this transaction.
+        # Let that single transition commit before surfacing the conflict to the reviewer.
+        conflict = None
         async with self._authorization_context(), self._database.connection(self._bound_connection) as connection:
-            yield connection
+            try:
+                yield connection
+            except StaleProfileCandidate as error:
+                conflict = error
+        if conflict is not None:
+            raise conflict
 
     async def propose_experience(
         self,
@@ -578,8 +592,7 @@ class ReviewService:
                 raise CandidateConflictError(candidate_id, expected_version, preview.version)
             if preview.target != target:
                 raise InvalidCandidateError("target", "cannot change across Candidate versions")
-            if preview.family == "profile":
-                await ProfilePolicyRepository().get(connection, self._scope_id, for_update=True)
+            policy = await lock_policy(connection, self._scope_id) if preview.family == "profile" else None
             if preview.family in {"atomic-memory", "topic-memory", "handoff", "prompt"} and preview.target is not None:
                 await self._artifacts.latest(
                     connection, self._scope_id, preview.family, preview.target.artifact_id, for_update=True
@@ -601,7 +614,9 @@ class ReviewService:
                 raise CandidateConflictError(candidate_id, expected_version, current.version)
             reviewed = _reviewed_candidate(current)
             if reviewed.family == "profile":
-                proposal = revise_profile(current, proposal, canonical_sources, canonical_artifacts, target)
+                proposal = await revise_profile(
+                    self, connection, policy, current, proposal, canonical_sources, canonical_artifacts, target
+                )
             _validate_proposal_family(reviewed.family, proposal)
             if isinstance(proposal, SkillContent):
                 proposal = await self._canonical_skill_proposal(connection, proposal)

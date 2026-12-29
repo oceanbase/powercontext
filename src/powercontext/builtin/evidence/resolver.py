@@ -338,7 +338,9 @@ class EvidenceResolver:
                 EvidenceNode(
                     evidence_id=evidence_id(ref), kind="catalog_target", artifact=ref, digest=digest, role="target"
                 ),
-                artifact.content.model_dump_json(),
+                artifact.content.content
+                if isinstance(artifact, Profile) and artifact.content.attributes is not None
+                else artifact.content.model_dump_json(),
                 (),
             )
         if isinstance(artifact, Skill):

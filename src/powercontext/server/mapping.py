@@ -1260,7 +1260,9 @@ def reviewed_content(
     if isinstance(value, (AtomicMemoryContent, AtomicMemoryReadContent)):
         return RuntimeAtomicMemoryContent.model_validate(value.model_dump(mode="json"))
     if isinstance(value, ProfileWriteContent):
-        return RuntimeProfileWriteContent.model_validate(value.model_dump(mode="json"))
+        return RuntimeProfileWriteContent.model_validate(
+            value.model_dump(mode="python", by_alias=True, exclude_unset=True)
+        )
     if isinstance(value, ExperienceProposal):
         return experience_content(value)
     return skill_content(value)

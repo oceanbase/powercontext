@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.database import AsyncDatabase, is_transaction_contention
-from powercontext.builtin.persistence.profile import ProfilePolicyRepository
+from powercontext.builtin.persistence.profile import ProfilePolicyRepository, bound_subject
 from powercontext.builtin.persistence.records import _canonical_source_text, _source_record
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.records import BaseValueConflictError, InvalidBaseAccessRequestError, SourceRecord
@@ -123,13 +123,26 @@ class SubjectSourceService:
                     title="Subject", summary="Subject evidence", idempotency_key=f"subject-{uuid4().hex}"
                 )
                 await self._scopes.add(connection, target, draft, f"subject-{source.name}")
-                await self._policies.create(connection, target, enabled=True)
+                await self._policies.create(
+                    connection, target, enabled=True, attributes=True, subject_key=key.external_id
+                )
+            else:
+                await self._require_subject(connection, target, key.external_id)
             if new_binding:
                 await self._scopes.ensure_binding(connection, key, target)
             stored = {}
             for actual_scope in sorted((scope_id, target)):
                 stored[actual_scope] = await self._sources.add(connection, actual_scope, source)
             return target, (_source_record(scope_id, stored[scope_id]), _source_record(target, stored[target]))
+
+    async def _require_subject(self, connection: AsyncConnection, target: str, subject_key: str) -> None:
+        policy = await self._policies.get(connection, target, for_update=True)
+        if policy is not None and (policy.subject_key is not None or policy.attributes):
+            if policy.subject_key is None:
+                await bound_subject(connection, target, subject_key)
+                await self._policies.update(connection, policy, subject_key=subject_key)
+            elif policy.subject_key != subject_key:
+                raise BaseValueConflictError("subject_scope", (target,))
 
 
 def _pin_binding(binding: ScopeBinding | None, resolved_scope: list[str], origin_scope_id: str) -> None:

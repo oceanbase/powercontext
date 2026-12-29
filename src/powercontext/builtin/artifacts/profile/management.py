@@ -23,6 +23,7 @@ from typing import cast
 from typing_extensions import override
 
 from powercontext.artifacts import ArtifactRef
+from powercontext.builtin.artifacts.profile.edits import correct, require_safe_restore
 from powercontext.builtin.artifacts.profile.models import (
     PROFILE_ARTIFACT_ID,
     PROFILE_SOURCE_WINDOW_BINDING,
@@ -34,12 +35,16 @@ from powercontext.builtin.artifacts.profile.models import (
 from powercontext.builtin.persistence.family_management import _RepositoryFamilyWriter
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
-from powercontext.builtin.records import InvalidBaseAccessRequestError
+from powercontext.builtin.records import BaseValueConflictError, InvalidBaseAccessRequestError
 
 
 class ProfileManagementWriter(_RepositoryFamilyWriter):
     family = "profile"
     content_type = ProfileWriteContent
+
+    def __init__(self, artifacts, profiles):
+        super().__init__(artifacts)
+        self.profiles = profiles
 
     @override
     def artifact_id_for_create(self, generated: str, /) -> str:
@@ -53,16 +58,25 @@ class ProfileManagementWriter(_RepositoryFamilyWriter):
         return command
 
     async def _coordinate(self, connection, scope_id):
+        intents = ArtifactProcessingIntentRepository()
+        await intents.ensure(connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING)
+        await intents.load(connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING, for_update=True)
         policies = ProfilePolicyRepository()
         policy = await policies.get(connection, scope_id, for_update=True)
         if policy is None:
             policy = await policies.create(connection, scope_id)
-        await ArtifactProcessingIntentRepository().mark_dirty(connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING)
-        return await policies.update(connection, policy)
+        await intents.mark_dirty(connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING)
+        # A paused deployment can still have a v2 proposal from before the pause.
+        # Keep the existing v1 reviewer workflow for text-only scopes.
+        return await self.profiles.invalidate_pending(
+            connection, policy, structured_only=not self.profiles.default_policy.fields_for(policy.attributes)
+        )
 
     async def create(self, connection, scope_id, artifact_id, content, direct_source, /) -> Profile:
         await self._coordinate(connection, scope_id)
         command = cast(ProfileWriteContent, content)
+        if command.structured or command.content is None:
+            raise InvalidBaseAccessRequestError("content", "use attribute PATCH for structured creation")
         snapshot = ProfileContent(
             content=command.content,
             generation=ProfileGeneration(mode="manual_create", created_at=datetime.now(UTC)),
@@ -70,7 +84,7 @@ class ProfileManagementWriter(_RepositoryFamilyWriter):
         return cast(Profile, await self._create_artifact(connection, scope_id, artifact_id, snapshot, direct_source))
 
     async def replace(self, connection, scope_id, current, content, direct_source, /) -> Profile:
-        await self._coordinate(connection, scope_id)
+        policy = await self._coordinate(connection, scope_id)
         command = cast(ProfileWriteContent, content)
         restored = command.restored_from_revision
         if restored is not None:
@@ -81,12 +95,23 @@ class ProfileManagementWriter(_RepositoryFamilyWriter):
             )
             if historical.content.content != command.content:
                 raise InvalidBaseAccessRequestError("content", "does not match the restored revision")
-        snapshot = ProfileContent(
-            content=command.content,
-            generation=ProfileGeneration(
+            if command.attribute_updates or command.remove:
+                raise InvalidBaseAccessRequestError("content", "cannot edit while restoring")
+            if current.content.attributes is not None and not command.structured:
+                raise BaseValueConflictError("profile_format", (scope_id,))
+            require_safe_restore(current.content, historical.content)
+            result = historical.content
+        else:
+            evidence = list(current.lineage.sources)
+            for detail in current.content.attribute_details.values():
+                if detail.origin in {"model", "manual"}:
+                    evidence.extend(detail.sources)
+            result = await correct(self.profiles, connection, policy, current.content, command, evidence)
+        snapshot = result.publish(
+            ProfileGeneration(
                 mode="manual_replace" if restored is None else "rollback",
                 created_at=datetime.now(UTC),
                 restored_from_revision=restored,
-            ),
+            )
         )
         return cast(Profile, await self._revise_artifact(connection, scope_id, current, snapshot, direct_source))

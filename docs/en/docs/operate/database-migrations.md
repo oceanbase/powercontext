@@ -321,6 +321,13 @@ Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to 
 
 The shared unpublished revision `000` follows `v1_6_4` and adds the Dream history index `ix_pc_dream_operation_list` on `(scope_id, operation, accepted_at, run_id)`. It preserves retained Run payloads and supports bounded operation-filtered history reads; existing managed databases require explicit migration.
 
+Revision `000` also adds nullable `pc_profile_policies.attribute_config` for a personal Profile's field
+selection and known subject key. Existing rows keep `NULL` and continue in text mode. Stop writers and
+back up the database before applying the migration. Before restarting, compare policy row counts, generation
+switches, activation modes, versions, timestamps, pending Candidate references and Profile cursors. The
+primary key, foreign keys and indexes on this table are unchanged. Restore the deployment's
+`POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY` separately on every Server and Worker.
+
 ## Initialization and maintenance ownership
 
 The following inventory identifies the owners of schema changes and projection repair. "Managed" means that the

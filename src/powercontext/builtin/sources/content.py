@@ -88,7 +88,9 @@ class ContentSourceInternal(BaseModel):
     """Server-owned Source purpose data never exposed by the base REST API."""
 
     role: Literal["lineage_only"]
-    operation: Literal["artifact_create", "artifact_replace", "artifact_restore", "artifact_undo_merge"]
+    operation: Literal[
+        "artifact_create", "artifact_replace", "artifact_restore", "artifact_undo_merge", "profile_patch"
+    ]
     target: ContentSourceTarget
     restoration_outcome: ArtifactRestorationOutcome | None = None
 

@@ -32,6 +32,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_settings import NoDecode
 
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.artifacts.prompt.models import SYSTEM_PROMPT_ID_PATTERN, SystemPromptEntry
@@ -62,6 +63,7 @@ from powercontext.builtin.persistence.atomic_memory_index import DEFAULT_ATOMIC_
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.profile_config import ProfileDefaultPolicy
 from powercontext.builtin.runtime._scope_cache import DEFAULT_SCOPE_CACHE_SIZE
 from powercontext.builtin.runtime.decision_policy import DecisionPolicyMode, DecisionPrivacyBoundary
 from powercontext.limits import (
@@ -103,6 +105,16 @@ class RuntimeConfig(BaseModel):
     """Built-in runtime policy and scheduler configuration."""
 
     model_config = ConfigDict(extra="forbid")
+    # Keep each settings source opaque until precedence has selected a whole policy.
+    profile_default_policy: Annotated[ProfileDefaultPolicy, NoDecode] = Field(default_factory=ProfileDefaultPolicy)
+
+    @field_validator("profile_default_policy", mode="before")
+    @classmethod
+    def decode_profile_policy(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return ProfileDefaultPolicy.model_validate_json(value)
+        return value
+
     _processing_aliases_used: tuple[str, ...] = PrivateAttr(default=())
 
     @model_validator(mode="wrap")

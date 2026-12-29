@@ -185,6 +185,8 @@ make release-check
 
 共享未发布修订 `000` 接在 `v1_6_4` 之后，增加 Dream 历史索引 `ix_pc_dream_operation_list` `(scope_id, operation, accepted_at, run_id)`，保留已有运行载荷，为按操作过滤的历史读取提供索引支持；已有托管数据库需要显式迁移。
 
+修订 `000` 还为 `pc_profile_policies` 增加可空列 `attribute_config`，保存个人 Profile 的字段选择和已知主体标识。原有记录保留 `NULL`，继续使用文本模式。执行迁移前停止写入并备份数据库。重启前核对策略行数、生成开关、激活模式、版本、时间戳、待审 Candidate 引用和 Profile 游标。该表的主键、外键和索引保持不变。各 Server 和 Worker 需要单独恢复部署配置 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY`。
+
 ## 初始化与维护职责
 
 含有 `pc_schema_revision` 的数据库均视为受管库（包括未知 revision）。Profile 准入先验证整库结构与领域状态，局部领域检查通过无法跳过整库检查。

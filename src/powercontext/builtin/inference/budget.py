@@ -65,6 +65,7 @@ GENERATION_OPERATIONS: frozenset[str] = frozenset(
         "memory.rerank",
         "memory.write-gate",
         "profile.generate",
+        "profile.generate_structured",
         "prompt_demonstrations",
         "skill.generate",
     }

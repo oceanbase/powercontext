@@ -35,14 +35,23 @@ from powercontext.builtin.artifacts.profile.models import (
     PROFILE_SOURCE_WINDOW_BINDING,
     Profile,
     ProfileActivationMode,
+    ProfileAttributePatch,
     ProfileCandidateProposal,
     ProfileContent,
     ProfileDraft,
     ProfileFlushResult,
     ProfileGeneration,
     ProfilePolicy,
+    ProfileSnapshot,
+    ProfileSourceKey,
     SourceWindow,
     normalize_profile_markdown,
+)
+from powercontext.builtin.artifacts.profile.structured import (
+    StructuredProfileOutputError,
+    can_shrink_window,
+    generate_structured,
+    log_invalid_output,
 )
 from powercontext.builtin.persistence.artifacts import ArtifactRepository, with_artifact_content
 from powercontext.builtin.persistence.candidates import CandidateRepository
@@ -50,7 +59,7 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase, is_transaction_contention
 from powercontext.builtin.persistence.errors import GenerationConflictError, RepositoryNotFoundError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
-from powercontext.builtin.persistence.profile import ProfilePolicyRepository
+from powercontext.builtin.persistence.profile import ProfilePolicyRepository, bound_subject
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, PROFILE_POLICIES_TABLE
 from powercontext.builtin.processing_diagnostics import (
@@ -60,7 +69,14 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
     observe_processing_failure,
 )
-from powercontext.builtin.records import BaseValueConflictError, BaseValueNotFoundError
+from powercontext.builtin.profile_config import (
+    AttributeSelection,
+    ProfileAttributeConfig,
+    ProfileDefaultPolicy,
+    field_fingerprints,
+)
+from powercontext.builtin.records import BaseValueConflictError, BaseValueNotFoundError, InvalidBaseAccessRequestError
+from powercontext.builtin.review.models import CandidateStatus
 from powercontext.builtin.scope.errors import ScopeNotFoundError
 from powercontext.builtin.scope.repository import ScopeRepository
 from powercontext.builtin.source_eligibility import is_generation_eligible
@@ -85,11 +101,11 @@ class ProfileGenerator(Protocol):
     async def generate(self, value: ProfileGenerationInput, /) -> str | None: ...
 
 
-def _profile_prompt_refs():
+def _profile_prompt_refs(operation):
     # Import locally because Prompt Definitions import the Profile generation contract.
     from powercontext.builtin.artifacts.prompt.service import current_prompt
 
-    selection = current_prompt("profile.generate")
+    selection = current_prompt(operation)
     return () if selection is None or selection.artifact is None else (selection.artifact,)
 
 
@@ -132,12 +148,7 @@ async def _generate_profile_prefix(generator, window, previous_content):
                 )
             )
         except InferenceBudgetExceededError as error:
-            if (
-                len(candidates) <= 1
-                or error.requests_sent
-                or error.decision.phase not in {"selection", "initial_dispatch"}
-                or error.decision.dimension not in {"input_tokens", "context_tokens"}
-            ):
+            if not can_shrink_window(error, len(candidates)):
                 raise
             candidates = candidates[: max(1, len(candidates) // 2)]
             continue
@@ -153,6 +164,7 @@ class RelationalProfileService:
         candidates: CandidateRepository,
         *,
         generator: ProfileGenerator | None = None,
+        default_policy: ProfileDefaultPolicy | None = None,
         prompt_service: PromptService | None = None,
         id_factory: Callable[[str], str] | None = None,
         max_sources: int = 32,
@@ -164,6 +176,7 @@ class RelationalProfileService:
         self.artifacts = artifacts
         self.candidates = candidates
         self.policies = ProfilePolicyRepository()
+        self.default_policy = default_policy or ProfileDefaultPolicy()
         self.cursors = SourceCursorRepository()
         self.generator = generator
         self.generator_factory: Callable[[], Awaitable[ProfileGenerator | None]] | None = None
@@ -187,6 +200,7 @@ class RelationalProfileService:
         generation_enabled: bool,
         activation_mode: ProfileActivationMode = "automatic",
         expected_version: int,
+        attributes: AttributeSelection | None = None,
     ) -> ProfilePolicy:
         try:
             async with self.database.transaction() as connection:
@@ -196,30 +210,33 @@ class RelationalProfileService:
                 await intents.ensure(connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING)
                 await intents.load(connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING, for_update=True)
                 current = await self.policies.get(connection, scope_id, for_update=True)
+                if (0 if current is None else current.version) != expected_version:
+                    raise BaseValueConflictError("profile_policy", (scope_id,))
+                selection = False if current is None else current.attributes
+                subject = None if current is None else current.subject_key
+                if attributes is not None:
+                    selection = ProfileAttributeConfig(attributes=attributes).attributes
+                    if selection:
+                        subject = await bound_subject(connection, scope_id, subject)
                 if current is None:
-                    if expected_version != 0:
-                        raise BaseValueConflictError("profile_policy", (scope_id,))
                     updated = await self.policies.create(
                         connection,
                         scope_id,
                         enabled=generation_enabled,
                         activation_mode=activation_mode,
+                        attributes=selection,
+                        subject_key=subject,
                     )
-                    await ArtifactProcessingIntentRepository().mark_dirty(
-                        connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING
+                else:
+                    updated = await self.policies.update(
+                        connection,
+                        current,
+                        generation_enabled=generation_enabled,
+                        activation_mode=activation_mode,
+                        attributes=selection,
+                        subject_key=subject,
                     )
-                    return updated
-                elif current.version != expected_version or expected_version == 0:
-                    raise BaseValueConflictError("profile_policy", (scope_id,))
-                updated = await self.policies.update(
-                    connection,
-                    current,
-                    generation_enabled=generation_enabled,
-                    activation_mode=activation_mode,
-                )
-                await ArtifactProcessingIntentRepository().mark_dirty(
-                    connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING
-                )
+                await intents.mark_dirty(connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING)
                 return updated
         except IntegrityError as error:
             raise BaseValueConflictError("profile_policy", (scope_id,)) from error
@@ -254,41 +271,119 @@ class RelationalProfileService:
         except RepositoryNotFoundError:
             return None
 
+    async def patch_attributes(
+        self,
+        scope_id: str,
+        patch: ProfileAttributePatch,
+        *,
+        caller: str,
+        expected_revision: int | None = None,
+        authorize_snapshot=None,
+        authorize_commit=None,
+        on_commit=None,
+    ) -> Profile:
+        from powercontext.builtin.artifacts.profile.attributes import patch_attributes
+
+        return await patch_attributes(
+            self,
+            scope_id,
+            patch,
+            caller=caller,
+            expected_revision=expected_revision,
+            authorize_snapshot=authorize_snapshot,
+            authorize_commit=authorize_commit,
+            on_commit=on_commit,
+        )
+
+    def applicable(self, policy: ProfilePolicy | None, proposal: ProfileCandidateProposal) -> bool:
+        fields = self.default_policy.fields_for(policy.attributes) if policy is not None else {}
+        return (proposal.attributes is not None) == bool(fields) and proposal.field_fingerprints == field_fingerprints(
+            fields
+        )
+
+    async def invalidate_pending(self, connection, policy, *, except_id=None, structured_only=False):
+        # Dream candidates are independent of the ordinary policy pointer.
+        pending = policy.pending_candidate_id
+        cursor = None
+        while True:
+            page = await self.candidates.list(
+                connection, policy.scope_id, status=CandidateStatus.PENDING, family="profile", cursor=cursor, limit=32
+            )
+            for candidate in page.candidates:
+                if structured_only and candidate.proposal.attributes is None:
+                    continue
+                if candidate.candidate_id == pending:
+                    pending = None
+                if candidate.candidate_id != except_id:
+                    await self.candidates.reject(
+                        connection,
+                        policy.scope_id,
+                        candidate.candidate_id,
+                        candidate.version,
+                        "Superseded by a new Profile revision",
+                    )
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        return await self.policies.update(connection, policy, pending_candidate_id=pending)
+
+    async def _pending(self, connection, policy):
+        if policy.pending_candidate_id is None:
+            return None
+        candidate = await self.candidates.get(connection, policy.scope_id, policy.pending_candidate_id)
+        if self.applicable(policy, candidate.proposal):
+            return candidate.candidate_id
+        await self.candidates.reject(
+            connection,
+            policy.scope_id,
+            candidate.candidate_id,
+            candidate.version,
+            "Effective Profile field definitions changed",
+        )
+        await self.policies.update(connection, policy, pending_candidate_id=None)
+        return None
+
+    async def _initial_window(self, connection, scope_id, selection, limit, after):
+        if not selection or len(selection) > limit:
+            raise InvalidBaseAccessRequestError("initial_sources", "expected a bounded, non-empty selection")
+        try:
+            items = await self.sources.get_many(connection, scope_id, tuple(key.as_ref() for key in selection))
+        except RepositoryNotFoundError:
+            raise InvalidBaseAccessRequestError("initial_sources", "unknown Source") from None
+        if len(items) != len(selection) or any(
+            item.journal_position > after or not is_generation_eligible(item.value) for item in items
+        ):
+            raise InvalidBaseAccessRequestError("initial_sources", "expected distinct, consumed original Sources")
+        return items
+
     async def flush(
         self,
         scope_id: str,
         *,
         high_watermark: int | None = None,
+        initial_sources: Sequence[ProfileSourceKey] | None = None,
         authorize_snapshot: Callable[[Profile | None], Awaitable[None]] | None = None,
         on_commit=None,
         processing: ScopeInvocation | None = None,
         authorize_commit: Callable[[AsyncConnection, Profile | None], Awaitable[None]] | None = None,
     ) -> ProfileFlushResult:
         async with self.operation_context():
-            if self._prompt_service is None:
-                return await self._flush(
-                    scope_id,
-                    high_watermark=high_watermark,
-                    authorize_snapshot=authorize_snapshot,
-                    on_commit=on_commit,
-                    processing=processing,
-                    authorize_commit=authorize_commit,
-                )
-            async with self._prompt_service.bind(scope_id, "profile.generate"):
-                return await self._flush(
-                    scope_id,
-                    high_watermark=high_watermark,
-                    authorize_snapshot=authorize_snapshot,
-                    on_commit=on_commit,
-                    processing=processing,
-                    authorize_commit=authorize_commit,
-                )
+            return await self._flush(
+                scope_id,
+                high_watermark=high_watermark,
+                initial_sources=initial_sources,
+                authorize_snapshot=authorize_snapshot,
+                on_commit=on_commit,
+                processing=processing,
+                authorize_commit=authorize_commit,
+            )
 
     async def _flush(  # noqa: C901
         self,
         scope_id: str,
         *,
         high_watermark: int | None = None,
+        initial_sources: Sequence[ProfileSourceKey] | None = None,
         authorize_snapshot: Callable[[Profile | None], Awaitable[None]] | None = None,
         on_commit=None,
         processing: ScopeInvocation | None = None,
@@ -297,29 +392,50 @@ class RelationalProfileService:
         async with self.database.transaction() as connection:
             if processing is not None:
                 await processing.start(connection)
-            policy = await self.policies.get(connection, scope_id)
+            policy = await self.policies.get(connection, scope_id, for_update=True)
             cursor = await self.cursors.load(connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING)
             after = 0 if cursor is None else cursor.cursor.sequence
             high = await self.sources.journal_position(connection, scope_id)
             high = high if high_watermark is None else min(high, high_watermark)
             base: dict[str, Any] = {"previous_cursor": after, "current_cursor": after, "high_watermark": high}
-            if policy is None or not policy.generation_enabled:
+            current = await self.latest(connection, scope_id)
+            fields = {} if policy is None else self.default_policy.fields_for(policy.attributes)
+            if policy is not None and policy.pending_candidate_id is not None:
+                if authorize_commit is not None:
+                    await authorize_commit(connection, current)
+                pending = await self._pending(connection, policy)
+                if pending is None:
+                    if processing is not None:
+                        await processing.complete(connection, remaining_work=True)
+                    return ProfileFlushResult(status="conflict", **base)
+                if initial_sources is not None:
+                    raise BaseValueConflictError("profile_candidate", (scope_id,))
+                if processing is not None:
+                    await processing.complete(connection, remaining_work=True)
+                return ProfileFlushResult(status="review_pending", candidate_id=pending, **base)
+            if (
+                policy is None
+                or not policy.generation_enabled
+                or (current is not None and current.content.attributes is not None and not fields)
+            ):
+                if authorize_commit is not None:
+                    await authorize_commit(connection, current)
                 if processing is not None:
                     await processing.complete(connection, remaining_work=after < high)
                 return ProfileFlushResult(status="disabled", **base)
-            if policy.pending_candidate_id is not None:
-                if processing is not None:
-                    await processing.complete(connection, remaining_work=True)
-                return ProfileFlushResult(status="review_pending", candidate_id=policy.pending_candidate_id, **base)
-            current = await self.latest(connection, scope_id)
-            prompt_refs = _profile_prompt_refs()
-            reserved_artifacts = (0 if current is None else 1) + len(prompt_refs)
-            limit = min(self.max_sources, 32 - reserved_artifacts)
-            window = tuple(
-                item
-                for item in await self.sources.list(connection, scope_id, after=after, limit=limit)
-                if item.journal_position <= high
-            )
+            limit = min(self.max_sources, 32 - int(current is not None))
+            if initial_sources is not None:
+                if current is not None or not fields:
+                    raise BaseValueConflictError("profile_initial_sources", (scope_id,))
+                window = await self._initial_window(connection, scope_id, initial_sources, limit, after)
+            else:
+                window = tuple(
+                    item
+                    for item in await self.sources.list(connection, scope_id, after=after, limit=limit)
+                    if item.journal_position <= high
+                )
+            if not window and authorize_commit is not None:
+                await authorize_commit(connection, current)
             if not window and processing is not None:
                 await processing.complete(connection, remaining_work=False)
         if not window:
@@ -328,38 +444,31 @@ class RelationalProfileService:
         # rejects a Head created or changed after this snapshot was authorized.
         if authorize_snapshot is not None:
             await authorize_snapshot(current)
-        through = window[-1].journal_position
-        evidence = tuple(item for item in window if is_generation_eligible(item.value))
-        markdown = None
-        if evidence:
-            generator = self.generator
-            if generator is None and self.generator_factory is not None:
-                generator = self.generator = await self.generator_factory()
-            if generator is None:
-                # Import locally to avoid a cycle through the shared Review service.
-                from powercontext.builtin.review.generation import GenerationCapabilityUnavailableError
-
-                raise GenerationCapabilityUnavailableError("profile")
-            previous_content = None if current is None else current.content.content
-            evidence, through, markdown = await _generate_within_budget(generator, window, previous_content)
-            if markdown is not None:
-                try:
-                    markdown = normalize_profile_markdown(markdown)
-                except ValueError as error:
-                    from powercontext.builtin.inference import InvalidInferenceOutputError
-
-                    raise attach_diagnostics(
-                        InvalidInferenceOutputError("profile-generate", "invalid Markdown"),
-                        ProcessingDiagnostics(
-                            stage=ProcessingStage.BUSINESS_VALIDATION,
-                            reason=ProcessingFailureReason.INVALID_OUTPUT,
-                            input_item_count=len(evidence),
-                            failure_location="profile-generate-markdown",
-                            cause_exception_type=type(error).__name__,
-                        ),
-                    ) from error
-                if current is not None and current.content.content == markdown:
-                    markdown = None
+        operation = "profile.generate_structured" if fields else "profile.generate"
+        prompt_refs = ()
+        snapshot = None
+        skipped = False
+        if any(is_generation_eligible(item.value) for item in window):
+            binding = nullcontext() if self._prompt_service is None else self._prompt_service.bind(scope_id, operation)
+            async with binding:
+                prompt_refs = _profile_prompt_refs(operation)
+                if initial_sources is not None and len(window) + len(prompt_refs) > 32:
+                    raise InvalidBaseAccessRequestError("initial_sources", "too many references")
+                window = window[: 32 - int(current is not None) - len(prompt_refs)]
+                evidence, through, snapshot = await self._generate(
+                    window, current, fields, policy.subject_key, initial_sources is None
+                )
+                skipped = bool(fields and evidence and snapshot is None)
+                if snapshot is not None and (
+                    (fields and snapshot.attributes is None)
+                    or (current is not None and snapshot == current.content.snapshot())
+                ):
+                    snapshot = None
+        else:
+            evidence = ()
+            through = window[-1].journal_position
+        if initial_sources is not None:
+            through = after
         async with observe_processing_failure(
             "profile", "profile.commit_generated", scope_id, storage_location="profile-generation-storage"
         ):
@@ -382,28 +491,35 @@ class RelationalProfileService:
                     if authorize_commit is not None:
                         await authorize_commit(connection, current)
                     # CAS also serializes SQLite, whose SELECT FOR UPDATE is a no-op.
-                    updated = await self.policies.update(connection, policy)
+                    if snapshot is not None and fields and policy.activation_mode == "automatic":
+                        updated = await self.invalidate_pending(connection, policy)
+                    else:
+                        updated = await self.policies.update(connection, policy)
                     refs = tuple(item.ref for item in evidence)
                     parents = () if current is None else (current.as_ref(),)
                     artifacts = (*parents, *prompt_refs)
-                    source_window = SourceWindow(after=after, through=through)
+                    origin = (
+                        {"source_window": SourceWindow(after=after, through=through)}
+                        if initial_sources is None
+                        else {"initial_sources": refs}
+                    )
+                    metadata: dict[str, Any] = dict(
+                        generator_id=PROFILE_SOURCE_WINDOW_BINDING,
+                        generator_version="2" if fields else "1",
+                        created_at=datetime.now(UTC),
+                        **origin,
+                    )
                     candidate_id = None
                     candidate = None
                     artifact = None
-                    if markdown is not None and policy.activation_mode == "review_required":
+                    if snapshot is not None and policy.activation_mode == "review_required":
                         candidate_id = self.id_factory("candidate")
                         candidate = await self.candidates.create(
                             connection,
                             scope_id,
                             candidate_id,
                             "profile",
-                            ProfileCandidateProposal(
-                                content=markdown,
-                                source_window=source_window,
-                                generator_id=PROFILE_SOURCE_WINDOW_BINDING,
-                                generator_version="1",
-                                created_at=datetime.now(UTC),
-                            ),
+                            snapshot.propose(**metadata),
                             sources=refs,
                             artifacts=artifacts,
                             target=None if current is None else current.as_ref(),
@@ -411,18 +527,9 @@ class RelationalProfileService:
                         )
                         await self.policies.update(connection, updated, pending_candidate_id=candidate_id)
                     else:
-                        if markdown is not None:
+                        if snapshot is not None:
                             draft = ProfileDraft(
-                                content=ProfileContent(
-                                    content=markdown,
-                                    generation=ProfileGeneration(
-                                        mode="automatic",
-                                        created_at=datetime.now(UTC),
-                                        generator_id=PROFILE_SOURCE_WINDOW_BINDING,
-                                        generator_version="1",
-                                        source_window=source_window,
-                                    ),
-                                ),
+                                content=snapshot.publish(ProfileGeneration(mode="automatic", **metadata)),
                                 sources=refs,
                                 artifacts=artifacts,
                             )
@@ -431,18 +538,19 @@ class RelationalProfileService:
                                 if current is None
                                 else await self.artifacts.revise(connection, scope_id, current, draft)
                             )
-                        await self.cursors.save(
-                            connection,
-                            scope_id,
-                            PROFILE_SOURCE_WINDOW_BINDING,
-                            SourceCursor(sequence=through),
-                            expected_generation=None if cursor is None else cursor.generation,
-                        )
+                        if initial_sources is None:
+                            await self.cursors.save(
+                                connection,
+                                scope_id,
+                                PROFILE_SOURCE_WINDOW_BINDING,
+                                SourceCursor(sequence=through),
+                                expected_generation=None if cursor is None else cursor.generation,
+                            )
                     if on_commit is not None:
                         await on_commit(connection, artifact, candidate)
                     if processing is not None:
                         await processing.complete(connection, remaining_work=candidate_id is not None or through < high)
-                    return ProfileFlushResult(
+                    result = ProfileFlushResult(
                         status="review_pending" if candidate_id else ("updated" if artifact else "noop"),
                         previous_cursor=after,
                         current_cursor=after if candidate_id else through,
@@ -458,6 +566,8 @@ class RelationalProfileService:
                 IntegrityError,
                 OperationalError,
             ) as error:
+                if skipped:
+                    log_invalid_output("blocked")
                 if isinstance(error, OperationalError) and not is_transaction_contention(error):
                     raise
                 async with self.database.transaction() as connection:
@@ -469,6 +579,51 @@ class RelationalProfileService:
                     high_watermark=high,
                     processed_source_count=len(evidence),
                 )
+
+            else:
+                if skipped:
+                    log_invalid_output("skipped")
+                return result
+
+    async def _generate(self, window, current, fields, subject_key, shrink):
+        generator = self.generator
+        if generator is None and self.generator_factory is not None:
+            generator = self.generator = await self.generator_factory()
+        if generator is None:
+            from powercontext.builtin.review.generation import GenerationCapabilityUnavailableError
+
+            raise GenerationCapabilityUnavailableError("profile")
+        if fields:
+            return await generate_structured(
+                generator,
+                window,
+                None if current is None else current.content,
+                fields,
+                allow_skip=self.default_policy.on_invalid_output == "skip",
+                shrink=shrink,
+                subject_key=subject_key,
+            )
+        previous_content = None if current is None else current.content.content
+        evidence, through, markdown = await _generate_within_budget(generator, window, previous_content)
+        if markdown is not None:
+            try:
+                markdown = normalize_profile_markdown(markdown)
+            except ValueError as error:
+                from powercontext.builtin.inference import InvalidInferenceOutputError
+
+                raise attach_diagnostics(
+                    InvalidInferenceOutputError("profile-generate", "invalid Markdown"),
+                    ProcessingDiagnostics(
+                        stage=ProcessingStage.BUSINESS_VALIDATION,
+                        reason=ProcessingFailureReason.INVALID_OUTPUT,
+                        input_item_count=len(evidence),
+                        failure_location="profile-generate-markdown",
+                        cause_exception_type=type(error).__name__,
+                    ),
+                ) from error
+            if current is not None and current.content.content == markdown:
+                markdown = None
+        return evidence, through, None if markdown is None else ProfileSnapshot(content=markdown)
 
     async def scan(self, *, max_concurrency: int = 4) -> None:
         # Page policies; each scope gets a fixed high watermark and bounded work.
@@ -510,5 +665,7 @@ class RelationalProfileService:
                 if isinstance(result, BaseException):
                     if isinstance(result, asyncio.CancelledError):
                         raise result
+                    if isinstance(result, StructuredProfileOutputError):
+                        continue
                     logging.getLogger(__name__).warning("Profile scan failed: %s", type(result).__name__)
             last = scope_ids[-1]

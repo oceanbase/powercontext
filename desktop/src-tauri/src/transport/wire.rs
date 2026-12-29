@@ -446,6 +446,7 @@ pub struct ArtifactRevision {
     pub artifact_id: String,
     #[serde(rename = "revision")]
     pub revision: i64,
+    /// Profile content has schema powercontext.profile.v1 for text or powercontext.profile.v2 for structured snapshots. Both include content (Markdown), media_type and generation. A v2 summary may be empty. The attributes map holds scalars or null. Each optional attribute_details entry gives the value origin, timestamp, evidence, withdrawal or conflict reason, and current lock state.
     #[ts(type = "Record<string, unknown>")]
     #[serde(rename = "content")]
     pub content: std::collections::HashMap<String, serde_json::Value>,
@@ -2804,11 +2805,62 @@ impl std::fmt::Display for ProcessingState {
     }
 }
 
+/// ProfileAttributeValue : A nonempty string, a finite number, a boolean, or null for conflicting evidence.
+/// A nonempty string, a finite number, a boolean, or null for conflicting evidence.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum ProfileAttributeValue {
+    String(Option<String>),
+    Integer(i64),
+    Number(f64),
+    Boolean(bool),
+}
+
+impl Default for ProfileAttributeValue {
+    fn default() -> Self {
+        Self::String(Default::default())
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileSourceKey {
+    #[serde(rename = "source_type")]
+    pub source_type: String,
+    #[serde(rename = "source_id")]
+    pub source_id: String,
+}
+
+impl ProfileSourceKey {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(source_type: String, source_id: String) -> ProfileSourceKey {
+        ProfileSourceKey {
+            source_type,
+            source_id,
+        }
+    }
+}
+
+/// ProfileWriteContent : Text Profiles require nonblank content. For a structured Profile, supply attribute_updates or remove with original evidence per changed key. Omit content to keep the summary. Use schema powercontext.profile.v2 for a summary-only edit. Locks and server-maintained provenance cannot be edited here.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileWriteContent {
-    #[serde(rename = "content")]
-    pub content: String,
+    #[ts(optional)]
+    #[serde(rename = "schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<ProfileWriteSchema>,
+    #[ts(optional)]
+    #[serde(rename = "content", skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[ts(type = "Record<string, unknown>")]
+    #[ts(optional)]
+    #[serde(rename = "attribute_updates", skip_serializing_if = "Option::is_none")]
+    pub attribute_updates: Option<std::collections::HashMap<String, ProfileAttributeValue>>,
+    #[ts(optional)]
+    #[serde(rename = "remove", skip_serializing_if = "Option::is_none")]
+    pub remove: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(rename = "evidence", skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<std::collections::HashMap<String, Vec<ProfileSourceKey>>>,
     #[ts(optional)]
     #[ts(type = "number | null")]
     #[serde(
@@ -2821,11 +2873,33 @@ pub struct ProfileWriteContent {
 }
 
 impl ProfileWriteContent {
+    /// Text Profiles require nonblank content. For a structured Profile, supply attribute_updates or remove with original evidence per changed key. Omit content to keep the summary. Use schema powercontext.profile.v2 for a summary-only edit. Locks and server-maintained provenance cannot be edited here.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(content: String) -> ProfileWriteContent {
+    pub fn new() -> ProfileWriteContent {
         ProfileWriteContent {
-            content,
+            schema: None,
+            content: None,
+            attribute_updates: None,
+            remove: None,
+            evidence: None,
             restored_from_revision: None,
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum ProfileWriteSchema {
+    #[serde(rename = "powercontext.profile.v2")]
+    #[default]
+    PowercontextProfileV2,
+}
+
+impl std::fmt::Display for ProfileWriteSchema {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::PowercontextProfileV2 => write!(f, "powercontext.profile.v2"),
         }
     }
 }
@@ -4567,7 +4641,10 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ProcessingReason as ts_rs::TS>::decl(config),
         <ProcessingState as ts_rs::TS>::decl(config),
         <Product as ts_rs::TS>::decl(config),
+        <ProfileAttributeValue as ts_rs::TS>::decl(config),
+        <ProfileSourceKey as ts_rs::TS>::decl(config),
         <ProfileWriteContent as ts_rs::TS>::decl(config),
+        <ProfileWriteSchema as ts_rs::TS>::decl(config),
         <PromptCapability as ts_rs::TS>::decl(config),
         <PromptCapabilityStatus as ts_rs::TS>::decl(config),
         <PromptContent as ts_rs::TS>::decl(config),

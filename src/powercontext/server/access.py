@@ -65,6 +65,7 @@ class HttpAccessLogMiddleware:
                     outcome="success" if status_code < 400 else "failure",
                     started_at=started_at,
                     status_code=status_code,
+                    failure_reported=bool(scope.get("state", {}).get("failure_reported")),
                     request_id=_scope_request_id(scope),
                 )
 
@@ -150,6 +151,7 @@ def _log_transport_completion(
     started_at: float,
     request_id: str | None,
     status_code: int | None = None,
+    failure_reported: bool = False,
 ) -> None:
     extra = {
         "event": "transport.request.completed",
@@ -162,7 +164,7 @@ def _log_transport_completion(
     }
     if status_code is not None:
         extra["status_code"] = status_code
-    level = logging.ERROR if status_code is not None and status_code >= 500 else logging.INFO
+    level = logging.ERROR if status_code is not None and status_code >= 500 and not failure_reported else logging.INFO
     log_safely(logger, level, "PowerContext transport request completed", extra=extra)
 
 

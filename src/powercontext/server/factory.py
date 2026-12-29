@@ -46,14 +46,12 @@ from powercontext.builtin.authz import (
     PrincipalRef,
     ResourceRef,
     access_control_for_mode,
-    bounded_idempotency_key,
 )
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.owner_recovery import (
     OwnerRecovery,
     flush_owner_writes,
     owner_recovery_session,
-    owner_write_access,
 )
 from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.authz.worker import WorkerSecurity
@@ -122,6 +120,7 @@ from powercontext.server.metrics import HttpMetricsMiddleware, ServerMetrics, ht
 from powercontext.server.middleware import AuthenticationMiddleware
 from powercontext.server.plugins import PluginManager
 from powercontext.server.processing_security import build_host_security, build_worker_security
+from powercontext.server.profile_access import ProfileWriteAccess
 from powercontext.server.request_id import HttpRequestIdMiddleware
 from powercontext.server.settings import MissingAuthenticationProviderError, ServerSettings
 from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
@@ -672,31 +671,7 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
         context = AccessAuditContext(transport="background", operation="flush_profile")
         await access.bootstrap_static_scope(principal, scope_id, context=context)
         await access.require(principal, AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(scope_id), context=context)
-        resource = ResourceRef.artifact(scope_id, family="profile", artifact_id="profile")
-
-        async def authorize_snapshot(current):
-            if current is not None:
-                await access.require(principal, AccessAction.ARTIFACT_WRITE, resource, context=context)
-
-        async def on_commit(connection, artifact, candidate):
-            bound = owner_write_access(access, connection)
-            if artifact is not None and await bound.artifact_owner(resource) is None:
-                await bound.establish_artifact_owner(
-                    resource,
-                    principal,
-                    idempotency_key=bounded_idempotency_key("profile-owner", scope_id),
-                    context=context,
-                )
-            if candidate is not None:
-                await bound.attest_candidate_owner(
-                    scope_id=scope_id,
-                    candidate_id=candidate.candidate_id,
-                    family="profile",
-                    proposed_owner=principal,
-                    target=None if candidate.target is None else resource,
-                    idempotency_key=bounded_idempotency_key("candidate-owner", scope_id, candidate.candidate_id),
-                )
-
+        hooks = ProfileWriteAccess(access, principal, scope_id, context)
         recovery = (
             None
             if access.supports_write_transaction(profiles.database.engine)
@@ -704,10 +679,14 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
         )
         async with owner_recovery_session(recovery):
             result = await profiles.flush(
-                scope_id, high_watermark=high, authorize_snapshot=authorize_snapshot, on_commit=on_commit
+                scope_id,
+                high_watermark=high,
+                authorize_snapshot=hooks.authorize_snapshot,
+                authorize_commit=hooks.authorize_flush,
+                on_commit=hooks.on_commit,
             )
             await flush_owner_writes(
-                artifact=resource,
+                artifact=hooks.resource,
                 candidate=None if result.candidate_id is None else (scope_id, result.candidate_id),
             )
             return result
