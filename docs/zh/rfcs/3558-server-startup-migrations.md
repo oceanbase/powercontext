@@ -35,14 +35,11 @@ description: "停写、换包、启动。定义主进程可以执行的变更、
 
 ## 单个受管服务
 
-以已有的 uv 安装为例，停止服务并确认已退出。需要备份时在这里完成。沿用原安装渠道、扩展、解释器、配置和数据目录。每步成功后再进行下一步。
+以 uv 安装的个人服务为例，沿用原安装渠道、扩展、解释器、配置和数据目录。任一步失败都应停止。
 
-```bash
-powercontext service stop
-# Optional recovery point while all writers are stopped.
-uv tool upgrade powercontext
-powercontext service start
-```
+1. 执行 `powercontext service stop`。确认所有写入方都已停止，按需备份。
+2. 按原安装方式换包。未固定版本且目标为最新发布版时可用 `uv tool upgrade powercontext`。固定版本的安装（包括官方安装脚本）可能返回成功却仍停在旧版。请用原安装脚本指定 `--version <目标版本>`，或按原 uv 安装命令显式指定目标版本。
+3. 运行 `powercontext --version`。只有输出与目标版本一致时才执行 `powercontext service start`。
 
 控制器核对服务归属、登记和目标，只允许在原定义中同步已安装版本。切换解释器、配置或数据库需要显式变更登记。再次启动时等待同一受管任务，或提示实例已在运行。前台部署由原管理器执行 `powercontext server run --env-file /srv/pc/server.env`。
 
@@ -82,6 +79,8 @@ Service ready.
 | `powercontext server db-migrate verify` | 只读验收目标库。未完成检查或未达标时返回非零。 |
 | `powercontext --json ready` | 当前实例能否接流量。 |
 | `powercontext --json capabilities` | 查询可用能力及两类记忆各自的补算状态。 |
+
+嵌入式 seekDB 运行时独占目录。此时查看 Server 日志或 `powercontext service status`，引擎停止后再运行数据库 `status` 或 `verify`。
 
 下面用简短的终端提示说明可能的恢复分支。为便于阅读，示例将只读查询结果概括成一句话。自动化应读取后文规定的 JSON 字段。
 
@@ -136,7 +135,7 @@ Resolve the conflict before retrying powercontext service start.
 | 修订执行 | 读取冻结资源，执行剩余变更与领域校验。共享库在写事务中调用 `lock_revision` 核对前驱。完成后再读已提交目标 |
 | 服务准入 | 数据库通过验收后继续初始化服务，按各自条件发布实例就绪和检索能力。数据库迁移不启动其他服务 |
 
-前台启动、迁移诊断和向量准备都检查进程环境与配置文件的数据库目标，等价目标允许通过，冲突则停止。受管服务按登记环境启动，持久化 SQLite 必须使用绝对路径。运行时打开数据库时再次核对实际目标和 `pc_schema_revision` 是否存在。目标变化或修订表消失时立即停止，禁止进入 SDK 自动建库路径。仅本次启动任务中的同一数据库、修订和配置可复用数据验收结果。
+前台启动、迁移诊断和向量准备都检查进程环境与配置文件的数据库目标，等价目标允许通过，冲突则停止。受管服务按登记环境启动，持久化 SQLite 的数据库文件和嵌入式 seekDB 的数据目录必须使用绝对路径。运行时打开数据库时再次核对实际目标和 `pc_schema_revision` 是否存在。目标变化或修订表消失时立即停止，禁止进入 SDK 自动建库路径。仅本次启动任务中的同一数据库、修订和配置可复用数据验收结果。
 
 ## 数据库对象与持久化边界
 

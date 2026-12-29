@@ -35,14 +35,11 @@ Keep frozen revisions, source identification and data acceptance rules. Package 
 
 ## One managed service
 
-For an existing uv installation, stop the service and confirm it has stopped. Take any required backup now. Keep the same installation channel, extras, interpreter, configuration and data location. Run each remaining command only if the preceding step succeeded.
+For a personal service installed with uv, keep the original installation channel, extras, interpreter, configuration and data location. Stop on any error.
 
-```bash
-powercontext service stop
-# Optional recovery point while all writers are stopped.
-uv tool upgrade powercontext
-powercontext service start
-```
+1. Run `powercontext service stop`. Confirm that all writers have stopped and take any required backup.
+2. Update the package through the original channel. Use `uv tool upgrade powercontext` for an unpinned installation targeting the latest release. With a version pin, including one set by the official installer, that command can succeed without changing versions. Rerun the original installer with `--version <target-version>` or specify the target version in the original uv install command.
+3. Run `powercontext --version`. Only run `powercontext service start` if the output matches the target version.
 
 The controller checks the service owner, registration and target. It may refresh the installed version in the existing definition. A different interpreter, configuration or database requires an explicit registration change. A second start waits for the same managed attempt or reports that it is running. A foreground deployment instead starts `powercontext server run --env-file /srv/pc/server.env` through its normal supervisor.
 
@@ -82,6 +79,8 @@ Use the original server configuration and address the intended instance. These c
 | `powercontext server db-migrate verify` | Check the target database without writing. An incomplete check or unmet target exits nonzero. |
 | `powercontext --json ready` | Can this instance receive traffic? |
 | `powercontext --json capabilities` | Available features and backfill status for each memory family |
+
+Embedded seekDB holds its directory exclusively. While it runs, inspect the Server logs or use `powercontext service status`. Run database `status` or `verify` only after the engine stops.
 
 The following examples illustrate recovery branches and summarize read-only query results in plain language. Automation must use the JSON fields defined below.
 
@@ -136,7 +135,7 @@ The following sections distinguish protocol requirements from behavior available
 | Revision execution | Read frozen resources, execute remaining changes and run domain checks. Shared writes call `lock_revision` inside the transaction to check the predecessor. Reread the committed target on completion |
 | Service admission | After database acceptance continue service initialization. Publish instance readiness and search capabilities under their respective conditions. Migration never starts other services |
 
-Foreground startup, database diagnostics and vector preparation reject conflicting database targets in the environment and the selected configuration file. Equivalent targets are allowed. Managed services use their registered environment and require an absolute path for persistent SQLite. When opening the runtime, check the actual target and the presence of `pc_schema_revision` again. A different target or a missing revision table stops startup before any SDK initialization. Reuse prior data checks only for the same admitted database, revision and profile within this startup task.
+Foreground startup, database diagnostics and vector preparation reject conflicting database targets in the environment and the selected configuration file. Equivalent targets are allowed. Managed services use their registered environment and require absolute paths for persistent SQLite files and embedded seekDB data directories. When opening the runtime, check the actual target and the presence of `pc_schema_revision` again. A different target or a missing revision table stops startup before any SDK initialization. Reuse prior data checks only for the same admitted database, revision and profile within this startup task.
 
 ## Database objects and durable state
 
