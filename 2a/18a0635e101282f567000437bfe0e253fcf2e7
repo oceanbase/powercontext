@@ -1,0 +1,50 @@
+src/powercontext/service/cli.py
+  s_0775e71aa8f89c::t_d8de40117e6968 31,164-165
+src/powercontext/service/launcher.py
+  s_0775e71aa8f89c::t_84161abf435737 32,99
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_0775e71aa8f89c::t_d8de40117e6968 435-437
+  s_0775e71aa8f89c::t_4141ca15078555 432
+src/powercontext/service/environment.py
+  s_0775e71aa8f89c::t_84161abf435737 38,43-57
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_84161abf435737 43,1393
+  s_0775e71aa8f89c::t_d8de40117e6968 66,1299
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_d8de40117e6968 1400-1402
+tests/test_service.py
+  s_0775e71aa8f89c::t_84161abf435737 760-764
+  s_0775e71aa8f89c::t_dda6f6914f247c 756-759,765-769,771,776,783,790-791
+tests/builtin/persistence/test_startup_ddl.py
+  s_0775e71aa8f89c::t_d8de40117e6968 117,119
+tests/test_service_maintenance.py
+  s_0775e71aa8f89c::t_d8de40117e6968 471
+src/powercontext/service/startup_progress.py
+  s_0775e71aa8f89c::t_84161abf435737 35,135
+  s_0775e71aa8f89c::t_d8de40117e6968 43-46,203,218
+src/powercontext/server/database_migration.py
+  s_0775e71aa8f89c::t_d8de40117e6968 92-93
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_e6d73261aaeb79 6-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "2a18a0635e101282f567000437bfe0e253fcf2e7",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_84161abf435737": 1,
+    "t_d8de40117e6968": 11,
+    "t_dda6f6914f247c": 1
+  }
+}
