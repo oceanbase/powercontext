@@ -408,20 +408,33 @@ def test_unmanaged_sqlite_disabling_embeddings_keeps_other_families_writable(tmp
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("history", ["text-only", "missing-channel"])
+@pytest.mark.parametrize("history", ["text-only", "legacy", "missing-channel"])
 def test_unmanaged_experience_requires_complete_vectors_at_startup(tmp_path, history) -> None:
     async def scenario() -> None:
         config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'experience.db'}"))
+        archive = tmp_path / "experience.pcb"
         original_model = None if history == "text-only" else _ExperienceEmbedding()
         async with open_builtin_runtime(config, embedding_model=original_model) as runtime:
             scope = await _scope(runtime)
             original, _ = await _approve(runtime, scope, "experience", "rollback compatible")
-            if history == "missing-channel":
+            if original_model is not None:
                 async with runtime.primary_database.transaction() as connection:
-                    await connection.exec_driver_sql("DELETE FROM pc_experience_embeddings WHERE channel='resolution'")
+                    if history == "legacy":
+                        # Older versions indexed Memory but stored no Experience vectors.
+                        await connection.exec_driver_sql("DELETE FROM pc_experience_embeddings")
+                    else:
+                        await connection.exec_driver_sql(
+                            "DELETE FROM pc_experience_embeddings WHERE channel='resolution'"
+                        )
+
+            async def authorize(scopes: tuple[str, ...]) -> None:
+                assert scopes == (scope,)
+
+            assert runtime.archive is not None
+            await runtime.archive.export([scope], archive, authorize=authorize)
 
         embedding = _ExperienceEmbedding()
-        with pytest.raises(ArtifactSearchUnavailable, match="archive export") as failed:
+        with pytest.raises(ArtifactSearchUnavailable, match=r"archive export.*source version's CLI") as failed:
             async with open_builtin_runtime(config, embedding_model=embedding):
                 pytest.fail("incomplete vectors must block standalone startup")
         assert failed.value.family == "experience"
@@ -431,6 +444,14 @@ def test_unmanaged_experience_requires_complete_vectors_at_startup(tmp_path, his
             async with open_builtin_runtime(config) as runtime:
                 result = await runtime.artifacts.for_scope(scope).search("experience", {"query": "rollback"})
                 assert [match.artifact_ref for match in result.matches] == [original]
+
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), embedding_model=embedding) as target:
+            assert target.archive is not None
+            await target.archive.restore(archive)
+            result = await target.artifacts.for_scope(scope).search(
+                "experience", {"query": "rollback", "mode": "vector"}
+            )
+            assert [match.artifact_ref for match in result.matches] == [original]
 
     asyncio.run(scenario())
 

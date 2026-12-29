@@ -178,9 +178,16 @@ Experience across the database at startup. Each active Experience must have both
 and embedding profile. A missing or incompatible vector in any Scope, or a vector for an inactive revision,
 blocks startup with `ArtifactSearchUnavailable`.
 
-An existing text-only database can still open with its original configuration. To enable embeddings, use
-`powercontext archive export` with that configuration to export the Scopes you need. Run `powercontext archive restore`
-on a new database with embeddings enabled. Restore generates the vectors. See [Portable archives](../operate/portable-archive.md).
+An existing text-only database can still open with its original configuration. An older database may lack Experience
+vectors even if embeddings were already enabled. In that case, the upgraded CLI fails its startup check before export
+can begin. To generate vectors for either type of database, follow these steps.
+
+1. Use **the source version's CLI and original configuration** to run `powercontext archive export` for the Scopes
+   you need. Skip this step if you already have a suitable archive.
+2. Use **the upgraded CLI** to run `powercontext archive restore` on a **new database** with embeddings enabled.
+   Restore automatically generates the Experience vectors.
+
+See [Portable archives](../operate/portable-archive.md).
 
 With embeddings configured, writes and archive restores synchronously generate document vectors before publishing
 their results. This adds model calls and latency. Document embedding usage is attributed to `experience_indexing`

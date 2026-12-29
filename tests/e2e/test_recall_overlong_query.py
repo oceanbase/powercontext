@@ -41,7 +41,7 @@ from powercontext.builtin.inference.budget import EmbeddingBudget
 from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
-from powercontext.builtin.runtime import BuiltinConfig, PrepareContextRequest, open_builtin_runtime
+from powercontext.builtin.runtime import BuiltinConfig, InferenceConfig, PrepareContextRequest, open_builtin_runtime
 from powercontext.builtin.runtime.application import BuiltinRuntime
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.server.logging import JsonFormatter
@@ -132,7 +132,12 @@ async def _scope(
             profile=_PROFILE,
             budget=budget,
         )
-        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"))
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"),
+            inference=InferenceConfig(
+                embedding_input_tokens_per_text_limit=budget.max_input_tokens_per_text if budget else None
+            ),
+        )
         async with open_builtin_runtime(config, embedding_model=embedding) as runtime:
             assert runtime.scopes is not None
             assert runtime.atomic_memory is not None
@@ -209,16 +214,24 @@ def test_an_explicit_vector_search_still_reports_an_overlong_query(tmp_path: Pat
     asyncio.run(scenario())
 
 
-def test_experience_write_succeeds_after_provider_rejects_overlong_input(tmp_path: Path) -> None:
+@pytest.mark.parametrize("limited", [False, True], ids=["provider-limit", "configured-limit"])
+def test_experience_write_indexes_both_vectors_for_overlong_input(tmp_path: Path, limited: bool) -> None:
     async def scenario() -> None:
-        service = _Service(*_TOO_LONG["openai"])
-        async with _scope(tmp_path / "documents.db", service) as (runtime, scope_id):
+        service = _Service() if limited else _Service(*_TOO_LONG["openai"])
+        budget = EmbeddingBudget(max_input_tokens_per_text=50) if limited else None
+        async with _scope(tmp_path / "documents.db", service, budget) as (runtime, scope_id):
             write = ArtifactWrite(
                 content={"situation": "请求超时。" * 60, "lesson": "退避", "action": "重试", "outcome": "成功"}
             )
             created = await runtime.records.for_scope(scope_id).create_artifact("experience", write)
-            assert any(len(text) > _ACCEPTED_CHARACTERS for text in service.texts)
-            assert created.artifact_id
+            if not limited:
+                assert any(len(text) > _ACCEPTED_CHARACTERS for text in service.texts)
+            result = await runtime.artifacts.for_scope(scope_id).search(
+                "experience", {"query": "超时", "mode": "vector", "include_scores": True}
+            )
+            (match,) = result.matches
+            assert match.artifact_ref.artifact_id == created.artifact_id
+            assert set(match.channel_scores or {}) == {"trigger_vector", "resolution_vector"}
 
     asyncio.run(scenario())
 

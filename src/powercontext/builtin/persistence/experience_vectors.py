@@ -157,6 +157,7 @@ class ExperienceVectorIndex(ABC):
             raise ArtifactSearchUnavailable(
                 "experience",
                 "Experience vectors are incomplete or incompatible with the active revisions and embedding profile. "
-                "Use 'powercontext archive export' with the original working configuration or use an existing "
-                "portable archive. Run 'powercontext archive restore' on a new database with embeddings enabled.",
+                "Run 'powercontext archive export' with the source version's CLI and original configuration, "
+                "or use an existing portable archive. With the upgraded CLI, run 'powercontext archive restore' "
+                "on a new database with embeddings enabled to generate the Experience vectors.",
             )

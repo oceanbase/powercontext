@@ -146,8 +146,12 @@ Prepare 直接使用文本，不为 Experience 请求查询向量。全库状态
 每条有效经验都必须有两路向量，且与当前版本和向量模型配置匹配。任一 Scope 中的经验缺少向量、向量不匹配，
 或仍有失效版本的向量，都会导致启动失败并抛出 `ArtifactSearchUnavailable`。
 
-原来只使用文本检索的数据库仍可按原配置打开。要启用向量模型，先用原配置执行 `powercontext archive export`
-导出所需的 Scope，再对已启用向量模型的新库执行 `powercontext archive restore`。恢复时会生成向量。
+原来只使用文本检索的数据库仍可按原配置打开。旧版数据库即使已启用向量模型，也可能缺少 Experience 向量，
+导致新版 CLI 在导出前就因启动校验失败而退出。要为这两类数据库补齐向量，请按以下步骤迁移。
+
+1. 使用**升级前版本的 CLI 和原配置**执行 `powercontext archive export`，导出所需的 Scope。已有可用归档时可跳过此步。
+2. 使用**新版 CLI** 对已启用向量模型的**新数据库**执行 `powercontext archive restore`。恢复时会自动生成 Experience 向量。
+
 详见[可移植归档](../operate/portable-archive.md)。
 
 配置向量模型后，写入和归档恢复需要先同步生成文档向量再发布结果，会增加模型调用和延迟。
