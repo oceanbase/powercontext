@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -29,8 +30,10 @@ from powercontext.builtin.persistence.processing_migration import (
     apply_processing_migration,
     assert_processing_schema_ready,
     bootstrap_processing_schema,
+    persisted_processing_manifest,
     plan_processing_migration,
     verify_processing_migration,
+    widens_capabilities,
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import (
@@ -251,3 +254,51 @@ def test_partial_schema_column_addition_is_resumed_before_data_backfill() -> Non
                 assert await connection.scalar(select(SCHEMA.c.phase)) == "complete"
 
     asyncio.run(scenario())
+
+
+def test_the_persisted_declaration_is_read_from_the_marker_without_a_runtime() -> None:
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            # The tables exist and no marker was written: nothing is stored to compare a declaration with.
+            assert await connection.run_sync(persisted_processing_manifest) is None
+            await bootstrap_processing_schema(connection, MANIFEST)
+            assert await connection.run_sync(persisted_processing_manifest) == MANIFEST
+
+    asyncio.run(scenario())
+
+
+def test_only_an_added_capability_counts_as_a_widening() -> None:
+    stored = {"mode": "global", "bindings": {BINDING: "topic-memory"}, "capabilities": ["memory"]}
+    added = {**stored, "capabilities": ["memory", "experience", "profile"]}
+    assert widens_capabilities(stored, added)
+    # Capability order and the record of execution-only bindings own nothing.
+    assert widens_capabilities(
+        json.dumps(stored),
+        {
+            **added,
+            "capabilities": ["profile", "experience", "memory"],
+            "legacy_automatic_bindings": [BINDING],
+        },
+    )
+    exchanged = {**stored, "capabilities": ["experience"]}
+    # Unchanged, withdrawn or exchanged capabilities, and any other change of ownership, are not a widening.
+    for refused in (None, stored, exchanged, {**added, "mode": "dedicated"}, {**added, "bindings": {}}):
+        assert not widens_capabilities(stored, refused), refused
+    assert not widens_capabilities(None, added)
+
+
+def test_a_declaration_that_cannot_be_read_is_never_a_widening() -> None:
+    added = {"mode": "global", "bindings": {BINDING: "topic-memory"}, "capabilities": ["memory", "experience"]}
+    for unreadable in (
+        "",
+        "[]",
+        "not a declaration",
+        {**added, "mode": "single"},
+        {key: value for key, value in added.items() if key != "capabilities"},
+        {**added, "capabilities": None},
+    ):
+        assert not widens_capabilities(unreadable, added), unreadable
+        assert not widens_capabilities(added, unreadable), unreadable

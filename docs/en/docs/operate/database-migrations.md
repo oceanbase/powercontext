@@ -392,6 +392,20 @@ or maintenance journal, even when embedding settings are omitted from the comman
 configuration maintenance accepts vector storage only with the Embedding settings that created the vectors; a missing
 or different profile stops it with `embedding_profile_mismatch` before anything is written.
 
+On SQLite and embedded seekDB, the offline operation is not needed for a change that only adds capabilities, such as
+a first Generation model: one process owns the whole database, so the Server records the change at its next start under
+a generated `startup-` migration ID, and database admission accepts the same change. That start takes the usual backup
+on SQLite; embedded seekDB has no recovery point for this step. If that copy fails, the start discards it and its
+journal, so the previous configuration still starts and the next start with the change copies again; a copy that
+completed stays as the recovery point. Before it records the change, the start composes the configured runtime, with
+the resources its application injects, and checks the Worker identity and the processing queue: a configuration the
+Server could not start with is refused and leaves the declaration and the journal as they were. Until that start,
+`db-migrate status`, `plan` and `verify` report the change as blocked with
+`incompatible_processing_configuration`. For a configuration the start accepts, the message says that the next server
+start records it; for one the start refuses, the message says that and why. `powercontext config validate` reports the
+refusals that follow from the settings alone. Withdrawing a capability, changing the mode or the bindings, and any
+change on OceanBase still need the operation above.
+
 ## Atomic Memory projection maintenance
 
 `--bundle atomic-projection` repairs the current Atomic Memory rows and SQLite FTS helper on a current managed

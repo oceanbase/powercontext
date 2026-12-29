@@ -123,6 +123,8 @@ class BackupProvider(Protocol):
 
     def create_backup(self, context: BackupContext) -> BackupRef: ...
 
+    def discard_uncommitted(self, context: BackupContext) -> bool: ...
+
     def inspect_backup(self, ref: BackupRef) -> BackupInspection: ...
 
     def restore_plan(self, ref: BackupRef) -> RestorePlan: ...
@@ -200,6 +202,22 @@ class SQLiteBackupProvider:
             raise MigrationError("backup_failed", "Could not create and verify the SQLite recovery point.") from error
         else:
             return ref
+
+    def discard_uncommitted(self, context: BackupContext) -> bool:
+        """Remove the copy this window left without completing; False where the window has its recovery point.
+
+        The manifest is what completes a recovery point, so a copy without one was never reported to anyone and is
+        not one. A copy with its manifest is never touched. The caller holds the maintenance lock and has inspected
+        the database against the window, so what is left here is only that interrupted attempt's.
+        """
+
+        ref_id = _backup_ref_id(context, "sqlite_online")
+        target = self.directory / f"{ref_id}.sqlite3"
+        if (self.directory / f"{ref_id}.json").exists():
+            return False
+        for path in (target, *(Path(f"{target}{suffix}") for suffix in ("-journal", "-wal", "-shm"))):
+            path.unlink(missing_ok=True)
+        return True
 
     def _original_backup(self, context: BackupContext, manifest: Path) -> BackupRef:
         try:
@@ -447,6 +465,11 @@ class ForkBackupProvider:
             ) from error
         else:
             return ref
+
+    def discard_uncommitted(self, context: BackupContext) -> bool:
+        # A Fork is created inside the engine, and its pending manifest names every object that may exist.
+        # Neither is discarded: the window stays for the operator who opened it.
+        return False
 
     def _original_backup(self, context: BackupContext, manifest: Path) -> BackupRef:
         try:

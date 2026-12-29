@@ -41,6 +41,10 @@ The plan lists in `unsupported_schema` every other difference in an existing pro
 does not repair, and then exits with a non-zero status. `apply` refuses such a database before it changes anything:
 no Lease is invalidated and the migration phase stays where it was.
 
+A configuration that declares a Processing Family this release does not register, such as a misspelled name in
+`artifact_processing_families`, is refused by every action with `unsupported_upgrade_configuration` before a
+maintenance journal is written, so the settings that worked keep starting.
+
 Back up the database. Stop every old background candidate and its Workers,
 disable their automatic restart, and pause input writes and explicit triggers.
 The command cannot establish those external conditions for you. Then run:
@@ -61,8 +65,10 @@ the presence of an added column alone does not mark the data migration complete.
 Only resume API writes and background processes after verification reports
 `ready: true`. Keep all replicas on the same mode and binding/Family mapping.
 Ordinary startup rejects incomplete migration and an incompatible deployment
-manifest. Changing a schedule, Worker budget or timeout does not require a mode
-migration.
+manifest. On SQLite and embedded seekDB, startup records a change that only adds
+capabilities, such as a first Generation model, at its next start; that change
+needs no switch here. Changing a schedule, Worker budget or timeout does not
+require a mode migration.
 
 ## Preserved state
 

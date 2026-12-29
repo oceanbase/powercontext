@@ -79,7 +79,6 @@ from powercontext.builtin.runtime.context_check import (
     SEND_VALIDITY,
 )
 from powercontext.builtin.runtime.context_reuse import MAX_REUSE_DEPENDENCIES
-from powercontext.builtin.runtime.processing_registry import processing_capabilities
 from powercontext.builtin.sources import CONTENT_SOURCE_NAME
 from powercontext.http import (
     ArtifactDreamingOperationCapability,
@@ -124,6 +123,13 @@ from powercontext.server.plugins import PluginManager
 from powercontext.server.processing_security import build_host_security, build_worker_security
 from powercontext.server.request_id import HttpRequestIdMiddleware
 from powercontext.server.settings import MissingAuthenticationProviderError, ServerSettings
+from powercontext.server.startup_check import (
+    check_configured_start,
+    legacy_static_admin,
+    runtime_config,
+    scheduled_worker_identity,
+    static_bearer_principal,
+)
 from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
 from powercontext.server.worker_tracing import WorkerTracing
 
@@ -208,15 +214,7 @@ def create_server_app(  # noqa: C901
             authentication_provider=authentication_provider,
         )
     )
-    config = BuiltinConfig(
-        code=resolved.code,
-        runtime=resolved.runtime,
-        database=resolved.database,
-        handoff_report=resolved.handoff_report,
-        inference=resolved.inference,
-        external_skills=resolved.external_skills,
-        system_prompts=resolved.system_prompts,
-    )
+    config = runtime_config(resolved)
     metrics = (
         ServerMetrics(
             role=resolved.runtime.artifact_processing_role,
@@ -241,9 +239,41 @@ def create_server_app(  # noqa: C901
         from powercontext.builtin.persistence.migrations.server_readiness import server_startup_storage
 
         async with AsyncExitStack() as resources:
+            # What the application injects into the runtime. The check before a capability widening is recorded
+            # composes these same resources, so it refuses what the open would refuse.
+            injected: dict[str, Any] = {
+                "candidate_pipeline": candidate_pipeline,
+                "experience_pipeline": experience_pipeline,
+                "experience_generator": experience_generator,
+                "profile_generator": profile_generator,
+                "skill_generator": skill_generator,
+                "dream_generator": dream_generator,
+                "external_skill_provider": external_skill_provider,
+                "handoff_pipeline": handoff_pipeline,
+                "embedding_model": embedding_model,
+            }
+            # One set of arguments for the Worker identity: before a capability widening is recorded, and when the
+            # Server builds its Workers. Only the Access service differs, the application's own here and the one in
+            # use there.
+            worker_identity = partial(
+                scheduled_worker_identity,
+                resolved,
+                config,
+                legacy_static_principal=static_principal if legacy_static_admin else None,
+                injected=configured_access_control is not None,
+            )
             async with server_startup_storage(
                 resolved,
                 embedding_profile=None if embedding_model is None else embedding_model.profile,
+                # The checks with what this application injects. A host that passes none of them composes the
+                # configured runtime alone.
+                before_adoption=partial(
+                    check_configured_start,
+                    resolved,
+                    access=configured_access_control,
+                    authentication_provider=configured_authentication,
+                    **injected,
+                ),
             ):
                 configured_cursor_secret = (
                     None
@@ -284,33 +314,19 @@ def create_server_app(  # noqa: C901
                     if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
                     else None
                 )
-                worker_security = build_worker_security(
-                    resolved,
-                    active_access_control,
-                    legacy_static_principal=static_principal if legacy_static_admin else None,
-                    enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
-                    injected=configured_access_control is not None,
-                )
+                worker_security = worker_identity(active_access_control)
                 runtime = await resources.enter_async_context(
                     open_builtin_runtime(
                         config,
                         # Only the serving lifespan owns backfill, including in split-role deployments.
                         _run_vector_backfill=True,
-                        candidate_pipeline=candidate_pipeline,
-                        experience_pipeline=experience_pipeline,
-                        experience_generator=experience_generator,
-                        profile_generator=profile_generator,
-                        skill_generator=skill_generator,
-                        dream_generator=dream_generator,
+                        **injected,
                         dream_authorizer=None if dream_access is None else dream_access.authorize,
                         dream_authorization_context=nullcontext
                         if dream_access is None
                         else dream_access.access.defer_decision_audit,
                         dream_candidate_attester=None if dream_access is None else dream_access.attest_candidate,
                         dream_candidate_authorizer=None if dream_access is None else dream_access.authorize_candidate,
-                        external_skill_provider=external_skill_provider,
-                        handoff_pipeline=handoff_pipeline,
-                        embedding_model=embedding_model,
                         instrumentation=resolved_tracing.instrumentation,
                         scope_cache_observer=None if metrics is None else metrics.set_runtime_scopes,
                         topic_memory_search_observer=None if metrics is None else metrics.observe_topic_memory_search,
@@ -621,11 +637,7 @@ def _resolve_security_providers(
     access_control: AccessControlService | None,
     authentication_provider: AuthenticationProvider | None,
 ) -> tuple[PrincipalRef, AuthenticationProvider | None, AccessControlService | None, bool]:
-    static_principal = PrincipalRef(
-        type="service",
-        id="server-token",
-        description="PowerContext static bearer",
-    )
+    static_principal = static_bearer_principal()
     if settings.access.mode == "disabled":
         if access_control is not None or authentication_provider is not None:
             raise ValueError("disabled Access Mode cannot load security Providers")  # noqa: TRY003
@@ -641,7 +653,7 @@ def _resolve_security_providers(
         settings.auth.token.get_secret_value(),
         static_principal,
     )
-    return static_principal, authentication, access_control, True
+    return static_principal, authentication, access_control, legacy_static_admin(settings, authentication_provider)
 
 
 async def _remove_legacy_topic_owners(access: AccessControlService) -> None:

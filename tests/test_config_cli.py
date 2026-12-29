@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -516,6 +518,47 @@ def test_validate_reports_invalid_numeric_values_without_a_traceback(tmp_path: P
     assert result.exit_code == 2
     assert "POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS must be an integer" in result.output
     assert "Traceback" not in result.output
+
+
+def test_validate_runs_without_the_optional_server_web_stack(tmp_path: Path) -> None:
+    # powercontext[cli] installs no Server, and validate is the config command that loads the built-in runtime.
+    # Exercise it in a fresh interpreter where the web stack cannot be imported.
+    valid = tmp_path / "valid.env"
+    valid.write_text("POWERCONTEXT_SERVER_HTTP_HOST=127.0.0.1\n", encoding="utf-8")
+    invalid = tmp_path / "invalid.env"
+    invalid.write_text("POWERCONTEXT_SERVER_DATABASE_KIND=unsupported\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import importlib.abc
+import sys
+
+class WithoutWebStack(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'fastapi', 'starlette'}:
+            raise ModuleNotFoundError(f'No module named {fullname!r}', name=fullname)
+
+sys.meta_path.insert(0, WithoutWebStack())
+from typer.testing import CliRunner
+from powercontext.cli.app import create_cli
+for path, code in zip(sys.argv[1:], (0, 2)):
+    result = CliRunner().invoke(create_cli(), ['config', 'validate', '--env-file', path])
+    assert result.exit_code == code, (path, result.exit_code, repr(result.exception), result.output)
+""",
+            str(valid),
+            str(invalid),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_show_redacts_standard_credential_container_variables(tmp_path: Path) -> None:
