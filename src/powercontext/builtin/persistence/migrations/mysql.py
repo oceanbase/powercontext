@@ -50,6 +50,7 @@ from powercontext.builtin.persistence.vector_backfill_admission import (
 from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
 from .connections import BackendIdentity, MaintenanceConnections
+from .domains import intent_flags_incomplete as _intent_flags_incomplete
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
 from .mysql_schema import INDEX_WAIT_SECONDS as _INDEX_WAIT_SECONDS
 from .mysql_schema import MySQLRecovery, MySQLSchema, addition_target, mysql_inventory, read_revision
@@ -226,17 +227,6 @@ def _reviewed_additions(schema: MySQLSchema, revision: str) -> bool:
     )
     statements = schema.statements(revision)
     return bool(statements) and all(sql.startswith(reviewed) for sql in statements)
-
-
-def _intent_flags_incomplete(connection: Connection) -> bool:
-    return (
-        connection.exec_driver_sql(
-            "SELECT 1 FROM pc_artifact_processing_intents "
-            "WHERE is_requested <> (requested_generation > handled_generation) "
-            "OR is_dirty <> (dirty_generation > clean_generation) LIMIT 1"
-        ).first()
-        is not None
-    )
 
 
 class MySQLMigrationRunner:
@@ -426,8 +416,6 @@ class MySQLMigrationRunner:
             plan = self._inspect(connection, identity, backup_policy="skip" if self.startup else policy)
             if plan.state != "ready":
                 raise MigrationError(plan.state, "Check the target and run Server startup before verification.")
-            if self.startup and connection is not None:
-                self.schema.verify_indexes(connection, self.bundle.head)
             return MigrationResult(
                 revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope
             )
@@ -527,11 +515,10 @@ class MySQLMigrationRunner:
     def _prepare_vector_state(self, connection, guard, plan, journal, evidence):
         """Publish the profile and missing work together, after any nontransactional DDL."""
         target = self._vector_target
-        vector = (target or self.bundle).vector_profile
+        profile = (target or self.bundle).backfill_profile
         # A revision upgrade registers its tasks in the version transaction.
-        if vector is None or plan.revisions:
+        if profile is None or plan.revisions:
             return
-        profile = vector.profile
         if target is not None:
             if evidence is not None and evidence.embedding_enablement is None:
                 if journal.read() != evidence:
@@ -856,13 +843,8 @@ class MySQLMigrationRunner:
             final = mysql_inventory(connection)
             self._verify_revision(connection, final, revision, guard, previous=source)
             lock_write()
-            # A specialized command can also complete the full Server upgrade.
-            if (
-                revision == self.bundle.head
-                and self.bundle.readiness_scope == "server"
-                and self.bundle.vector_profile is not None
-            ):
-                ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
+            if revision == self.bundle.head and self.bundle.backfill_profile is not None:
+                ensure_vector_backfill(connection, self.bundle.backfill_profile)
             self.bundle.domains.apply(
                 connection,
                 revision,
@@ -1220,18 +1202,22 @@ class MySQLMigrationRunner:
 
             vector = self.bundle.vector_profile
             check_current_admission(connection, vector.profile if vector else None, self.configuration)
+            self.schema.verify_fulltext_indexes(connection)
         elif connection is not None and current is not None and not compatibility_steps and not enablement_ddl:
             self.schema.validate_data(connection, current, inventory=inventory)
             if self.startup or evidence is None or evidence.pending_revision is None:
                 self.bundle.domains.validate(
                     connection, current, backend=identity.product, configuration=self._domain_configuration
                 )
+            # Full verification and the locked recheck both see a head committed by a previous owner.
+            if self.startup and current == self.bundle.head:
+                self.schema.verify_indexes(connection, current)
         missing_tasks = (
             self.startup
             and initialized
             and current == self.bundle.head
-            and self.bundle.vector_profile is not None
-            and needs_vector_backfill_state(connection, self.bundle.vector_profile.profile)
+            and self.bundle.backfill_profile is not None
+            and needs_vector_backfill_state(connection, self.bundle.backfill_profile)
         )
         domain_steps = self.bundle.domains.pending(current, identity.product)
         # A recognized first-revision DDL prefix may not contain its seed data

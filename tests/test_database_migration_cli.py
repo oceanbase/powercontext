@@ -141,6 +141,22 @@ def test_read_only_server_inspection_of_empty_database(tmp_path, monkeypatch, ba
 
 
 @pytest.mark.parametrize("action", ["status", "verify"])
+def test_sqlite_diagnostics_preserve_orphaned_wal(tmp_path, monkeypatch, action):
+    database, _ = _configure(tmp_path, monkeypatch)
+    database.parent.mkdir()
+    database.touch()
+    wal = database.with_name(database.name + "-wal")
+    wal.write_bytes(b"preserve")
+    result = CliRunner().invoke(
+        create_cli([app]), ["server", "db-migrate", action, "--env-file", str(tmp_path / "deployment.env")]
+    )
+    assert database.read_bytes() == b""
+    assert wal.read_bytes() == b"preserve"
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["error"] == "recovery_required"
+
+
+@pytest.mark.parametrize("action", ["status", "verify"])
 def test_seekdb_diagnostics_leave_a_running_engine_alone(tmp_path, monkeypatch, action):
     _configure(tmp_path, monkeypatch)
     path = tmp_path / "seekdb"

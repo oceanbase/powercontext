@@ -207,7 +207,8 @@ class SQLiteMigrationRunner:
             backup_policy = "skip"
         if backup_policy not in {"auto", "manual", "skip"}:
             raise MigrationError("invalid_backup_policy", "Choose auto, manual or skip.")
-        if not self.database.exists():
+        inode = self.check_database_file()
+        if inode is None:
             return self._plan(
                 None,
                 digest([]),
@@ -216,7 +217,6 @@ class SQLiteMigrationRunner:
                 service=service,
                 shared_database=shared_database,
             )
-        inode = self._check_file()
 
         def inspect_file(mode: Literal["ro", "rw"]) -> MigrationPlan:
             with self._connect(mode=mode) as connection:
@@ -324,7 +324,7 @@ class SQLiteMigrationRunner:
         """Explicit first enablement only. Never create a missing database or change models."""
         if self.sources.default.vector_profile is None:
             raise MigrationError("embedding_profile_mismatch", "Configure the embedding model, profile and dimension.")
-        if not self.database.exists():
+        if self.check_database_file() is None:
             raise MigrationError("uninitialized", "Start the Server to initialize storage first.")
         self._startup_write(prepare_vectors=True)
 
@@ -339,7 +339,7 @@ class SQLiteMigrationRunner:
             report_startup("checking")
             self._check_domain_maintenance()
             # A file can be populated or replaced while the first reader waits.
-            inode = self._check_file() if prepare_vectors or self.database.exists() else None
+            inode = self._check_file() if prepare_vectors else self.check_database_file()
             with self._connect(mode="rwc") as connection:
                 opened = self._check_file()
                 if inode is not None and inode != opened:
@@ -382,8 +382,8 @@ class SQLiteMigrationRunner:
             self.bundle.head
         ]:
             raise MigrationError("verification_failed", "The committed Server revision is not the target.")
-        if not plan.revisions and self.bundle.vector_profile is not None:
-            ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
+        if not plan.revisions and self.bundle.backfill_profile is not None:
+            ensure_vector_backfill(connection, self.bundle.backfill_profile)
         # The final revision was audited before commit. On the same connection
         # data_version changes only for commits from another writer.
         if not plan.revisions or connection.exec_driver_sql("PRAGMA data_version").scalar_one() != data_version:
@@ -518,14 +518,31 @@ class SQLiteMigrationRunner:
         if initial.backup_policy == "auto" and not initial.backup_available:
             raise MigrationError("backup_unsupported", "; ".join(initial.backup_reason))
 
-    def _check_file(self) -> tuple[int, int]:
+    def check_database_file(self) -> tuple[int, int] | None:
+        """Check the target before opening SQLite. Even a read-only query can discard an orphaned WAL."""
         try:
             info = self.database.stat()
-        except FileNotFoundError as error:
-            raise MigrationError("unsupported_target", "The SQLite database file disappeared.") from error
+        except FileNotFoundError:
+            info = None
+        if info is None or info.st_size == 0:
+            if self.evidence_path.exists() or any(
+                self.database.with_name(self.database.name + suffix).exists() for suffix in ("-wal", "-shm", "-journal")
+            ):
+                raise MigrationError(
+                    "recovery_required",
+                    "The SQLite database is missing or empty but recovery files remain. Check the original database.",
+                )
+            if info is None:
+                return None
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise MigrationError("unsupported_target", "Use a regular SQLite file without hard-link aliases.")
         return info.st_dev, info.st_ino
+
+    def _check_file(self) -> tuple[int, int]:
+        inode = self.check_database_file()
+        if inode is None:
+            raise MigrationError("unsupported_target", "The SQLite database file disappeared.")
+        return inode
 
     @contextmanager
     def _connect(self, *, mode: Literal["ro", "rw", "rwc"], snapshot: Path | None = None) -> Iterator[Connection]:
@@ -670,8 +687,8 @@ class SQLiteMigrationRunner:
             self.bundle.domains.preflight(
                 connection, revision, backend="sqlite", configuration=self._domain_configuration
             )
-        if self.startup and initialized and revision == self.bundle.head and self.bundle.vector_profile is not None:
-            options["missing_tasks"] = needs_vector_backfill_state(connection, self.bundle.vector_profile.profile)
+        if self.startup and initialized and revision == self.bundle.head and self.bundle.backfill_profile is not None:
+            options["missing_tasks"] = needs_vector_backfill_state(connection, self.bundle.backfill_profile)
         return self._plan(revision, fingerprint, initialized=initialized, **options)
 
     def _plan(  # noqa: C901 -- Bind source, recovery and backup choices to one plan.
@@ -964,13 +981,8 @@ class SQLiteMigrationRunner:
                     command.upgrade(self._config(connection), revision)
             if self.bundle.vector_profile is not None:
                 self.bundle.vector_profile.sqlite_upgrade(connection, revision)
-            # A specialized command can also complete the full Server upgrade.
-            if (
-                revision == self.bundle.head
-                and self.bundle.readiness_scope == "server"
-                and self.bundle.vector_profile is not None
-            ):
-                ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
+            if revision == self.bundle.head and self.bundle.backfill_profile is not None:
+                ensure_vector_backfill(connection, self.bundle.backfill_profile)
             self.bundle.domains.apply(connection, revision, backend="sqlite", configuration=self._domain_configuration)
             self._verify_schema(connection, revision)
             connection.commit()

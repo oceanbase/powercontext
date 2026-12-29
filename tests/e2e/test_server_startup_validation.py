@@ -128,6 +128,55 @@ def test_full_validation_still_rejects_projection_damage(tmp_path, entry):
             asyncio.run(reopen())
 
 
+@pytest.fixture(scope="module")
+def sqlite_search_database(tmp_path_factory):
+    path = tmp_path_factory.mktemp("search") / "current.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
+    with TestClient(create_server_app(settings=settings)) as client:
+        scope = client.post(
+            "/v1/scopes", json={"title": "Search", "summary": "Test readiness", "idempotency_key": "search"}
+        ).json()["scope_id"]
+        for name in ("first", "second"):
+            skill = {"name": name, "description": "Check readiness", "instructions": "Restart", "validation": ["Ready"]}
+            topic = {"title": name, "summary": "Startup", "detail": f"Restore the {name} index."}
+            memory = {"kind": "fact", "text": f"Preserve the {name} memory."}
+            for family, content in (("skill", skill), ("topic-memory", topic), ("atomic-memory", memory)):
+                response = client.post(f"/v1/scopes/{scope}/artifacts", json={"family": family, "content": content})
+                assert response.status_code == 201, response.text
+    assert deployment_runner(settings).verify().state == "ready"
+    with TestClient(create_server_app(settings=settings)) as client:
+        assert client.get("/health/ready").status_code == 200
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM pc_artifact_fts WHERE rowid=(SELECT min(rowid) FROM pc_artifact_fts)",
+        "INSERT INTO pc_artifact_fts SELECT * FROM pc_artifact_fts LIMIT 1",
+        "UPDATE pc_artifact_fts SET family='experience'",
+        "UPDATE pc_atomic_memory_current SET state_version=state_version+1",
+        "UPDATE pc_atomic_memory_current_fts SET state_version=state_version+1",
+        "UPDATE pc_topic_memory_topic_fts SET revision=revision+1",
+        "UPDATE pc_topic_memory_chunk_fts SET chunk_ordinal=chunk_ordinal+1",
+    ],
+    ids=["missing-skill", "duplicate-skill", "family", "current-state", "fts-state", "topic-revision", "chunk-ordinal"],
+)
+def test_server_rejects_inconsistent_keys_in_nonempty_sqlite_search_indexes(tmp_path, sqlite_search_database, damage):
+    path = tmp_path / "current.db"
+    path.write_bytes(sqlite_search_database)
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
+    with closing(sqlite3.connect(path)) as connection, connection:
+        assert connection.execute(damage).rowcount > 0
+    before = path.read_bytes()
+    with pytest.raises(MigrationError, match="projection_verification_failed"):
+        deployment_runner(settings).verify()
+    app = create_server_app(settings=settings)
+    with pytest.raises(MigrationError, match="projection_verification_failed"), TestClient(app):
+        pytest.fail("Server admitted inconsistent full-text keys")
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("restore_original", [False, True], ids=["replace-after-plan", "restore-after-plan"])
 def test_server_rechecks_sqlite_replaced_after_preflight(tmp_path, monkeypatch, restore_original):
     path = tmp_path / "managed.db"

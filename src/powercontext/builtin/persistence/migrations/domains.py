@@ -31,6 +31,18 @@ from .models import MigrationError, migration_storage_error
 Backend = Literal["sqlite", "seekdb", "oceanbase"]
 
 
+def intent_flags_incomplete(connection: Connection) -> bool:
+    """Check the indexed processing markers against the authoritative generations."""
+    return (
+        connection.exec_driver_sql(
+            "SELECT 1 FROM pc_artifact_processing_intents "
+            "WHERE is_requested <> (requested_generation > handled_generation) "
+            "OR is_dirty <> (dirty_generation > clean_generation) LIMIT 1"
+        ).first()
+        is not None
+    )
+
+
 class DomainStep(BaseModel):
     """Run after this revision's schema expansion and before advancing its version."""
 
@@ -69,6 +81,7 @@ class DomainRegistry:
     ) -> None:
         self.revisions = revisions
         self.directory = directory
+        self._has_intent_flags = manifest.get("readiness_scope") == "server" and "v1_6_3" in revisions
         try:
             registered = _Registrations.model_validate(manifest)
         except ValidationError as error:
@@ -187,6 +200,9 @@ class DomainRegistry:
             step = self._by_id[step_id]
             self._require_backend(step, backend)
             self._invoke(step, "validate", connection, configuration)
+        # Audit the markers at the target only, not at every intermediate revision.
+        if self._has_intent_flags and revision == self.revisions[-1] and intent_flags_incomplete(connection):
+            raise MigrationError("data_integrity_error", "Processing intent flags are inconsistent.")
 
     @staticmethod
     def _require_backend(step: DomainStep, backend: Backend) -> None:

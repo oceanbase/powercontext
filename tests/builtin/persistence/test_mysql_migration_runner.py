@@ -1097,6 +1097,23 @@ def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
     assert backend.connections().run(inspect_history) == (plan["target_revision"], b'{"history":"unchanged"}')
 
 
+def test_mysql_full_verification_rejects_stale_intent_markers(backend: _BackendTarget) -> None:
+    runner = _full_server_runner(backend)
+    _apply(runner)
+
+    def seed(connection, _identity, _guard):
+        connection.exec_driver_sql(
+            "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,"
+            "clean_generation,requested_generation,handled_generation) "
+            "VALUES ('topic-memory-source-window','scope',1,2,0,2,1)"
+        )
+        connection.commit()
+
+    backend.connections().run(seed, writable=True)
+    with pytest.raises(MigrationError, match="data_integrity_error"):
+        runner.verify()
+
+
 def test_mysql_registered_projection_repair_preserves_authority_and_revision(backend: _BackendTarget) -> None:
     from powercontext.builtin.persistence.migrations.atomic_projection import AtomicProjectionMigrationRunner
 

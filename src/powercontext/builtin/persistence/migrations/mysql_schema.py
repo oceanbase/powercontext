@@ -195,13 +195,18 @@ def verify_indexes(
     *,
     previous: dict[str, Any] | None = None,
     guard: Callable[[], None] | None = None,
+    fulltext_only: bool = False,
 ) -> None:
     """Check index usability without granting permission to reissue any DDL."""
     deadline = monotonic() + INDEX_WAIT_SECONDS
     before = previous["tables"] if previous is not None else {}
     for table, layout in expected["tables"].items():
         existing = before.get(table, {}).get("indexes", {})
-        required = {name for name, spec in layout["indexes"].items() if existing.get(name) != spec}
+        required = {
+            name
+            for name, spec in layout["indexes"].items()
+            if existing.get(name) != spec and (not fulltext_only or spec.get("kind") == "fulltext")
+        }
         if not required:
             continue
         states = _index_states(connection, table, required)
@@ -566,6 +571,10 @@ class MySQLSchema:
         """Check changed indexes per step and all required indexes before the final stamp."""
         before = self._schemas[previous] if previous is not None and revision != self.bundle.head else None
         verify_indexes(connection, self._schemas[revision], previous=before, guard=guard)
+
+    def verify_fulltext_indexes(self, connection: Connection) -> None:
+        """Same-version admission needs usable full-text indexes even during vector backfill."""
+        verify_indexes(connection, self._schemas[self.bundle.head], fulltext_only=True)
 
     def transient_first_addition(self, revision: str) -> str | None:
         """Return a first-step object that a later frozen revision removes."""

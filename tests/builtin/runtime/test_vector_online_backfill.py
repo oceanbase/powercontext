@@ -561,6 +561,8 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
     previous = SQLiteMigrationRunner(path, old, configuration=configuration)
     previous.apply(plan_id=previous.plan().plan_id, accepted=True, maintenance_confirmed=True)
     original = json.loads(previous.evidence_path.read_text())["release_checksums"]
+    with sqlite3.connect(path) as connection:
+        assert not connection.execute("SELECT 1 FROM sqlite_schema WHERE name='pc_vector_backfill_state'").fetchone()
     runner, plan = migrate(path, PROFILE)
     assert previous.bundle.revisions + plan.revisions == runner.bundle.revisions
     assert "vector_backfill" in plan.domain_steps
@@ -573,7 +575,9 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
     )
     assert all(history[revision] == checksum for revision, checksum in original.items())
     with sqlite3.connect(path) as connection:
-        assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
+        tasks = dict(connection.execute("SELECT family, status FROM pc_vector_backfill_state"))
+        expected = {"atomic-memory": "completed", "topic-memory": "completed"} if existing_profile else {}
+        assert tasks == expected
     model = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
         state = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]

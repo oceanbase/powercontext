@@ -143,6 +143,8 @@ def _revision_status(settings: ServerSettings) -> tuple[str, str | None, str, tu
             raise MigrationError("incompatible_schema", "Multiple revision heads are unsupported.")
         return rows[0] if rows else None
 
+    if isinstance(runner, SQLiteMigrationRunner):
+        runner.check_database_file()
     revision = MaintenanceConnections(settings.database).run(committed)
     if revision is None:
         # The read-only planner distinguishes a known baseline from an

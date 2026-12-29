@@ -151,20 +151,55 @@ def test_startup_reconciles_legacy_maintenance_only_after_validation(source, mon
         ]
 
 
-def test_legacy_backup_reference_cannot_authorize_missing_database(source):
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("empty", [False, True], ids=["missing", "zero-length"])
+def test_startup_preserves_orphaned_sqlite_files(tmp_path, suffix, empty):
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.settings import ServerSettings
+
+    database = tmp_path / "server.db"
+    if empty:
+        database.touch()
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"))
+    waiter = deployment_runner(settings, startup=True)
+    assert isinstance(waiter, SQLiteMigrationRunner)
+    assert waiter.plan().state == "uninitialized"
+
+    # Recovery files can appear between the first inspection and the locked startup.
+    sidecar = database.with_name(database.name + suffix)
+    sidecar.write_bytes(b"preserve")
+    with pytest.raises(MigrationError, match="recovery_required"):
+        prepare_server_storage(settings)
+    with pytest.raises(MigrationError, match="recovery_required"):
+        waiter.upgrade_at_startup()
+    assert sidecar.read_bytes() == b"preserve"
+    assert database.exists() == empty
+    if empty:
+        assert database.read_bytes() == b""
+
+
+@pytest.mark.parametrize("state", ["active", "complete"])
+@pytest.mark.parametrize("empty", [False, True], ids=["missing", "zero-length"])
+def test_legacy_backup_reference_cannot_authorize_empty_database(source, state, empty):
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
     from powercontext.server.settings import ServerSettings
 
     apply(source)
     evidence = json.loads(source.evidence_path.read_bytes())
-    evidence["state"] = "active"
+    evidence["state"] = state
     source.evidence_path.write_text(json.dumps(evidence))
+    before = source.evidence_path.read_bytes()
     source.database.rename(source.database.with_suffix(".original"))
+    if empty:
+        source.database.touch()
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
     with pytest.raises(MigrationError, match="recovery_required"):
         prepare_server_storage(settings)
-    assert not source.database.exists()
-    assert json.loads(source.evidence_path.read_bytes()) == evidence
+    assert source.database.exists() == empty
+    if empty:
+        assert source.database.read_bytes() == b""
+    assert source.evidence_path.read_bytes() == before
 
 
 def test_complete_upgrade_preserves_history_backup_and_repeated_apply(source):
@@ -310,7 +345,10 @@ def test_processing_change_after_upgrade_is_not_compared_to_retained_snapshot(so
     apply(source)
     with closing(sqlite3.connect(source.database)) as connection, connection:
         connection.execute(
-            "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,clean_generation,requested_generation,handled_generation,last_auto_scan_generation,consecutive_dream_attempts) VALUES ('topic-memory-source-window','scope',1,3,1,2,1,1,4)"
+            "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,"
+            "clean_generation,requested_generation,handled_generation,last_auto_scan_generation,"
+            "consecutive_dream_attempts,is_requested,is_dirty) "
+            "VALUES ('topic-memory-source-window','scope',1,3,1,2,1,1,4,1,1)"
         )
     assert source.verify().state == "ready"
 

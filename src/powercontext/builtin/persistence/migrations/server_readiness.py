@@ -179,30 +179,37 @@ def check_current_admission(connection, profile, configuration):
 def _check_sqlite_search_keys(connection):
     from ..sqlite.atomic_memory_index import _FTS_IDENTITY_SQL
 
-    # Check keys used for retrieval without decoding artifacts, vectors or historical revisions.
-    if (
-        connection.exec_driver_sql(
-            "SELECT 1 FROM pc_artifact_heads AS h WHERE h.family='atomic-memory' AND h.lifecycle_state='active' "
-            "AND NOT EXISTS (SELECT 1 FROM pc_atomic_memory_current AS c WHERE c.scope_id=h.scope_id "
-            "AND c.artifact_id=h.artifact_id AND c.revision=h.revision) LIMIT 1"
-        ).first()
-        or connection.exec_driver_sql(
-            f"SELECT 1 FROM pc_atomic_memory_current_fts WHERE identity_token IS NOT ({_FTS_IDENTITY_SQL}) LIMIT 1"  # noqa: S608 -- fixed index expression
-        ).first()
-    ):
-        raise MigrationError("projection_verification_failed", "Atomic Memory search keys are inconsistent.")
-
-    # An empty source cannot have search results.
-    for source, helper in (
-        ("pc_artifact_heads", "pc_artifact_fts"),
-        ("pc_atomic_memory_current", "pc_atomic_memory_current_fts"),
-        ("pc_topic_memory_active_topics", "pc_topic_memory_topic_fts"),
-        ("pc_topic_memory_active_chunks", "pc_topic_memory_chunk_fts"),
+    # Count source rows as +1 and helper rows as -1 per retrieval key. This
+    # catches missing, stale and duplicate rows with one scan of each FTS table.
+    # Leave bodies, embeddings and historical revisions to the full audit.
+    keys = "scope_id, artifact_id, revision"
+    atomic_keys = f"{keys}, state_version"
+    for source, helper, columns in (
+        (
+            "(SELECT scope_id, artifact_id, revision, governance_generation AS state_version "
+            "FROM pc_artifact_heads WHERE family='atomic-memory' AND lifecycle_state='active')",
+            "pc_atomic_memory_current",
+            atomic_keys,
+        ),
+        (
+            f"(SELECT {atomic_keys}, {_FTS_IDENTITY_SQL} AS identity_token FROM pc_atomic_memory_current)",  # noqa: S608
+            "pc_atomic_memory_current_fts",
+            f"{atomic_keys}, identity_token",
+        ),
+        (
+            "pc_artifact_heads WHERE family IN ('experience', 'skill') AND searchable_text IS NOT NULL",
+            "pc_artifact_fts",
+            "scope_id, family, artifact_id, revision",
+        ),
+        ("pc_topic_memory_active_topics", "pc_topic_memory_topic_fts", keys),
+        ("pc_topic_memory_active_chunks", "pc_topic_memory_chunk_fts", f"{keys}, chunk_ordinal"),
     ):
         if connection.exec_driver_sql(
-            f"SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM {source}) AND EXISTS (SELECT 1 FROM {helper})"  # noqa: S608 -- fixed Server tables
+            f"SELECT 1 FROM (SELECT {columns}, 1 AS delta FROM {source} "  # noqa: S608 -- fixed Server projections
+            f"UNION ALL SELECT {columns}, -1 FROM {helper}) "
+            f"GROUP BY {columns} HAVING SUM(delta) <> 0 LIMIT 1"
         ).first():
-            raise MigrationError("projection_verification_failed", "Full-text results have no source records.")
+            raise MigrationError("projection_verification_failed", "Full-text keys differ from their source records.")
 
 
 def check_server_schema(
