@@ -680,13 +680,14 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
         )
         async with owner_recovery_session(recovery):
             await recover_owner_before_write(hooks.resource, hooks.principal)
-            result = await profiles.flush(
-                scope_id,
-                high_watermark=high,
-                authorize_snapshot=hooks.authorize_snapshot,
-                authorize_commit=hooks.authorize_flush,
-                on_commit=hooks.on_commit,
-            )
+            async with hooks.decision_audit():
+                result = await profiles.flush(
+                    scope_id,
+                    high_watermark=high,
+                    authorize_snapshot=hooks.authorize_snapshot,
+                    authorize_commit=hooks.authorize_flush,
+                    on_commit=hooks.on_commit,
+                )
             await flush_owner_writes(
                 artifact=hooks.resource,
                 candidate=None if result.candidate_id is None else (scope_id, result.candidate_id),

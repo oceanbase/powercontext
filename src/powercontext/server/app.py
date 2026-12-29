@@ -3160,14 +3160,15 @@ async def patch_profile_attributes(
     )
     patch = ProfileAttributePatch.model_validate(request.model_dump(mode="python", by_alias=True, exclude_unset=True))
     await recover_owner_before_write(hooks.resource, hooks.principal)
-    result = await application.profiles.patch_attributes(
-        scope_id,
-        patch,
-        expected_revision=None if if_match is None else int(if_match[len('"revision:') : -1]),
-        caller=_caller_id(),
-        authorize_commit=hooks.authorize_patch,
-        on_commit=hooks.on_commit,
-    )
+    async with hooks.decision_audit():
+        result = await application.profiles.patch_attributes(
+            scope_id,
+            patch,
+            expected_revision=None if if_match is None else int(if_match[len('"revision:') : -1]),
+            caller=_caller_id(),
+            authorize_commit=hooks.authorize_patch,
+            on_commit=hooks.on_commit,
+        )
     await flush_owner_writes(artifact=hooks.resource)
     # A replay may name an older revision. Reading the head here would also race later writers.
     record = await application.records.for_scope(scope_id).get_artifact_revision("profile", "profile", result.revision)
@@ -3193,13 +3194,14 @@ async def flush_profile(
             await access.require(_require_principal(), AccessAction.SCOPE_READ, hooks.scope, context=context)
         initial_sources = tuple(ProfileSourceKey.model_validate(item.model_dump()) for item in request.initial_sources)
     await recover_owner_before_write(hooks.resource, hooks.principal)
-    result = await application.profiles.flush(
-        request.scope_id,
-        initial_sources=initial_sources,
-        authorize_snapshot=hooks.authorize_snapshot,
-        authorize_commit=hooks.authorize_flush,
-        on_commit=hooks.on_commit,
-    )
+    async with hooks.decision_audit():
+        result = await application.profiles.flush(
+            request.scope_id,
+            initial_sources=initial_sources,
+            authorize_snapshot=hooks.authorize_snapshot,
+            authorize_commit=hooks.authorize_flush,
+            on_commit=hooks.on_commit,
+        )
     await flush_owner_writes(
         artifact=hooks.resource,
         candidate=None if result.candidate_id is None else (request.scope_id, result.candidate_id),

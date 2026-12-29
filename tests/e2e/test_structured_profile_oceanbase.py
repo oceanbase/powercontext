@@ -18,16 +18,24 @@
 import asyncio
 import os
 from contextlib import asynccontextmanager
+from typing import cast
 from uuid import uuid4
 
 import httpx
 import pytest
 from pydantic import SecretStr
+from starlette.middleware import Middleware
 
+from powercontext.builtin.authz import AccessControlService, BuiltinAuthorizationProvider, PrincipalRef, ResourceRef
+from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.profile_config import ProfileDefaultPolicy
-from powercontext.builtin.runtime.config import RuntimeConfig
+from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_runtime
+from powercontext.builtin.scope import ScopeDraft
+from powercontext.server.app import ServerApplication, create_app
+from powercontext.server.authentication import StaticBearerAuthenticationProvider
 from powercontext.server.factory import create_server_app
+from powercontext.server.middleware import AuthenticationMiddleware
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, McpConfig, ServerSettings
 
 _URL = os.environ.get("POWERCONTEXT_TEST_OCEANBASE_URL")
@@ -116,6 +124,100 @@ async def _review_policy(client, scope):
         path,
         {"generation_enabled": True, "activation_mode": "review_required", "expected_version": version},
     )
+
+
+@pytest.mark.parametrize("review", [False, True], ids=["automatic", "review"])
+def test_profile_write_audit_uses_one_database_connection(review):
+    async def run():
+        # Sharing one pool slot makes a second writer fail even on OceanBase.
+        assert _URL
+        config = BuiltinConfig(
+            database=OceanBaseConfig(url=SecretStr(_URL), pool_size=1, max_overflow=0, pool_timeout=1),
+            runtime=RuntimeConfig(
+                profile_default_policy=ProfileDefaultPolicy(enabled=True), artifact_processing_families=()
+            ),
+        )
+        model = _Generator()
+        model.output = _delta(communication_preference="phone")
+        async with open_builtin_runtime(config, profile_generator=model) as runtime:
+            assert runtime.subject_sources is not None and runtime.owner_write_database is not None
+            assert runtime.scopes is not None and runtime.profiles is not None
+            user = uuid4().hex
+            group = await runtime.scopes.create(ScopeDraft(title="Profile", summary="Audit", idempotency_key=user))
+            scope, _ = await runtime.subject_sources.create(group.scope_id, user, "Call me")
+            if review:
+                policy = await runtime.profiles.get_policy(scope)
+                await runtime.profiles.put_policy(
+                    scope, generation_enabled=True, activation_mode="review_required", expected_version=policy.version
+                )
+            actor = PrincipalRef(type="user", id=user)
+            repository = RelationalAccessRepository(runtime.owner_write_database)
+            access = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+                static_scope_principal=actor,
+            )
+            token = uuid4().hex
+            provider = StaticBearerAuthenticationProvider(token, actor)
+            app = create_app(
+                application=cast(ServerApplication, runtime),
+                access_control=access,
+                authentication_provider=provider,
+                middleware=(Middleware(AuthenticationMiddleware, provider=provider),),
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test/v1/",
+                headers={"Authorization": f"Bearer {token}"},
+            ) as client:
+                path = f"scopes/{scope}/profile/attributes"
+                first = await _request(client, "PATCH", path, {"set": {"budget": 1}})
+                second = await _request(client, "PATCH", path, {"set": {"budget": 2}})
+                assert (first["revision"], second["revision"]) == (1, 2)
+                result = await _request(client, "POST", "profile/flush", {"scope_id": scope})
+                assert result["status"] == ("review_pending" if review else "updated")
+            audit = await repository.list_audit(resource=ResourceRef.scope(scope))
+            allowed = {(event.operation, event.action.value) for event in audit if event.allowed}
+            assert ("patch_profile_attributes", "scope.contribute") in allowed
+            assert ("patch_profile_attributes", "artifact.write") in allowed
+            assert ("flush_profile", "artifact.write") in allowed
+
+    asyncio.run(run())
+
+
+def test_denied_patch_keeps_the_decision_audit_after_rollback():
+    async def run():
+        async with _client(_Generator()) as client:
+            scope = (await _subject(client, uuid4().hex))["subject_scope_id"]
+            resource = {"type": "scope", "scope_id": scope}
+            bindings = await _request(
+                client, "POST", "access/bindings/list", {"management_resource": resource, "role": "scope.contributor"}
+            )
+            assert bindings["items"]
+            for binding in bindings["items"]:
+                await _request(
+                    client,
+                    "POST",
+                    "access/bindings/revoke",
+                    {
+                        "binding_id": binding["binding_id"],
+                        "expected_version": binding["version"],
+                        "idempotency_key": uuid4().hex,
+                    },
+                )
+            await _request(client, "PATCH", f"scopes/{scope}/profile/attributes", {"set": {"budget": 1}}, code=403)
+            audit = await _request(client, "POST", "access/audit/list", {"resource": resource})
+            assert any(
+                event["operation"] == "patch_profile_attributes"
+                and event["action"] == "scope.contribute"
+                and not event["allowed"]
+                for event in audit["items"]
+            )
+            page = await _request(client, "GET", f"scopes/{scope}/artifacts/profile")
+            assert not page["items"]
+
+    asyncio.run(run())
 
 
 def test_concurrent_patches_replay_existing_revisions_and_merge_disjoint_edits():

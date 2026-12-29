@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from powercontext.builtin.authz import (
     AccessAction,
     AccessAuditContext,
@@ -48,29 +50,46 @@ class ProfileWriteAccess:
         self.scope = ResourceRef.scope(scope_id)
         self.initial_sources = initial_sources
 
+    def decision_audit(self):
+        # A denied check raises inside the Profile transaction. Keep its audit
+        # until rollback releases the writer, without deferring the decision.
+        return nullcontext() if self.access is None else self.access.defer_decision_audit()
+
     async def authorize_snapshot(self, current):
         if self.access is not None and current is not None:
             await self.access.require(self.principal, AccessAction.ARTIFACT_WRITE, self.resource, context=self.context)
+            await self.access.flush_deferred_decision_audit()
+
+    async def _authorize_commit(self, connection, checks):
+        if self.access is None:
+            return
+        # A second local connection cannot append audit events while SQLite
+        # holds the writer. External stores retain their own policy and audit.
+        access = (
+            self.access.with_connection(connection)
+            if self.access.supports_write_transaction(connection.engine)
+            else self.access.for_read(connection)
+        )
+        for action, resource in checks:
+            await access.require(self.principal, action, resource, context=self.context)
+        # Persist successful decisions before allowing any publication.
+        await access.flush_deferred_decision_audit()
 
     async def authorize_flush(self, connection, current):
-        if self.access is None:
-            return
-        access = self.access.for_read(connection)
-        await access.require(self.principal, AccessAction.SCOPE_CONTRIBUTE, self.scope, context=self.context)
+        checks = [(AccessAction.SCOPE_CONTRIBUTE, self.scope)]
         if self.initial_sources:
-            await access.require(self.principal, AccessAction.SCOPE_READ, self.scope, context=self.context)
+            checks.append((AccessAction.SCOPE_READ, self.scope))
         if current is not None:
-            await access.require(self.principal, AccessAction.ARTIFACT_WRITE, self.resource, context=self.context)
+            checks.append((AccessAction.ARTIFACT_WRITE, self.resource))
+        await self._authorize_commit(connection, checks)
 
     async def authorize_patch(self, connection, current):
-        if self.access is None:
-            return
-        access = self.access.for_read(connection)
-        await access.require(self.principal, AccessAction.ARTIFACT_READ, self.resource, context=self.context)
-        if current is None:
-            await access.require(self.principal, AccessAction.SCOPE_CONTRIBUTE, self.scope, context=self.context)
-        else:
-            await access.require(self.principal, AccessAction.ARTIFACT_WRITE, self.resource, context=self.context)
+        write = (
+            (AccessAction.SCOPE_CONTRIBUTE, self.scope)
+            if current is None
+            else (AccessAction.ARTIFACT_WRITE, self.resource)
+        )
+        await self._authorize_commit(connection, ((AccessAction.ARTIFACT_READ, self.resource), write))
 
     async def on_commit(self, connection, artifact, candidate):
         if self.access is None:
