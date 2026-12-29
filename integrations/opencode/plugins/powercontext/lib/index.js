@@ -6117,35 +6117,9 @@ var PowerContextClient = class {
 };
 
 //#endregion
-//#region src/config.ts
-const DEFAULTS = {
-	baseUrl: "http://127.0.0.1:8000",
-	allowInsecureHttp: false,
-	scopeId: void 0,
-	authorization: void 0,
-	promptRecall: true,
-	gatewayProvider: void 0,
-	capturePrompts: true,
-	requestTimeoutMs: 3e3,
-	generationTimeoutMs: 6e4,
-	httpBudgetMs: 6e3,
-	maxBytes: 8e3,
-	flushOnCapture: false,
-	flushMaxCalls: 4
-};
+//#region src/host-config.ts
 function envString(env, name) {
 	return env[name]?.trim() || void 0;
-}
-function contextAssembly(raw) {
-	if (raw === void 0) return void 0;
-	let value;
-	try {
-		value = JSON.parse(raw);
-	} catch {
-		throw new Error("PowerContext context assembly must be a JSON object");
-	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
-	return value;
 }
 function envBoolean(env, name) {
 	const value = envString(env, name)?.toLowerCase();
@@ -6171,6 +6145,36 @@ function envInteger(env, name, fallback, minimum, maximum) {
 	if (!Number.isInteger(value) || value < minimum || value > maximum) throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`);
 	return value;
 }
+/** Only an absent `raw` uses `fallback`, which is checked like a parsed value and returned without a copy. */
+function contextAssembly(raw, fallback) {
+	let value;
+	try {
+		value = raw === void 0 ? fallback : JSON.parse(raw);
+	} catch {
+		throw new Error("PowerContext context assembly must be a JSON object");
+	}
+	if (value === void 0) return void 0;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
+	return value;
+}
+
+//#endregion
+//#region src/config.ts
+const DEFAULTS = {
+	baseUrl: "http://127.0.0.1:8000",
+	allowInsecureHttp: false,
+	scopeId: void 0,
+	authorization: void 0,
+	promptRecall: true,
+	gatewayProvider: void 0,
+	capturePrompts: true,
+	requestTimeoutMs: 3e3,
+	generationTimeoutMs: 6e4,
+	httpBudgetMs: 6e3,
+	maxBytes: 8e3,
+	flushOnCapture: false,
+	flushMaxCalls: 4
+};
 function resolveConfig(env = process.env) {
 	const transport = resolveTransport("opencode", env, void 0, void 0, DEFAULTS.baseUrl);
 	const requestTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS", DEFAULTS.requestTimeoutMs, 50, 3e4);

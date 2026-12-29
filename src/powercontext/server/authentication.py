@@ -17,9 +17,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import stat
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
-from hashlib import sha256
 from secrets import compare_digest
 from typing import Protocol
 
@@ -131,7 +134,10 @@ __all__ = (
 )
 
 
-_IdentityRows = tuple[tuple[str, PrincipalRef, str], ...]
+@dataclass(frozen=True, slots=True)
+class _BearerIdentities:
+    principals: tuple[PrincipalRef, ...]
+    by_digest: dict[str, AuthenticationResult | None]
 
 
 class MultiBearerAuthenticationProvider:
@@ -147,65 +153,80 @@ class MultiBearerAuthenticationProvider:
 
         self.path = Path(path)
         self._readiness_read: asyncio.Future[ProviderReadiness] | None = None
-        self._validated: tuple[bytes, _IdentityRows] | None = None
+        self._lock = threading.Lock()
+        self._version: tuple[int, ...] | None = None
+        self._cached = _BearerIdentities((), {})
         self._identities()
 
-    def _identities(self) -> _IdentityRows:
-        import json
-        import os
-
-        if self.path.is_symlink() or not self.path.is_file():
+    def _file_version(self) -> tuple[int, ...]:
+        info = self.path.lstat()
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError("Identity configuration must be a regular protected file")  # noqa: TRY003
-        if os.name == "posix" and self.path.stat().st_mode & 0o077:
+        if os.name == "posix" and info.st_mode & 0o077:
             raise ValueError("Identity configuration must have mode 600")  # noqa: TRY003
-        # Rotation must be visible on the next request. Always read the file
-        # and check permissions, even when its size and mtime have not changed.
-        text = self.path.read_text(encoding="utf-8")
-        fingerprint = sha256(text.encode("utf-8")).digest()
-        prior = self._validated
-        if prior is not None and prior[0] == fingerprint:
-            return prior[1]
-        identities = json.loads(text)["identities"]
+        return info.st_mtime_ns, info.st_ino, info.st_size, info.st_dev, info.st_ctime_ns
+
+    def _identities(self, *, refresh: bool = False) -> _BearerIdentities:
+        # Serialize rotations, including concurrent readiness probes. Never serve a stale table on read failure.
+        with self._lock:
+            version = self._file_version()
+            if refresh or version != self._version:
+                self._version = None
+                table = self._load_identities()
+                if version != self._file_version():
+                    raise ValueError("Identity configuration changed during reload")  # noqa: TRY003
+                self._cached = table
+                self._version = version
+            return self._cached
+
+    def _load_identities(self) -> _BearerIdentities:
+        identities = json.loads(self.path.read_text(encoding="utf-8"))["identities"]
         if not isinstance(identities, list) or not identities or len(identities) > 1000:
             raise ValueError("Invalid identity configuration")  # noqa: TRY003
         keys = set()
-        digests = set()
-        rows = []
+        principals = []
+        table: dict[str, AuthenticationResult | None] = {}
         for value in identities:
             subject = PrincipalRef(**value["subject"])
             digest = value["token_digest"]
             if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
                 raise ValueError("Identity token digests must be SHA-256")  # noqa: TRY003
-            if value["credential_id"] in keys or digest in digests:
+            credential_id = value["credential_id"]
+            if credential_id in keys or digest in table:
                 raise ValueError("Identity credentials must be distinct")  # noqa: TRY003
-            keys.add(value["credential_id"])
-            digests.add(digest)
-            rows.append((digest, subject, value["credential_id"]))
-        # Readiness can run on a separate thread. Publish only a complete
-        # configuration, and use this read's snapshot for the current request.
-        snapshot = tuple(rows)
-        self._validated = (fingerprint, snapshot)
-        return snapshot
+            keys.add(credential_id)
+            principals.append(subject)
+            # Credential metadata was historically validated only for the matched token.
+            if credential_id is not None and not isinstance(credential_id, str):
+                table[digest] = None
+                continue
+            try:
+                table[digest] = AuthenticationResult(subject=subject, credential_id=credential_id)
+            except ValueError:
+                table[digest] = None
+        return _BearerIdentities(tuple(principals), table)
 
     def principals(self) -> tuple[PrincipalRef, ...]:
-        return tuple(subject for _, subject, _ in self._identities())
+        return self._identities().principals
 
     async def authenticate(self, request: AuthenticationRequest, /) -> AuthenticationResult:
+        from hashlib import sha256
+
         authorization = request.headers.get("authorization", "")
         scheme, separator, credential = authorization.partition(" ")
         if not separator or scheme.casefold() != "bearer" or not credential:
             raise AuthenticationRejectedError
         try:
-            identities = self._identities()
+            identities = await asyncio.to_thread(self._identities)
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise AuthenticationUnavailableError from error
         digest = sha256(credential.encode()).hexdigest()
-        matched = None
-        for expected, subject, credential_id in identities:
-            if compare_digest(digest, expected):
-                matched = AuthenticationResult(subject=subject, credential_id=credential_id)
+        try:
+            matched = identities.by_digest[digest]
+        except KeyError:
+            raise AuthenticationRejectedError from None
         if matched is None:
-            raise AuthenticationRejectedError
+            raise AuthenticationUnavailableError
         return matched
 
     async def readiness(self) -> ProviderReadiness:
@@ -216,7 +237,7 @@ class MultiBearerAuthenticationProvider:
 
     def _check_identity_file(self) -> ProviderReadiness:
         try:
-            self._identities()
+            self._identities(refresh=True)
         except (OSError, ValueError, KeyError, TypeError):
             return ProviderReadiness(ready=False, reason="identity_configuration_unavailable")
         return ProviderReadiness(ready=True)

@@ -538,6 +538,69 @@ describe('PowerContextTuiSetup', () => {
     expect(fake.released).toHaveBeenCalled()
   })
 
+  it('follows a connection that is saved while the terminal client is open', async () => {
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    const configPath = join(await mkdtemp(join(tmpdir(), 'pc-tui-')), 'clients.json')
+    process.env.POWERCONTEXT_CLIENT_CONFIG_FILE = configPath
+    const save = (serverUrl: string) =>
+      writeFile(configPath, JSON.stringify({ version: 1, hosts: { opencode: { server_url: serverUrl } } }))
+    const origins: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      origins.push(new URL(url).origin)
+      if (url.endsWith('/v1/scope-bindings/resolve')) return Response.json({ scope_id: 'project:test' })
+      if (url.endsWith('/v1/stats')) return Response.json(statsWindow(1_200))
+      return Response.json({}, { status: 404 })
+    }))
+    await save('http://127.0.0.1:8101')
+    const fake = tuiContext()
+    await PowerContextTuiSetup(fake.context)
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    await createRoot(async (dispose) => {
+      const view = fake.slots[0].render({ sessionID: 'session-1', mode: 'normal', showDetails: false })
+      await vi.waitFor(() => expect(flattenTui(view)).toContain('PC online'))
+      expect(new Set(origins)).toEqual(new Set(['http://127.0.0.1:8101']))
+
+      await save('http://127.0.0.1:8102')
+      origins.length = 0
+      vi.advanceTimersByTime(30_000)
+      await vi.waitFor(() => expect(origins).toHaveLength(3))
+      expect(new Set(origins)).toEqual(new Set(['http://127.0.0.1:8102']))
+      dispose()
+    })
+
+    await save('http://127.0.0.1:8103')
+    origins.length = 0
+    fake.layers[0].commands[0].run()
+    fake.prompts[0]!('')
+    await vi.waitFor(() => expect(fake.alerts).toHaveLength(1))
+    expect(new Set(origins)).toEqual(new Set(['http://127.0.0.1:8103']))
+  })
+
+  it('reports a connection that is rejected while the terminal client is open', async () => {
+    const configPath = join(await mkdtemp(join(tmpdir(), 'pc-tui-')), 'clients.json')
+    process.env.POWERCONTEXT_CLIENT_CONFIG_FILE = configPath
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const fake = tuiContext()
+    await PowerContextTuiSetup(fake.context)
+    await writeFile(configPath, JSON.stringify({
+      version: 1,
+      hosts: { opencode: { server_url: 'http://192.0.2.11:8000' } },
+    }))
+
+    await createRoot(async (dispose) => {
+      const view = fake.slots[0].render({ sessionID: 'session-1', mode: 'normal', showDetails: false })
+      await vi.waitFor(() => expect(flattenTui(view)).toContain('run powercontext doctor'))
+      dispose()
+    })
+    fake.layers[0].commands[0].run()
+    fake.prompts[0]!('')
+    await vi.waitFor(() => expect(fake.alerts).toHaveLength(1))
+    expect(fake.alerts[0]?.title).toBe('PowerContext error')
+    expect(fake.alerts[0]?.message).toContain('configuration rejected')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('reports a rejected configuration in a toast', async () => {
     process.env.POWERCONTEXT_OPENCODE_BASE_URL = 'http://example.com'
     const fake = tuiContext()

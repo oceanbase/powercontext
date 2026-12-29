@@ -4263,6 +4263,41 @@ function createGatewaySessions(effect) {
 }
 
 //#endregion
+//#region src/host-config.ts
+function envString(env, name$1) {
+	return env[name$1]?.trim() || void 0;
+}
+function envBoolean(env, name$1) {
+	const value = envString(env, name$1)?.toLowerCase();
+	if (!value) return void 0;
+	if ([
+		"1",
+		"true",
+		"yes",
+		"on"
+	].includes(value)) return true;
+	if ([
+		"0",
+		"false",
+		"no",
+		"off"
+	].includes(value)) return false;
+	throw new Error(`${name$1} must be a boolean`);
+}
+/** Only an absent `raw` uses `fallback`, which is checked like a parsed value and returned without a copy. */
+function contextAssembly(raw, fallback) {
+	let value;
+	try {
+		value = raw === void 0 ? fallback : JSON.parse(raw);
+	} catch {
+		throw new Error("PowerContext context assembly must be a JSON object");
+	}
+	if (value === void 0) return void 0;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
+	return value;
+}
+
+//#endregion
 //#region src/config.ts
 const DEFAULTS = {
 	sources: {
@@ -4283,27 +4318,6 @@ const DEFAULTS = {
 	flushMaxCalls: 4,
 	ownerLocal: void 0
 };
-function envString(env, name$1) {
-	const value = env[name$1]?.trim();
-	return value ? value : void 0;
-}
-function envBoolean(env, name$1) {
-	const value = env[name$1]?.trim().toLowerCase();
-	if (!value) return void 0;
-	if ([
-		"1",
-		"true",
-		"yes",
-		"on"
-	].includes(value)) return true;
-	if ([
-		"0",
-		"false",
-		"no",
-		"off"
-	].includes(value)) return false;
-	throw new Error(`${name$1} must be a boolean`);
-}
 /** Largest delay `AbortSignal.timeout` honors; Node fires a longer one after 1 ms. */
 const MAX_TIMER_MS = 2147483647;
 /** An empty YAML value (`timeoutMs:`) arrives as null and, like an absent one, keeps the default. */
@@ -4322,17 +4336,6 @@ function optionalText(value) {
 	const trimmed = value?.trim();
 	return trimmed ? trimmed : void 0;
 }
-function contextAssembly(raw, fallback) {
-	let value;
-	try {
-		value = raw === void 0 ? fallback : JSON.parse(raw);
-	} catch {
-		throw new Error("PowerContext context assembly must be a JSON object");
-	}
-	if (value === void 0) return void 0;
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
-	return structuredClone(value);
-}
 function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
@@ -4350,7 +4353,7 @@ function resolveConfig(config = {}, env = process.env) {
 	const pluginAuthorization = optionalText(config.authorization);
 	const savedAuthorization = environmentAuthorization ?? pluginAuthorization ? void 0 : storedAuthorization("dsh", env, transport.baseUrl);
 	return {
-		contextAssembly: contextAssembly(envString(env, "POWERCONTEXT_DSH_CONTEXT_ASSEMBLY"), config.contextAssembly),
+		contextAssembly: structuredClone(contextAssembly(envString(env, "POWERCONTEXT_DSH_CONTEXT_ASSEMBLY"), config.contextAssembly)),
 		sources: {
 			baseUrl: transport.source,
 			authorization: environmentAuthorization ? "environment" : pluginAuthorization ? "plugin" : savedAuthorization ? "saved" : "default",
