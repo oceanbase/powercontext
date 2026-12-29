@@ -387,7 +387,6 @@ def test_one_free_slot_scans_past_held_work_in_one_page(tmp_path, queue_kind):
                         await meter.request(connection, str(i), BINDING)
                         if i < 9:
                             await claim_intent(connection, str(i), BINDING, "another-node")
-                meter.pages_before_dispatch = 0
                 sup.wake()
                 await _wait(lambda: sup.family_status["memory"]["completed"] >= 1)
                 assert [a.scope_id for a in launcher.assignments] == ["9"]
