@@ -89,8 +89,8 @@ def _supervisor(profile, launcher, **options):
     return ArtifactProcessingSupervisor(
         database=profile.database,
         bindings=(binding,),
-        scan_interval_seconds=0.01,
-        pop_interval_seconds=0.01,
+        scan_interval_seconds=options.pop("scan_interval_seconds", 0.01),
+        pop_interval_seconds=options.pop("pop_interval_seconds", 0.01),
         retry_base_seconds=RETRY_SECONDS,
         retry_cap_seconds=RETRY_SECONDS,
         retry_jitter=lambda *_: 1,

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from datetime import timedelta
 
 import pytest
@@ -37,6 +38,7 @@ from powercontext.builtin.runtime.processing_queue import QueuedScope
 from powercontext.builtin.runtime.recovery import RecoveryController
 from tests.builtin.runtime.test_cluster_recovery import _controller
 from tests.builtin.runtime.test_processing_consumption import BINDING, _supervisor
+from tests.builtin.runtime.test_processing_queue import _redis_queue
 from tests.builtin.runtime.test_processing_scheduler import (
     _Launcher,
     _ObservedIntents,
@@ -227,6 +229,51 @@ def test_standby_resumes_a_deferred_message_without_a_new_put(tmp_path):
     asyncio.run(scenario())
 
 
+def test_redis_leader_leaves_fresh_redelivery_for_a_healthy_standby_and_processes_other_work(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "redis-peer") as profile, _redis_queue() as queue:
+            db = profile.database
+            health = _Health()
+            await _request(db, BINDING, "a")
+
+            async def interrupt(work):
+                if work.scope_id == "a":
+                    health.paused = True
+                    raise DependencyInterrupted("5xx", capability="generation", stage="global")
+
+            release = asyncio.Event()
+            launcher = _Launcher(db, on_work=interrupt, gates={"b": release})
+            # Wake the leader explicitly. No later scan should be needed to serve either request.
+            async with _supervisor(
+                profile,
+                launcher,
+                queue=queue(),
+                lease_mode="oceanbase",
+                recovery=health,
+                scan_interval_seconds=60,
+                pop_interval_seconds=60,
+            ) as leader:
+                await _wait(lambda: health.paused and not leader.family_status["memory"]["used_workers"])
+                await _request(db, BINDING, "b")
+                leader.wake()
+                # The leader has already seen the redelivery of a when it starts b.
+                await _wait(lambda: (BINDING, "b") in launcher.active)
+                standby = _Launcher(db)
+                async with _supervisor(
+                    profile, standby, lease_mode="oceanbase", queue=queue(), recovery=_Health()
+                ) as peer:
+                    await _wait(lambda: peer.family_status["memory"]["completed"] == 1)
+                    assert peer.family_status["memory"]["supervisor_role"] == "standby"
+                    assert [work.scope_id for work in standby.assignments] == ["a"]
+                    assert [work.scope_id for work in launcher.assignments] == ["a", "b"]
+                    row = await _schedule(db, BINDING, "a")
+                    assert row.handled_generation == row.requested_generation == 1 and row.report is None
+                    release.set()
+                    await _wait(lambda: leader.family_status["memory"]["completed"] == 1)
+
+    asyncio.run(scenario())
+
+
 def test_database_queue_leaves_a_fresh_message_for_healthy_peers(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "grace") as profile:
@@ -277,11 +324,15 @@ def test_database_queue_preserves_extra_peer_work_but_drains_cluster_stale_messa
     asyncio.run(scenario())
 
 
-def test_standby_does_not_apply_a_previous_stages_backoff_to_a_new_request(tmp_path):
+@pytest.mark.parametrize("queue_kind", ["database", "redis"])
+def test_standby_does_not_apply_a_previous_stages_backoff_to_a_new_request(tmp_path, queue_kind):
     async def scenario():
-        async with _profile(tmp_path, "standby") as profile:
+        async with (
+            _profile(tmp_path, "standby") as profile,
+            _redis_queue() if queue_kind == "redis" else nullcontext() as redis,
+        ):
             db = profile.database
-            queue = DatabaseArtifactProcessingQueue(db)
+            queue = redis() if redis else DatabaseArtifactProcessingQueue(db)
             health = _Health()
             async with db.transaction() as connection:
                 await ArtifactProcessingLeaseRepository().try_acquire(connection, "other-node", 60)

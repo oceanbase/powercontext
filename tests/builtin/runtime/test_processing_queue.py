@@ -171,6 +171,44 @@ def test_nodes_popping_a_shared_queue_at_once_each_get_different_messages(tmp_pa
     asyncio.run(scenario())
 
 
+def test_redis_pause_preserves_a_new_delivery_of_the_same_generation() -> None:
+    async def scenario() -> None:
+        async with _redis_queue() as handle:
+            queue, peer = handle(), handle()
+            item = QueuedScope("scope:1", 2)
+            later = NOW + timedelta(seconds=1)
+            await queue.put("memory", [item], NOW)
+
+            async def check(scopes):
+                assert await peer.pop("memory", 1) == (QueuedScope("scope:1", 2, NOW),)
+                await peer.put("memory", [item], later)
+                return {scopes[0]: True}, NOW
+
+            assert await queue.pop_during_pause("memory", 1, check) == ()
+            assert await peer.pop("memory", 1) == (QueuedScope("scope:1", 2, later),)
+
+    asyncio.run(scenario())
+
+
+def test_redis_pause_bounds_local_cleanup_and_drains_cluster_holds_despite_new_arrivals() -> None:
+    async def scenario() -> None:
+        async with _redis_queue() as handle:
+            queue, peer = handle(), handle()
+            later = NOW + timedelta(seconds=1)
+            await queue.put("memory", [QueuedScope(scope, 1) for scope in ("a", "b", "c")], NOW)
+            await queue.put("memory", [QueuedScope("cluster", 1)], later)
+
+            async def check(scopes):
+                await peer.put("memory", [QueuedScope("tail", 1)], later)
+                return {scope: scope != "cluster" for scope in scopes}, NOW
+
+            assert await queue.pop_during_pause("memory", 2, check) == ()
+            # Only two aged local holds were removed. The cluster hold could not serve a peer.
+            assert await peer.pop("memory", 4) == (QueuedScope("c", 1, NOW), QueuedScope("tail", 1, later))
+
+    asyncio.run(scenario())
+
+
 class _OutpacedDatabase(AsyncDatabase):
     """The database of a node that other nodes outpace: they act after each of its transactions."""
 

@@ -1896,6 +1896,23 @@ class ArtifactProcessingSupervisor:
         state.queue_turn = False
         await self._consume_queue(state, free)
 
+    async def _queue_holds(
+        self, state: _FamilyState, paused: dict[str, bool], scopes: Sequence[str]
+    ) -> tuple[dict[str, bool], datetime | None]:
+        async with self._database.transaction() as connection:
+            held = await state.deferred.held_messages(paused, connection, scopes)
+            cutoff = (
+                await database_utc_now(connection) - timedelta(seconds=self._pop_interval)
+                if any(held.values())
+                else None
+            )
+        # A standby never discovers new requests. A hint whose durable copy
+        # no longer matches the current intent must not block its successor.
+        for scope in scopes:
+            if scope not in held and self._blocked(state, scope, local=True):
+                state.hints.pop(scope, None)
+        return held, cutoff
+
     async def _consume_queue(self, state: _FamilyState, free: int) -> None:
         binding = state.binding
         loop = asyncio.get_running_loop()
@@ -1912,12 +1929,12 @@ class ArtifactProcessingSupervisor:
                 held_messages=partial(state.deferred.held_messages, paused) if paused else None,
                 grace_seconds=self._pop_interval,
             )
+        elif paused:
+            items = await self._queue.pop_during_pause(
+                binding.binding_name, free, partial(self._queue_holds, state, paused)
+            )
         else:
             items = await self._queue.pop(binding.binding_name, free)
-            if items and paused:
-                async with self._database.transaction() as connection:
-                    held = await state.deferred.held_messages(paused, connection, [item.scope_id for item in items])
-                items = tuple(item for item in items if item.scope_id not in held)
         # The room they leave lets the next scan page follow its short delay.
         state.queue_size = max(0, state.queue_size - len(items))
         if state.next_depth_check_at and (len(items) < free or not self._stocked(state)):
