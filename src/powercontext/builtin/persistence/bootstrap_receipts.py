@@ -150,7 +150,9 @@ class BootstrapReceiptRepository:
         claimed = changed.rowcount == 1
         return (replace(stored, state=outcome) if claimed else stored), claimed
 
-    async def injected_memory_keys(self, scope_id: str, receipt_id: str) -> frozenset[tuple[object, ...]]:
+    async def injected_memory_keys(
+        self, scope_id: str, receipt_id: str, *, cutoff: datetime
+    ) -> frozenset[tuple[object, ...]]:
         """Return fully delivered Atomic Memory revision identities from one injected package."""
 
         async with self._database.transaction() as connection:
@@ -163,6 +165,7 @@ class BootstrapReceiptRepository:
                         ).where(
                             CONTEXT_BOOTSTRAP_RECEIPTS_TABLE.c.scope_id == scope_id,
                             CONTEXT_BOOTSTRAP_RECEIPTS_TABLE.c.receipt_id == receipt_id,
+                            CONTEXT_BOOTSTRAP_RECEIPTS_TABLE.c.created_at >= cutoff,
                         )
                     )
                 )

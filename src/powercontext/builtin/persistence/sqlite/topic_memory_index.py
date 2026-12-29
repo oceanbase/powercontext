@@ -326,7 +326,9 @@ class SQLiteTopicMemoryFTSIndex:
     capabilities = TopicMemoryCapabilities(fts=True)
     tables: tuple[Table, ...] = SQLITE_TOPIC_MEMORY_FTS_TABLES
 
-    async def validate_current(self, _connection: AsyncConnection, /) -> None:
+    async def validate_current(
+        self, _connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None
+    ) -> None:
         pass
 
     async def initialize(self, connection: AsyncConnection, /) -> None:
@@ -500,7 +502,7 @@ class SQLiteTopicMemoryVectorIndex:
 
     tables: tuple[Table, ...] = SQLITE_TOPIC_MEMORY_VECTOR_TABLES
 
-    async def validate_current(self, connection: AsyncConnection, /) -> None:
+    async def validate_current(self, connection: AsyncConnection, /, *, scope_ids: Sequence[str] | None = None) -> None:
         topic_rows = table("pc_topic_memory_topic_vec", column("rowid"), column("scope_id"))
         chunk_rows = table("pc_topic_memory_chunk_vec", column("rowid"), column("scope_id"))
         topics = SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE
@@ -510,6 +512,7 @@ class SQLiteTopicMemoryVectorIndex:
             topics,
             chunks,
             self._fingerprint,
+            scope_ids=scope_ids,
             topic_present=select(topic_rows.c.rowid)
             .where(topic_rows.c.rowid == topics.c.vector_id, topic_rows.c.scope_id == topics.c.scope_id)
             .correlate(topics)
