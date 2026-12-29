@@ -21,6 +21,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from importlib.metadata import version
 from pathlib import Path
 from threading import Event
 
@@ -115,6 +116,20 @@ def test_managed_start_upgrades_in_place_after_stop(managed_upgrade):
     assert not runner.database.with_name(runner.database.name + ".pc-migration-backups").exists()
 
 
+def test_in_place_upgrade_binds_a_legacy_registration_to_its_native_identifier(registered_service):
+    controller, adapter, _ = registered_service
+    adapter.identifier = "powercontext.custom"
+    controller.stop()
+    original = adapter.definition
+    assert original.service_identifier is None
+    assert controller.maintenance_summary().target_definition.service_identifier == adapter.identifier
+    assert controller.start().ok
+    assert adapter.definition == replace(
+        original, package_version=version("powercontext"), service_identifier=adapter.identifier
+    )
+    assert controller.start().ok
+
+
 @pytest.mark.parametrize("running", [True, False])
 def test_status_recommends_start_for_version_only_upgrade(registered_service, monkeypatch, running):
     controller, adapter, _ = registered_service
@@ -133,12 +148,18 @@ def test_status_recommends_start_for_version_only_upgrade(registered_service, mo
     assert adapter.definition == before and not adapter.events
 
 
-@pytest.mark.parametrize("change", ["downgrade", "interpreter", "configuration", "manager"])
+@pytest.mark.parametrize("change", ["downgrade", "interpreter", "configuration", "manager", "identifier"])
 def test_status_does_not_offer_version_refresh_for_other_drift(registered_service, tmp_path, change):
     controller, adapter, environment = registered_service
     controller.stop()
     if change == "downgrade":
         adapter.definition = replace(adapter.definition, package_version="999.0")
+    elif change == "identifier":
+        adapter.definition = replace(adapter.definition, service_identifier="another.service")
+        adapter.events.clear()
+        with pytest.raises(ServiceError, match="service identifier"):
+            controller.start()
+        assert not adapter.events
     elif change == "interpreter":
         other = tmp_path / "another-python"
         other.touch()

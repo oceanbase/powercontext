@@ -57,8 +57,9 @@ class _Event(BaseModel):
         return _digest(self.attempt, self.pid, self.service, self.target)
 
 
-def _path(adapter: NativeServiceAdapter) -> Path:
-    return adapter.lock_path.with_name(adapter.lock_path.name + ".startup") / "state.json"
+def _path(data_dir: Path, identifier: str) -> Path:
+    # The manager may start with a different HOME or XDG_CONFIG_HOME than the controller.
+    return data_dir / ".service-startup" / f"{_digest(identifier)}.json"
 
 
 def _digest(*parts: object) -> str:
@@ -108,8 +109,9 @@ class StartupProgress:
         launch: bool,
         emit: Callable[[str], None] | None,
     ) -> StartupProgress | None:
-        path = _path(adapter)
-        service = _digest(adapter.identifier, definition.endpoint, str(Path(definition.data_dir)))
+        data_dir = Path(definition.data_dir)
+        path = _path(data_dir, adapter.identifier)
+        service = _digest(adapter.identifier, definition.endpoint, str(data_dir))
         try:
             from powercontext.server.configuration import server_settings_context
 
@@ -119,7 +121,7 @@ class StartupProgress:
             )
             with server_settings_context(
                 environment=environment,
-                data_dir=Path(definition.data_dir),
+                data_dir=data_dir,
                 observability=definition.observability_home is not None,
             ) as settings:
                 target = _target(settings.database)
@@ -219,14 +221,16 @@ _current: ContextVar[tuple[Path, _Event] | None] = ContextVar("service_startup",
 
 
 @contextmanager
-def managed_startup(endpoint: str, data_dir: Path, database) -> Iterator[None]:
+def managed_startup(
+    endpoint: str, data_dir: Path, database, *, service_identifier: str | None = None
+) -> Iterator[None]:
     """Only the registered launcher can claim the controller's pending request."""
     from .adapters import native_service_adapter
 
-    adapter = native_service_adapter()
-    path = _path(adapter)
+    identifier = service_identifier or native_service_adapter().identifier
+    path = _path(data_dir, identifier)
     event = _read(path)
-    service = _digest(adapter.identifier, endpoint, str(data_dir))
+    service = _digest(identifier, endpoint, str(data_dir))
     target = _target(database)
     if event and event.pid and event.phase != "failed" and not native_process_exited(event.pid):
         # A second launcher must not replace an in-flight owner's observation.

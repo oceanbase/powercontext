@@ -189,6 +189,12 @@ class ServiceController:
         finally:
             self._mutation_lock.release()
 
+    @property
+    def _service_identifier(self) -> str | None:
+        # Default registrations keep their original metadata and launcher arguments.
+        identifier = self._adapter.identifier
+        return None if identifier == getattr(type(self._adapter), "identifier", None) else identifier
+
     def _server_target(self, *, require_exists: bool = False) -> ServiceTarget:
         target = self._target or ServiceTarget(
             service_python_executable(require_exists=require_exists), version("powercontext")
@@ -353,16 +359,16 @@ class ServiceController:
 
     def _preview_version_update(self, definition: ServiceDefinition) -> ServiceDefinition:
         """Use the same read-only in-place upgrade check for status and start."""
-        target = self._server_target()
-        if target.package_version == definition.package_version:
+        expected = self._require_start_target(definition)
+        if expected == definition:
             return definition
-        self._reject_downgrade(definition.package_version, target.package_version)
+        self._reject_downgrade(definition.package_version, expected.package_version)
         candidate = self.preview_definition(
             Path(definition.env_file.path) if definition.env_file else None,
             start_on_login=definition.start_on_login,
             observability=definition.observability_home is not None,
         )
-        if candidate != replace(definition, package_version=target.package_version):
+        if candidate != expected:
             raise ServiceError("service configuration changed; review it before running service install")  # noqa: TRY003
         return candidate
 
@@ -386,7 +392,12 @@ class ServiceController:
                 "the registered Python interpreter differs from this installation. "
                 "Use the original environment or explicitly run `powercontext service install` to change it."
             )
-        return replace(definition, package_version=target.package_version)
+        # Older custom registrations predate the launcher identifier.
+        return replace(
+            definition,
+            package_version=target.package_version,
+            service_identifier=definition.service_identifier or self._service_identifier,
+        )
 
     def _wait_for_start(
         self, on_wait: Callable[[], None] | None, on_progress: Callable[[str], None] | None
@@ -785,6 +796,7 @@ class ServiceController:
             definition_version=DEFINITION_VERSION,
             package_version=self._server_target().package_version,
             python_executable=self._server_target().python_executable,
+            service_identifier=self._service_identifier,
         )
         return ServiceMaintenanceSummary(
             self._adapter.identifier,
@@ -971,6 +983,8 @@ class ServiceController:
         self._require_mutable_registration(registration)
         if registration.state is not RegistrationState.INSTALLED or registration.definition is None:
             raise ServiceError("no owned personal service is installed; use external service management")  # noqa: TRY003
+        if registration.definition.service_identifier not in (None, self._adapter.identifier):
+            raise ServiceError("the registered service identifier does not match the native service")  # noqa: TRY003
         try:
             endpoint = urlsplit(registration.definition.endpoint)
             if endpoint.scheme != "http" or endpoint.port is None or not is_loopback_host(endpoint.hostname or ""):
@@ -1391,6 +1405,7 @@ class ServiceController:
             start_on_login=start_on_login,
             isolated_runtime=target.isolated_runtime,
             observability_home=observability_home,
+            service_identifier=self._service_identifier,
         )
 
     def _run_uninstall_stage(self, stage: str, operation: Callable[[], None]) -> None:

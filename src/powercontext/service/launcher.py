@@ -56,6 +56,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="powercontext-personal-service-launcher")
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--data-dir", required=True, type=Path)
+    parser.add_argument("--service-identifier")
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--observability-home", type=Path)
     parser.add_argument("--env-file-device", type=int)
@@ -116,7 +117,9 @@ def main(arguments: list[str] | None = None) -> int:
                 settings.logging = _service_logging(settings.logging, redirected=options.stdout is not None)
                 from powercontext.service.startup_progress import managed_startup
 
-                with managed_startup(options.endpoint, options.data_dir, settings.database):
+                with managed_startup(
+                    options.endpoint, options.data_dir, settings.database, service_identifier=options.service_identifier
+                ):
                     server_cli._run_configured_server(settings)
                 return 0
     except (ProtectedEnvironmentFileError, ServerConfigurationError) as error:

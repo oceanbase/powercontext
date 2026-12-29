@@ -28,19 +28,19 @@ from typer.testing import CliRunner
 
 from powercontext.server.configuration import server_settings_context
 from powercontext.service import cli, launcher
+from powercontext.service.adapters import native_service_adapter
+from powercontext.service.adapters.systemd import SystemdUserAdapter
 from powercontext.service.controller import ServiceController
 from powercontext.service.environment import write_protected_file
-from powercontext.service.model import ManagerState, ProbeResult, ProbeState, ServiceError
+from powercontext.service.model import ManagerState, ProbeResult, ProbeState, ServiceDefinition, ServiceError
 from powercontext.service.startup_progress import StartupProgress, managed_startup, ready_notification, report_startup
 from tests.test_service import FakeAdapter, _definition
 from tests.test_service_maintenance import _installed
 
 
-def _child(tmp_path, channel):
+def _child(arguments, channel, succeed):
     # The real launcher runs in a new process. Replace the OS manager and
     # listener only, so each reported stage can be observed deterministically.
-    adapter = FakeAdapter(tmp_path)
-
     def run(_settings):
         channel.send("checking")
         channel.recv()
@@ -48,25 +48,42 @@ def _child(tmp_path, channel):
         report_startup("applying", applying="000")
         channel.send("applying")
         channel.recv()
+        if succeed:
+            notify = ready_notification()
+            assert notify is not None
+            channel.send(notify())
+            channel.recv()
+            return
         report_startup("failed", error_code="migration_lock_lost")
         raise RuntimeError("sensitive failure details")  # noqa: TRY003
 
     with (
-        patch("powercontext.service.adapters.native_service_adapter", return_value=adapter),
         patch("powercontext.service.probe.probe_server", return_value=ProbeResult(ProbeState.UNREACHABLE, "")),
         patch("powercontext.server.cli._run_configured_server", run),
     ):
-        assert launcher.main(_definition(tmp_path).launcher_arguments()[3:]) == 1
+        assert launcher.main(arguments) == (0 if succeed else 1)
 
 
-def test_real_launcher_reports_confirmed_progress_and_failure_across_processes(tmp_path):
-    definition, adapter = _definition(tmp_path), FakeAdapter(tmp_path)
+@pytest.mark.parametrize("custom", [False, True], ids=["default-failure", "custom-ready"])
+def test_real_launcher_reports_progress_across_processes(tmp_path, monkeypatch, custom):
+    # The manager may launch with a different user configuration directory.
+    home_vars = ("HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_CONFIG_HOME")
+    for key in home_vars:
+        monkeypatch.setenv(key, str(tmp_path / "controller"))
+    monkeypatch.delenv("POWERCONTEXT_HOME", raising=False)
+    adapter = native_service_adapter()
+    if custom:
+        adapter = SystemdUserAdapter(config_home=tmp_path, identifier="powercontext-other.service")
+    definition = replace(ServiceController(adapter).preview_definition(), data_dir=str(tmp_path / "data"))
+    arguments = ServiceDefinition.from_dict(definition.as_dict()).launcher_arguments()
     output = []
     observer = StartupProgress.observe(adapter, definition, launch=True, emit=output.append)
     assert observer is not None
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe()
-    child = context.Process(target=_child, args=(tmp_path, sender))
+    for key in home_vars:
+        monkeypatch.setenv(key, str(tmp_path / "launcher"))
+    child = context.Process(target=_child, args=(arguments[arguments.index("-m") + 2 :], sender, custom))
     child.start()
     sender.close()
     try:
@@ -80,11 +97,22 @@ def test_real_launcher_reports_confirmed_progress_and_failure_across_processes(t
         assert repeat is not None and repeat.poll() == "applying"
         assert repeat.event.attempt == observer.event.attempt
         receiver.send(None)
+        if custom:
+            assert receiver.poll(30)
+            instance = receiver.recv()
+            # A second registration in the same data directory cannot claim or replace this attempt.
+            default = StartupProgress.observe(
+                native_service_adapter(), replace(definition, service_identifier=None), launch=True, emit=None
+            )
+            assert default is not None and not default.owns_listener(instance, None)
+            assert observer.owns_listener(instance, child.pid)
+            receiver.send(None)
         child.join(30)
         assert child.exitcode == 0
-        assert observer.poll() == "failed"
-        assert "migration_lock_lost" in output[-1] and "db-migrate status" in output[-1]
-        assert "applying=" not in output[-1] and observer.event.applying is None
+        if not custom:
+            assert observer.poll() == "failed"
+            assert "migration_lock_lost" in output[-1] and "db-migrate status" in output[-1]
+            assert "applying=" not in output[-1] and observer.event.applying is None
         assert "sensitive" not in str(output) + observer.path.read_text()
         new = StartupProgress.observe(adapter, definition, launch=True, emit=output.append)
         assert new is not None and new.event.attempt != observer.event.attempt
@@ -376,7 +404,9 @@ def test_manager_activation_replaces_an_unrelated_request_and_preserves_terminal
     definition = adapter.definition
     assert definition is not None
     monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
-    old = StartupProgress.observe(adapter, replace(definition, data_dir=str(tmp_path / "old")), launch=True, emit=None)
+    old = StartupProgress.observe(
+        adapter, replace(definition, endpoint="http://127.0.0.1:8123"), launch=True, emit=None
+    )
     assert old is not None
     with (
         server_settings_context(data_dir=Path(definition.data_dir)) as settings,
