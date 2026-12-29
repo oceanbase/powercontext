@@ -14,7 +14,13 @@
  * limitations under the License.
  */
 
-import { ArrowUpRight, ChevronRight } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronRight,
+  Monitor,
+  Bell,
+  CircleHelp,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -219,14 +225,14 @@ export function SettingsPage({
       </header>
 
       <section className="settings-section" aria-labelledby="general-settings">
-        <h3 id="general-settings">{zh ? "通用" : "General"}</h3>
+        <h3 id="general-settings">
+          <Monitor aria-hidden="true" />
+          {zh ? "界面显示" : "Display"}
+        </h3>
         <div className="settings-list settings-panel">
           <div className="settings-control-row">
             <span>
               <strong>{zh ? "语言" : "Language"}</strong>
-              <small>
-                {zh ? "选择界面显示语言" : "Choose the interface language"}
-              </small>
             </span>
             <Select
               value={language}
@@ -250,9 +256,6 @@ export function SettingsPage({
           <div className="settings-control-row">
             <span>
               <strong>{zh ? "外观" : "Appearance"}</strong>
-              <small>
-                {zh ? "调整 Desktop 的显示主题" : "Change the Desktop theme"}
-              </small>
             </span>
             <Select
               value={theme}
@@ -315,7 +318,10 @@ export function SettingsPage({
       </section>
 
       <section className="settings-section" aria-labelledby="desktop-settings">
-        <h3 id="desktop-settings">Desktop</h3>
+        <h3 id="desktop-settings">
+          <Bell aria-hidden="true" />
+          {zh ? "通知与启动" : "Notifications and startup"}
+        </h3>
         <div className="settings-list settings-panel">
           <div className="settings-control-row">
             <span>
@@ -323,7 +329,7 @@ export function SettingsPage({
               <small>
                 {preview || nativeSettings
                   ? zh
-                    ? "Desktop 运行期间，连接的服务失联时通过系统通知提醒你。"
+                    ? "客户端运行时，若与服务断开连接，你会收到系统通知。"
                     : "Receive a system notification when the connected service is lost while Desktop is running."
                   : unavailable}
               </small>
@@ -411,7 +417,10 @@ export function SettingsPage({
       </section>
 
       <section className="settings-section" aria-labelledby="support-settings">
-        <h3 id="support-settings">{zh ? "帮助与关于" : "Help and about"}</h3>
+        <h3 id="support-settings">
+          <CircleHelp aria-hidden="true" />
+          {zh ? "诊断与帮助" : "Diagnostics and help"}
+        </h3>
         <div className="settings-link-list settings-panel">
           <button
             ref={diagnosticsTriggerRef}
