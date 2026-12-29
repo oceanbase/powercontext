@@ -38,7 +38,7 @@ powercontext service status
   icacls $env:USERPROFILE\powercontext.env /inheritance:r /grant:r "${env:USERNAME}:(F)" "SYSTEM:(F)" "Administrators:(F)"
   ```
 
-- **SQLite 文件路径**：支持[启动时升级](upgrade.md)的版本要求个人服务在 `POWERCONTEXT_SERVER_DATABASE_URL` 中使用原有持久化 SQLite 文件的绝对路径。服务管理器和终端的工作目录可能不同。
+- **本地存储路径**：支持[启动时升级](upgrade.md)的版本要求个人服务使用绝对路径。SQLite 用 `POWERCONTEXT_SERVER_DATABASE_URL` 指向原数据库文件，嵌入式 seekDB 用 `POWERCONTEXT_SERVER_DATABASE_PATH` 指向原数据目录。服务管理器和终端的工作目录可能不同。
 - **凭据与升级维护**：启用 Bearer 鉴权后请直接从环境文件的 `POWERCONTEXT_SERVER_AUTH_TOKEN` 读取令牌（安装摘要不打印明文令牌；默认关闭鉴权且不自动生成）。服务定义仅记录环境文件绝对路径、文件身份元数据及 Windows 所有者 SID，不复制凭据或 shell 环境。
 - **换包与重新注册**：支持启动时升级的版本在原环境中仅换包时，按[升级指南](upgrade.md)停服、换包、启动即可。修改环境文件或切换 Python 环境时，先执行 `service stop`，在目标环境中使用原 `--env-file` 重新执行 `service install`。即使旧 Python 已删除也能更新登记。服务保持停止，确认安全后再执行 `service start`。未验收的旧版迁移仍会阻止登记更新。
 

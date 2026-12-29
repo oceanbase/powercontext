@@ -44,7 +44,7 @@ icacls $env:USERPROFILE\powercontext.env /inheritance:r /grant:r "${env:USERNAME
 
 This `icacls` command changes ACLs only; it does not change the file owner. If the owner is not the current user, fix the owner first.
 
-For releases that support [startup migration](upgrade.md), personal services require an absolute path to the original persistent SQLite file in `POWERCONTEXT_SERVER_DATABASE_URL`. The service manager and terminal can start in different directories.
+For releases that support [startup migration](upgrade.md), personal services require absolute paths for local storage. Set `POWERCONTEXT_SERVER_DATABASE_URL` to the original SQLite file URL or `POWERCONTEXT_SERVER_DATABASE_PATH` to the original embedded seekDB directory. The service manager and terminal can start in different directories.
 
 The native definition stores only the absolute file path and non-content file identity metadata. On Windows this includes the current user's owner SID, which is revalidated whenever the launcher starts. It does not copy credentials or the caller's shell environment.
 

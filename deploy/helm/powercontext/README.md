@@ -33,10 +33,11 @@ Provision a Secret named `powercontext` in your namespace through your secret ma
 | `cursor-signing-secret` | The same secret of at least 32 bytes for every replica |
 | `redis-url` | Only with `background.queue: redis`: `redis://:PASSWORD@HOST:6379/0`, or `rediss://` for TLS |
 
-URL-encode credentials in the database URL. The database must meet PowerContext's
-OceanBase requirements. Both empty and existing databases require explicit Server
-maintenance before any API or background Pod starts; follow the initialization procedure
-below. Secret values are never stored in Helm values or a rendered Secret.
+URL-encode credentials in the database URL. Provision the target database in a MySQL-mode
+OceanBase user tenant. For images with startup migration, grant the Server account the
+[required database permissions](../../../docs/en/docs/operate/upgrade.md#before-you-upgrade).
+Follow the [initialization procedure](#initialize-the-database-and-install) for your target image.
+Secret values are never stored in Helm values or a rendered Secret.
 
 Optional `providerSecret` names a second existing Secret whose keys are provider environment
 variables such as `OPENAI_API_KEY`. Reserve it for provider credentials: do not put
@@ -61,13 +62,13 @@ outstanding cursors.
 
 ## Initialize the database and install
 
-**Select the target release workflow first.** The explicit migration steps below apply to images
-that still expose the general `plan` and `apply` commands. For a release supporting
-[startup migration](../../../docs/en/docs/operate/upgrade.md), stop all old writers and automatic
-restarts, take any required [recovery copy](../../../docs/en/docs/operate/database-backup-recovery.md),
-then start one upgraded Server with the existing storage configuration. Skip the manual migration job.
-Wait for readiness before restoring the remaining replicas, workers and traffic. Do not perform a rolling
-upgrade across a schema change. Reverting the image alone will not revert the database.
+For an existing deployment, follow [Upgrade and migration](#upgrade-and-migration) first to stop all writers.
+For a new installation, select the workflow for the target image.
+
+- **Startup migration.** [Start the target image](#start-the-target-image) directly. The first API Pod
+  initializes the empty database or migrates an existing schema. Skip the manual migration job.
+- **Earlier releases with general `plan` and `apply` commands.** Complete the maintenance steps below
+  before starting any Pods.
 
 ### Earlier releases only
 
@@ -131,6 +132,11 @@ bindings. Wait for API readiness. With startup migration and embeddings enabled,
 [vector backfill](../../../docs/en/docs/operate/vector-backfill.md) on that API Pod.
 Require both `atomic-memory` and `topic-memory` to report `ready` before scaling up.
 Restore the desired replica counts from your saved values file without `--reuse-values`.
+
+Before starting, allow time for database migration. The default API startup probe permits about
+five minutes (60 attempts at five-second intervals). A longer Helm `--timeout` alone cannot prevent
+a Pod restart. For longer migrations, increase `api.startupProbe.failureThreshold` in your values file
+and allow extra time in `--timeout` for scheduling, image pulls and readiness.
 
 ```sh
 helm lint deploy/helm/powercontext -f values.local.yaml
@@ -233,16 +239,18 @@ directories; durable application state lives in OceanBase. Local skill publicati
 ## Upgrade and migration
 
 `Recreate` prevents rolling replacements within each Deployment. **It does not coordinate the two
-Deployments**. Do not assume an ordinary `helm upgrade` is a safe mixed-version upgrade.
+Deployments**. Rolling upgrades are unsupported. Keep the same database and embedding configuration
+throughout the upgrade.
 
 1. Pause client writes and explicit processing triggers. Record the deployed
    image, configuration and Secret versions.
 2. If uninterrupted completion is required, wait for accepted processing to finish and verify durable
    progress before stopping candidates. SIGTERM revokes leadership and stops child processes; it does
    not promise every model call will drain. A longer grace period alone does not guarantee draining.
-3. Scale both Deployments to zero and wait until all their Pods have terminated. Disable any external
-   reconciler that would restore replicas during maintenance.
-4. Take any required backup. For a release with startup migration, [start the target image](#start-the-target-image)
+3. Pause external reconcilers that would restore replicas during maintenance. Scale both Deployments
+   to zero and wait until all their Pods have terminated.
+4. Take any required [backup](../../../docs/en/docs/operate/database-backup-recovery.md).
+   For a release with startup migration, [start the target image](#start-the-target-image)
    and skip the following legacy steps. Check authentication and background progress before resuming traffic.
 5. **Earlier releases only.** Use the target image and configuration to run the full Server maintenance procedure
    above on the fixed maintenance host with its retained evidence directory. Review the
@@ -289,8 +297,9 @@ image:
 existingSecret: powercontext-acceptance
 ```
 
-Initialize and verify the disposable database with the target image and acceptance
-configuration using the maintenance procedure above before installing any Pods.
+For startup migration, use an empty disposable database and let the first API Pod initialize it.
+Only earlier images require [manual maintenance](#earlier-releases-only) with the acceptance
+configuration before installing any Pods.
 The supplied `values-acceptance.yaml` selects two API replicas, one initial background replica,
 and the local `test` generation model so the background capability acquires a lease without an
 external model provider. This profile is for deployment tests only; leave embedding providers
@@ -302,6 +311,11 @@ helm upgrade --install pc-acceptance deploy/helm/powercontext \
   -f values.acceptance.local.yaml \
   -f deploy/helm/powercontext/values-acceptance.yaml \
   --set api.replicas=1 --set background.replicas=0 --wait --timeout 10m
+```
+
+Continue only after the first API Pod is Ready and the Helm command succeeds.
+
+```sh
 helm upgrade pc-acceptance deploy/helm/powercontext \
   --namespace powercontext-acceptance -f values.acceptance.local.yaml \
   -f deploy/helm/powercontext/values-acceptance.yaml --wait --timeout 10m
@@ -341,10 +355,9 @@ The application image included separate local concurrent-startup fixes. These ma
 relational and FULLTEXT DDL idempotent, probe all four FULLTEXT projections with `MATCH`,
 and retry narrowly identified authorization bootstrap conflicts after rollback.
 This evidence predates the Atomic Memory and managed Server schemas. The old Memory-entry
-FULLTEXT patch and this image do not establish acceptance for the current runtime. Current
-deployments initialize through explicit maintenance, seed Access with one API Pod, then
-start the desired replicas against verified storage. Validate that sequence and Pod replacement with the target image;
-the historical empty-database startup result does not certify it.
+FULLTEXT patch and this image do not establish acceptance for the current runtime.
+Validate the target image's initialization procedure, single-API startup, scale-up and
+Pod replacement separately.
 
 | Component | Tested revision |
 | --- | --- |

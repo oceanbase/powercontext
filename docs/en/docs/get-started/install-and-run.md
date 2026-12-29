@@ -320,9 +320,9 @@ already exist for the full Server. Follow the same version-specific steps above.
 `db-migrate` with `--evidence-dir <path>` and `--lock-coordination single-host` before startup.
 This configuration does not enable embedded seekDB Code storage.
 
-For Python callers, `OceanBaseProfile.open()` resolves an omitted URL database and provisions it when necessary. `OceanBaseProfile.open_existing()` connects only to an already provisioned database, and `attach()` requires a caller-owned engine that already selects an existing database; neither replaces that engine or provisions a different connection target. Read-only inspection (`plan`, `verify`, and the `db-migrate` inspection commands) never creates a missing OceanBase or embedded seekDB database; explicit writable seekDB maintenance can provision its configured database before applying its bundle.
+For Python callers, `OceanBaseProfile.open()` resolves an omitted URL database and provisions it when necessary. `OceanBaseProfile.open_existing()` connects only to an already provisioned database, and `attach()` requires a caller-owned engine that already selects an existing database; neither replaces that engine or provisions a different connection target. On releases with startup migration, `powercontext server db-migrate status` and `powercontext server db-migrate verify` do not create missing databases or directories.
 
-Read-only seekDB inspection requires an initialized instance directory. A missing or empty path is rejected before starting the native engine, without creating parent directories or storage files. A file or a nonempty directory without recognized native storage is also rejected without changing its contents. Ordinary startup still initializes new instances.
+Stop the embedded seekDB engine before inspecting its directory. A missing or empty directory can appear as `uninitialized`. Only start the Server on an empty path if you intend to initialize a new instance.
 
 ## Verify the installation
 
@@ -346,7 +346,7 @@ Keep existing deployments on their working version until their source version an
 
 The support declaration is checked against the release matrix and installed-artifact acceptance; see [Preparing a release](../../development/releasing.md). Domain-specific [Processing](../operate/artifact-processing-migration.md) and [Atomic Memory](../operate/atomic-memory-migration.md) maintenance guides do not establish full Server readiness.
 
-Review the [Dream coordinated upgrade requirements](../workflows/review-dream-revisions.md#coordinated-upgrade) before upgrading an existing database. The unified Candidate routes replace `/v1/artifact-candidates/*` with `/v1/candidates/*` without aliases, and Dream Clients require contract 2. Existing Dream storage needs an explicit migration after unfinished runs have drained. [Full Server migration](../operate/database-migrations.md) requires `state=ready` and `server_ready=true`; partial Artifact or Atomic Memory verification cannot replace it. Do not bypass the migration gate.
+Review the [Dream coordinated upgrade requirements](../workflows/review-dream-revisions.md#coordinated-upgrade) before upgrading an existing database. The unified Candidate routes replace `/v1/artifact-candidates/*` with `/v1/candidates/*` without aliases, and Dream Clients require contract 2. Existing Dream storage needs an explicit migration after unfinished runs have drained. Follow the [upgrade guide](../operate/upgrade.md) for releases with startup migration. The main Server migrates the database on startup. For a separate database check, `powercontext server db-migrate verify` must exit successfully with `state=ready` and `readiness_scope=server`. Check the running instance with `powercontext --json ready` before sending traffic. For earlier releases follow the [explicit migration procedure](../operate/database-migrations.md).
 
 Server builds with [context reuse and final admission](../operate/context-protection.md) always include
 `context_protection` in `/v1/capabilities`, even when protection is disabled. Older Python SDKs reject this unknown

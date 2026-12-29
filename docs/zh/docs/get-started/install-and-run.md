@@ -319,7 +319,9 @@ CREATE DATABASE IF NOT EXISTS `powercontext` CHARACTER SET utf8mb4;
 当 `ob_compatibility_mode` 缺失或为空且 `VERSION()` 含 `-OceanBase seekdb-` 时，维护命令自动识别为独立 seekdb。
 
 - **预先建库**：完整 Server 要求所选数据库预先存在，按上文对应版本的步骤操作。仅旧版需要使用 `db-migrate` 带 `--evidence-dir <path>` 和 `--lock-coordination single-host` 确认就绪后再运行 `powercontext server run`。
-- **只读巡检边界**：`OceanBaseProfile.open()` 可按需建库，`open_existing()` 与 `attach()` 只连已有库。只读巡检（`plan`、`verify` 等）不创建缺失库或目录；seekDB 只读巡检要求实例目录已初始化，路径缺失或目录为空时直接报错。
+- **只读巡检边界**：`OceanBaseProfile.open()` 可按需建库，`open_existing()` 与 `attach()` 只连已有库。支持启动时升级的版本使用 `powercontext server db-migrate status` 和 `powercontext server db-migrate verify`，两者都不会创建缺失的数据库或目录。
+
+检查嵌入式 seekDB 目录前，先停止该引擎。目录缺失或为空时可能显示 `uninitialized`。只有确实要初始化新实例时才用空路径启动 Server。
 
 ## 验证安装
 
@@ -341,7 +343,7 @@ powercontext capabilities
 
 升级已有部署前，请确认当前版本和后端已有对应的升级路径，或先在独立环境、数据库和端口试用新版：
 
-- **完成全量数据库迁移**：单纯替换程序包不会迁移数据库。升级已有数据库需按[数据库迁移](../operate/database-migrations.md)执行全量迁移，并确认 `state=ready` 与 `server_ready=true`（[Artifact 处理迁移](../operate/artifact-processing-migration.md)和 [Atomic Memory 迁移](../operate/atomic-memory-migration.md)仅覆盖各自局部数据，升级矩阵详见[准备发布](../../development/releasing.md)）。
+- **完成全量数据库迁移**：单纯换包不会迁移数据库。支持[启动时升级](../operate/upgrade.md)的版本由主 Server 启动时迁移。独立验收数据库时，`powercontext server db-migrate verify` 应成功退出，并返回 `state=ready` 和 `readiness_scope=server`。放量前用 `powercontext --json ready` 检查运行中的实例。旧版按[显式迁移流程](../operate/database-migrations.md)操作。[Artifact 处理迁移](../operate/artifact-processing-migration.md)和 [Atomic Memory 迁移](../operate/atomic-memory-migration.md)仅覆盖各自局部数据，升级矩阵详见[准备发布](../../development/releasing.md)。
 - **检查 Dream 与 Candidate 路由**：升级前请先查看 [Dream 协调升级要求](../workflows/review-dream-revisions.md#协调升级)。新版将 `/v1/artifact-candidates/*` 统一替换为 `/v1/candidates/*`，Dream 客户端需升级到契约 2，并在排空未完成任务后执行显式迁移。
 - **同步升级客户端与 CLI**：包含[上下文复用与最终准入](../operate/context-protection.md)的 Server 会在 `/v1/capabilities` 中返回 `context_protection` 字段（关闭保护开关时同样返回），旧版 Python SDK 的 `get_capabilities()` 与 CLI 会因未知字段而失败。升级 Server 时，请同步将连接的 Python SDK 和 CLI 升级到匹配的发布版本或 Git ref。
 - **原子记忆检索的 SDK 兼容性**：升级到会在 `POST /v1/atomic-memory/search` 返回通道评分的 Server 时，请同步升级 Python SDK。1.6.4 SDK 调用 `search_atomic_memory()` 时会因响应包含新字段而抛出 `InvalidResponseError`。新版 SDK 在省略 `min_similarity` 时可读取 1.6.4 Server 的响应，旧 Server 收到该请求字段时返回 HTTP 422。
