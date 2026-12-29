@@ -289,3 +289,59 @@ def test_discovery_tracks_the_principals_grants_without_invalidating_unrelated_p
             assert B not in latest.items + (await discover(latest.next_cursor)).items
 
     asyncio.run(scenario())
+
+
+def test_parallel_scope_idempotent_mutations_advance_only_that_scope_once(tmp_path: Path, open_access):
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'parallel-policy.db'}")
+        async with open_access(config, bootstrap_administrators=(ADMIN,)) as service:
+            repository = service.relationships
+            assert isinstance(repository, RelationalAccessRepository)
+            await service.create_binding(ADMIN, CreateBinding(BOB, B, AccessRole.SCOPE_VIEWER, "seed-b"), context=AUDIT)
+            server_before = int(await repository.revision_for_scopes(frozenset()))
+            b_before = int(await repository.revision_for_scopes(frozenset(("b",))))
+            a_before = int(await repository.revision_for_scopes(frozenset(("a",))))
+
+            created = await asyncio.gather(
+                *(
+                    service.create_binding(
+                        ADMIN, CreateBinding(ALICE, A, AccessRole.SCOPE_VIEWER, "same-create"), context=AUDIT
+                    )
+                    for _ in range(8)
+                )
+            )
+            assert all(item == created[0] for item in created)
+            assert int(created[0].policy_revision) == a_before + 1
+
+            replaced = await asyncio.gather(
+                *(
+                    service.replace_binding(
+                        ADMIN,
+                        ReplaceBinding(created[0].binding_id, created[0].version, BOB, "same-replace"),
+                        context=AUDIT,
+                    )
+                    for _ in range(8)
+                )
+            )
+            assert all(item == replaced[0] for item in replaced)
+            assert int(replaced[0].current.policy_revision) == a_before + 2
+
+            revoked = await asyncio.gather(
+                *(
+                    service.revoke_binding(
+                        ADMIN,
+                        replaced[0].current.binding_id,
+                        expected_version=replaced[0].current.version,
+                        idempotency_key="same-revoke",
+                        context=AUDIT,
+                    )
+                    for _ in range(8)
+                )
+            )
+            assert all(item == revoked[0] for item in revoked)
+            assert int(revoked[0].policy_revision) == a_before + 3
+            assert int(await repository.revision_for_scopes(frozenset(("a",)))) == a_before + 3
+            assert int(await repository.revision_for_scopes(frozenset(("b",)))) == b_before
+            assert int(await repository.revision_for_scopes(frozenset())) == server_before
+
+    asyncio.run(scenario())

@@ -91,6 +91,7 @@ class PydanticAIConfigurationError(InferenceConfigurationError):
             "embedder-instance": "embedder must contain an already constructed Pydantic AI embedding model",
             "embedding-model": "embedder does not contain a Pydantic AI embedding model",
             "embedding-batch-size": "embedding batch size must be positive",
+            "embedding-backfill-provider": "embedding provider cannot isolate background retry settings",
             "embedding-input-override": "embedding extra_body must not override input",
             "dimension-positive": "embedding profile dimension must be positive",
             "profile-identifiers": "embedding profile identifiers must not be empty",
@@ -806,6 +807,21 @@ class PydanticAIEmbeddingModel:
         adapter._embedder.instrument = False
         return adapter
 
+    def _for_backfill(self) -> Self:
+        """Disable SDK retries without altering online calls or protected transports.
+
+        OpenAI-compatible SDK retries are disabled on the copy so the backfill
+        manager owns each retry. Injected custom models own their request and
+        retry semantics; no physical-request guarantee is inferred for them.
+        """
+
+        adapter = copy(self)
+        adapter._embedder = copy(self._embedder)
+        adapter._embedder._model = _embedding_model_for_backfill(
+            cast(PydanticAIEmbeddingModelBase, self._embedder.model)
+        )
+        return adapter
+
     async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
         """Embed documents and validate order, count, dimension, and finite values."""
 
@@ -917,6 +933,28 @@ class PydanticAIEmbeddingModel:
             except (TypeError, ValueError) as error:
                 raise InvalidInferenceOutputError("embed", str(error)) from error
         return tuple(vectors)
+
+
+def _embedding_model_for_backfill(model: PydanticAIEmbeddingModelBase) -> PydanticAIEmbeddingModelBase:
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+    from pydantic_ai.embeddings.wrapper import WrapperEmbeddingModel
+
+    if isinstance(model, WrapperEmbeddingModel):
+        wrapped = copy(model)
+        wrapped.wrapped = _embedding_model_for_backfill(model.wrapped)
+        return wrapped
+    if isinstance(model, OpenAIEmbeddingModel):
+        bounded = copy(model)
+        provider = copy(model._provider)
+        client = provider.client.with_options(max_retries=0)
+        # Keep the provider's identity and profile, as well as its HTTP transport.
+        # The pinned OpenAI-compatible providers store their SDK in _client.
+        cast(Any, provider)._client = client
+        if provider.client is not client:
+            raise PydanticAIConfigurationError("embedding-backfill-provider")
+        bounded._provider = provider
+        return bounded
+    return model
 
 
 async def probe_pydantic_ai_model(
@@ -1230,6 +1268,19 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
     return None
 
 
+_INPUT_LIMIT_MESSAGE = re.compile(
+    r"(?:prompt|input) is too long:\s*\d+\s+tokens\s*>\s*\d+\s+maximum\b"
+    # OpenAI, for embedding requests.
+    r"|invalid 'input(?:\[\d+\])?': maximum (?:context|input) length is \d+ tokens\b"
+    # Ollama, when it does not truncate.
+    r"|(?:the )?input length exceeds (?:the|maximum) context length\b"
+    # Text Embeddings Inference, and services that host its models.
+    r"|(?:input validation error: )?`?inputs?`? must have less than \d+ tokens\b"
+    # Alibaba Cloud Model Studio.
+    r"|(?:<400> )?(?:internalerror\.algo\.invalidparameter: )?range of input length should be \[1, \d+\]"
+)
+
+
 def _looks_like_context_overflow(error: ModelHTTPError) -> bool:
     """Classify only when the provider's own response names a context limit."""
 
@@ -1246,7 +1297,7 @@ def _looks_like_context_overflow(error: ModelHTTPError) -> bool:
     if not isinstance(details, str):
         return False
     message = re.sub(r"^(?:400|413|422):\s*", "", details[:1024].lower())
-    if re.match(r"(?:prompt|input) is too long:\s*\d+\s+tokens\s*>\s*\d+\s+maximum\b", message):
+    if _INPUT_LIMIT_MESSAGE.match(message):
         return True
     return message.startswith((
         "this model's maximum context length is",

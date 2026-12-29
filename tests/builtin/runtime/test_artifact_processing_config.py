@@ -43,6 +43,7 @@ def test_artifact_processing_configuration_defaults_match_the_rfc() -> None:
 
     assert runtime.topic_memory_schedule_seconds is None
     assert runtime.topic_memory_source_window_limit == 10
+    assert runtime.topic_memory_generation_concurrency == 1
     assert runtime.atomic_memory_related_page_size == 250
     assert runtime.topic_memory_history_max_candidates == 20
     assert runtime.topic_memory_history_rrf_threshold == 70
@@ -106,6 +107,10 @@ def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
     assert "pw-7f3a9c" not in repr(redis) and "pw-7f3a9c" not in str(redis.model_dump())
     with pytest.raises(ValidationError):
         RuntimeConfig(topic_memory_history_max_candidates=21)
+    for invalid_concurrency in (0, 65):
+        with pytest.raises(ValidationError):
+            RuntimeConfig(topic_memory_generation_concurrency=invalid_concurrency)
+    assert RuntimeConfig(topic_memory_generation_concurrency=4).topic_memory_generation_concurrency == 4
     assert RuntimeConfig(atomic_memory_related_page_size=60).atomic_memory_related_page_size == 60
     for invalid in (0, 1001, True):
         with pytest.raises(ValidationError):
