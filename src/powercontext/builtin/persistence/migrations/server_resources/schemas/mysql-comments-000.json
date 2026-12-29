@@ -579,6 +579,32 @@
         "description": "技能说明"
       }
     },
+    "pc_gateway_conversations": {
+      "comment": "网关会话的生命周期与执行所有权",
+      "columns": {
+        "handle": "当前会话代次的唯一句柄",
+        "session_key": "会话身份键",
+        "active_key": "活动会话唯一键，失效时清空",
+        "establishment_reference": "建立会话的幂等标识",
+        "compatibility": "复用会话所需的兼容性信息",
+        "lifecycle": "会话生命周期状态",
+        "expires_at": "会话到期时间，Unix 秒",
+        "updated_at": "最近更新时间，Unix 秒",
+        "execution_state": "会话执行状态",
+        "owner": "当前执行者标识",
+        "process_generation": "执行进程代次标识",
+        "version": "用于并发更新检查的版本号",
+        "last_transition_id": "最近一次会话切换的幂等标识",
+        "request_hash": "会话切换请求摘要",
+        "result_version": "会话切换完成后的版本号"
+      }
+    },
+    "pc_gateway_epoch_admission": {
+      "comment": "网关会话创建与切换的并发控制",
+      "columns": {
+        "singleton": "用于串行化准入检查的单行主键"
+      }
+    },
     "pc_lexical_projection_versions": {
       "comment": "词法检索投影版本",
       "columns": {
@@ -792,6 +818,12 @@
         "reason": "提案原因"
       }
     },
+    "pc_schema_revision": {
+      "comment": "受管数据库迁移版本",
+      "columns": {
+        "version_num": "当前迁移版本标识"
+      }
+    },
     "pc_scope_bindings": {
       "comment": "外部集成与作用域的绑定",
       "columns": {
@@ -846,12 +878,6 @@
         "summary_search": "检索用摘要",
         "parent_scope_id": "父作用域标识",
         "version": "作用域版本"
-      }
-    },
-    "pc_schema_revision": {
-      "comment": "受管数据库迁移版本",
-      "columns": {
-        "version_num": "当前迁移版本标识"
       }
     },
     "pc_server_identity": {
@@ -1108,6 +1134,19 @@
         "supervisor_generation": "调度器代次",
         "holder_id": "租约持有者标识",
         "last_error_code": "最近一次错误码"
+      }
+    },
+    "pc_vector_backfill_state": {
+      "comment": "历史记忆向量回填的进度与校验状态",
+      "columns": {
+        "family": "记忆类型，atomic-memory 为原子记忆，topic-memory 为主题记忆",
+        "profile_fingerprint": "目标向量配置指纹",
+        "status": "回填状态，running 运行中，verifying 校验中，failed 失败，completed 已完成",
+        "cursor_json": "下一批回填的续传位置",
+        "progress_json": "各阶段回填进度",
+        "last_error_code": "最近一次回填失败的错误码",
+        "verified_at": "回填完成并通过校验的时间",
+        "updated_at": "回填状态最近更新时间"
       }
     }
   }

@@ -98,12 +98,12 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | 场景 | 迁移内容 |
 | --- | --- |
 | 已有 OceanBase（MySQL 模式）或嵌入式 seekdb | 新增 Dream 历史索引和 12 个关联查询索引，保留原索引，移除 24 张表上的 32 个物理外键。应用负责检查引用和执行级联或限制删除。迁移会检测失去关联的记录，遇到异常时停止。 |
-| 新建 MySQL 兼容库 | 直接创建由同一迁移链生成的目标结构，省去先建再删外键的过程。默认 74 张业务表另加版本表 `pc_schema_revision`。向量和嵌入式 Code 各增加 3 张表，两者都启用时共 81 张表、704 列。 |
+| 新建 MySQL 兼容库 | 直接创建由同一迁移链生成的目标结构，省去先建再删外键的过程。默认 74 张业务表另加版本表 `pc_schema_revision`。向量增加 4 张表，嵌入式 Code 增加 3 张表，Gateway 会话状态增加 2 张表。三者同时启用时共 84 张表、728 列。 |
 | SQLite | 创建 Dream 历史索引 `ix_pc_dream_operation_list` 并更新版本记录。保留表定义和原生外键。 |
 
 在这些受管 MySQL 兼容库上，只有通过应用受管事务写入才会执行已登记的引用检查。直接执行 SQL 可能写入找不到父记录的子记录。请限制直接写入权限，导入后运行 `verify`。校验会报告孤儿记录，保留原数据供排查。查询父记录可能增加网络往返，请在上线前用副本对比典型写入的耗时。
 
-从 `v1_6_4` 直接升级时，无论是否启用向量，迁移程序都无需搬迁或回填业务数据。MySQL 兼容库会补齐受管表和列的缺失注释，下述两列除外。保留已有说明和兼容的本地扩展。已有 `DATETIME` 和 `DATETIME(6)` 列保持原精度，可以另外加 `DATETIME(3)` 审计列。建索引和修改注释可能持锁或触发数据库内部重建，请先在副本上测量耗时与临时空间。
+同一版本还会按配置增加向量回填进度表和 Gateway 会话状态表。从 `v1_6_4` 直接升级且保持原向量配置时，无需搬迁或回填业务数据。MySQL 兼容库会补齐受管表和列的缺失注释，下述两列除外。保留已有说明和兼容的本地扩展。已有 `DATETIME` 和 `DATETIME(6)` 列保持原精度，可以另外加 `DATETIME(3)` 审计列。建索引和修改注释可能持锁或触发数据库内部重建，请先在副本上测量耗时与临时空间。
 
 **存量向量列的注释例外。** `pc_topic_memory_vector_topics` 和 `pc_topic_memory_vector_chunks` 上的非空 `embedding` 列保持原样。若原来缺少注释，升级后仍缺少。迁移程序不会为补注释复制或替换向量表，也不会重新计算向量。两张表的表注释和其余列注释照常补齐。新建库所有受管表和列均有注释。
 
@@ -186,7 +186,7 @@ uv run --locked --extra seekdb python scripts/schema_mysql_initialize.py
 make schema-check
 ```
 
-第一条命令在隔离的临时 seekdb 中从空库重放迁移与领域任务，逐步校验后生成已登记的 `schemas/mysql-initialize-000.json`。`--write` 仅能更新未冻结的 `000` 产物，禁止手改生成文件。第二条命令独立重放并比对文件。`make schema-check` 静态比较默认来源和 1.4.0 桥接来源分别启用或关闭向量与嵌入式 Code 的 8 种组合，检查新装与升级目标的列、索引、注释、表模式和逻辑引用。真实后端升级仍须单独验收。
+第一条命令在隔离的临时 seekdb 中从空库重放迁移与领域任务，逐步校验后生成已登记的 `schemas/mysql-initialize-000.json`。`--write` 仅能更新未冻结的 `000` 产物，禁止手改生成文件。第二条命令独立重放并比对文件。`make schema-check` 静态比较默认来源和 1.4.0 桥接来源分别启用或关闭向量、嵌入式 Code 和 Gateway 会话状态的 16 种组合，检查新装与升级目标的列、索引、注释、表模式和逻辑引用。真实后端升级仍须单独验收。
 
 ### 迁移正在开发的表结构 PR
 
@@ -343,6 +343,8 @@ powercontext server db-migrate apply --env-file deployment.env --backup manual \
 
 以下选项适用于 `000` 的完整 Server 原生迁移，可用于新装或从直接前序 `v1_6_4` 升级。更早的受支持来源仍须按原流程完成冻结的前置步骤。SQLite 沿用原命令。`plan --export-sql NEW_FILE` 将当前计划中实际待执行的全部 DDL 写入一个新文件，各条语句以分号结束，之间留一空行。该文件供审阅，不能整批交给 DBA 执行。文件路径须可写且尚不存在。
 
+首次在已有全文库中启用向量时，迁移还会创建向量存储，运行时负责回填历史向量。这项操作不支持 `--export-sql`、`--reviewed-sql` 或 `--external-ddl`。如果升级需要 DBA 逐条审批，请先保留全文配置完成升级，再单独安排首次启用向量。
+
 ### 新库追加审计列
 
 下面的 Bash 示例用于 OceanBase 固定维护主机。嵌入式 seekdb 改用 `db=(--env-file seekdb.env)`。以下两种流程共用同一个 `db` 参数数组。
@@ -353,7 +355,7 @@ powercontext server db-migrate plan "${db[@]}" --backup auto --export-sql instal
 cp installation.sql reviewed.sql
 ```
 
-`--reviewed-sql FILE` 仅允许为本次新建的受管业务表追加兼容列，适用于新装和后续含建表操作的升级。从 `v1_6_4` 升级到本次 `000` 没有新增业务表。在 `reviewed.sql` 中某张新业务表的最后一项后加逗号，在右括号前追加列定义。保留原有声明、表选项、语句顺序和分隔符。不得修改 `pc_schema_revision`。例如，可为 `pc_scopes` 追加四列。
+`--reviewed-sql FILE` 仅允许为本次新建的受管业务表追加兼容列，适用于新装和后续含建表操作的升级。从 `v1_6_4` 升级到本次 `000` 时，只有启用向量或 Gateway 会话状态的配置会新增表。在 `reviewed.sql` 中某张新业务表的最后一项后加逗号，在右括号前追加列定义。保留原有声明、表选项、语句顺序和分隔符。不得修改 `pc_schema_revision`。例如，可为 `pc_scopes` 追加四列。
 
 ```sql
   dba_created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'Creation time',

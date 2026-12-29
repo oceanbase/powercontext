@@ -44,16 +44,11 @@ RELEASE_ID = re.compile(r"v(0|[1-9][0-9]*)_(0|[1-9][0-9]*)_(0|[1-9][0-9]*)")
 DRAFT_TOKEN = re.compile(r"(?<![A-Za-z0-9])000(?![A-Za-z0-9])")
 
 
-def bundles(root: Path):
+def _add_profile_bundles(result):
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.persistence.migrations import MigrationBundle
     from powercontext.builtin.persistence.migrations.vector_profile import ServerVectorProfile
 
-    with warnings.catch_warnings():
-        warnings.filterwarnings("error", message="Revision .* is present more than once")
-        result = {"server": MigrationBundle(root / SERVER)}
-        for manifest in sorted((root / SOURCES).glob("*/manifest.json")):
-            result[manifest.parent.name] = MigrationBundle(root / SERVER, source_directory=manifest.parent)
     # A fixed representative embedding space exercises the profile-dependent
     # checksum inputs; the full template is hashed regardless of dimension.
     embedding = EmbeddingProfile(profile_id="schema-check", model="schema-check", dimension=3)
@@ -62,6 +57,26 @@ def bundles(root: Path):
             result[f"{source}:vector"] = MigrationBundle(
                 bundle.directory, source_directory=bundle.source_directory, embedding_profile=embedding
             )
+    for source, bundle in list(result.items()):
+        manifest = json.loads((bundle.snapshot_directory / "manifest.json").read_text(encoding="utf-8"))
+        if "gateway_state" in manifest:
+            result[f"{source}:gateway"] = MigrationBundle(
+                bundle.directory,
+                source_directory=bundle.source_directory,
+                embedding_profile=embedding if bundle.vector_profile else None,
+                gateway_state=True,
+            )
+
+
+def bundles(root: Path):
+    from powercontext.builtin.persistence.migrations import MigrationBundle
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Revision .* is present more than once")
+        result = {"server": MigrationBundle(root / SERVER)}
+        for manifest in sorted((root / SOURCES).glob("*/manifest.json")):
+            result[manifest.parent.name] = MigrationBundle(root / SERVER, source_directory=manifest.parent)
+    _add_profile_bundles(result)
     heads = {bundle.head for bundle in result.values()}
     if len(heads) != 1:
         message = "All registered Server source paths must reach the same head"
@@ -140,7 +155,10 @@ def validate_initialization(bundle, *, embedded_code: bool) -> None:
     statements = initialization_sql(schema)
     catalog = json.loads((bundle.snapshot_directory / resources["comments"]).read_text(encoding="utf-8"))["tables"]
     if not statements.keys() <= catalog.keys() or (
-        bundle.vector_profile is not None and embedded_code and statements.keys() != catalog.keys()
+        bundle.vector_profile is not None
+        and bundle.gateway_state
+        and embedded_code
+        and statements.keys() != catalog.keys()
     ):
         message = f"MySQL initialization and comment inventory differ from {bundle.head}"
         raise ValueError(message)

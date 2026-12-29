@@ -187,6 +187,9 @@ class MySQLSchema:
         }
         self.logical_keys: dict[str, list[dict[str, Any]]] = {}
         self.affected_objects = bundle.affected_objects
+        self.vector_tables: dict[str, str] = {}
+        # The generated base layout excludes profile-specific CREATE statements.
+        self.optional_tables: dict[str, str] = {}
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -277,14 +280,28 @@ class MySQLSchema:
         for revision in self.bundle.revisions:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
+            if self.bundle.gateway_state and "gateway_state" in entry:
+                for statement in entry["gateway_state"]:
+                    name, table = _parse_table(statement)
+                    self.optional_tables[name] = statement
+                    statements.append(statement)
+                    changes.append({name: table})
+                    if name not in self.affected_objects:
+                        self.affected_objects = (*self.affected_objects, name)
             if (
-                not statements
+                (not statements and "gateway_state" not in entry)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):
                 raise MigrationError("invalid_bundle", "Each MySQL operation requires its exact schema transition.")
             prefixes = [_layout_snapshot(inventory)]
-            for change in changes:
+            selected = []
+            for statement, change in zip(statements, changes, strict=True):
+                if len(change) == 1 and (name := next(iter(change))) in entry.get("vector_tables", ()):
+                    if self.bundle.vector_profile is None:
+                        continue
+                    self.vector_tables[name] = statement
+                selected.append(statement)
                 for name, table in change.items():
                     if table is None:
                         if name not in inventory["tables"]:
@@ -299,7 +316,7 @@ class MySQLSchema:
                                 self._removed_columns.setdefault(name, set()).update(removed)
                         inventory["tables"][name] = table
                 prefixes.append(_layout_snapshot(inventory))
-            self._statements[revision] = tuple(statements)
+            self._statements[revision] = tuple(selected)
             self._prefixes[revision] = prefixes
             self._schemas[revision] = _layout_snapshot(inventory)
 
@@ -413,6 +430,7 @@ class MySQLSchema:
         state = copy.deepcopy(self._schemas[revision])
         for statement in statements:
             name, table = _parse_table(statement)
+            self.optional_tables[name] = statement
             state["tables"][name] = table
             self._prefixes[revision].append(copy.deepcopy(state))
         self._statements[revision] += tuple(statements)
@@ -458,11 +476,14 @@ class MySQLSchema:
             source_state["tables"][name] = copy.deepcopy(table)
             self._prefixes[source].append(copy.deepcopy(source_state))
             self._statements[source] += (definitions[name],)
+            self.optional_tables[name] = definitions[name]
         declaration_sql = profile.layout["mysql_profile_table"]
         declaration_name, declaration = _parse_table(declaration_sql)
         self._schemas[target]["tables"][declaration_name] = copy.deepcopy(declaration)
         self._prefixes[target].append(copy.deepcopy(self._schemas[target]))
         self._statements[target] += (declaration_sql,)
+        self.optional_tables[declaration_name] = declaration_sql
+        self.optional_tables.update(self.vector_tables)
         for revision in later:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
                 state["tables"][declaration_name] = copy.deepcopy(declaration)

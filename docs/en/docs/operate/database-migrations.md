@@ -161,12 +161,13 @@ Rehearse on a copy and use a released build containing the change for production
 | Scenario | Migration behavior |
 | --- | --- |
 | Existing OceanBase in MySQL mode or embedded seekdb | Add the Dream history index and 12 indexes for reference lookups, retain existing indexes and remove 32 physical foreign keys from 24 tables. The application checks references and enforces cascading or restricted deletes. Migration stops on orphaned records. |
-| New MySQL-compatible database | Create the target schema generated from the same migration chain without creating and dropping foreign keys first. The default layout has 74 business tables plus `pc_schema_revision`. Vectors and embedded Code each add three tables. Enabling both gives 81 tables and 704 columns. |
+| New MySQL-compatible database | Create the target schema generated from the same migration chain without creating and dropping foreign keys first. The default layout has 74 business tables plus `pc_schema_revision`. Vectors add four tables, embedded Code adds three and Gateway session state adds two. Enabling all three gives 84 tables and 728 columns. |
 | SQLite | Create the Dream history index `ix_pc_dream_operation_list` and advance the revision. Keep table definitions and native foreign keys. |
 
 On these managed MySQL-compatible databases, only writes through the application's managed transactions enforce the registered references. A direct SQL insert can leave a child row without a parent. Restrict direct writes and run `verify` after imports. Verification reports orphaned rows without deleting them. Parent lookups can add network round trips, so compare representative writes on a copy before rollout.
 
-Direct upgrades from `v1_6_4` require no business data transfer or backfill with or without vector storage.
+The same revision adds optional tables for vector backfill and Gateway session state when configured.
+Direct upgrades from `v1_6_4` with unchanged vector settings require no business data transfer or backfill.
 MySQL-compatible databases receive missing managed table and column comments with the two exceptions below.
 Existing descriptions and compatible local extensions stay in place. Existing `DATETIME` and `DATETIME(6)` columns
 retain their precision. Separate audit columns may use `DATETIME(3)`. Creating indexes and changing comments may
@@ -310,8 +311,8 @@ make schema-check
 The first command replays migrations and domain tasks from an empty, isolated temporary seekdb and verifies each
 step before generating the registered `schemas/mysql-initialize-000.json`. Only `--write` on an unpublished `000` can
 replace the artifact. Never edit it by hand. The second command independently replays and compares the file.
-`make schema-check` statically compares fresh and upgraded targets in eight combinations of the default and 1.4.0
-bridge sources with vectors and embedded Code each on or off. It checks columns, indexes, comments, table modes
+`make schema-check` statically compares fresh and upgraded targets in 16 combinations of the default and 1.4.0
+bridge sources with vectors, embedded Code and Gateway session state each on or off. It checks columns, indexes, comments, table modes
 and logical references. Real backend upgrades still need separate acceptance.
 
 ### Transition existing schema PRs
@@ -581,6 +582,8 @@ Earlier supported sources must follow the existing process for frozen prerequisi
 semicolon, with a blank line between statements. Use the file for review. Never run it as a batch. Choose a writable
 path that does not already exist.
 
+When enabling vectors for the first time on an existing full-text database, the migrator also creates vector storage. The runtime backfills historical vectors. This operation does not support `--export-sql`, `--reviewed-sql` or `--external-ddl`. If the DBA must approve each upgrade statement, complete the upgrade with the full-text configuration first and schedule vector enablement separately.
+
 ### Append audit columns on a new installation
 
 This Bash example uses the fixed OceanBase maintenance host. For embedded seekdb, use `db=(--env-file seekdb.env)`.
@@ -593,7 +596,7 @@ cp installation.sql reviewed.sql
 ```
 
 `--reviewed-sql FILE` permits compatible extra columns only on registered business tables being created during
-installation or a later upgrade. The upgrade from `v1_6_4` to this `000` adds no business tables. In `reviewed.sql`,
+installation or a later upgrade. The upgrade from `v1_6_4` to this `000` adds tables only for enabled vector storage or Gateway session state. In `reviewed.sql`,
 add a comma after the last item of a new business table and append column definitions before the closing parenthesis. Preserve existing definitions, table
 options, statement order and separators. Do not change `pc_schema_revision`. For example, append these four columns
 to `pc_scopes`.

@@ -235,6 +235,31 @@ def test_released_topic_vectors_and_indexes_are_annotated_in_place(short_tmp_pat
     )
 
 
+def test_optional_creates_match_reviewed_upgrade_and_fresh_storage():
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+    from powercontext.builtin.persistence.migrations.mysql_native import initialization_sql, upgrade_operations
+
+    profile = EmbeddingProfile(profile_id="optional-tables", model="fixture", dimension=3)
+    bundle = server_bundle(embedding_profile=profile, gateway_state=True)
+    schema = MySQLSchema(bundle)
+    tables = initialization_sql(schema)
+    added = {"pc_vector_backfill_state", "pc_gateway_epoch_admission", "pc_gateway_conversations"}
+    # Resume immediately before the optional CREATEs, with earlier DDL already committed.
+    previous = {name: sql for name, sql in tables.items() if name not in added}
+    recovery = schema.recovery(
+        {"tables": {name: Table.reflect(sql).layout for name, sql in previous.items()}, "views": [], "triggers": []},
+        bundle.revisions[-2],
+    )
+    start = len(schema.statements(bundle.head)) - len(recovery.pending_statements)
+    operations = upgrade_operations(schema, bundle.head, previous, "sample", start)
+    assert {op.table for op in operations} == added
+    for op in operations:
+        assert op.sql == tables[op.table]
+        assert all(Table.reflect(op.sql).comments.values())
+    reviewed = [op.sql for op in operations]
+    assert upgrade_operations(schema, bundle.head, previous, "sample", start, reviewed=reviewed) == operations
+
+
 def test_same_registered_addition_preserves_reviewed_columns_and_refuses_name_collision(schema, tmp_path):
     """Exercise a subsequent, cumulative native revision without changing frozen resources."""
     import json
@@ -258,7 +283,7 @@ def test_same_registered_addition_preserves_reviewed_columns_and_refuses_name_co
     initial = "CREATE TABLE pc_example (id INT NOT NULL COMMENT 'identity', PRIMARY KEY(id)) DEFAULT CHARSET=utf8mb4 COMMENT 'sample'"
     addition = "ALTER TABLE pc_example ADD COLUMN status INT NOT NULL DEFAULT 0 COMMENT 'state'"
     final = initial.replace("PRIMARY KEY(id)", "status INT NOT NULL DEFAULT 0 COMMENT 'state', PRIMARY KEY(id)")
-    start = len(entry["statements"])
+    start = len(schema.statements(revision))
     entry["statements"].extend([initial, addition])
     entry["changes"].extend({"pc_example": _parse_table(statement)[1]} for statement in (initial, final))
     layout_path.write_text(json.dumps(layouts))

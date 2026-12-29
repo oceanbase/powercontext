@@ -181,7 +181,12 @@ def _change_column(table: Table, name: str, statement: str) -> Operation:
 
 
 def _change(
-    schema: MySQLSchema, revision: str, position: int, tables: dict[str, Table], reviewed: str | None = None
+    schema: MySQLSchema,
+    revision: str,
+    position: int,
+    tables: dict[str, Table],
+    catalog: dict[str, Any],
+    reviewed: str | None = None,
 ) -> Operation:
     source, target = schema.transition(revision, position)
     statement = schema.statements(revision)[position]
@@ -190,6 +195,7 @@ def _change(
         name = tokens[2]
         if name in tables:
             raise MigrationError("extension_conflict", f"Rename the conflicting table {name}.")
+        statement = _with_comments(name, statement, catalog[name]) if name in schema.optional_tables else statement
         if reviewed is not None:
             statement = _reviewed_create(name, statement, reviewed)
         table = Table.reflect(statement)
@@ -237,7 +243,7 @@ def upgrade_operations(
     if reviewed is not None and len(reviewed) < len(statements) - start:
         raise MigrationError("invalid_review", "The reviewed upgrade is incomplete.")
     operations = [
-        _change(schema, revision, i, tables, reviewed[i - start] if reviewed is not None else None)
+        _change(schema, revision, i, tables, catalog, reviewed[i - start] if reviewed is not None else None)
         for i in range(start, len(statements))
     ]
     if set(names) != tables.keys():
@@ -306,11 +312,9 @@ def initialization_sql(schema: MySQLSchema) -> dict[str, str]:
             for part in parts
         ]
         tables[atomic] = f"CREATE TABLE {_quote(atomic)} (" + ", ".join(parts) + ") " + suffix
-    for statement in schema.statements(schema.revisions[0]) + schema.statements(schema.revisions[1]):
-        if statement.upper().startswith("CREATE TABLE "):
-            name = _tokens(statement)[2]
-            if name in required and name not in tables:
-                tables[name] = _with_comments(name, statement, catalog[name])
+    for name, statement in schema.optional_tables.items():
+        if name in required:
+            tables[name] = _with_comments(name, statement, catalog[name])
     if tables.keys() != {*required, _CONTROL_TABLE}:
         raise MigrationError("invalid_bundle", "Native initialization does not cover the selected profile.")
     return tables

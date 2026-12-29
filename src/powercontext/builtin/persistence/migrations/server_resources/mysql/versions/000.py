@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Index Dream history, replace physical foreign keys with application checks and add missing comments."""
+"""Index Dream history, migrate references and comments, and add optional Gateway and vector backfill state."""
 
 from alembic import context
 
