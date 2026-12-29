@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：Experience 版本的 metadata 与等值过滤"
+title: "RFC 3585：Experience 版本的 metadata 与等值过滤"
 description: "每个 Experience 版本都可以保存应用提供的 metadata。检索时，各通道在选取候选前按 metadata 中的标量值做等值过滤。"
 ---
 
 - Proposal Name: `experience_metadata_filtering`
 - Start Date: 2026-12-29
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3585](https://github.com/oceanbase/powercontext/pull/3585)
 - Tracking Issue: [#3341](https://github.com/oceanbase/powercontext/issues/3341)
 
 # Summary

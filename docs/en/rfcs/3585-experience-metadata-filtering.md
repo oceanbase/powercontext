@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Experience revision metadata and equality filters"
+title: "RFC 3585: Experience revision metadata and equality filters"
 description: "Store application-supplied metadata on each Experience revision. Each search channel applies equality filters to scalar metadata values before selecting candidates."
 ---
 
 - Proposal Name: `experience_metadata_filtering`
 - Start Date: 2026-12-29
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3585](https://github.com/oceanbase/powercontext/pull/3585)
 - Tracking Issue: [#3341](https://github.com/oceanbase/powercontext/issues/3341)
 
 # Summary
