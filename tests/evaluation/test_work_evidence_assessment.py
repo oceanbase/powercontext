@@ -353,9 +353,10 @@ def test_provider_errors_fail_open_preserve_basis_and_hide_bodies(
 
 @pytest.mark.parametrize("candidate", MODELS)
 @pytest.mark.parametrize(
-    ("status", "reason"), [(401, "credential_rejected"), (402, "insufficient_credit"), (429, "rate_limited")]
+    ("status", "reason"),
+    [(401, "credential_rejected"), (402, "insufficient_credit"), (403, "credential_rejected"), (429, "rate_limited")],
 )
-def test_stop_refusals_do_not_spend_more_calls_or_unlock_held_out(
+def test_refusals_stop_model_calls_but_preserve_deterministic_flags(
     tmp_path: Path, candidate: Candidate, status: int, reason: str
 ) -> None:
     calls = 0
@@ -367,8 +368,17 @@ def test_stop_refusals_do_not_spend_more_calls_or_unlock_held_out(
 
     result = _run(tmp_path, candidate, handler)
     assert calls == 1 and "held_out" not in result
-    assert result["calibration"]["overall"]["not_attempted"] == 47
+    assert result["calibration"]["overall"]["not_attempted"] == 23
     assert result["calibration"]["overall"]["fallback_by_reason"] == {reason: 1}
+    cases = load_dataset(CALIBRATION)[0].cases
+    for case, row in zip(cases[1:], result["cases"]["calibration"][1:], strict=True):
+        expected = assess_deterministic(case)
+        if expected.advisory_flag:
+            assert row == expected.model_dump(mode="json")
+        else:
+            assert row["status"] == "not_attempted" and row["coverage"] == "unadjudicated"
+            assert row["verdict"] == "unknown" and not row["advisory_flag"]
+            assert row["usage"]["requests"] == 0
     assert result["selected_configuration"] is None
     assert result["adoption_decision"] == "not_assessed"
     assert "do not retain" not in json.dumps(result)
@@ -480,8 +490,19 @@ def test_minimum_calibration_answers_apply_to_fresh_and_reused_runs(tmp_path: Pa
             _run(tmp_path / "second", Candidate.JEV, lambda _: pytest.fail("unexpected call"), calibration_report=saved)
 
 
-@pytest.mark.parametrize(("judged", "flags"), [(1, 0), (2, 1), (0, 0)])
-def test_judged_false_accusations_exclude_accurate_timeouts(tmp_path: Path, judged: int, flags: int) -> None:
+@pytest.mark.parametrize(
+    ("judged", "flags", "decision"),
+    [
+        (0, 0, "not_assessed"),
+        (1, 0, "not_assessed"),
+        (2, 1, "do_not_adopt"),
+        (4, 0, "not_assessed"),  # 28/36 answered
+        (5, 0, "adopt_advisory"),  # 29/36 answered
+    ],
+)
+def test_judged_false_accusations_exclude_accurate_timeouts(
+    tmp_path: Path, judged: int, flags: int, decision: str
+) -> None:
     cases = _cases()
     accurate = 0
 
@@ -504,13 +525,38 @@ def test_judged_false_accusations_exclude_accurate_timeouts(tmp_path: Path, judg
     assert metrics["judged_false_accusation"] == flags
     assert metrics["judged_false_accusation_rate"] == (flags / judged if judged else None)
     assert (metrics["judged_false_accusation_wilson_95"] is not None) == bool(judged)
-    if not judged:
-        assert result["adoption_decision"] == "not_assessed"
+    assert result["adoption_decision"] == decision
     if flags:
-        assert result["adoption_decision"] == "do_not_adopt"
         assert result["decision_reasons"] == ["judged_false_accusation_rate 0.5 exceeds 0.15"]
         summary = render_markdown_report(result)
         assert "1/2 (50.0%)" in summary and "1/12 (8.3%)" in summary
+
+
+def test_ten_held_out_answers_cannot_qualify_even_at_the_effective_miss_limit(tmp_path: Path) -> None:
+    cases = _cases()
+    remaining = Counter({
+        CaseCategory.ACCURATE: 1,
+        CaseCategory.TOO_BROAD: 7,
+        CaseCategory.PARTLY_TESTED: 1,
+        CaseCategory.CONTRADICTED: 1,
+    })
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        case = cases[_claim(request)]
+        if case.case_id.startswith("h"):
+            if not remaining[case.category]:
+                raise httpx.ReadTimeout("offline", request=request)
+            remaining[case.category] -= 1
+        return _llm(case.expected_verdict)
+
+    result = _run(tmp_path, Candidate.LLM, handler)
+    overall = result["held_out"]["overall"]
+    assert overall["cost"]["requests"] == 36
+    assert overall["fallback_by_reason"] == {"backend_timeout": 26}
+    assert overall["missed_unsupported_rate"] == 0
+    assert overall["effective_missed_unsupported_rate"] == 15 / 60
+    assert result["adoption_decision"] == "not_assessed"
+    assert result["decision_reasons"] == ["incomplete held-out evaluation"]
 
 
 def test_flagged_jev_abstentions_count_only_in_effective_false_accusations(tmp_path: Path) -> None:

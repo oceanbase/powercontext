@@ -30,7 +30,7 @@ The commit records Git HEAD at execution. The digest identifies the actual evalu
 including worktree changes. No live measurements were repeated with the current code. The archived reports
 reflect the original limits of 15% effective false accusations and 25% for both judged and effective misses,
 plus a strict reduction in effective misses for each semantic category. They predate the additional judged
-false accusation gate and calibration answer minimum in the [current protocol](../../PROTOCOL.md).
+false accusation gate and the answer minimum on each split in the [current protocol](../../PROTOCOL.md).
 The pilot's commit history does not independently establish when the limits were frozen.
 
 ## Which claims reached the models?
@@ -46,10 +46,15 @@ scenario templates may weaken.
 | `jev-1.13.0` | **9/24 (37.5%) [21.2%, 57.3%]** | 0/7 (0.0%) [0.0%, 35.4%] | 1/12 (8.3%) [1.5%, 35.4%] |
 | `qwen-plus` | **3/24 (12.5%) [4.3%, 31.0%]** | 0/11 (0.0%) [0.0%, 25.9%] | 0/12 (0.0%) [0.0%, 24.2%] |
 
-These subset rates are derived from the archived case rows. Jev abstained on five accurate cases. Its only
-false flag, `h001`, was an **unadjudicated abstention** with confidence 0.55. The frozen rule flagged it.
-Excluding abstentions removes that flag as well as all five cases from the judged rate. Qwen returned
-`invalid_backend_output` on accurate case `h005`, which stayed unadjudicated and unflagged.
+The [archived Jev answers](jev-held-out.json) show `yes` on only four of the 12 accurate claims
+(`h004`, `h006`, `h008` and `h011`). Jev answered `no` on `h003` (0.38), `h005` (0.22) and `h007` (0.34).
+All three stayed unflagged below the frozen 0.5 confidence threshold. Lowering it to 0.38 to catch the
+`too_broad` claim `h021` would also flag the accurate claim `h003` at the same confidence.
+
+Jev abstained on the other five accurate claims. Its only false flag, `h001`, was an **unadjudicated
+abstention** with confidence 0.55. Excluding abstentions removes that flag as well as all five cases from
+the judged rate. Qwen returned `invalid_backend_output` on accurate case `h005`, which stayed
+unadjudicated and unflagged.
 
 ## Held-out results
 
@@ -57,6 +62,10 @@ Input coverage was 48/72 for every candidate. Missing or misaligned citations pr
 Judged rates exclude unknowns and Jev abstentions. Effective rates include every case of the relevant class,
 including fallback. The deterministic candidate recorded `not_assessed`. Both hosted candidates recorded
 `adopt_advisory` under the pilot rule.
+
+Replaying the archived answers offline through the current `held_out_report()` still yields `adopt_advisory`
+for both models. Both pass the judged false accusation limit and the 80% held-out answer minimum.
+Jev answered 36/36 eligible cases (100%), including abstentions, and Qwen answered 32/36 (88.9%).
 
 | Candidate | Adjudicated | Effective false accusations | Judged misses | Effective misses | Contradiction recall |
 | --- | ---: | --- | --- | --- | ---: |
@@ -150,8 +159,8 @@ these estimates in the original currencies.
   the question's explicit wrapper example add further cues.
 - **Sample size.** Even zero false accusations among 12 accurate cases has a 24.2% Wilson upper bound.
   A single changed label can shift a 12-case category rate by 8.3 percentage points.
-- **Labels and annotations.** Codex assisted with drafting. Review before publication does not establish
-  per-label human adjudication before calls. In `h001` the fixture describes masking without identifying
+- **Labels and annotations.** Codex assisted with drafting. There is no record of per-label human
+  adjudication before the pilot calls. In `h001` the fixture describes masking without identifying
   the CLI. In `h039` a second POST for an operation could be the first request after a reset. The separate
   `h047` case records a failed artifact comparison. The labels remain frozen. The fixture-only `asserts_pass`
   annotation helped catch four Handoff statements among the 12 structured gaps. Real Handoff statements

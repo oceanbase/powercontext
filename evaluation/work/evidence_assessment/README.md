@@ -13,8 +13,8 @@ category. **`do_not_adopt` is a valid outcome.** No adjudicated accurate claims 
 
 ## Pilot data and interpretation
 
-Codex helped draft the `work-evidence-v1` fixtures and labels. The set was reviewed before publication.
-Individual human adjudication before inference is undocumented. The follow-up v2 PR will commit a fresh,
+Codex helped draft the `work-evidence-v1` pilot fixtures and labels. There is no record of per-label
+human adjudication before the pilot calls. The follow-up v2 PR will commit a fresh,
 human-adjudicated set with balanced wording and policy v2 before any held-out run.
 
 The validator keeps case IDs, group IDs and claim-plus-evidence digests disjoint. Structural templates
@@ -89,15 +89,21 @@ uv run python -m evaluation.work.evidence_assessment --candidate deterministic_p
 Compare the two hosted reports against their same-input deterministic results. Verify matching
 `dataset_hashes`, `evaluation_code_digest` and `policy_version` across runs. Reports bind the Git commit,
 code manifest, endpoint digest and requested model ID. A versioned ID cannot guarantee immutable hosted weights.
-Fresh and reused model calibration require `MIN_CALIBRATION_ANSWER_RATE = 0.8`. At least 20 of the 24 eligible
-cases must return a non-fallback answer, including deliberate abstentions. Incomplete calibration selects no
-configuration and never starts held-out calls. A saved report must match the current inputs. Without one, a
-full run calibrates and freezes the winning configuration in memory before starting held-out requests.
+
+Both model candidates require `MIN_ANSWER_RATE = 0.8` on each split. Count non-fallback answers, including
+deliberate abstentions, among cases cleared by deterministic checks. Fresh and reused calibration require
+at least 20 of 24 answers. Incomplete calibration selects no configuration and never starts held-out calls.
+The 80% held-out minimum requires at least 29 of 36 answers for `adopt_advisory`. Below that minimum,
+an otherwise passing result becomes `not_assessed`. A `do_not_adopt` result stands.
+
+A saved report must match the current inputs. Without one, a full run calibrates and freezes the winning
+configuration in memory before starting held-out requests.
 `--configuration` asserts the selected Jev winner. It cannot override calibration.
 
 Every output path must be new. A sibling `.cases.jsonl` flushes each newly evaluated case, including bounded
 failures. An interrupted checkpoint alone cannot substitute for calibration. Authentication, credit and rate-limit
-errors stop calls. Reports exclude credentials, prompts, evidence bodies and raw responses. Exact reference IDs
+errors stop calls. Only later cases requiring a model become `not_attempted`. Deterministic flags and verdicts
+remain intact. Reports exclude credentials, prompts, evidence bodies and raw responses. Exact reference IDs
 remain visible. Calibration calls reused in a later report represent the original spend.
 
 Read `held_out.overall`, `by_category` and `by_language` alongside `deterministic_baseline`.

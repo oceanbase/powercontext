@@ -9,8 +9,9 @@ transfer, edits an Artifact, upgrades a declaration, changes a check status or c
 ## Scope of the decision rule
 
 The [archived pilot](results/pilot-2026-12-28/RESULTS.md) used an all-accurate false accusation limit and
-both miss limits below. Its reports predate the judged false accusation gate and the 80% calibration floor.
-The pilot's `adopt_advisory` flags do not decide runtime integration. The following rules govern current runs.
+both miss limits below. Its reports predate the judged false accusation gate and the 80% answer minimum
+on each split. The pilot's `adopt_advisory` flags do not decide runtime integration. The following rules
+govern current runs.
 
 - `MAX_FALSE_ACCUSATION_RATE = 0.15` applies separately to flags among adjudicated accurate cases
   (`judged_false_accusation_rate`) and flags among all accurate cases (`false_accusation_rate`). Exclude
@@ -21,16 +22,18 @@ The pilot's `adopt_advisory` flags do not decide runtime integration. The follow
 - A candidate with a model must also lower the effective miss rate **in each** of `too_broad`,
   `partly_tested` and `contradicted` compared with deterministic checks on the identical held-out cases.
   A tie in any category fails. Correct deterministic flags are kept for all candidates.
-- Compare unrounded point estimates. Equality with a limit passes. A failed gate yields **`do_not_adopt`**,
-  a first-class result. Passing every gate yields `adopt_advisory` for that candidate only. The deterministic
-  comparator, calibration alone, incomplete runs and missing denominators (including no adjudicated accurate
-  claims) yield `not_assessed`. Keep the held-out split out of configuration selection.
+- The deterministic comparator, calibration alone, unattempted cases and missing denominators (including
+  no adjudicated accurate claims) yield `not_assessed`. Keep held-out cases out of configuration selection.
+- Compare unrounded point estimates. Equality with an error limit passes. Exceeding a limit or failing to
+  improve in any semantic category yields **`do_not_adopt`**, even when few model calls succeeded.
+- Only then check the held-out answer rate. A model must return non-fallback answers on at least 80% of
+  eligible held-out cases (29 of 36 here) to receive `adopt_advisory`. A lower rate or no eligible cases
+  yields `not_assessed`.
 
 ## Input design and labels
 
-Codex helped draft the synthetic bilingual fixtures and labels in `work-evidence-v1`. The set was reviewed
-before publication. There is no record identifying a human adjudicator for every label or establishing that
-each label was checked before inference. Treat these cases as a pilot. The follow-up v2 PR will commit
+Codex helped draft the synthetic bilingual pilot fixtures and labels in `work-evidence-v1`. There is no
+record of per-label human adjudication before the pilot calls. The follow-up v2 PR will commit
 human-adjudicated fixtures with balanced wording, new held-out scenarios and policy v2 before any held-out calls.
 
 Calibration has four cases per language and category (48), held-out has six (72). Both mix Handoff statements,
@@ -81,11 +84,12 @@ baseline on Handoff fixtures beyond what structural checks alone could establish
    requests a verdict, confidence and bounded rationale code. Flag contradicts, does_not_address and
    insufficient_to_judge. Unknown is unadjudicated and unflagged.
 
-Use one call per eligible case, no retries. For both model candidates `MIN_CALIBRATION_ANSWER_RATE = 0.8`
-requires non-fallback answers for at least 80% of calibration cases cleared by deterministic checks
-(at least 20 of 24 here). A deliberate abstention is an answer but remains unadjudicated. Stopped runs,
-zero eligible cases or a lower answer rate produce `incomplete calibration`, no winner and no held-out calls.
-Apply the same test to saved calibration rows before reuse. The deterministic candidate requires no model.
+Use one call per eligible case, no retries. Both model candidates use `MIN_ANSWER_RATE = 0.8` separately
+on calibration and held-out data. Divide non-fallback answers by all cases cleared by deterministic checks.
+A deliberate abstention counts as an answer but remains unadjudicated. The pilot fixtures require answers
+on at least 20 of 24 eligible calibration cases. If calibration stops, has no eligible cases or falls below
+the minimum, report `incomplete calibration`, select no winner and skip held-out calls. Apply the same
+test to saved calibration rows before reuse. The deterministic candidate requires no model.
 
 Minimize the mean of effective false accusation and effective miss rates on calibration. Break ties by lower
 effective false accusation, higher threshold, then no_only. Freeze the winner before any held-out calls.
@@ -94,8 +98,9 @@ hashes, code manifest, policy, candidate, endpoint and model. Reject partial rep
 Checkpoints retain the unthresholded answer during calibration. The aggregate report applies the frozen flag rule.
 
 Timeouts, HTTP failures and invalid answers fail open to unknown, unadjudicated, no flag. Authentication,
-credit and rate-limit refusals stop further requests and leave subsequent cases not_attempted. Do not
-extrapolate from partial runs. Input coverage counts complete, aligned citations. Adjudication coverage counts
+credit and rate-limit refusals stop further requests. Only subsequent cases requiring a model become
+`not_attempted`. Deterministic checks continue and retain their flags and verdicts. Do not extrapolate
+from partial runs. Input coverage counts complete, aligned citations. Adjudication coverage counts
 substantive outcomes including deterministic decisions. Contradiction recall requires a flagged contradicts
 verdict among all contradictions. Report two-sided 95% Wilson intervals for error rates on independent cases,
 suppressing them for repeated groups. Small samples make these intervals wide.

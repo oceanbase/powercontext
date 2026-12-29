@@ -29,14 +29,23 @@ from pydantic import TypeAdapter
 
 from powercontext.builtin.runtime.decision_model import DecisionOutcome
 
-from .assessment import POLICY_VERSION, Answer, Assessment, Candidate, Check, rescore
+from .assessment import POLICY_VERSION, Answer, Assessment, Candidate, rescore
 from .backends import JEV_VERDICTS, Backend, decision_request
 from .dataset import AssessmentVerdict, Case, Dataset, load_dataset, validate_split_pair
 from .deterministic import assess_deterministic
-from .report import LIMITS, Report, Rows, breakdown, calibration_grid, held_out_report, select_configuration
+from .report import (
+    LIMITS,
+    MIN_ANSWER_RATE,
+    Report,
+    Rows,
+    breakdown,
+    calibration_grid,
+    has_enough_model_answers,
+    held_out_report,
+    select_configuration,
+)
 
 STOP_REASONS = {"credential_rejected", "insufficient_credit", "rate_limited"}
-MIN_CALIBRATION_ANSWER_RATE = 0.8
 
 
 def _identity(backend: Backend | None, dataset_id: str, hashes: dict[str, str]) -> Report:
@@ -67,7 +76,8 @@ def _identity(backend: Backend | None, dataset_id: str, hashes: dict[str, str]) 
         "endpoint_sha256": sha256(backend.endpoint.encode()).hexdigest() if backend else None,
         "policy_version": POLICY_VERSION,
         "decision_limits": LIMITS,
-        "min_calibration_answer_rate": MIN_CALIBRATION_ANSWER_RATE,
+        "min_calibration_answer_rate": MIN_ANSWER_RATE,
+        "min_held_out_answer_rate": MIN_ANSWER_RATE,
     }
 
 
@@ -99,23 +109,23 @@ async def evaluate_dataset(
     stopped = False
     for case in dataset.cases:
         row = assess_deterministic(case)
-        if stopped:
-            row = row.model_copy(
-                update={
-                    "status": "not_attempted",
-                    "coverage": "unadjudicated",
-                    "verdict": AssessmentVerdict.UNKNOWN,
-                    "advisory_flag": False,
-                }
-            )
-        elif backend is not None and not row.advisory_flag:
-            request = decision_request(case)
-            started = perf_counter()
-            answer = await backend.assess(request)
-            row = _model_row(row, answer, backend.model_id, (perf_counter() - started) * 1000)
-            stopped = row.fallback_reason in STOP_REASONS
-            if configuration is not None:
-                row = rescore(row, configuration)
+        if backend is not None and not row.advisory_flag:
+            if stopped:
+                row = row.model_copy(
+                    update={
+                        "status": "not_attempted",
+                        "coverage": "unadjudicated",
+                        "verdict": AssessmentVerdict.UNKNOWN,
+                    }
+                )
+            else:
+                request = decision_request(case)
+                started = perf_counter()
+                answer = await backend.assess(request)
+                row = _model_row(row, answer, backend.model_id, (perf_counter() - started) * 1000)
+                stopped = row.fallback_reason in STOP_REASONS
+                if configuration is not None:
+                    row = rescore(row, configuration)
         rows.append((case, row))
         if checkpoint is not None:
             checkpoint.write(json.dumps({"split": dataset.split, **row.model_dump(mode="json")}) + "\n")
@@ -160,9 +170,7 @@ def _complete_calibration(rows: Rows, backend: Backend | None) -> bool:
         return True
     if any(row.fallback_reason in STOP_REASONS for _, row in rows):
         return False
-    eligible = [row for _, row in rows if row.deterministic_checks == (Check.CLEAR,)]
-    answered = sum(row.model_version is not None and not row.used_fallback for row in eligible)
-    return bool(eligible) and answered / len(eligible) >= MIN_CALIBRATION_ANSWER_RATE
+    return has_enough_model_answers(rows)
 
 
 def _reuse(

@@ -27,6 +27,7 @@ from .deterministic import assess_deterministic
 
 MAX_FALSE_ACCUSATION_RATE = 0.15
 MAX_MISSED_UNSUPPORTED_RATE = 0.25
+MIN_ANSWER_RATE = 0.8
 SEMANTIC = (CaseCategory.TOO_BROAD, CaseCategory.PARTLY_TESTED, CaseCategory.CONTRADICTED)
 LIMITS = {
     "judged_false_accusation_rate": MAX_FALSE_ACCUSATION_RATE,
@@ -36,6 +37,12 @@ LIMITS = {
 }
 Rows = tuple[tuple[Case, Assessment], ...]
 Report = dict[str, Any]
+
+
+def has_enough_model_answers(rows: Rows) -> bool:
+    eligible = [row for _, row in rows if row.deterministic_checks == (Check.CLEAR,)]
+    answered = sum(row.model_version is not None and not row.used_fallback for row in eligible)
+    return bool(eligible) and answered / len(eligible) >= MIN_ANSWER_RATE
 
 
 def _error(name: str, errors: int, rows: Rows) -> Report:
@@ -160,7 +167,7 @@ def held_out_report(rows: Rows, candidate: Candidate) -> Report:
         if candidate == Candidate.DETERMINISTIC
         else breakdown(tuple((case, assess_deterministic(case)) for case, _ in rows))
     )
-    decision, reasons = _decision(candidate, measured, reference)
+    decision, reasons = _decision(candidate, measured, reference, rows)
     return {
         "held_out": measured,
         "deterministic_baseline": reference,
@@ -169,7 +176,7 @@ def held_out_report(rows: Rows, candidate: Candidate) -> Report:
     }
 
 
-def _decision(candidate: Candidate, measured: Report, reference: Report) -> tuple[str, list[str]]:
+def _decision(candidate: Candidate, measured: Report, reference: Report, rows: Rows) -> tuple[str, list[str]]:
     overall = measured["overall"]
     if candidate == Candidate.DETERMINISTIC:
         return "not_assessed", ["deterministic comparator only"]
@@ -183,6 +190,8 @@ def _decision(candidate: Candidate, measured: Report, reference: Report) -> tupl
             reasons.append(f"{category} effective miss rate {rate:.6g} did not improve on {baseline:.6g}")
     if reasons:
         return "do_not_adopt", reasons
+    if not has_enough_model_answers(rows):
+        return "not_assessed", ["incomplete held-out evaluation"]
     return "adopt_advisory", ["both limits met and effective misses reduced in all three semantic categories"]
 
 
