@@ -66,7 +66,7 @@ Service ready.
 ## 多实例共享数据库
 
 1. 停止**全部**旧 Server、Worker、定时写入方及自动拉起。跨主机停写由部署方保证，升级锁无法阻止普通 SQL。不支持滚动升级和新旧版本混合写入。
-2. 换包并启动 A。等待数据库必要验收、服务就绪和多副本所需能力通过。不能因为终端等待超时或锁已释放就继续发布。
+2. 换包并启动 A。等数据库验收通过，并对 A 执行 `powercontext --json ready` 确认就绪。若启用向量，再向 A 执行 `powercontext --json capabilities`，等 `vector_backfill` 下 `atomic-memory`、`topic-memory` 的 `status` 均为 `ready`。缺项、等待超时或锁已释放都不能作为扩容依据。
 3. B 换到同一版本，按相同存储配置启动。模型或维度冲突时 B 报错，禁止改写共享数据。若 A 在迁移中退出，保持停写，按下述规则在 A 或已换包的 B 上重试。
 
 ## 排错与自动化
@@ -77,11 +77,11 @@ Service ready.
 
 | 命令 | 结果含义 |
 | --- | --- |
-| `powercontext service status` | 查询本机进程、管理器及日志。 |
-| `powercontext server db-migrate status` | 读取已提交修订和可见进度。退出 0 表示查询成功，缺少进度时报告未知。 |
+| `powercontext service status --json` | 查询本机管理器、日志及能确认归属的最近启动事件。服务停止时返回非零。 |
+| `powercontext server db-migrate status` | 读取已提交修订和待执行修订。退出 0 表示查询成功，执行进度为未知。 |
 | `powercontext server db-migrate verify` | 只读验收目标库。未完成检查或未达标时返回非零。 |
 | `powercontext --json ready` | 当前实例能否接流量。 |
-| `powercontext --json capabilities` | 哪些能力及数据类型可用。 |
+| `powercontext --json capabilities` | 查询可用能力及两类记忆各自的补算状态。 |
 
 下面用简短的终端提示说明可能的恢复分支。为便于阅读，示例将只读查询结果概括成一句话。自动化应读取后文规定的 JSON 字段。
 
@@ -89,7 +89,7 @@ Service ready.
 $ powercontext service start
 Database upgrade required. No automatic backup.
 Committed revision B. Applying C. Service not ready.
-[connection_lost] Commit result unknown. Keep writers stopped.
+[storage_connection_unavailable] Commit result unknown. Keep writers stopped.
 $ powercontext server db-migrate status
 Last confirmed revision B. Remote progress unknown.
 
@@ -115,7 +115,7 @@ Resolve the conflict before retrying powercontext service start.
 
 | 观察到的情况 | 操作 |
 | --- | --- |
-| 终端等待到期，受管主进程仍在迁移 | 保持停写，查看日志和进度。再次执行 `service start` 等待原任务 |
+| 终端等待到期或失联 | 保持停写，核对原任务与日志。再次执行 `service start` 可等待原任务。在原启动终端按 Ctrl+C 可能触发停服清理 |
 | 未取得升级锁 | 确认原执行者状态，禁止强行释放锁或另起写入作业 |
 | SQL 超时、连接断开或提交回执丢失 | 保留结果未知状态。原进程退出后从同一入口复核 |
 | 数据库验收成功，端口占用导致探活失败 | 修复端口冲突并重启，沿用已提交修订 |
@@ -131,10 +131,12 @@ Resolve the conflict before retrying powercontext service start.
 | 入口或模块 | 输入、动作与结果 |
 | --- | --- |
 | 本机控制器 | `service start` 和 `service restart` 核对登记并等待同一个主进程。前台 `server run` 直接进入主进程 |
-| [启动检查](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/server_readiness.py#L253-L312) | `_prepare_server_storage` 按配置选择执行器并只读检查。目标达标就复用本次验收，需变更时调用 `upgrade_at_startup`。后台进程遇到待迁移库时退出 |
+| 启动检查 | `_prepare_server_storage` 按配置选择执行器并只读检查。目标达标就复用本次验收，需变更时调用 `upgrade_at_startup`。后台进程遇到待迁移库时退出 |
 | 存储执行器 | SQLite 在文件锁内重读。MySQL 模式执行器通过 `run_startup` 复核目标，嵌入式引擎独占目录，共享库调用 `guarded_startup` |
 | 修订执行 | 读取冻结资源，执行剩余变更与领域校验。共享库在写事务中调用 `lock_revision` 核对前驱。完成后再读已提交目标 |
 | 服务准入 | 数据库通过验收后继续初始化服务，按各自条件发布实例就绪和检索能力。数据库迁移不启动其他服务 |
+
+前台启动、迁移诊断和向量准备都检查进程环境与配置文件的数据库目标，等价目标允许通过，冲突则停止。受管服务按登记环境启动，持久化 SQLite 必须使用绝对路径。运行时打开数据库时再次核对实际目标和 `pc_schema_revision` 是否存在。目标变化或修订表消失时立即停止，禁止进入 SDK 自动建库路径。仅本次启动任务中的同一数据库、修订和配置可复用数据验收结果。
 
 ## 数据库对象与持久化边界
 
@@ -149,7 +151,7 @@ Resolve the conflict before retrying powercontext service start.
 
 ### 共享库控制表
 
-[表定义](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/mysql_schema.py#L41-L43) 独立于业务修订，不为它推进业务版本，也不改写已冻结的快照。SQLite 与嵌入式 seekDB 不创建此表。以下 SQL 由框架执行。
+控制表定义独立于业务修订，不为它推进业务版本，也不改写已冻结的快照。SQLite 与嵌入式 seekDB 不创建此表。以下 SQL 由框架执行。
 
 ```sql
 CREATE TABLE pc_maintenance_state (
@@ -158,7 +160,7 @@ CREATE TABLE pc_maintenance_state (
 )
 ```
 
-[准备和获锁](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/startup_guard.py#L42-L115) 分两个事务完成。
+在检查或创建控制表前，逐条核实共享库维护连接的触发器可见性，包括预检连接。账号权限不足时，`SHOW TRIGGERS` 可能隐藏已有触发器。通过权限检查后，仍要核对实际定义与触发器。准备与获取锁分两个事务进行。
 
 1. 准备事务检查同名对象。缺表则创建，缺固定行则插入 `singleton = 1`，然后提交。并发建表或插入冲突后回读。只接受规定的列、主键和无触发器的表。遇到同名视图、额外列、异常已提交行或定义冲突时停止，保留现场。
 2. 守卫事务锁定行 1，插入 **未提交** 的 `singleton = 0`。守卫必须能读到 0，独立工作连接只能读到已提交的 1。守卫结束时始终回滚，临时行随之消失，固定行保留。若 0 已持久化或跨连接可见，停止执行并检查事务隔离，禁止自动删除。
@@ -175,15 +177,15 @@ CREATE TABLE pc_maintenance_state (
 
 ### 进度与异常如何传递
 
-数据库迁移发生在监听端口开放前。[控制器的等待循环](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/service/controller.py#L1282-L1308) 通过管理器确认进程仍在运行，通过 `on_wait` 输出一次等待提示。主进程在日志中报告目标修订和正在应用的修订。该回调没有携带 SQL、批次进度或失败详情。管理器报告进程存活时，控制器仍可能继续等待。
+数据库迁移先于端口监听。受管主进程仍在迁移时，控制器提示一次长等待并继续观察。第二次 `service start` 等待原任务，包括原控制器尚在拉起进程的窗口。返回成功前仍需核实运行中的登记和监听实例。
 
-目标协议要求把本机服务事件与数据库事实分开处理。
+本机启动事件记录观察结果，数据库中的实际状态决定迁移结果。
 
-- 主进程在开始检查、等待锁、切换修订、确认提交、失败和就绪时报告事件。事件携带本次启动标识、进程标识、脱敏目标标识、阶段和观察时间。失败携带错误码及建议操作。仅在有可靠依据时附加已提交进度。
+- 主进程报告检查、等待锁、执行修订、确认提交、验收、就绪和失败。事件携带启动标识、进程号、脱敏目标和时间，失败记录简短错误码。命令行给出后续操作提示。
 - 控制器只接受当前服务、进程、启动尝试和目标相符的事件。事件过期或通道不可用时，显示最后确认时间与未知状态，提示查看管理器日志及同一目标库的只读诊断。不得从日志文本推断提交成功。
 - 成功或失败结束本次观察。重试使用新的尝试标识，重复等待同一进程则沿用原标识。观察记录丢失不妨碍数据库恢复。输出不得包含凭据、连接串、业务内容或原始 SQL 参数。
 
-完整事件通道仍待实现。现有服务管理器的等待提示只能证明进程仍活跃。
+通过 `powercontext service status --json` 查看 `startup`。进程意外退出或进行中的事件超过 120 秒未刷新时，显示 `phase=unknown`、`applying=null`，保留可确认的 `updated` 和 `committed_revision`。已报告的失败保留 `phase=failed` 和 `error_code`。停服后不沿用旧进程的就绪事件。缺少记录或归属不符时无法据此判断提交结果，请对同一目标执行数据库诊断。
 
 ## 启动判断
 
@@ -215,11 +217,12 @@ service start -> controller -> main process <- server run
 | --- | --- |
 | 明确允许初始化的目标，确认无业务对象、历史标记和中断残留 | 初始化，核实业务键、约束和唯一版本记录 |
 | 缺少版本记录但已有业务对象 | 仅按已识别来源的规则处理，初始化中断须匹配合法中间态，证据不足时停止 |
-| 上一版本中断，存在旧的 `maintenance.json` | 从数据库重建可确认的进度。旧备份引用不能证明当前目标已恢复 |
+| 上一版本中断，存在旧的 `maintenance.json` | 保留记录，核对实际库态。旧备份引用不能证明已恢复 |
+| SQLite 旧版自动备份停在 `preparing`，源库匹配且备份仍待完成 | 返回 `recovery_required`。保持停写，排查原备份错误。仅当确认无后续写入、原版本支持当前库时，使用原版本、原配置完成其 `plan` 与 `apply`，再启动新版 |
 | 旧换表任务遗失源表映射，无法确定数据归属 | 保留现场，给出需要核对的对象及原任务，禁止猜测映射 |
 | 等锁期间另一实例已完成 | 复核新读到的目标，释放锁，跳过写入 |
 
-已达标的同版启动无需 DDL 权限。初始化、迁移和接替需要相应的变更与获锁权限。禁止把权限错误、查不到版本或表内无数据解释成空库。
+同版启动检查通过时不执行建表或改表操作。在共享库上，仍需核实下文规定的触发器权限。初始化、迁移和接替需要相应的变更与获锁权限。禁止把权限错误、查不到版本或表内无数据解释成空库。
 
 ## 状态转换与重试边界
 
@@ -254,7 +257,7 @@ service start -> controller -> main process <- server run
 3. **每笔**事务写都先锁住 `pc_schema_revision` 唯一版本行，核对前驱，再依次锁定已有进度和受影响数据。重新核对批次边界或按稳定业务条件选择未完成记录。变更、校验和游标一起提交。进度变化时回滚并丢弃旧计划。版本相同仍可能重复回填。
 4. 验收必需结构、数据、约束和同步索引后，按前驱条件更新 `version_num`，必须恰好影响一行。W 逐修订独立提交。发布末修订前完成全部阻断性检查，复核提交结果后释放 G。修订仅证明数据库验收，实例就绪单独探测。
 
-[守卫检查](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/startup_guard.py#L92-L163) 在工作连接派发写入和提交前复核原事务、连接有效性、工作会话及临时行 0。检查失败时中止派发并尝试回滚工作事务。正常结束也仅回滚守卫事务来释放互斥。检查不能撤销已经发出的 SQL，也不能代替下一执行者的复核。
+工作连接派发写入和提交前，守卫复核原事务、连接有效性、工作会话及临时行 0。检查失败时中止派发并尝试回滚工作事务。正常结束也仅回滚守卫事务来释放互斥。检查不能撤销已经发出的 SQL，也不能代替下一执行者的复核。
 
 ## 失锁与部分执行
 
@@ -304,7 +307,7 @@ UPDATE pc_artifact_processing_intents
     OR is_dirty <> (dirty_generation > clean_generation)
 ```
 
-**实现边界。** 下表描述通过重放安全验证后的目标行为。[当前远端恢复检查](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/mysql.py#L1045-L1062) 在锁内识别到部分语句已生效且仍有剩余语句时，会返回 `recovery_required`。因此不能承诺所有加列中断都可通过一次重启自动完成。
+**续作边界。** 共享库仅对经过审查、后续仍保留的新增操作（如 `v1_6_3`）按已完成的连续步骤续作。检查后续对象是否存在定义冲突或顺序异常。结构相同仍需复核数据。未经审查的序列若仅执行了一部分，返回 `recovery_required`，提示修订、下一步和可识别的表。保持停写，隔离原写入方，检查在途 DDL，再核对并处理结构差异。结构完整时仍须验收数据和索引。
 
 再次执行 `powercontext service start` 时，在获锁并排除冲突写入后按依赖顺序检查。
 
@@ -323,13 +326,19 @@ UPDATE pc_artifact_processing_intents
 
 进入修订时核对完整结构。执行 DDL 后刷新受影响的对象及依赖。仅在持续持锁且排除外部改表的情况下，纯数据回填才可复用已核实的结构。依赖不明、重连、更换执行者、失锁或检测到漂移时重新检查。正常同版启动只做准入检查，独立 `verify` 仍执行完整验收。
 
+SQLite 跨修订启动时，仅在同一文件锁、文件和连接下，才能复用上一修订的后置验收。每次 `BEGIN IMMEDIATE` 后读取 `PRAGMA data_version`，发现其他连接提交过写入就重新检查。文件或连接被替换则停止。本修订提交前仍需验收，独立验证不复用此结果。
+
 在同一后端使用相同的源库快照对比。按修订统计 `SHOW CREATE TABLE` 次数，SQLite 单独统计 `sqlite_schema` 和 `PRAGMA`。分别记录正常升级和中断续作的全库检查次数、局部读取次数与耗时。独立验收单独计时，确认两种路径都能发现相同的结构冲突和异常数据。
 
 ## 可延后执行的工作
 
 开发者显式声明可重建且可恢复的任务。其他步骤不论耗时长短都同步完成。后续修订依赖结果或删除来源前，先补齐所需数据。验收前持久化必要存储和待办。通常在提交并解锁后与业务初始化并行调度。独立任务仅在输入已提交且通过验收、与后续步骤无冲突时才可提前。同版重启也应恢复待办。
 
-首批在线任务限于已验证后端的[单 Server 向量补算](../docs/operate/vector-backfill.md)，覆盖 Atomic Memory 和 Topic Memory。必要全文索引仍同步完成。切换时跟踪内容修订、删除和权限变化。计划启动第二个副本时同步完成，不支持则阻断。显式请求尚不可用的向量或混合检索时返回 503。满足最低要求可降级就绪，必需能力缺失时实例不得就绪。
+首批在线任务限于已验证后端的[单 Server 向量补算](../docs/operate/vector-backfill.md)，覆盖 Atomic Memory 和 Topic Memory。必要全文索引仍同步完成。允许降级的实例可以处理已有能力支持的请求，显式请求尚不可用的向量或混合检索时返回 503。必需能力缺失时实例不得就绪。即使服务已能接流量，也要等两类记忆都就绪才能扩容。
+
+命令行请求能力接口时传入 `include_vector_backfill=true`。HTTP 调用省略该参数时沿用原响应格式。每类分别报告 `absent`、`running`、`verifying`、`failed` 或 `ready`，以及可空的 `last_error_code`。缺项表示未知。数据库 `status` 和 `verify` 无法证明在线补算已完成。
+
+已有受管库首次启用向量时，先按原配置完成数据库升级。停稳写入方，再用新配置对同一目标执行 `powercontext server prepare-vectors`。该命令准备存储并登记待办任务。返回 `state=prepared` 后，用相同配置启动一台 Server 计算历史向量。
 
 ### 补算期间的写入
 
@@ -343,7 +352,7 @@ UPDATE pc_artifact_processing_intents
 
 ### 只读命令的输出
 
-[命令实现](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/server/database_migration.py#L85-L154) 将查询和验收分开。假设目标包与数据库都在修订 `v1_6_3`，以下是 `status` 的示例。即使没有待执行修订，也没有据此验收数据或确认服务就绪。
+查询与验收分开执行。假设目标包与数据库都在修订 `v1_6_3`，以下是 `status` 的示例。即使没有待执行修订，也没有据此验收数据或确认服务就绪。
 
 ```json
 {
@@ -362,11 +371,11 @@ UPDATE pc_artifact_processing_intents
 | --- | --- |
 | `status.state` | 字符串。根据修订链报告 `ready` 或 `migration_required`。缺少版本记录时进行基线识别，亦可能报告 `uninitialized` 或 `recovery_required` |
 | `source_revision`、`target_revision` | 来源为原始 ID 字符串或 `null`，目标为 ID 字符串。识别出的历史基线不等于已登记修订 |
-| `source_migration`、`target_migration`、`pending_migrations` | 来源描述可为空，目标为描述对象，待执行项为有序描述数组。[描述对象](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/revision_names.py#L20-L57) 包含字符串 `revision` 和 `name`，可空版本字符串 `software_version` 与可空整数 `sequence` |
+| `source_migration`、`target_migration`、`pending_migrations` | 来源描述可为空，目标为描述对象，待执行项为有序描述数组。描述对象包含字符串 `revision` 和 `name`，可空版本字符串 `software_version` 与可空整数 `sequence` |
 | `execution`、`verification` | 当前查询固定返回 `unknown` 和 `not_checked`。不能据此认定执行者已退出、数据完整或允许降级 |
 | `verify` 成功 | `state` 为 `ready`，`revision` 为已验收 ID 字符串，`migration` 为描述对象，`readiness_scope` 表示验收范围。通用 Server 验收要求 `server` |
 
-查询成功退出 0，即使仍需迁移。验收只有达标才退出 0。两者经[操作错误处理](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/server/database_migration.py#L457-L479) 拒绝时退出 1，输出 `state` 为 `blocked`、错误码 `error` 和说明 `message`。参数解析失败同样为非零，调用方不能假设此时有 JSON。未知错误停止自动操作，保留脱敏诊断。
+查询成功退出 0，即使仍需迁移。验收只有达标才退出 0。两条命令遇到已处理的运行错误时均退出 1，输出 `state` 为 `blocked`、错误码 `error` 和说明 `message`。参数解析失败同样为非零，调用方不能假设此时有 JSON。未知错误停止自动操作，保留脱敏诊断。
 
 ### 按错误决定下一步
 
@@ -374,12 +383,16 @@ UPDATE pc_artifact_processing_intents
 
 | 错误码 | 下一步 |
 | --- | --- |
-| `migration_locked`、`maintenance_busy` | 本机锁冲突或共享库等锁超时。核查原任务并等待，禁止并发写入 |
+| `migration_locked`、`maintenance_busy`、`storage_lock_contention` | 核查原任务并等待，禁止并发写入 |
+| `storage_connection_unavailable` | 检查连接和在途操作。重新连接并读取库态，再决定能否重试 |
+| `database_access_denied` | 核对实际登录账号、目标库直接授权和元数据读取权限 |
+| `configuration_invalid` | 连接前核对环境变量、配置文件与登记路径 |
+| `vector_backfill_requires_single_server` | 保持单 Server 运行，核对两类记忆的补算状态再扩容 |
 | `migration_lock_lost`、`schema_changed` | 丢弃本次计划，确认原任务和在途操作状态后重新检查 |
 | `migration_lock_unsupported` | 检查事务、隔离级别和独立会话，禁止退回本机锁 |
 | `target_identity_unavailable`、`unknown_baseline`、`incompatible_schema` | 确认连接目标、来源和对象定义，禁止自动初始化或强行登记版本 |
 | `recovery_required` | 核实未完成的维护、远端 DDL 和数据归属，解决冲突后重试 |
-| `embedding_profile_mismatch` | 恢复匹配配置。首次启用按对应版本的存储准备流程执行 |
+| `embedding_profile_mismatch` | 恢复匹配配置。首次启用走单独的向量准备流程 |
 | `verification_failed` | 保持未就绪并检查失败对象，不能仅凭修订号判断成功 |
 
 ## 权限和配置要求
@@ -392,11 +405,15 @@ UPDATE pc_artifact_processing_intents
 | 本机初始化与升级 | SQLite 可锁定并写入目标文件及相关目录，嵌入式 seekDB 可独占目标目录。禁止诊断进程抢占目录 |
 | 共享库初始化与接替 | 两个独立事务会话连接同一目标，关闭自动提交，能够准备控制表和固定行、执行行锁及回滚，并有权执行所需修订的 DDL 和数据变更 |
 
+共享库诊断和启动要求实际登录账号具有直接授予的 `TRIGGER` 权限。检查 `information_schema.SCHEMA_PRIVILEGES` 中与目标库同名的授权或 `information_schema.USER_PRIVILEGES` 中的全局授权。优先只授权目标库。仅有角色、通配模式或单表授权无法据此确认完整可见性。无法核实时，在准备锁表前返回 `database_access_denied`。PowerContext 不自动授权。
+
 按后端、连接路径及修订验证权限。数据库不可访问或权限不足时报告具体阶段，避免自动提权。共享部署只让具备变更权限的实例发起升级或接替。
 
 ## Core 与更新工具的契约
 
 [CLI 提案 #3373](https://github.com/oceanbase/powercontext/pull/3373) 和 [更新工具 #3314](https://github.com/oceanbase/powercontext/pull/3314) 涉及程序包与服务编排。更新工具负责检查目标包接口、停稳写入方、换包、拉起和等待。Core 独占迁移决策、执行和验收。更新工具不得依赖单独的迁移作业或 Core 私有备份。所有后端在首次写库前简短提示风险，无需交互确认。
+
+**当前 Ops 边界。** 受管安装和运行环境修复继续使用只读准入。即便旧库属于支持范围，仍可能因待迁移返回 `database_migration_required` 并阻止自动启动。保留这项检查。停稳写入方后，通过所属部署支持的 Core 启动流程完成迁移，再重做准入。本方案不开放待迁移数据库的无人值守换包。
 
 自动化须关联本次启动、目标实例与数据库。分别报告已确认修订、当前阶段、最近确认进度、失败原因及允许的下一步。没有可靠证据时报告未知。调用方使用结构化结果和退出状态，禁止解析示例终端文案。查询成功、数据库达标和服务就绪是三个独立判断。
 
@@ -469,7 +486,7 @@ UPDATE pc_artifact_processing_intents
 
 # Unresolved questions
 
-- 哪些本机管理器能可靠传递启动事件并关联本次进程？如何在主进程异常退出后保留脱敏失败原因并清理过期事件？
+- 哪些服务管理器和平台组合能在控制器崩溃或服务重启后可靠关联启动尝试和进程？
 - 各引擎版本、代理路径和 DDL 类型能提供哪些可观察证据，足以排除迟到写入并允许安全重放？
 - 哪些服务管理器允许终端退出后任务继续？无法确认进程状态时，控制器如何引导用户定位原任务？
 - 更新工具通过哪项发布信息识别目标 Core 的启动接口？在双方约定落地前，未知组合不得进入自动换包流程。

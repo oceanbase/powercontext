@@ -66,7 +66,7 @@ Service ready.
 ## Shared database
 
 1. Stop **all** old Servers, workers, scheduled writers and automatic restarts. Only the deployment owner can enforce this across hosts. The migration lock does not block ordinary SQL. Rolling upgrades and mixed-version writes are unsupported.
-2. Upgrade A and start it. Wait for mandatory database checks, service readiness and the capabilities required for multiple replicas. A CLI timeout or a released lock is insufficient.
+2. Upgrade A and start it. Wait for database acceptance and a successful `powercontext --json ready` on A. With vectors enabled, run `powercontext --json capabilities` against A and wait for both `vector_backfill` entries, `atomic-memory` and `topic-memory`, to report `status` equal to `ready`. A missing result, timeout or released lock cannot authorize another replica.
 3. Upgrade B to the same release and start it against the same storage configuration. A conflicting model or dimension stops B without altering shared data. If A exits during migration, keep writers stopped and retry on A or the upgraded B under the recovery rules below.
 
 ## Diagnostics and automation
@@ -77,11 +77,11 @@ Use the original server configuration and address the intended instance. These c
 
 | Command | Interpretation |
 | --- | --- |
-| `powercontext service status` | Inspect the local process, supervisor and logs. |
-| `powercontext server db-migrate status` | Read committed revision and visible progress. Exit 0 means the query worked. Missing progress is unknown. |
+| `powercontext service status --json` | Local manager, logs and last attributable startup event if present. A stopped service exits nonzero |
+| `powercontext server db-migrate status` | Read committed and pending revisions. Exit 0 means the query worked. Execution progress is unknown. |
 | `powercontext server db-migrate verify` | Check the target database without writing. An incomplete check or unmet target exits nonzero. |
 | `powercontext --json ready` | Can this instance receive traffic? |
-| `powercontext --json capabilities` | Which features and data types are available? |
+| `powercontext --json capabilities` | Available features and backfill status for each memory family |
 
 The following examples illustrate recovery branches and summarize read-only query results in plain language. Automation must use the JSON fields defined below.
 
@@ -89,7 +89,7 @@ The following examples illustrate recovery branches and summarize read-only quer
 $ powercontext service start
 Database upgrade required. No automatic backup.
 Committed revision B. Applying C. Service not ready.
-[connection_lost] Commit result unknown. Keep writers stopped.
+[storage_connection_unavailable] Commit result unknown. Keep writers stopped.
 $ powercontext server db-migrate status
 Last confirmed revision B. Remote progress unknown.
 
@@ -115,7 +115,7 @@ The controller reports the current phase, confirmed revision, observable progres
 
 | Observation | Action |
 | --- | --- |
-| The terminal timed out while the managed process is migrating | Keep writers stopped and inspect logs and progress. Another `service start` waits for the existing attempt |
+| A terminal lost contact during migration | Keep writers stopped. Inspect the original job and logs. A second `service start` can wait for that job. Interrupting its original controller with Ctrl+C can trigger shutdown and cleanup |
 | The migration lock was unavailable | Identify the current executor. Never force an unlock or launch another writer |
 | A statement timed out, the connection dropped or a commit reply was lost | Keep the outcome unknown. Reconcile through the same entry point after the original process exits |
 | The database passed verification but the service port is occupied | Fix the port conflict and restart from the committed revision |
@@ -131,10 +131,12 @@ The following sections distinguish protocol requirements from behavior available
 | Entry or module | Input, action and result |
 | --- | --- |
 | Local controller | `service start` and `service restart` check registration and wait for one main process. Foreground `server run` enters that process directly |
-| [Startup inspection](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/server_readiness.py#L253-L312) | `_prepare_server_storage` selects the configured runner and inspects read-only. Reuse this attempt's acceptance if compatible or call `upgrade_at_startup` for changes. Background workers exit when migration is pending |
+| Startup inspection | `_prepare_server_storage` selects the configured runner and inspects read-only. Reuse this attempt's acceptance if compatible or call `upgrade_at_startup` for changes. Background workers exit when migration is pending |
 | Storage runner | SQLite rereads under the file lock. The MySQL-mode runner rechecks the target through `run_startup`. The embedded engine owns its directory exclusively. Shared databases use `guarded_startup` |
 | Revision execution | Read frozen resources, execute remaining changes and run domain checks. Shared writes call `lock_revision` inside the transaction to check the predecessor. Reread the committed target on completion |
 | Service admission | After database acceptance continue service initialization. Publish instance readiness and search capabilities under their respective conditions. Migration never starts other services |
+
+Foreground startup, database diagnostics and vector preparation reject conflicting database targets in the environment and the selected configuration file. Equivalent targets are allowed. Managed services use their registered environment and require an absolute path for persistent SQLite. When opening the runtime, check the actual target and the presence of `pc_schema_revision` again. A different target or a missing revision table stops startup before any SDK initialization. Reuse prior data checks only for the same admitted database, revision and profile within this startup task.
 
 ## Database objects and durable state
 
@@ -149,7 +151,7 @@ This proposal adds no generic migration journal, progress or backup tables. Lock
 
 ### Shared database control table
 
-The [table definition](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/mysql_schema.py#L41-L43) is independent of business revisions. Creating it neither advances the business revision nor changes frozen snapshots. SQLite and embedded seekDB do not create this table. The framework executes the following SQL.
+The table definition is independent of business revisions. Creating it neither advances the business revision nor changes frozen snapshots. SQLite and embedded seekDB do not create this table. The framework executes the following SQL.
 
 ```sql
 CREATE TABLE pc_maintenance_state (
@@ -158,7 +160,7 @@ CREATE TABLE pc_maintenance_state (
 )
 ```
 
-[Preparation and acquisition](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/startup_guard.py#L42-L115) use separate transactions.
+Before inspecting or creating the control table, verify trigger visibility on every shared maintenance session, including preflight. An empty `SHOW TRIGGERS` result can hide a trigger from an account without access. Keep checking the actual definition and triggers after the privilege check. Use separate transactions for preparation and acquisition.
 
 1. The preparation transaction inspects any object with this name. Create the table if missing, insert `singleton = 1` if absent and commit. Reread after concurrent creation or insertion conflicts. Accept only the expected column and primary key with no triggers. Preserve the evidence and stop on a view, extra columns, unexpected committed rows or a conflicting definition.
 2. The guard transaction locks row 1 and inserts **uncommitted** `singleton = 0`. The guard must see 0. The independent worker must see only committed 1. Always roll back the guard at the end. This removes the temporary row and preserves the permanent one. If 0 persists or another connection can see it, stop and inspect transaction isolation. Never delete it automatically.
@@ -175,15 +177,15 @@ The local service lock protects registration. The database migration lock protec
 
 ### Progress and failure reporting
 
-Migration runs before the listener opens. The [controller wait loop](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/service/controller.py#L1282-L1308) checks the manager for a running process and emits a single waiting notice through `on_wait`. The main process logs the target revision and the revision being applied. The callback carries no SQL, batch progress or failure details. The controller may continue waiting while the manager reports an active process.
+Migration precedes listener startup. While the managed process is migrating, the controller reports a long wait once and continues observing it. A second `service start` waits for the original owner, including when the controller is still launching the process. It must verify the live registration and listener before reporting success.
 
-The target protocol separates local service events from database facts.
+The local startup event records observations. Only the database establishes migration results.
 
-- The main process reports inspection, lock wait, revision change, confirmed commit, failure and readiness. Each event identifies the attempt, process, sanitized target, phase and observation time. Include an error code and suggested action for failures. Include committed progress only with reliable evidence.
+- The main process reports inspection, lock wait, the revision being applied, confirmed commits, verification, readiness and failure. Events include an attempt, PID, sanitized target and timestamp. Failure records a short error code. The CLI provides the next action.
 - The controller accepts events matching the service, process, attempt and target. If events are stale or unavailable, display the last confirmed time and unknown state. Direct users to manager logs and read-only diagnostics for the same database. Never infer commit success from log text.
 - Success or failure closes the observation. A new attempt gets a fresh identifier. Waiting again on the same process retains its identifier. Lost observations cannot prevent database recovery. Exclude credentials, connection strings, application content and raw SQL parameters.
 
-The full event channel remains to be implemented. The current manager notice confirms only that the process is active.
+Inspect `startup` in `powercontext service status --json`. After an unexpected exit or 120 seconds without a fresh nonterminal event, report `phase=unknown` and clear `applying`. Keep `updated` and `committed_revision` if known. A recorded failure retains `phase=failed` and `error_code`. Do not reuse a stopped process's ready event. Missing or mismatched observations cannot confirm a commit. Use the same target for database diagnostics.
 
 ## Startup decision
 
@@ -215,11 +217,12 @@ An empty database initializes directly after the second check. For an older data
 | --- | --- |
 | Initialization allowed and no business objects, historical markers or interrupted work | Initialize and check business keys, constraints and the single revision record |
 | Business objects exist without a revision record | Follow the rules for a recognized source. Interrupted initialization requires a valid intermediate state. Stop if evidence is insufficient |
-| An older attempt left `maintenance.json` | Reconstruct verifiable progress from the database. Old backup references cannot prove this target was restored |
+| An older attempt left `maintenance.json` | Preserve it and inspect the database. An old backup reference cannot establish a restore |
+| Legacy SQLite automatic backup still `preparing` with matching source and pending backup | Return `recovery_required`. Keep writers stopped and resolve the backup failure. Only if no newer writes occurred and the old release supports the database, finish its `plan` and `apply` with the original configuration before starting the new release |
 | An interrupted table swap lost its source mapping and ownership is ambiguous | Preserve objects and identify the original task and tables to inspect. Never guess the mapping |
 | A peer finished while this process waited | Verify the current target, release the lock and skip writes |
 
-A compatible same-version start requires no DDL grants. Initialization, migration and takeover require the corresponding write and lock privileges. A permission error, missing revision or table with no rows cannot establish an empty database.
+A compatible same-version start does not create or alter tables. Shared databases still require the trigger visibility described below. Initialization, migration and takeover require the corresponding write and lock privileges. A permission error, missing revision or table with no rows cannot establish an empty database.
 
 ## State transitions and retry boundaries
 
@@ -254,7 +257,7 @@ Prepare the control table as described above only for an identified shared datab
 3. For **each** transactional write, lock the single `pc_schema_revision` row, check the expected predecessor, then lock existing progress and affected data in that order. Recheck the batch boundary or select only incomplete records by stable business predicates. Commit the change, checks and cursor together. On drift roll back and discard the plan. A matching version alone cannot prevent duplicate batches.
 4. Accept mandatory structure, data, constraints and synchronous indexes before updating `version_num` conditional on its predecessor. Require exactly one affected row. Commit each revision separately on W. Run all blocking chain checks before publishing the last revision. Recheck the committed result and release G. A revision records database acceptance only. Probe the instance separately.
 
-[Guard checks](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/startup_guard.py#L92-L163) verify the original transaction, connection validity, worker session and temporary row 0 before worker writes and commits. On failure stop dispatch and attempt to roll back the worker transaction. Even on success release exclusion by rolling back the guard. Checks cannot retract SQL already sent or replace the next executor's reconciliation.
+Guard checks verify the original transaction, connection validity, worker session and temporary row 0 before worker writes and commits. On failure stop dispatch and attempt to roll back the worker transaction. Even on success release exclusion by rolling back the guard. Checks cannot retract SQL already sent or replace the next executor's reconciliation.
 
 ## Loss of the guard and partial execution
 
@@ -304,7 +307,7 @@ UPDATE pc_artifact_processing_intents
     OR is_dirty <> (dirty_generation > clean_generation)
 ```
 
-**Implementation boundary.** The table below describes the target behavior once replay safety is proven. The [current remote recovery check](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/mysql.py#L1045-L1062) returns `recovery_required` when the locked inspection finds a partially applied sequence with statements remaining. A single restart cannot yet be assumed to complete every interrupted column addition.
+**Replay boundary.** The shared runner can resume a matching prefix of reviewed, persistent additions such as `v1_6_3`. Check the next objects for conflicting definitions or out-of-order changes. Recheck data even when repeating a step would leave the same schema. For an unreviewed partial sequence, return `recovery_required` with the revision, next step and identifiable tables. Keep writers stopped, isolate the former writer and inspect outstanding DDL before reconciling the layout. A complete layout still requires data and index verification.
 
 On the next `powercontext service start`, acquire the lock, exclude conflicting writes and check dependencies in order.
 
@@ -323,13 +326,19 @@ Use the five statements in the linked revision as a baseline. A full schema scan
 
 Check the full layout on revision entry. After each DDL refresh the affected objects and dependencies. Reuse verified metadata for the data-only backfill when the same lock still protects it and external changes are excluded. Reinspect on uncertain dependencies, reconnection, executor change, guard loss or drift. Routine compatible starts run admission checks only. Standalone `verify` still performs full acceptance.
 
+For SQLite startup across multiple revisions, the previous post-check can satisfy the next entry check only on the same locked file and connection. Read `PRAGMA data_version` after `BEGIN IMMEDIATE`. An intervening commit by another connection requires fresh checks. A replaced file or connection stops the run. Always check the new revision before committing it. Independent verification never uses this shortcut.
+
 Compare identical source snapshots on the same backend. Count `SHOW CREATE TABLE` calls per revision and track SQLite `sqlite_schema` and `PRAGMA` separately. Report full scans, targeted reads and elapsed time for both uninterrupted and resumed upgrades. Measure standalone verification separately and check that both runs detect the same schema conflicts and invalid data.
 
 ## Deferred work
 
 Authors explicitly declare rebuildable, resumable work. Everything else runs synchronously regardless of duration. Complete a deferred prerequisite before a later revision uses it or removes its source. Persist required storage and pending work before acceptance. Normally schedule eligible tasks after commit and unlock, alongside service initialization. An independent task can start earlier only once its inputs are committed and validated and later steps cannot conflict. A compatible restart also resumes pending tasks.
 
-Initially limit online work to the [single-Server vector backfill](../docs/operate/vector-backfill.md) for Atomic Memory and Topic Memory on qualified backends. Keep required full-text indexes synchronous. Follow content revisions, deletes and permission changes through cutover. If a second replica is planned, complete the work synchronously or block if unsupported. An explicitly requested unavailable vector or hybrid search returns 503. Minimum service requirements can allow degraded readiness. A required capability keeps the instance unready.
+Initially allow [single-Server vector backfill](../docs/operate/vector-backfill.md) for Atomic Memory and Topic Memory on qualified backends. Required full-text indexes remain synchronous. A degraded instance may serve supported requests. Explicit vector or hybrid requests return 503 while unavailable. A required capability keeps the instance unready. Keep a single Server until both families are ready, even when the instance can already serve traffic.
+
+The CLI requests `include_vector_backfill=true` on the capabilities endpoint. HTTP callers omitting this option retain the previous response shape. Each family reports `absent`, `running`, `verifying`, `failed` or `ready` and a nullable `last_error_code`. Missing information means unknown. Database `status` and `verify` cannot certify online catch-up.
+
+To enable embeddings for the first time on an existing managed database, finish any upgrade with the original profile. Stop writers and run `powercontext server prepare-vectors` with the new profile on the same target. It prepares storage and registers pending work. After `state=prepared`, start one Server with that profile to compute historical embeddings.
 
 ### Writes during backfill
 
@@ -343,7 +352,7 @@ General `server db-migrate` exposes only `status` and `verify`. Both accept an o
 
 ### Read-only command output
 
-The [command implementation](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/server/database_migration.py#L85-L154) separates inspection from verification. Suppose the target package and the database both use revision `v1_6_3`. This example of `status` shows no pending revisions. Data acceptance and service readiness remain unconfirmed.
+The command implementation separates inspection from verification. Suppose the target package and the database both use revision `v1_6_3`. This example of `status` shows no pending revisions. Data acceptance and service readiness remain unconfirmed.
 
 ```json
 {
@@ -362,11 +371,11 @@ The [command implementation](https://github.com/oceanbase/powercontext/blob/ed6e
 | --- | --- |
 | `status.state` | String. The revision chain yields `ready` or `migration_required`. Without a revision record, baseline identification can also yield `uninitialized` or `recovery_required` |
 | `source_revision`, `target_revision` | The source is a raw ID string or `null`. The target is an ID string. A recognized historical baseline may lack a committed revision |
-| `source_migration`, `target_migration`, `pending_migrations` | Nullable source descriptor, target descriptor and ordered array of pending descriptors. A [descriptor](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/builtin/persistence/migrations/revision_names.py#L20-L57) contains strings `revision` and `name`, nullable version string `software_version` and nullable integer `sequence` |
+| `source_migration`, `target_migration`, `pending_migrations` | Nullable source descriptor, target descriptor and ordered array of pending descriptors. A descriptor contains strings `revision` and `name`, nullable version string `software_version` and nullable integer `sequence` |
 | `execution`, `verification` | The current query always returns `unknown` and `not_checked`. Neither establishes executor exit, data integrity or downgrade safety |
 | Successful `verify` | `state` is `ready`, `revision` is the verified ID string, `migration` is its descriptor and `readiness_scope` identifies the scope. General Server verification requires `server` |
 
-A successful query exits 0 even with pending work. Verification exits 0 only on acceptance. Both commands exit 1 on a [handled operational failure](https://github.com/oceanbase/powercontext/blob/ed6e194a7b9f4334652867b847f3e459326034f5/src/powercontext/server/database_migration.py#L457-L479) with `state` set to `blocked`, an `error` code and a `message`. Argument parsing failures also exit nonzero and may lack JSON. Stop automation on unknown errors and retain sanitized diagnostics.
+A successful query exits 0 even with pending work. Verification exits 0 only on acceptance. Both commands exit 1 on a handled operational failure with `state` set to `blocked`, an `error` code and a `message`. Argument parsing failures also exit nonzero and may lack JSON. Stop automation on unknown errors and retain sanitized diagnostics.
 
 ### Actions by error
 
@@ -374,12 +383,16 @@ These errors can arise during startup or diagnostics. Service managers and CLI c
 
 | Code | Next action |
 | --- | --- |
-| `migration_locked`, `maintenance_busy` | On local contention or shared lock timeout, check the original job and wait. Never launch a concurrent writer |
+| `migration_locked`, `maintenance_busy`, `storage_lock_contention` | Check the original job and wait. Never launch a concurrent writer |
+| `storage_connection_unavailable` | Check connectivity and outstanding operations. Reconnect and reread the database before deciding whether to retry |
+| `database_access_denied` | Check the authenticated account, direct grants and metadata access on the selected database |
+| `configuration_invalid` | Check the environment, configuration file and registered paths before connecting |
+| `vector_backfill_requires_single_server` | Keep one Server and check both memory families before starting another replica |
 | `migration_lock_lost`, `schema_changed` | Discard the plan. Check the original attempt and outstanding operations before reinspection |
 | `migration_lock_unsupported` | Check transactions, isolation and independent sessions. Never substitute a local lock |
 | `target_identity_unavailable`, `unknown_baseline`, `incompatible_schema` | Confirm the target, source and definitions. Forbid automatic initialization or forced stamping |
 | `recovery_required` | Establish unfinished maintenance, remote DDL outcomes and data ownership. Resolve conflicts before retrying |
-| `embedding_profile_mismatch` | Restore the matching configuration. Follow the release's storage preparation procedure for first enablement |
+| `embedding_profile_mismatch` | Restore the matching configuration. Use the separate vector preparation procedure for first enablement |
 | `verification_failed` | Remain unready and inspect the failing objects. Revision alone cannot establish success |
 
 ## Privileges and configuration
@@ -392,11 +405,15 @@ This proposal adds no migration opt-in, backup credentials or mandatory wait dur
 | Local initialization and migration | SQLite requires locking and write access to the target file and related directories. Embedded seekDB needs exclusive directory access. Diagnostics must never displace the engine |
 | Shared initialization and takeover | Two independent transactional sessions on one target with autocommit disabled. Support control table and row preparation, row locking and rollback, plus DDL and data changes required by the revisions |
 
+Shared diagnostics and startup require a direct `TRIGGER` grant for the authenticated account. Check `information_schema.SCHEMA_PRIVILEGES` for the exact target database or `information_schema.USER_PRIVILEGES` for a global grant. Prefer a database grant. Role-only, pattern or individual table grants cannot by themselves demonstrate full visibility. If unproven, stop with `database_access_denied` before preparing the lock. PowerContext never grants privileges.
+
 Verify privileges per backend, connection path and revision. Report the failing phase on access errors without automatically elevating privileges. Only instances with migration permissions can initiate or take over shared upgrades.
 
 ## Core and updater contract
 
 [CLI proposal #3373](https://github.com/oceanbase/powercontext/pull/3373) and [updater #3314](https://github.com/oceanbase/powercontext/pull/3314) cover package and service orchestration. The updater checks target package compatibility, stops writers, replaces packages, starts services and waits. Core alone decides, executes and verifies migrations. The updater cannot depend on a separate migration job or private Core backups. Warn before the first database write on every backend without prompting for confirmation.
+
+**Current Ops boundary.** Managed installation and runtime repair still use read-only admission. A supported older layout can return `database_migration_required` and block an automatic start. Keep that check. With writers stopped, use the owning deployment's supported Core startup path to migrate and then repeat admission. This proposal does not enable unattended package replacement for a pending migration.
 
 Automation must correlate the startup attempt, target instance and database. Report the confirmed revision, phase, last known progress, failure reason and allowed next action separately. Report unknown when evidence is missing. Consumers use structured results and exit status. Never parse illustrative terminal text. Query success, database acceptance and service readiness are independent.
 
@@ -469,7 +486,7 @@ First startup may require DDL privileges and a long maintenance window. Existing
 
 # Unresolved questions
 
-- Which local managers can reliably deliver startup events tied to the current process? How should they retain sanitized failure reasons after an abrupt exit and expire obsolete events?
+- Which manager and platform combinations preserve the attempt and process identity across a controller crash or a managed restart?
 - Which engine versions, proxy paths and DDL operations expose enough evidence to exclude late writes and permit safe replay?
 - Which supervisors let the job continue after the terminal exits? How should the controller locate the original attempt when process state is unknown?
 - Which release information identifies the target Core startup contract to updaters? Until both sides agree, unknown combinations must stay out of automatic package replacement.
