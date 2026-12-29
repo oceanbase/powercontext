@@ -28,42 +28,55 @@ Profile should retain the contact preference and its evidence.
 
 # Guide-level explanation
 
-## 1. Enable attributes once through the configuration API
+## 1. Set the default Profile policy once
 
-An administrator sets shared parameters with `PUT /v1/config` from the
-[unified configuration proposal #3366](https://github.com/oceanbase/powercontext/pull/3366).
-Set `profile_attributes` to `true` to use built-ins such as `occupation` and `communication_preference`.
-This example replaces the built-in set with three business fields. The examples use `items` to illustrate
-a batch of parameters. The configuration API owns the final message envelope.
+Servers and Workers connected to the same primary database share one default policy. An administrator
+reads it first. Before the first write, the response contains these defaults.
 
 ```http
-PUT /v1/config
-Content-Type: application/json
+GET /v1/profile/default-policy
+```
 
+```json
 {
-  "items": [
-    {
-      "name": "profile_attributes",
-      "level": "global",
-      "value": {
-        "contact_channel": {
-          "description": "The customer's stated usual contact channel. A one-time exception leaves the long-term preference unchanged.",
-          "type": "enum",
-          "values": ["sms", "phone", "email"]
-        },
-        "budget": {"description": "The customer's stated budget for buying a car, in yuan", "type": "integer"},
-        "visit_availability": "Times the customer explicitly says are convenient for home visits"
-      }
-    }
-  ]
+  "version": 0,
+  "enabled": false,
+  "attributes": true,
+  "lock_on_set": true,
+  "on_invalid_output": "block"
 }
 ```
 
-A description alone defines a string attribute. Check the saved map with
-`GET /v1/config?name=profile_attributes&level=global`. Once instances refresh, personal Scopes created by
-dual writes share these definitions. Values and evidence stay separate for each person. Existing personal
-Scopes can opt in through their Profile policies. No file distribution, restart or per-customer template is
-required. Existing model and scheduling settings still apply.
+For built-ins such as `occupation` and `communication_preference`, submit
+`{"expected_version":0,"enabled":true}`. The example below uses three business fields shared by sales
+and support. Choose one of these two initial writes. Both assume version 0.
+
+```http
+PUT /v1/profile/default-policy
+Content-Type: application/json
+
+{
+  "expected_version": 0,
+  "enabled": true,
+  "lock_on_set": true,
+  "on_invalid_output": "block",
+  "attributes": {
+    "contact_channel": {
+      "description": "The customer's stated usual contact channel. A one-time exception leaves the long-term preference unchanged.",
+      "type": "enum",
+      "values": ["sms", "phone", "email"]
+    },
+    "budget": {"description": "The customer's stated budget for buying a car, in yuan", "type": "integer"},
+    "visit_availability": "Times the customer explicitly says are convenient for home visits"
+  }
+}
+```
+
+Success returns `200` and the complete policy with `version: 1` in place of `expected_version`.
+A description alone defines a string attribute. Personal Scopes created by subsequent subject dual writes
+use these fields from the first message. Each person has separate values and evidence. No service restart,
+file distribution or per-person setup is required. Existing personal Scopes can opt in through their own
+Profile policies. Model and scheduling settings stay unchanged.
 
 ## 2. Collect sales and support conversations for one person
 
@@ -299,15 +312,15 @@ the original conversations and the existing summary.
 
 ## Interfaces and versions
 
-Paths below are relative to `/v1`. Deployment settings depend on the configuration API proposed in #3366.
-The attribute `PATCH` is the new business route. Field configuration, structured generation and v2 responses
-are proposed extensions. See [Generate and review Scope profiles](../docs/workflows/use-profiles.md)
-for existing text-only behavior.
+Paths below are relative to `/v1`. Profile provides three new operations, `GET` and `PUT` for the default
+policy and `PATCH` for personal attributes. The existing personal policy gains `attributes`, `flush` accepts
+optional `initial_sources`, and reads support v1 and v2. See
+[Generate and review Scope profiles](../docs/workflows/use-profiles.md) for existing text-only behavior.
 
 | Operation | Input and access | Success |
 | --- | --- | --- |
-| `GET /config` | `server.observe` or `server.admin`. Filter by `name` and `level` | 200 with saved values and the shared `revision` |
-| `PUT /config` | `server.admin`. Submit the parameters to change in one batch | 200 with the result and the values saved by this request |
+| `GET /profile/default-policy` | `server.observe` or `server.admin`. No request body | 200 with the complete default policy and its `version` |
+| `PUT /profile/default-policy` | `server.admin`. Submit `expected_version` and the settings to change | 200 with the complete saved default policy |
 | `POST /scopes/{scope_id}/subject-sources` | Business Scope. Require `subject_key` and `content`, write access to both Scopes and `server.admin` for a new binding | 201 with the personal Scope ID and two Sources |
 | `GET /scopes/{scope_id}/profile-policy` | Personal Scope, `scope.read` | 200 with the policy and its `version`. A missing policy returns 404 |
 | `PUT /scopes/{scope_id}/profile-policy` | Personal Scope, `scope.admin` | 200 with the updated policy |
@@ -324,71 +337,51 @@ Repeating the same conversation request can create another Source pair.
 
 ## Field definitions and overrides
 
-### Reading and updating shared settings
+### Reading and updating the deployment default
 
-Register three `runtime` parameters with `global` scope and `dynamic` activation in unified configuration.
-Instances using the same primary database share the values. Omit `config_id`. Administrators can use the
-configuration UI or the same API. Store only field rules and switches here. Send personal values through the Profile API.
+`GET /v1/profile/default-policy` reads from the primary database. If the default row is absent, return
+version 0 as shown in the guide without inserting a row. A failed read returns an error. Only a confirmed
+absence yields the initial defaults. `PUT /v1/profile/default-policy` requires at least one setting.
+Omitted settings retain their saved values or the initial defaults on creation. Store only rules and
+switches here. Personal values go through the Profile API.
 
-| Parameter | Default | Values and purpose |
+| Field | Request rule | Meaning |
 | --- | --- | --- |
-| `profile_attributes` | `false` | `false` starts new personal Scopes in text mode, `true` selects built-ins, and a nonempty object supplies the complete field map |
-| `profile_lock_on_set` | `true` | Boolean, shortened to `lock_on_set` below. Controls automatic locking on a business `set` |
-| `profile_on_invalid_output` | `"block"` | `"block"` retains the failed window for retry. `"skip"` consumes it. Applies only to invalid structured output during normal Profile generation |
+| `expected_version` | Required nonnegative integer | Use `0` for creation, then the default policy version just read |
+| `enabled` | Boolean, default `false` | Deployment switch for structured Profiles. Turning it off retains field definitions and personal selections. Scheduling and review settings stay unchanged |
+| `attributes` | Default `true` or a nonempty field map | `true` selects built-ins. An object replaces the complete map. Use `enabled` to disable. Reject `false` here |
+| `lock_on_set` | Boolean, default `true` | Lock assigned keys by default on a business `set` |
+| `on_invalid_output` | Default `"block"` or `"skip"` | Retain the window for retry or skip the actual dispatched window on invalid output during normal structured generation |
+| `version` | Response only, nonnegative integer | The default policy version, independent of personal policy versions and Profile revisions |
 
 The built-ins are `name`, `occupation`, `location`, `language`, `interests` and `communication_preference`,
-all strings. To leave new assignments unlocked by default and allow invalid output to be skipped, an
-administrator can update just two parameters.
+all strings. Starting with version 1 from the guide, use this request to leave new assignments unlocked
+by default and allow invalid output to be skipped.
 
 ```http
-PUT /v1/config
+PUT /v1/profile/default-policy
 Content-Type: application/json
 
-{
-  "items": [
-    {"name": "profile_lock_on_set", "level": "global", "value": false},
-    {"name": "profile_on_invalid_output", "level": "global", "value": "skip"}
-  ]
-}
+{"expected_version":1,"lock_on_set":false,"on_invalid_output":"skip"}
 ```
 
-The three fields remain in place. Query `GET /v1/config?name=profile_on_invalid_output&level=global`.
-This response excerpt assumes the shared revision was 10 before both settings changed in one batch,
-taking it to 11.
+The response has `version=2` and retains all three fields and the enabled state. Pause structured
+Profiles with `{"expected_version":2,"enabled":false}`. Resume with
+`{"expected_version":3,"enabled":true}` to keep using the same three fields. To edit definitions, read
+the full map, edit it and send the entire `attributes` object. Sending only `budget` removes the other two
+fields. Use `attributes: true` to return to built-ins.
 
-```json
-{
-  "items": [
-    {"name": "profile_on_invalid_output", "level": "global", "value": "skip", "is_explicit": true, "revision": 11}
-  ]
-}
-```
+Validate and save the whole policy in one transaction. The first insert sets version 1. Each subsequent
+successful write increments it once. Only one concurrent creator or writer using the same version can win.
+A version conflict returns 409. Read again before deciding whether to resubmit. Unknown members, empty
+updates, `null`, wrong types and invalid definitions return 422 with the offending location. Insufficient
+permissions return 403. Failed writes leave values and version unchanged. Clients cannot specify
+`policy_key` or `scope_id`.
 
-`PUT` changes only the submitted parameters and requires no version number. The last successful commit
-wins for each parameter. To edit `profile_attributes`, read the current map and submit the complete edited
-map. Omitted fields are removed. Duplicate parameters, unknown settings, wrong types, invalid definitions
-or invalid switch values return 422 with the offending key. The batch leaves all values and the revision
-unchanged. Insufficient permissions return 403.
-
-`lock_on_set` affects only future `set` operations in `PATCH`. With `false`, new keys start unlocked and existing
-keys keep their lock state. An explicit `lock` or `unlock` for the same key takes precedence. With the default
-enabled, the next ordinary `set` locks a previously unlocked budget again. Neither switch can be overridden
-in `profile-policy`, a field definition or an individual Profile request.
-
-### When replicas adopt a change
-
-`GET` reads saved values from the primary database. Each process refreshes its whole snapshot as specified
-in #3366. Replicas may still be catching up after a successful save. Pin a snapshot at request start or
-task dispatch. Workers use the dispatched values. Generation holds no configuration row locks and does
-not query the database per field.
-
-Recheck relevant settings in the short transaction that creates a personal policy, writes a Profile,
-submits a candidate or advances a cursor. Make the check and write atomic with respect to changes to
-those settings. For example, instance A changes `skip` to `block` while B is about to skip under an
-older snapshot. If A commits first, B returns `conflict`,
-retains the window and processes it after refresh. A relevant configuration conflict on a business write
-returns 409. Unrelated shared revision changes do not block the commit. If verification fails, leave data
-and progress unchanged and never fall back to local defaults.
+`lock_on_set` affects only subsequent `set` operations in `PATCH`. With `false`, new keys start unlocked
+and existing keys keep their lock state. Explicit `lock` or `unlock` takes precedence for that key.
+With the default enabled, the next ordinary `set` locks an unlocked budget again. Personal policies,
+field definitions and individual Profile requests cannot set `lock_on_set` or `on_invalid_output`.
 
 ### Field validation
 
@@ -411,18 +404,26 @@ No implicit conversion applies. Both `"300000"` and `true` are invalid for an in
 Arrays and nested objects cannot be attribute values. Shared settings and personal policies use the same
 field validation. Errors return 422 and identify the offending key. Neither entry point caps the field count or imposes a token budget on field definitions.
 
-### Field selection for a personal Scope
+### How a personal Scope selects fields
 
-A dual write that creates a personal Scope records the subject key and field selection in the same
-transaction. Store `attributes: true` when the deployment enables structured Profiles and `attributes: false`
-otherwise. Targeting an existing Scope leaves its policy intact.
+Check `enabled` in the default policy, then `attributes` in the personal policy. Both must allow structured
+Profiles. Choose one complete field set in this order, **personal map > default policy map > built-ins**.
 
-An existing personal Scope’s policy takes precedence. A saved selection of `true` follows the deployment
-field map and uses built-ins in the absence of a custom map. For example, after changing the deployment’s
-`profile_attributes` to `false`, new personal Scopes default to text. Scopes with a saved selection of
-`true` use built-ins. To disable one, set `false` explicitly in its policy.
+| Default policy | Personal `attributes` | Effective behavior |
+| --- | --- | --- |
+| `enabled=false` | Any | Pause structured Profiles while retaining all definitions and selections |
+| `enabled=true` | `false` or no selection | Disable structured Profiles for this Scope |
+| `enabled=true` | `true` | Follow the default map. Use built-ins if `attributes` in the default policy is `true` |
+| `enabled=true` | Nonempty map | Use only this personal map. Edits to the default map have no effect on it |
 
-An administrator reads the policy first. Assume `S_EXISTING` has policy version 5 and should retain human review.
+When `subject-sources` creates a personal Scope, create its policy in the dual-write transaction with the
+subject key and `attributes: true`. The first message can use the current default policy without a second
+setup request. Personal Scopes created this way while the feature is off use text mode first and follow
+the default when enabled. Store the selection without copying the map. Binding an existing Scope keeps
+its selection. Pre-upgrade policies retain text mode until explicitly enabled.
+
+An administrator first reads `GET /v1/scopes/S_EXISTING/profile-policy`. Suppose the personal policy is
+at version 5. To use all three default fields while retaining human review, submit the following request.
 
 ```http
 PUT /v1/scopes/S_EXISTING/profile-policy
@@ -441,13 +442,12 @@ Content-Type: application/json
 | `generation_enabled` | Yes | Controls normal generation. It neither starts background scheduling nor restricts authorized direct assignments |
 | `activation_mode` | No | Defaults to `automatic`. Explicitly pass `review_required` to retain review |
 | `expected_version` | Yes | Send `0` for a new policy or the latest `version` for an existing one. Generation may also change the policy version |
-| `attributes` | No | Omit to retain the selection. Use `true` for deployment fields (built-ins without a map), a map for a complete override, or `false` to disable. Reject `null` |
+| `attributes` | No | Omit to keep the selection. On manual creation omission means `false`. Use `true` to resume following, a nonempty map for a full override, or `false` to disable. Reject `null` |
 
-The policy response includes the stored `attributes` selection alongside existing fields. The example returns
-`version=6` on success. If the deployment defines only `budget`, the server extracts the budget for this user.
-
-Another user, `S_OTHER`, has policy version 2 and uses automatic publication. The following request
-replaces `budget` with home visit times for this user alone. Both users still share `lock_on_set` and `profile_on_invalid_output`.
+The response reports the saved selection in `attributes`, returning `false` for old rows without a selection.
+The example returns `version=6` and
+`attributes: true`. Another user, `S_OTHER`, has personal policy version 2 and automatic publication.
+The following request extracts only home visit times for this user.
 
 ```http
 PUT /v1/scopes/S_OTHER/profile-policy
@@ -463,14 +463,45 @@ Content-Type: application/json
 }
 ```
 
-A policy created automatically by a dual write already has a version and cannot be overwritten using
-`expected_version=0`. This version guards policy changes only. Use the Profile's `ETag` for conditional
-writes and the Candidate's own version for review.
+The personal policy for `S_OTHER` is now at version 3. If the administrator narrows the default map to
+`budget` alone, the next generation extracts only the budget for `S_EXISTING` and still extracts only
+home visit times for `S_OTHER`. If the latter is still at version 3, restore inheritance with this request.
 
-Reuse a unique subject route when enabling attributes. If several subject keys point to the same Scope,
-return 409 without modifying the policy. Separate the material by user first. Applications using ordinary Sources need no route. Record the subject key
-on first dual-write binding and reject both writes with 409 on a subsequent mismatch. Keep group chats and historical
+```http
+PUT /v1/scopes/S_OTHER/profile-policy
+Content-Type: application/json
+
+{"generation_enabled":true,"activation_mode":"automatic","expected_version":3,"attributes":true}
+```
+
+Both users share `lock_on_set` and `on_invalid_output`. A policy created by a dual write already has a
+version and cannot be overwritten with `expected_version=0`. Use the current personal version for personal
+edits and the default version for default edits. Use the Profile's `ETag` for conditional writes and the
+Candidate's own version for review.
+
+When targeting an existing Scope without a policy, the dual write creates or reuses a subject route and
+leaves the policy absent. Personal policy `GET` still returns 404. On the first choice to follow or override,
+record the unique route's subject key. Several subject keys pointing to that Scope return 409 and leave the
+policy unchanged. Ordinary Sources require no route. For a Scope with a structured selection but no binding,
+record the subject key in its first dual-write transaction. A subsequent mismatch returns HTTP 409 and rejects
+both writes. Check the recorded key even while the default policy is paused. Keep group chats and historical
 data of uncertain attribution in text mode.
+
+### How replicas use the same policy
+
+One primary database holds one default policy. New operations that need policy resolution read both
+policies by key at execution or dispatch. `PATCH` checks permissions and then the idempotency receipt.
+An exact retry returns the original result. Receipt replay and historical reads require no default
+policy resolution. Workers use the dispatched values. Hold no database locks
+during inference and issue no per-field queries. Editing the default writes one row without scanning Scopes.
+
+Atomically recheck relevant settings and versions in the short transaction that creates a personal policy,
+commits a Profile or candidate, approves a proposal or advances a cursor. Cover races with the first insert
+of a missing default. When versions change, compare the settings actually used. An unrelated default map
+edit leaves a personal override valid. If instance A commits a switch from `skip` to `block` first, B cannot
+skip a window under its old policy. Its `flush` returns `conflict`, retains the cursor and rereads the policy.
+A relevant conflict on a business write or approval returns 409. If verification fails, do not write or
+advance the cursor.
 
 ## Generation results and progress
 
@@ -540,7 +571,7 @@ exceed the model context, use the existing budget error path. Keep all fields an
 
 ### Invalid structured model output
 
-`profile_on_invalid_output` applies only to format failures in a complete final response from normal
+`on_invalid_output` applies only to format failures in a complete final response from normal
 `profile.generate_structured` runs. Examples include unparseable JSON, missing required members, wrong types or enum values, unknown
 fields, updating and removing the same key, or a missing required evidence list. The same rules apply to
 automatic publication and review. Both modes discard the entire output, including readable Markdown and
@@ -879,14 +910,15 @@ fields, removes retired ones and reassesses changed definitions, using `null` fo
 Do not carry over an old summary when a field disappears or changes meaning or type. Direct assignments
 do not recompute analysis. Configuration changes preserve locked keys as well as external values, withdrawals
 and their sources. New definitions cannot coerce existing values. Validate later `set` operations against
-the current type and continue to allow `remove`. Changing only `lock_on_set` or `profile_on_invalid_output` leaves
+the current type and continue to allow `remove`. Changing only `lock_on_set` or `on_invalid_output` leaves
 definitions and pending proposals intact.
 
-With an existing v2 Profile, setting `attributes: false` in the personal Scope policy pauses structured
-publication and retains the last revision.
-The `flush` result is `disabled` and new material stays unconsumed until reactivation. Scopes without a v2
-Profile use text mode when disabled. Published v1 history remains readable. Activation preserves the cursor.
-Old prose alone cannot serve as attribute evidence.
+Setting `enabled=false` in the default policy applies to all personal Scopes, including those with
+custom fields. Personal `attributes: false` affects only that person. Both preserve published Profiles
+and never switch to built-ins. New attribute `PATCH` requests return 409. With an existing v2 Profile,
+`flush` returns `disabled`, preserving new material and the cursor until reactivation. Scopes without v2
+can still generate text under their existing policies. Published v1 history remains readable. Activation
+preserves the cursor. Old prose alone cannot serve as attribute evidence.
 
 If historical conversations were already processed without producing a Profile, for example because the text
 model always returned `content=null`, select the initial evidence explicitly.
@@ -912,26 +944,62 @@ the normal cursor unchanged.
 
 ### Storage and upgrades
 
-| Storage | Change and responsibility |
-| --- | --- |
-| `pc_config_parameters` and `pc_config_head` | Depend on shared storage from #3366. Register three global parameters at initialization or upgrade. Commit values, explicit assignment flags and the shared revision together. No dedicated Profile configuration table is needed |
-| `pc_profile_policies` | Add nullable `attribute_config` for the personal Scope selection, optional override and known subject key. Existing null rows retain text behavior. Do not copy the shared field map |
-| `pc_artifacts`, existing lineage and Candidate storage | Reuse existing tables. Persist `locked`, each key's evidence cutoff and the last effective business receipt reference with the Profile revision. Restart and archive recovery preserve these independently of current settings |
+Change only `pc_profile_policies`, adding `policy_key` and `attribute_config`. Default and personal policies
+share this table. No new table, change to `pc_scope_settings` or special Scope is required. The types below
+illustrate OceanBase in MySQL mode.
 
-Track shared, personal policy and Profile revisions independently. A shared configuration edit requires no
-scan or rewrite of personal Scopes. Use cumulative migration `000`, keeping both migration chains and archive
-recovery in sync. Markdown retains its 256 KiB limit. Existing storage and reference constraints apply.
-Support both formats in OpenAPI, the SDK, Dashboard and historical reads. Upgrade readers and writers before
-activation and reject incompatible older writers. The design adds no label tables, separate configuration
-Artifacts or per-attribute versions.
+| Column | Type and change | Default row | Personal row |
+| --- | --- | --- | --- |
+| `policy_key` | New `VARCHAR(262)`, non-null primary key | Fixed `default`, at most one row | `scope:` plus the original Scope ID, at most 6 + 256 characters |
+| `scope_id` | `VARCHAR(256)`, primary key becomes a nullable unique key, retain the foreign key | Must be `NULL` | Must reference a real Scope, at most one row per Scope |
+| `attribute_config` | New nullable `MEDIUMTEXT` storing a validated JSON object | Required, holds `enabled`, `attributes`, `lock_on_set` and `on_invalid_output` | Personal `attributes` and known `subject_key`. Legacy rows may contain `NULL` |
+| `generation_enabled` | Keep non-null boolean | Fixed `false`, never scheduled | Personal switch for normal generation |
+| `activation_mode` | Keep `VARCHAR(32)` | Fixed `automatic`, ignored for review | `automatic` or `review_required` |
+| `pending_candidate_id` | Keep nullable column and composite candidate foreign key with `scope_id` | Must be `NULL` | Can reference only this person's pending candidate |
+| `version` | Keep positive `BIGINT` | Increments independently, starts at 1 on creation | Existing personal policy concurrency control |
+| `updated_at` | Keep `DATETIME(6)` | Default policy commit time | Personal policy commit time |
+
+Writers derive `policy_key` from row purpose and the original ID using existing exact identifier comparisons.
+Enforce mutually exclusive row shapes with database constraints. Even a Scope named `default` uses
+`scope:default`. Deleting a Scope still cascades to its own policy and preserves the default row.
+Scheduling, pending review lists and personal policy queries use only real Scopes. The default row's
+`generation_enabled=false` is independent of `enabled` in its JSON.
+
+Suppose the guide's configuration has just been saved and the first messages for `U1` and `U2` have been
+dual-written. These rows show the state before generation, abbreviating the default map for readability.
+
+| `policy_key` | `scope_id` | `attribute_config` | `version` |
+| --- | --- | --- | --- |
+| `default` | `NULL` | All four settings from the guide, including complete definitions of all three fields | 1 |
+| `scope:S_U1` | `S_U1` | `{"attributes":true,"subject_key":"U1"}` | 1 |
+| `scope:S_U2` | `S_U2` | `{"attributes":true,"subject_key":"U2"}` | 1 |
+
+**Migration and recovery**
+
+- Follow the [database migration procedure](../docs/operate/database-migrations.md) with cumulative migration
+  `000`. Keep both migration chains, snapshots and recovery layouts aligned. Stop writes, take a backup,
+  add both columns and derive `policy_key` from each original `scope_id`. Leave `attribute_config` as `NULL`
+  for old rows. Verify unique keys, add a unique index on `scope_id` and move the primary key to
+  `policy_key` before allowing a nullable `scope_id`. Verify constraints and foreign keys.
+- Upgrades create no default row and preserve old switches, versions, timestamps, pending references and
+  cursors. Verify row counts and references before enabling the new readers and writers. The primary key
+  change may rebuild the table. Estimate migration time and temporary space and prevent older writers from
+  continuing to write.
+- Restore the default policy with the full database. A personal Scope export includes only its own policy
+  and `attribute_config`. Derive the key from the target Scope on import. Treat a missing column in an old
+  bundle as `NULL`. Imports cannot overwrite the target default. Revalidate inherited settings against the
+  target policy before the next publication or approval.
+- Reuse `pc_artifacts`, lineage and Candidate tables. Store `locked`, each key's evidence cutoff and the
+  last effective business receipt reference with each Profile revision. Restart and recovery retain these
+  independently of current settings. Markdown retains its 256 KiB limit. Existing storage and reference
+  constraints apply. Support both Profile formats in OpenAPI, the SDK, Dashboard and historical reads.
 
 ## Acceptance scenarios
 
-1. Unselected Scopes retain text behavior. Built-in fields need no additional setup. Two users sharing one
-   configuration see only their own material.
-   On OceanBase, write a batch on one instance, read it on another and dispatch after refresh. Test map
-   replacement, switch-only updates, personal overrides, invalid batch rollback and permissions. Large field
-   maps can be saved. Exhausting the model context leaves inputs unconsumed.
+1. On OceanBase, read version 0 before creation. Verify a single winner for concurrent creates and
+   same-version updates. Read and dispatch on a second instance. Test permissions, invalid writes, map
+   replacement, personal overrides, resumed inheritance, the first message, pause and resume. Two people
+   share fields with separate evidence. Large maps can be saved. Exhausting model context consumes no inputs.
 2. Ingest the same user through sales and support. Inspect distinct original passages for each field.
    A target subject mismatch prevents both writes. Enabling attributes on a multi-subject Scope fails
    without altering the policy.
@@ -951,7 +1019,9 @@ Artifacts or per-attribute versions.
    late imports and upstream deduplication. Check eligibility by the new record's position. During review, a
    manual replacement or lock change alone prevents stale approval. Retrying can process other fields in
    the same conversation.
-7. Exercise first generation after prior consumption, configuration changes, old-client write protection,
+7. Migrate policies with pending candidates on OceanBase. Verify one unscheduled default row that
+   survives Scope deletion. Personal imports cannot replace the default. A full restore retains it.
+   Exercise first generation after prior consumption, configuration changes, old-client write protection,
    historical restoration and readback after upgrade and restart.
    Reordering fields preserves history, evidence and pending proposals. After another instance switches
    from `skip` to `block`, a stale task cannot skip a failed window.
