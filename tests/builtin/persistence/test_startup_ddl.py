@@ -48,9 +48,31 @@ def runner():
 def test_interrupted_additions_resume_from_every_registered_prefix(runner, revision):
     source = runner.bundle.revisions[runner.bundle.revisions.index(revision) - 1]
     assert mysql._reviewed_additions(runner.schema, revision)
-    for layout in runner.schema._prefixes[revision]:
+    statements = runner.schema.statements(revision)
+    for position, layout in enumerate(runner.schema._prefixes[revision]):
         recovery = runner._startup_recovery(layout, source, locked=True)
-        assert recovery == runner.schema.recovery(layout, source)
+        # The v1_6_3 UPDATE leaves no schema change. Until the next DDL
+        # appears, both sides of that interrupt must resume at the UPDATE.
+        resume = position - 1 if position and statements[position - 1].startswith("UPDATE ") else position
+        assert recovery.revision == revision
+        assert recovery.pending_statements == statements[resume:]
+
+
+def test_startup_rechecks_an_added_column_even_when_the_old_layout_still_matches(runner):
+    before = runner.schema.required(_SOURCE)
+    columns = before["tables"][_TABLE]["columns"]
+    columns["is_requested"] = runner.schema.required(_TARGET)["tables"][_TABLE]["columns"]["is_requested"]
+    runner.schema.verify(before, _SOURCE)
+    observed = runner._startup_recovery(before, _SOURCE, locked=False)
+    assert observed.revision == _TARGET
+    assert observed.pending_statements == runner.schema.statements(_TARGET)[1:]
+    assert runner._startup_recovery(before, _SOURCE, locked=True) == observed
+
+    # A compatible extension can still conflict with the pending column.
+    columns["is_requested"]["nullable"] = True
+    runner.schema.verify(before, _SOURCE)
+    with pytest.raises(MigrationError, match="recovery_required"):
+        runner._startup_recovery(before, _SOURCE, locked=True)
 
 
 @pytest.mark.parametrize(
@@ -136,7 +158,7 @@ def test_reflection_refreshes_changed_table_and_foreign_keys_only(runner):
     sql = runner.schema.statements(_TARGET)[0]
     reuse = runner.schema.reusable_tables(initial, _TARGET, sql)
     actual = mysql.mysql_inventory(connection, reuse=reuse)
-    assert reads == ["parent", _TABLE, "child"]
+    assert sorted(reads) == sorted(["parent", _TABLE, "child"])
     assert "is_requested" in actual["tables"][_TABLE]["columns"]
     assert actual == mysql.mysql_inventory(connection)
 
@@ -224,16 +246,22 @@ def test_interrupted_index_waits_or_rechecks_duplicate_before_one_replay(runner,
     assert not list(events)
 
 
-@pytest.mark.parametrize("state", ["available", "unavailable", "index_error", "unknown", "", None])
+@pytest.mark.parametrize("state", ["available", "unavailable", "index_error"])
 def test_index_readiness_uses_engine_state_not_visibility_or_user_comment(state):
     work = Mock()
     row = {"Key_name": "ix", "Visible": "YES", "Index_comment": "available", "Comment": state}
     work.exec_driver_sql.return_value.mappings.return_value = [row]
-    if state in {"unknown", "", None}:
-        with pytest.raises(MigrationError, match="recovery_required"):
-            mysql._index_status(work, _TABLE, "ix")
-    else:
-        assert mysql._index_status(work, _TABLE, "ix") == state
+    assert mysql._index_status(work, _TABLE, "ix") == state
+
+
+@pytest.mark.parametrize(
+    "row", [{"Comment": "available"}, {"Key_name": "ix", "Comment": "unknown"}, {"Key_name": "ix", "Comment": None}]
+)
+def test_incomplete_index_metadata_cannot_authorize_replay(row):
+    work = Mock()
+    work.exec_driver_sql.return_value.mappings.return_value = [{**row, "Visible": "YES", "Index_comment": "available"}]
+    with pytest.raises(MigrationError, match="recovery_required"):
+        mysql._index_status(work, _TABLE, "ix")
 
 
 @pytest.mark.parametrize(
@@ -297,13 +325,6 @@ def test_index_acceptance_groups_new_and_changed_keys_by_table():
     rows.pop(1)
     with pytest.raises(MigrationError, match=r"recovery_required.*docs.*changed"):
         verify_indexes(connection, expected, previous=previous)
-
-
-def test_incomplete_index_metadata_cannot_authorize_replay():
-    work = Mock()
-    work.exec_driver_sql.return_value.mappings.return_value = [{"Comment": "available"}]
-    with pytest.raises(MigrationError, match="recovery_required"):
-        mysql._index_status(work, _TABLE, "ix")
 
 
 def test_unavailable_unique_index_blocks_alembic_stamp_until_retry(runner, monkeypatch):

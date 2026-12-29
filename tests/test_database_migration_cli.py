@@ -80,10 +80,17 @@ def _configure(
     return database, helpers
 
 
-def _invoke(command: typer.Typer, action: str, tmp_path: Path, *options: str, prompt_input: str | None = None):
+def _invoke(
+    command: typer.Typer,
+    action: str,
+    tmp_path: Path,
+    *options: str,
+    bundle: str = "artifacts",
+    prompt_input: str | None = None,
+):
     return CliRunner().invoke(
         command,
-        [action, "--bundle", "artifacts", "--env-file", str(tmp_path / "deployment.env"), *options],
+        [action, "--bundle", bundle, "--env-file", str(tmp_path / "deployment.env"), *options],
         input=prompt_input,
     )
 
@@ -237,7 +244,7 @@ def _record_pending_run(path: Path, token: str) -> None:
     )
 
 
-def test_topic_bundle_retains_specialized_plan_apply_verify(tmp_path, monkeypatch):
+def test_topic_domain_helpers_plan_apply_and_verify(tmp_path, monkeypatch):
     database, command = _configure(tmp_path, monkeypatch)
     database.parent.mkdir(parents=True)
     with sqlite3.connect(database) as connection:
@@ -245,8 +252,8 @@ def test_topic_bundle_retains_specialized_plan_apply_verify(tmp_path, monkeypatc
         connection.execute(
             "INSERT INTO pc_topic_memory_work_budgets VALUES ('scope','topic-memory-source-window',0,2,'old',3,9,1000,'')"
         )
-    options = ["--bundle", "topic-memory-recovery"]
-    planned = _invoke(command, "plan", tmp_path, *options)
+    bundle = "topic-memory-recovery"
+    planned = _invoke(command, "plan", tmp_path, bundle=bundle)
     assert planned.exit_code == 0, planned.output
     plan = json.loads(planned.output)
     assert plan["state"] == "migration_required" and plan["server_ready"] is False
@@ -254,17 +261,17 @@ def test_topic_bundle_retains_specialized_plan_apply_verify(tmp_path, monkeypatc
         command,
         "apply",
         tmp_path,
-        *options,
         "--backup",
         "auto",
         "--plan-id",
         plan["plan_id"],
         "--yes",
         "--maintenance-confirmed",
+        bundle=bundle,
     )
     assert applied.exit_code == 0, applied.output
     assert json.loads(applied.output)["backup_state"] == "completed"
-    verified = _invoke(command, "verify", tmp_path, *options)
+    verified = _invoke(command, "verify", tmp_path, bundle=bundle)
     assert verified.exit_code == 0, verified.output
     assert json.loads(verified.output)["state"] == "ready"
     with sqlite3.connect(database) as connection:

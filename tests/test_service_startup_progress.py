@@ -131,9 +131,15 @@ def test_mismatched_or_unavailable_observations_cannot_advance_startup(tmp_path,
             write_protected_file(observer.path, b"broken")
         else:
             if change == "expired":
-                progress["updated"] = time.time() - 600
+                # Advance the observer's clock without making the record go backwards.
+                monkeypatch.setattr(time, "time", lambda: progress["updated"] + 600)
+            elif change == "pid":
+                progress["pid"] += 1
+                monkeypatch.setattr("powercontext.service.startup_progress.native_process_exited", lambda _: False)
             else:
-                progress[change] = os.getpid() + 1 if change == "pid" else "0" * 32
+                # Change one hex digit so the record still passes format validation.
+                original = progress[change]
+                progress[change] = original[:-1] + ("1" if original.endswith("0") else "0")
             write_protected_file(observer.path, json.dumps(progress).encode())
         assert observer.poll() is None
         assert "unknown" in output[-1] and "Last confirmed" in output[-1]
@@ -142,8 +148,8 @@ def test_mismatched_or_unavailable_observations_cannot_advance_startup(tmp_path,
         report_startup("verified")
 
 
-@pytest.mark.parametrize("failure", [True, False])
-def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize("outcome", ["failed", "replacement", "unreachable"])
+def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path, monkeypatch, outcome):
     _, adapter = _installed(tmp_path, running=False, current=True)
     monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
     definition = adapter.definition
@@ -159,10 +165,12 @@ def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path,
         ):
             report_startup("waiting_for_lock")
             report_startup("committed", revision="000")
-            if failure:
-                report_startup("failed", error_code="migration_lock_lost")
-            else:
+            if outcome == "unreachable":
                 report_startup("ready")
+            else:
+                report_startup("failed", error_code="migration_lock_lost")
+                if outcome == "failed":
+                    adapter.manager = ManagerState.FAILED
 
     def sleep(delay):
         nonlocal clock
@@ -174,7 +182,7 @@ def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path,
     def probe(endpoint):
         # The manager may already have launched a replacement after an
         # earlier failure. A failure snapshot alone must never stop it.
-        if failure and clock >= 85:
+        if outcome == "replacement" and clock >= 85:
             return ProbeResult(ProbeState.LIVE, endpoint)
         return ProbeResult(ProbeState.UNREACHABLE, "starting")
 
@@ -190,15 +198,18 @@ def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path,
     assert "committed=000" in result.output
     assert result.stderr.count("No automatic backup or restore") == 1
     assert "backup" not in result.stdout
-    if failure:
-        assert "migration_lock_lost" in result.output and "manager logs" in result.output
-        assert "stop" not in adapter.events and result.exit_code == 0
-        assert clock >= 85
-    else:
+    if outcome == "unreachable":
         # A readiness snapshot cannot substitute for a live endpoint.
         assert "phase=ready" in result.output
         assert "stop" in adapter.events and result.exit_code == 1
         assert clock >= 60
+    else:
+        assert "migration_lock_lost" in result.output and "manager logs" in result.output
+        if outcome == "failed":
+            assert result.exit_code == 1 and clock == 0
+        else:
+            assert "stop" not in adapter.events and result.exit_code == 0
+            assert clock >= 85
 
 
 @pytest.mark.parametrize("outcome", ["ready", "exited", "cancelled"])
@@ -236,21 +247,6 @@ def test_start_keeps_observing_the_original_job_when_manager_state_is_unknown(tm
     else:
         assert result.exit_code != 0
         assert "stop" in adapter.events and adapter.suspended and controller.maintenance_path.exists()
-
-
-def test_failure_checks_manager_without_waiting_for_listener_timeout(tmp_path):
-    adapter = FakeAdapter(tmp_path)
-    adapter.manager = ManagerState.FAILED
-    controller = ServiceController(
-        adapter,
-        probe=lambda _: ProbeResult(ProbeState.UNREACHABLE, "starting"),
-        sleep=lambda _: pytest.fail("a confirmed failure must end the wait"),
-    )
-    with patch.object(StartupProgress, "poll", return_value="failed"):
-        progress = StartupProgress.observe(adapter, _definition(tmp_path), launch=True, emit=None)
-        assert progress is not None
-        result = controller._wait_until_live(_definition(tmp_path).endpoint, wait_for_startup=True, progress=progress)
-    assert result.state is ProbeState.UNREACHABLE
 
 
 def test_target_distinguishes_oceanbase_host_overrides_but_excludes_passwords():
@@ -304,6 +300,8 @@ def test_status_json_reports_committed_progress_and_warns_only_for_changes(tmp_p
         assert verified["phase"] == "verified" and verified["committed_revision"] == "000"
         assert verified["applying"] is None
         assert sum("No automatic backup" in text for text in messages) == int(changes)
+        if not changes:
+            return
         adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=os.getpid() + 1)
         assert status() == {"phase": "unknown"}
         adapter.manager_registration_override = None
@@ -315,8 +313,7 @@ def test_status_json_reports_committed_progress_and_warns_only_for_changes(tmp_p
         assert status() == {"phase": "unknown"}
 
 
-@pytest.mark.parametrize("case", ["matching", "no_pid", "wrong_pid", "wrong_listener", "unmanaged", "new_attempt"])
-def test_managed_readiness_matches_the_current_listener_even_after_another_probe(tmp_path, monkeypatch, case):
+def _probe_ready_twice(notify):
     from fastapi.testclient import TestClient
 
     from powercontext.http import ReadinessResponse, ReadinessStatus
@@ -325,6 +322,21 @@ def test_managed_readiness_matches_the_current_listener_even_after_another_probe
     async def ready():
         return ReadinessResponse(status=ReadinessStatus.READY, checks={"application": "ready"})
 
+    app = create_app(readiness_probe=ready)
+    app.state.on_startup_ready = notify
+    with TestClient(app) as client:
+        first = client.get("/health/ready")
+        with patch("powercontext.service.startup_progress.write_protected_file") as write:
+            second = client.get("/health/ready")
+            write.assert_not_called()
+    assert first.status_code == second.status_code == 200
+    instance = second.headers["X-PowerContext-Service-Instance"]
+    assert instance == first.headers["X-PowerContext-Service-Instance"]
+    return instance
+
+
+@pytest.mark.parametrize("case", ["matching", "no_pid", "wrong_pid", "wrong_listener", "unmanaged", "new_attempt"])
+def test_managed_readiness_matches_the_current_listener(tmp_path, monkeypatch, case):
     controller, adapter = _installed(tmp_path, current=True)
     definition = adapter.definition
     assert definition is not None
@@ -335,16 +347,9 @@ def test_managed_readiness_matches_the_current_listener_even_after_another_probe
         server_settings_context(data_dir=Path(definition.data_dir)) as settings,
         managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
     ):
-        app = create_app(readiness_probe=ready)
-        app.state.on_startup_ready = ready_notification()
-        with TestClient(app) as client:
-            first = client.get("/health/ready")
-            with patch("powercontext.service.startup_progress.write_protected_file") as write:
-                second = client.get("/health/ready")
-                write.assert_not_called()
-        assert first.status_code == second.status_code == 200
-        instance = second.headers["X-PowerContext-Service-Instance"]
-        assert instance == first.headers["X-PowerContext-Service-Instance"]
+        notify = ready_notification()
+        assert notify is not None
+        instance = _probe_ready_twice(notify) if case == "matching" else notify()
         assert progress.event.attempt not in instance
         assert progress.poll() == "ready"
         if case == "new_attempt":

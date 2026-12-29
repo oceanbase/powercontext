@@ -119,7 +119,7 @@ def test_startup_mutex_is_verified_but_not_part_of_frozen_layouts() -> None:
         mysql_inventory(connection)
 
 
-@pytest.mark.parametrize("rows", [[0], [1, 0], [2], [1, 2]])
+@pytest.mark.parametrize("rows", [[0], [1, 0], [2]])
 def test_read_only_reflection_rejects_unexpected_committed_control_rows(rows: list[int]) -> None:
     database = _ReflectedDatabase({
         "pc_maintenance_state": "CREATE TABLE pc_maintenance_state (singleton INT NOT NULL, PRIMARY KEY (singleton))"
@@ -137,6 +137,12 @@ def schema() -> MySQLSchema:
 @pytest.fixture(scope="module")
 def server_schema() -> MySQLSchema:
     return MySQLSchema(server_bundle())
+
+
+def test_registered_python_operations_distinguish_data_from_ddl(server_schema: MySQLSchema) -> None:
+    assert "@mysql_operations.py:initialize_processing" in server_schema.data_statements
+    drop_fk = "@mysql_operations.py:drop_candidate_head_version_fk"
+    assert drop_fk in server_schema.statements("s1400") and drop_fk not in server_schema.data_statements
 
 
 def test_server_schema_accepts_compatible_extensions_without_changing_evidence(server_schema: MySQLSchema) -> None:

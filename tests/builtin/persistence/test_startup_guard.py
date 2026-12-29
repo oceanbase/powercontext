@@ -24,14 +24,15 @@ import pytest
 from pymysql.err import OperationalError as MySQLError
 from sqlalchemy import Connection, create_engine, event
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
+from powercontext.builtin.persistence.database import is_transaction_contention
 from powercontext.builtin.persistence.migrations import mysql, startup_guard
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
-from powercontext.builtin.persistence.migrations.mysql_schema import MySQLRecovery
+from powercontext.builtin.persistence.migrations.mysql_schema import MySQLRecovery, addition_target
 from powercontext.builtin.persistence.migrations.startup_guard import guarded_startup, lock_revision
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 
@@ -153,7 +154,9 @@ def test_lost_guard_transaction_stops_work_even_on_live_session(sessions, stage:
         guard.connection.driver_connection.rollback()
         if stage == "dispatch":
             work.exec_driver_sql("UPDATE pc_schema_revision SET version_num = 'second'")
-        work.commit()
+        else:
+            work.commit()
+        pytest.fail(f"Lost guard did not prevent {stage}")
 
     with pytest.raises(MigrationError, match="migration_lock_lost"):
         guarded_startup(guard, work, upgrade)
@@ -187,16 +190,18 @@ def startup_runner(monkeypatch):
     # Use the frozen native SQL with real transactions. SQLite cannot reflect
     # MySQL table definitions, which have their own schema recognition tests.
     def inspect(work):
-        columns = {row[1] for row in work.exec_driver_sql("PRAGMA table_info(pc_artifact_processing_intents)")}
-        indexes = {row[1] for row in work.exec_driver_sql("PRAGMA index_list(pc_artifact_processing_intents)")}
-        steps = runner.schema.statements("v1_6_3")
-        pending = tuple(
-            sql
-            for sql in steps
-            if (sql.startswith("ALTER") and sql.split()[5] not in columns)
-            or (sql.startswith("CREATE") and sql.split()[2] not in indexes)
-        )
-        return MySQLRecovery("v1_6_3", pending)
+        present = {
+            "columns": {row[1] for row in work.exec_driver_sql("PRAGMA table_info(pc_artifact_processing_intents)")},
+            "indexes": {row[1] for row in work.exec_driver_sql("PRAGMA index_list(pc_artifact_processing_intents)")},
+        }
+        pending = []
+        for sql in runner.schema.statements("v1_6_3"):
+            if sql in runner.schema.data_statements:
+                continue
+            _, kind, name = addition_target(sql)
+            if name not in present[kind]:
+                pending.append(sql)
+        return MySQLRecovery("v1_6_3", tuple(pending))
 
     monkeypatch.setattr(mysql, "mysql_inventory", inspect)
     monkeypatch.setattr(
@@ -211,13 +216,6 @@ def startup_runner(monkeypatch):
     monkeypatch.setattr(runner, "_startup_recovery", lambda inventory, *_, **__: inventory)
     monkeypatch.setattr(runner.schema, "recovery", lambda *_: None)
     return runner
-
-
-def test_registered_python_operations_distinguish_data_from_ddl(startup_runner):
-    schema = startup_runner.schema
-    assert "@mysql_operations.py:initialize_processing" in schema.data_statements
-    drop_fk = "@mysql_operations.py:drop_candidate_head_version_fk"
-    assert drop_fk in schema.statements("s1400") and drop_fk not in schema.data_statements
 
 
 def test_startup_commits_verified_backfill_before_index(sessions, startup_runner):
@@ -335,6 +333,15 @@ def test_remote_startup_releases_guard_after_worker_commits_and_exceptions() -> 
             assert work.exec_driver_sql("SELECT singleton FROM pc_maintenance_state").scalars().all() == [1]
             work.commit()
             verify()
+
+        # The work session must still be excluded from the guard's row after its commits.
+        work.exec_driver_sql("SET SESSION ob_trx_lock_timeout = 1000000")
+        work.exec_driver_sql("START TRANSACTION")
+        with pytest.raises(DBAPIError) as conflict:
+            work.exec_driver_sql("SELECT singleton FROM pc_maintenance_state WHERE singleton = 1 FOR UPDATE")
+        assert is_transaction_contention(conflict.value)
+        work.rollback()
+        verify()
         raise RuntimeError("interrupted upgrade")  # noqa: TRY003
 
     with pytest.raises(RuntimeError, match="interrupted upgrade"):

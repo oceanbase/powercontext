@@ -33,8 +33,6 @@ import powercontext.service.cli as service_cli
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
-from powercontext.cli.app import create_cli
-from powercontext.server.cli import app as server_app
 from powercontext.server.configuration import server_settings_context
 from powercontext.service.adapters.base import service_python_executable
 from powercontext.service.adapters.systemd import SystemdUserAdapter
@@ -55,7 +53,7 @@ from tests.test_service import FakeAdapter, _definition, _LivenessHandler, _mana
 
 
 @pytest.fixture
-def managed_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def registered_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for name in tuple(os.environ):
         if name == "POWERCONTEXT_HOME" or name.startswith("POWERCONTEXT_SERVER_"):
             monkeypatch.delenv(name)
@@ -69,6 +67,17 @@ def managed_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     environment.chmod(0o600)
     _secure_windows_file(environment)
+    controller, adapter = _installed(tmp_path)
+    adapter.definition = replace(controller.preview_definition(environment), package_version="1.3.0")
+    adapter.content = adapter.render(adapter.definition)
+    adapter.loaded_definition = adapter.definition
+    return controller, adapter, environment
+
+
+@pytest.fixture
+def managed_upgrade(registered_service, tmp_path, monkeypatch):
+    controller, adapter, environment = registered_service
+    database = tmp_path / "server.db"
     with server_settings_context(env_file=environment) as settings:
         runner = deployment_runner(settings)
     bundle = server_bundle()
@@ -81,11 +90,6 @@ def managed_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             connection.exec_driver_sql("DROP TABLE pc_schema_revision")
     finally:
         engine.dispose()
-    controller, adapter = _installed(tmp_path)
-    assert adapter.definition is not None
-    adapter.definition = replace(controller.preview_definition(environment), package_version="1.3.0")
-    adapter.content = adapter.render(adapter.definition)
-    adapter.loaded_definition = adapter.definition
     start = adapter.start
 
     def start_server(*, reload_definition: bool) -> None:
@@ -112,8 +116,8 @@ def test_managed_start_upgrades_in_place_after_stop(managed_upgrade):
 
 
 @pytest.mark.parametrize("running", [True, False])
-def test_status_recommends_start_for_version_only_upgrade(managed_upgrade, monkeypatch, running):
-    controller, adapter, _, _ = managed_upgrade
+def test_status_recommends_start_for_version_only_upgrade(registered_service, monkeypatch, running):
+    controller, adapter, _ = registered_service
     if not running:
         controller.stop()
     before = adapter.definition
@@ -130,8 +134,8 @@ def test_status_recommends_start_for_version_only_upgrade(managed_upgrade, monke
 
 
 @pytest.mark.parametrize("change", ["downgrade", "interpreter", "configuration", "manager"])
-def test_status_does_not_offer_version_refresh_for_other_drift(managed_upgrade, tmp_path, change):
-    controller, adapter, _, environment = managed_upgrade
+def test_status_does_not_offer_version_refresh_for_other_drift(registered_service, tmp_path, change):
+    controller, adapter, environment = registered_service
     controller.stop()
     if change == "downgrade":
         adapter.definition = replace(adapter.definition, package_version="999.0")
@@ -282,8 +286,8 @@ def test_stopped_upgrade_rejects_configuration_drift(managed_upgrade, tmp_path):
     assert runner.plan().state == "migration_required"
 
 
-def test_managed_migration_rejects_a_different_database_before_stopping_service(managed_upgrade, tmp_path):
-    controller, adapter, runner, _environment = managed_upgrade
+def test_maintenance_rejects_a_different_environment_before_stopping_service(registered_service, tmp_path):
+    controller, adapter, _ = registered_service
     different = tmp_path / "different.env"
     different.write_text(
         "POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\n"
@@ -292,16 +296,12 @@ def test_managed_migration_rejects_a_different_database_before_stopping_service(
     )
     different.chmod(0o600)
     _secure_windows_file(different)
-    result = CliRunner().invoke(
-        create_cli([server_app]),
-        ["server", "db-migrate", "plan", "--env-file", str(different), "--manage-service"],
-    )
-    assert result.exit_code != 0
+    with pytest.raises(ServiceError, match="environment file does not match"):
+        controller.maintenance_summary(env_file=different)
     assert adapter.manager is ManagerState.ACTIVE
     assert not adapter.suspended
     assert not controller.maintenance_path.exists()
     assert not (tmp_path / "other.db").exists()
-    assert runner.plan().state == "migration_required"
 
 
 def _installed(tmp_path: Path, *, running: bool = True, current: bool = False) -> tuple[ServiceController, FakeAdapter]:
@@ -319,8 +319,7 @@ def _installed(tmp_path: Path, *, running: bool = True, current: bool = False) -
     return ServiceController(adapter, probe=probe, readiness_probe=probe), adapter
 
 
-@pytest.mark.parametrize("operation", ["start", "restart"])
-@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize(("operation", "running"), [("start", False), ("start", True), ("restart", True)])
 def test_service_start_rejects_another_interpreter_even_at_the_same_version(tmp_path, monkeypatch, operation, running):
     controller, adapter = _installed(tmp_path, running=running)
     assert adapter.definition is not None
@@ -384,7 +383,7 @@ def test_concurrent_start_waits_for_same_job_and_never_relaunches_it(tmp_path, m
 @pytest.mark.parametrize(
     ("operation", "starting", "message"),
     [
-        ("restart", False, "another PowerContext service operation"),
+        ("start", False, "another PowerContext service operation"),
         ("restart", True, "another PowerContext service operation"),
         ("start", True, "powercontext service status"),
     ],

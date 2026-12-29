@@ -40,12 +40,12 @@ import sys
 from pathlib import Path
 
 def record(action):
-    from powercontext.server.settings import ServerSettings
-    settings = ServerSettings()
+    event = {"action": action}
+    if not os.environ["BUB_TEST_FAILED_ACTION"]:
+        event["model"] = os.getenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL")
+        event["code"] = os.environ["POWERCONTEXT_SERVER_CODE"]
     with Path(os.environ["BUB_TEST_EVENTS"]).open("a") as output:
-        output.write(json.dumps({"action": action,
-            "vector": settings.inference.embedding_model is not None,
-            "code": settings.code.enabled}) + "\n")
+        output.write(json.dumps(event) + "\n")
 
 args = sys.argv[1:]
 if "--entrypoint" in args:
@@ -64,7 +64,6 @@ elif "run" in args and "harness" in args:
     path.write_text(executable, encoding="utf-8")
     path.chmod(0o755)
     monkeypatch.setenv("PATH", f"{commands}{os.pathsep}{os.defpath}")
-    monkeypatch.setenv("PYTHONPATH", str(_ROOT / "src"))
     monkeypatch.setenv("POWERCONTEXT_VERSION", "1.4.1")
     monkeypatch.setenv("GITHUB_SHA", "compose-regression")
     monkeypatch.setenv("POWERCONTEXT_E2E_DATABASE", "oceanbase")
@@ -80,6 +79,9 @@ elif "run" in args and "harness" in args:
         monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL", "openai:test-embedding")
         monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID", "test-embedding")
         monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION", "3")
+    else:
+        for key in ("MODEL", "PROFILE_ID", "DIMENSION"):
+            monkeypatch.delenv(f"POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_{key}", raising=False)
     result = subprocess.run(
         ["/bin/sh", str(_ROOT / "e2e/bub/run.sh"), "acceptance"],
         capture_output=True,
@@ -91,11 +93,19 @@ elif "run" in args and "harness" in args:
 
 
 @pytest.mark.parametrize(("vector", "code"), [(False, False), (True, False), (False, True), (True, True)])
-def test_oceanbase_compose_initializes_configured_profile_before_server(tmp_path, monkeypatch, vector, code):
+def test_oceanbase_compose_preserves_profile_and_starts_server_before_harness(tmp_path, monkeypatch, vector, code):
+    from powercontext.server.settings import ServerSettings
+
     result, events = _run(tmp_path, monkeypatch, vector=vector, code=code)
     assert result.returncode == 0, result.stderr
     assert [event["action"] for event in events] == ["oceanbase", "powercontext", "harness"]
-    assert all(event["vector"] == vector and event["code"] == code for event in events)
+    # Parse the profile once here instead of importing the Server in every fake Docker process.
+    settings = ServerSettings()
+    assert (settings.inference.embedding_model is not None) is vector
+    assert settings.code.enabled is code
+    for event in events:
+        assert event["model"] == settings.inference.embedding_model
+        assert json.loads(event["code"]) == {"enabled": code}
 
 
 @pytest.mark.parametrize("failed_action", ["oceanbase", "powercontext"])

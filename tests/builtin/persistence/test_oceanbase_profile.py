@@ -210,6 +210,15 @@ def test_oceanbase_profile_applies_pool_limits_and_hides_sql_parameters(monkeypa
     asyncio.run(scenario())
 
 
+def test_only_oceanbase_versions_support_online_vector_backfill():
+    supports = oceanbase_profile_module.supports_online_vector_backfill
+    assert supports("5.7.25-OceanBase_CE-v4.3.5.0")
+    assert supports("5.7.25-OceanBase-v4.3.5.0")
+    assert not supports("5.7.25-OceanBase seekdb-v1.4.1.1")
+    assert not supports("5.7.25-OceanSeek-v4.6.3.0")
+    assert not supports("unknown")
+
+
 def test_backfill_guard_distinguishes_contention_from_a_lost_transaction(monkeypatch):
     config = OceanBaseConfig(url=SecretStr(VALID_URL))
     session = AsyncMock()

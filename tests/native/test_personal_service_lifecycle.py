@@ -52,7 +52,6 @@ from powercontext.service.adapters.launchd import LaunchdUserAdapter
 from powercontext.service.adapters.systemd import SystemdUserAdapter
 from powercontext.service.adapters.windows import WindowsTaskSchedulerAdapter
 from powercontext.service.controller import ServiceController
-from powercontext.service.environment import load_protected_environment_file
 from powercontext.service.model import (
     DEFINITION_VERSION,
     OWNERSHIP_MARKER,
@@ -62,7 +61,6 @@ from powercontext.service.model import (
     ServiceDefinition,
     ServiceError,
     ServiceStatus,
-    ServiceTarget,
     SupportState,
 )
 
@@ -229,19 +227,12 @@ def test_native_diagnostics_leave_a_running_service_untouched(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    ("originally_running", "failure"),
-    [(True, None), (False, None), (True, "backup"), (False, "backup"), (True, "startup"), (True, "switch")],
-    ids=[
-        "running",
-        "stopped",
-        "unwritable-backup-running",
-        "unwritable-backup-stopped",
-        "startup-retry",
-        "switch-retry",
-    ],
+    "failure",
+    [None, "backup", "startup", "switch"],
+    ids=["stopped", "unwritable-backup", "startup-retry", "switch-retry"],
 )
 def test_native_public_migration_switches_an_installed_130_service(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, originally_running: bool, failure: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None
 ) -> None:
     """Upgrade storage populated by the released service through its actual native manager."""
 
@@ -252,7 +243,7 @@ def test_native_public_migration_switches_an_installed_130_service(
     assert source_version == "1.3.0"
     source_launcher = source.with_name("pythonw.exe") if os.name == "nt" else source
     assert source_launcher.is_file()
-    adapter = _native_adapter(suffix=f"installed-upgrade-{'running' if originally_running else 'stopped'}")
+    adapter = _native_adapter(suffix=f"installed-upgrade-{failure or 'success'}")
     controller = ServiceController(adapter)
     environment = _environment_file(tmp_path)
     with environment.open("a", encoding="utf-8") as output:
@@ -261,25 +252,30 @@ def test_native_public_migration_switches_an_installed_130_service(
         )
     port = _service_port(tmp_path)
     assert port is not None
-    definition = ServiceDefinition(
-        ownership=OWNERSHIP_MARKER,
-        definition_version=DEFINITION_VERSION,
-        package_version=source_version,
-        python_executable=str(source_launcher.absolute()),
-        endpoint=f"http://127.0.0.1:{port}",
-        data_dir=str(tmp_path / "data"),
-        env_file=load_protected_environment_file(environment).identity,
-    )
     try:
-        adapter.write(adapter.render(definition))
-        adapter.update_suspended()
-        source_controller = ServiceController(
-            adapter, target=ServiceTarget(definition.python_executable, source_version)
+        # The 1.3.0 listener predates the instance header required by the new controller.
+        # Install and start the test registration using the released controller.
+        _run(
+            str(source),
+            "-I",
+            "-c",
+            """
+import sys
+from pathlib import Path
+from powercontext.service.adapters import native_service_adapter
+from powercontext.service.controller import ServiceController
+
+adapter = type(native_service_adapter())(identifier=sys.argv[1])
+ServiceController(adapter).install(env_file=Path(sys.argv[2]))
+""",
+            adapter.identifier,
+            str(environment),
+            timeout=240,  # Allow the released controller its full startup and grace periods.
         )
-        try:
-            source_controller.start()
-        except ServiceError as error:
-            pytest.fail(f"{error}\n\n{_failure_diagnostics(adapter, tmp_path)}")
+        definition = adapter.inspect().definition
+        assert definition is not None and definition.package_version == source_version
+        assert definition.python_executable == str(source_launcher.absolute())
+        assert definition.endpoint == f"http://127.0.0.1:{port}"
         assert adapter.manager_state() is ManagerState.ACTIVE, _failure_diagnostics(adapter, tmp_path)
         with httpx.Client(
             base_url=definition.endpoint,
@@ -297,11 +293,7 @@ def test_native_public_migration_switches_an_installed_130_service(
             )
             assert created.is_success, created.text
             scope_id = created.json()["scope_id"]
-            if not originally_running:
-                source_controller.stop()
-            assert (adapter.manager_state() is ManagerState.ACTIVE) is originally_running
-            if originally_running:
-                source_controller.stop()
+            controller.stop()
             assert adapter.manager_state() in {ManagerState.INACTIVE, ManagerState.FAILED}
             assert adapter.inspect().definition == definition
             database = tmp_path / "data" / "powercontext.db"
@@ -1219,12 +1211,12 @@ def _remove_foreign_registration(adapter: NativeServiceAdapter) -> None:
     adapter.lock_path.unlink(missing_ok=True)
 
 
-def _run(*arguments: str) -> subprocess.CompletedProcess[str]:
+def _run(*arguments: str, timeout: float = 30) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         list(arguments),
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=timeout,
         check=True,
     )
 

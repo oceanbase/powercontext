@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from powercontext.builtin.persistence import dream_schema
 from powercontext.builtin.persistence.bootstrap import MissingDatabaseError
-from powercontext.builtin.persistence.migrations import connections, startup_guard
+from powercontext.builtin.persistence.migrations import connections, server_readiness, startup_guard
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
@@ -414,7 +414,9 @@ def test_remote_server_preflight_times_out_before_opening_a_write_session(monkey
         prepare_server_storage(ServerSettings(database=config))
     engine.connect.assert_called_once()
     engine.dispose.assert_awaited_once()
-    assert factory.call_args.kwargs["connect_args"] == {"init_command": "SET autocommit = 0"}
+    options = factory.call_args.kwargs["connect_args"]
+    assert "connect_timeout" not in options
+    assert "timeout" not in options.get("init_command", "").lower()
 
 
 def test_remote_preflight_preserves_inner_timeout_and_leaves_regular_reads_unbounded(monkeypatch):
@@ -509,6 +511,60 @@ def _tenant_gate_connection(*, row: tuple[str, str] | None, version: str):
             pytest.fail(f"Unexpected tenant gate query: {statement}")
 
     return Connection()
+
+
+def test_oceanbase_startup_validation_distinguishes_host_overrides():
+    oceanbase_profile._register_official_dialect()
+
+    def connection(host):
+        url = make_url(f"mysql+aoceanbase://user@proxy:2881/powercontext?charset=utf8mb4&host={host}")
+        return SimpleNamespace(
+            dialect=url.get_dialect()(),
+            engine=SimpleNamespace(url=url),
+            exec_driver_sql=lambda _sql: SimpleNamespace(scalar_one=lambda: "powercontext"),
+        )
+
+    first, second = connection("server-a"), connection("server-b")
+    assert first.dialect.create_connect_args(first.engine.url)[1]["host"] == "server-a"
+    assert second.dialect.create_connect_args(second.engine.url)[1]["host"] == "server-b"
+    target = BackendIdentity("oceanbase", "tenant", "powercontext")
+    assert server_readiness._connection_target(first, target) != server_readiness._connection_target(second, target)
+
+
+@pytest.mark.parametrize("needs_upgrade", [False, True])
+def test_standalone_seekdb_reuses_only_the_admitted_instance(monkeypatch, needs_upgrade):
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+    from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
+    from powercontext.server.settings import ServerSettings
+
+    oceanbase_profile._register_official_dialect()
+    url = make_url("mysql+aoceanbase://user@standalone:2881/powercontext?charset=utf8mb4")
+
+    def connect(uuid):
+        work = _fake_seekdb_identity_connection(
+            compatibility=None, version="5.7.25-OceanBase seekdb-v1.4.0.0", database=url.database, server_uuid=uuid
+        )
+        work.dialect = url.get_dialect()()
+        work.engine = SimpleNamespace(url=url)
+        return work
+
+    settings = ServerSettings(database=OceanBaseConfig.model_validate({"url": str(url)}))
+    runner = deployment_runner(settings, startup=True)
+    assert isinstance(runner, MySQLMigrationRunner)
+    # A concurrent upgrader can finish before we acquire the guard.
+    states = iter(["migration_required", "ready"] if needs_upgrade else ["ready"])
+    monkeypatch.setattr(runner, "_inspect", lambda *args, **opts: SimpleNamespace(state=next(states)))
+
+    def inspect(operation, **opts):
+        work = connect("instance-a")
+        return operation(work, connections._oceanbase_identity(work), lambda: None)
+
+    monkeypatch.setattr(runner.connections, "run", inspect)
+    monkeypatch.setattr(runner.connections, "run_startup", inspect)
+    if runner.plan(admission_only=True).state != "ready":
+        runner.upgrade_at_startup()
+    assert runner.inspected_target == server_readiness._connection_target(connect("instance-a"))
+    assert runner.inspected_target != server_readiness._connection_target(connect("instance-b"))
 
 
 def test_standalone_seekdb_identity_uses_server_uuid_and_database_name() -> None:

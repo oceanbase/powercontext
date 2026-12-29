@@ -26,7 +26,7 @@ from powercontext.builtin.persistence.vector_backfill_admission import (
     needs_vector_backfill_state,
     pending_vector_families,
 )
-from tests.builtin.runtime.test_vector_backfill_verification import _open
+from tests.builtin.runtime.test_vector_backfill_verification import _commit_first_atomic_batch, _open
 from tests.builtin.runtime.test_vector_online_backfill import PROFILE, _seed_topic, migrate, seed_history
 
 
@@ -73,16 +73,15 @@ def test_restart_preserves_checkpoint_and_verifies_untracked_complete_history_wi
                 assert await connection.run_sync(ensure_vector_backfill, PROFILE) == (family,)
             await manager.prepare()
             assert manager.readiness.snapshot.atomic_memory.pending
-            initial = manager._states[family]
-            batch = await anext(manager._scan(initial))
-            saved = await manager._commit_batch(initial, batch, await manager._compute(batch.inputs))
+            saved = await _commit_first_atomic_batch(manager)
             assert saved.progress.written and saved.cursor
             async with manager.database.transaction() as connection:
                 assert await connection.run_sync(ensure_vector_backfill, PROFILE) == (family,)
                 assert await manager.repository.get(connection, family) == saved
         async with _open(path) as restarted:
             await restarted.prepare()
-            assert restarted._states[family] == saved
+            async with restarted.database.transaction() as connection:
+                assert await restarted.repository.get(connection, family) == saved
             await restarted._fail(family, VectorBackfillError("invalid_embedding_result"))
             async with restarted.database.transaction() as connection:
                 assert await connection.run_sync(ensure_vector_backfill, PROFILE) == (family,)

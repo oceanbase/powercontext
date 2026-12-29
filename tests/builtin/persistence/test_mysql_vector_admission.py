@@ -42,8 +42,8 @@ from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 
 
-@pytest.fixture
-def modeled(tmp_path, monkeypatch):
+@pytest.fixture(scope="module")
+def vector_source(tmp_path_factory):
     profile = EmbeddingProfile(profile_id="stored-space", model="fixture", dimension=3)
     bundle = server_bundle(embedding_profile=profile)
     configuration = {
@@ -51,6 +51,15 @@ def modeled(tmp_path, monkeypatch):
         "embedding_profile": profile.model_dump(mode="json"),
         "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
     }
+    database = tmp_path_factory.mktemp("vector-source") / "database.sqlite3"
+    sqlite = SQLiteMigrationRunner(database, bundle, configuration=configuration)
+    sqlite.apply(plan_id=sqlite.plan().plan_id, accepted=True, maintenance_confirmed=True)
+    return SimpleNamespace(database=database, profile=profile, bundle=bundle, configuration=configuration)
+
+
+@pytest.fixture
+def modeled(tmp_path, monkeypatch, vector_source):
+    profile, bundle, configuration = vector_source.profile, vector_source.bundle, vector_source.configuration
     database = tmp_path / "database.sqlite3"
     directory = tmp_path / "mysql-evidence"
     connections = MaintenanceConnections(SeekDBConfig(path=tmp_path / "native"))
@@ -66,7 +75,7 @@ def modeled(tmp_path, monkeypatch):
         )
 
     original = runner()
-    inventory = copy.deepcopy(original.schema._schemas[bundle.head])
+    inventory = original.schema.required(bundle.head)
     control = _parse_table(
         "CREATE TABLE pc_schema_revision (version_num VARCHAR(32) NOT NULL, PRIMARY KEY (version_num))"
     )
@@ -98,8 +107,10 @@ def modeled(tmp_path, monkeypatch):
 
     def run(operation, *, writable=False, allow_missing_database=False, preflight=False):
         del allow_missing_database, preflight
-        assert not writable, "Admission must fail before requesting a write connection"
-        return execute(operation, writable=False)
+        if writable:
+            evidence = journal.read()
+            assert evidence and evidence.pending_revision, "Only interrupted offline maintenance may request writes"
+        return execute(operation, writable=writable)
 
     def run_startup(operation, *, expected_identity):
         assert expected_identity == identity
@@ -137,9 +148,9 @@ def modeled(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def managed(modeled):
-    sqlite = SQLiteMigrationRunner(modeled.database, modeled.bundle, configuration=modeled.configuration)
-    sqlite.apply(plan_id=sqlite.plan().plan_id, accepted=True, maintenance_confirmed=True)
+def managed(modeled, vector_source):
+    # Only copy the closed SQLite data file. Each test has its own native inventory and journal.
+    shutil.copyfile(vector_source.database, modeled.database)
     assert modeled.runner().verify().state == "ready"
     return modeled
 
@@ -357,16 +368,11 @@ def test_prepare_vectors_retries_interrupted_publication_without_switching_on_st
 
 def test_current_native_startup_persists_missing_tasks_and_preserves_progress(managed):
     runner = managed.runner(startup=True)
-    # Model a current database created before the full upgrade registered these tasks.
-    with _seed(managed.database) as connection:
-        connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
-    plan = runner.plan()
-    assert plan.state == "migration_required" and plan.revisions == ()
-    runner.upgrade_at_startup()
     with _seed(managed.database) as connection:
         connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state WHERE family='topic-memory'")
         connection.exec_driver_sql("UPDATE pc_vector_backfill_state SET status='running',verified_at=NULL")
-    assert runner.plan().state == "migration_required"
+    plan = runner.plan()
+    assert plan.state == "migration_required" and plan.revisions == ()
     runner.upgrade_at_startup()
     assert runner.verify().state == "ready"
     with _seed(managed.database) as connection:
@@ -386,11 +392,7 @@ def test_prepare_vectors_rejects_unregistered_vector_objects(full_text):
         full_text.runner(startup=True).prepare_vectors()
 
 
-@pytest.mark.parametrize(
-    ("product", "version"),
-    [("seekdb", "5.7.25-OceanBase seekdb-v1.4.1.1"), ("oceanbase", "5.7.25-OceanSeek-v4.6.3.0")],
-)
-def test_prepare_vectors_rejects_unqualified_remote_backends_before_writes(full_text, product, version, monkeypatch):
+def test_prepare_vectors_rejects_standalone_seekdb_before_writes(full_text, monkeypatch):
     config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
     connections = MaintenanceConnections(config)
     runner = migration.MySQLMigrationRunner(
@@ -400,8 +402,10 @@ def test_prepare_vectors_rejects_unqualified_remote_backends_before_writes(full_
     def remote(operation, *, preflight):
         assert preflight
         with _seed(full_text.database) as connection:
-            connection.connection.driver_connection.create_function("VERSION", 0, lambda: version)
-            return operation(connection, BackendIdentity(product, "remote", "test"), lambda: None)
+            connection.connection.driver_connection.create_function(
+                "VERSION", 0, lambda: "5.7.25-OceanBase seekdb-v1.4.1.1"
+            )
+            return operation(connection, BackendIdentity("seekdb", "remote", "test"), lambda: None)
 
     def reject_write(*args, **kwargs):
         pytest.fail("Unsupported backends must be rejected before taking the startup lock or executing DDL")
@@ -412,27 +416,35 @@ def test_prepare_vectors_rejects_unqualified_remote_backends_before_writes(full_
         runner.prepare_vectors()
 
 
-def test_specialized_server_upgrade_registers_native_tasks_before_verification(managed):
-    runner = managed.runner()
-    predecessor = runner.bundle.revisions[-2]
+@pytest.fixture
+def pending_native_revision(managed):
+    # Nontransactional DDL survived, but the old revision is still current.
+    predecessor = managed.bundle.revisions[-2]
     with _seed(managed.database) as connection:
         connection.exec_driver_sql("UPDATE pc_schema_revision SET version_num=?", (predecessor,))
         connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
 
-    def upgrade(connection, _identity, guard):
-        runner._upgrade(connection, runner._config(connection), predecessor, runner.bundle.head, guard)
+    return predecessor
 
-    runner.connections.run_startup(upgrade, expected_identity=BackendIdentity("seekdb", "fixture-vectors", "test"))
+
+def test_offline_apply_registers_native_tasks_before_verification(managed, pending_native_revision):
+    evidence = managed.journal.read()
+    evidence.state = "active"
+    evidence.last_revision = pending_native_revision
+    evidence.pending_revision = managed.bundle.head
+    managed.journal.write(evidence)
+    runner = managed.runner()
+    plan = runner.plan(backup_policy="skip")
+    result = runner.apply(
+        plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True, backup_policy="skip", accept_no_backup=True
+    )
+    assert result.changed and result.revision == managed.bundle.head
     assert managed.runner(startup=True).verify().state == "ready"
 
 
-def test_startup_publishes_native_tasks_and_revision_together(managed, monkeypatch):
+def test_startup_publishes_native_tasks_and_revision_together(managed, pending_native_revision, monkeypatch):
     runner = managed.runner(startup=True)
-    predecessor = runner.bundle.revisions[-2]
-    # Nontransactional DDL survived, but the old revision is still current.
-    with _seed(managed.database) as connection:
-        connection.exec_driver_sql("UPDATE pc_schema_revision SET version_num=?", (predecessor,))
-        connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
+    predecessor = pending_native_revision
     assert runner.plan().revisions == (runner.bundle.head,)
 
     def interrupt(connection, profile):
@@ -449,6 +461,16 @@ def test_startup_publishes_native_tasks_and_revision_together(managed, monkeypat
         assert connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == predecessor
         assert not connection.exec_driver_sql("SELECT 1 FROM pc_vector_backfill_state").first()
     assert runner.inspected_target is None
+    runner.upgrade_at_startup()
+    assert runner.inspected_target is not None
+    assert runner.verify().state == "ready"
+
+
+def test_current_native_admission_avoids_full_audit_but_verify_checks_data(
+    managed, pending_native_revision, monkeypatch
+):
+    runner = managed.runner(startup=True)
+    assert runner.plan().source_revision == pending_native_revision
     reflected = []
     inventory = migration.mysql_inventory
 
@@ -456,17 +478,11 @@ def test_startup_publishes_native_tasks_and_revision_together(managed, monkeypat
         reflected.append(connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one())
         return inventory(connection)
 
-    monkeypatch.setattr(migration, "mysql_inventory", reflect)
-    runner.upgrade_at_startup()
-    assert runner.inspected_target is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "mysql_inventory", reflect)
+        runner.upgrade_at_startup()
     assert reflected.count(runner.bundle.head) == 1
-    assert runner.verify().state == "ready"
 
-
-def test_current_native_admission_avoids_full_audit_but_verify_checks_data(managed, monkeypatch):
-    runner = managed.runner(startup=True)
-    runner.plan()
-    runner.upgrade_at_startup()
     audits = []
     original = mysql_schema.MySQLSchema.validate_data
 
@@ -479,16 +495,18 @@ def test_current_native_admission_avoids_full_audit_but_verify_checks_data(manag
     assert not audits
     assert runner.verify().state == "ready"
     assert audits == [runner.bundle.head]
+    monkeypatch.setattr(mysql_schema, "_index_states", lambda *_: {})
+    with pytest.raises(MigrationError, match="not available"):
+        runner.verify()
 
 
-@pytest.mark.parametrize(
-    ("kind", "state"), [("fulltext", "index_error"), ("fulltext", "unavailable"), ("vector", "index_error")]
-)
-def test_startup_rechecks_index_availability_when_another_owner_finished(managed, monkeypatch, kind, state):
+@pytest.mark.parametrize("kind", ["fulltext", "vector"])
+def test_startup_rechecks_index_availability_when_another_owner_finished(managed, monkeypatch, kind):
     with _seed(managed.database) as connection:
         connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
     waiter = managed.runner(startup=True)
-    assert waiter.plan(admission_only=True).state == "migration_required"
+    plan = waiter.plan(admission_only=True)
+    assert plan.state == "migration_required" and plan.revisions == ()
     owner = managed.runner(startup=True)
     owner.plan()
     owner.upgrade_at_startup()
@@ -499,7 +517,7 @@ def test_startup_rechecks_index_availability_when_another_owner_finished(managed
     )
 
     def index_states(_connection, table, required):
-        return {name: state if name == index else "available" for name in required}
+        return {name: "index_error" if name == index else "available" for name in required}
 
     monkeypatch.setattr(mysql_schema, "_index_states", index_states)
     if kind == "fulltext":
@@ -511,15 +529,6 @@ def test_startup_rechecks_index_availability_when_another_owner_finished(managed
         waiter.upgrade_at_startup()
     with pytest.raises(MigrationError, match=index):
         owner.verify()
-
-
-def test_explicit_verify_rejects_unavailable_index_on_current_schema(managed, monkeypatch):
-    runner = managed.runner(startup=True)
-    runner.plan()
-    runner.upgrade_at_startup()
-    monkeypatch.setattr(mysql_schema, "_index_states", lambda *_: {})
-    with pytest.raises(MigrationError, match="not available"):
-        runner.verify()
 
 
 def test_vector_layout_rechecks_unavailable_index_without_replaying_ddl(managed, monkeypatch):

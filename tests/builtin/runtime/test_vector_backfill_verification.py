@@ -108,13 +108,12 @@ def db(tmp_path, baseline):
     return copyfile(baseline, tmp_path / "verification.db")
 
 
-@pytest.mark.parametrize("version", ["5.7.25-OceanBase seekdb-v1.4.1.1", "5.7.25-OceanSeek-v4.6.3.0", "unknown"])
-def test_unqualified_native_backend_only_admits_complete_vectors(db, monkeypatch, version):
+def test_unqualified_native_backend_only_admits_complete_vectors(db, monkeypatch):
     # Use real history and task storage. Only the independent native session is stubbed.
     engine = MagicMock()
     engine.dispose = AsyncMock()
     query = AsyncMock(return_value=MagicMock())
-    query.return_value.scalar_one.return_value = version
+    query.return_value.scalar_one.return_value = "5.7.25-OceanSeek-v4.6.3.0"
     engine.connect.return_value.__aenter__.return_value.exec_driver_sql = query
     monkeypatch.setattr(oceanbase, "_create_engine", lambda *_: engine)
     storage = OceanBaseConfig(url=SecretStr("mysql+aoceanbase://tenant@localhost:2881/test?charset=utf8mb4"))
@@ -141,6 +140,7 @@ def test_unqualified_native_backend_only_admits_complete_vectors(db, monkeypatch
             assert not manager.model.calls
             async with manager.database.transaction() as connection:
                 assert (await manager.repository.get(connection, _ATOMIC)).status == "completed"
+        query.assert_awaited()
         assert all(call.args == ("SELECT VERSION()",) for call in query.await_args_list)
 
     asyncio.run(verify())
@@ -252,14 +252,19 @@ def test_sqlite_busy_before_head_lock_reuses_computed_vectors(db):
     asyncio.run(verify())
 
 
+async def _commit_first_atomic_batch(manager):
+    """Persist a real checkpoint before interrupting the remainder of a backfill."""
+    initial = manager._states[_ATOMIC]
+    first = await anext(manager._scan(initial))
+    return await manager._commit_batch(initial, first, await manager._compute(first.inputs))
+
+
 @pytest.mark.parametrize("release_writer", [True, False])
 def test_sqlite_failure_record_under_write_contention(db, caplog, release_writer):
     async def verify():
         async with _open(db) as manager:
             await manager.prepare()
-            initial = manager._states[_ATOMIC]
-            first = await anext(manager._scan(initial))
-            prefix = await manager._commit_batch(initial, first, await manager._compute(first.inputs))
+            prefix = await _commit_first_atomic_batch(manager)
             async with _busy_writer(manager, db, release_on_busy=release_writer):
                 await manager._fail(_ATOMIC, VectorBackfillError("invalid_embedding_result"))
                 status = manager.readiness.snapshot.atomic_memory

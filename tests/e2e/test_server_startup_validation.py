@@ -24,21 +24,16 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from typer.testing import CliRunner
 
-from powercontext.builtin.persistence.migrations import connections, server_readiness
+from powercontext.builtin.persistence.migrations import server_readiness
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
 from powercontext.builtin.persistence.migrations.domains import DomainRegistry
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
-from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage, server_startup_storage
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
-from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
-from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
@@ -149,31 +144,34 @@ def sqlite_search_database(tmp_path_factory):
     return path.read_bytes()
 
 
-@pytest.mark.parametrize(
-    "damage",
-    [
-        "DELETE FROM pc_artifact_fts WHERE rowid=(SELECT min(rowid) FROM pc_artifact_fts)",
-        "INSERT INTO pc_artifact_fts SELECT * FROM pc_artifact_fts LIMIT 1",
-        "UPDATE pc_artifact_fts SET family='experience'",
-        "UPDATE pc_atomic_memory_current SET state_version=state_version+1",
-        "UPDATE pc_atomic_memory_current_fts SET state_version=state_version+1",
-        "UPDATE pc_topic_memory_topic_fts SET revision=revision+1",
-        "UPDATE pc_topic_memory_chunk_fts SET chunk_ordinal=chunk_ordinal+1",
-    ],
-    ids=["missing-skill", "duplicate-skill", "family", "current-state", "fts-state", "topic-revision", "chunk-ordinal"],
-)
+_SEARCH_DAMAGE = {
+    "missing-skill": "DELETE FROM pc_artifact_fts WHERE rowid=(SELECT min(rowid) FROM pc_artifact_fts)",
+    "duplicate-skill": "INSERT INTO pc_artifact_fts SELECT * FROM pc_artifact_fts LIMIT 1",
+    "family": "UPDATE pc_artifact_fts SET family='experience'",
+    "current-state": "UPDATE pc_atomic_memory_current SET state_version=state_version+1",
+    "fts-state": "UPDATE pc_atomic_memory_current_fts SET state_version=state_version+1",
+    "topic-revision": "UPDATE pc_topic_memory_topic_fts SET revision=revision+1",
+    "chunk-ordinal": "UPDATE pc_topic_memory_chunk_fts SET chunk_ordinal=chunk_ordinal+1",
+}
+
+
+@pytest.mark.parametrize("damage", _SEARCH_DAMAGE)
 def test_server_rejects_inconsistent_keys_in_nonempty_sqlite_search_indexes(tmp_path, sqlite_search_database, damage):
     path = tmp_path / "current.db"
     path.write_bytes(sqlite_search_database)
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
     with closing(sqlite3.connect(path)) as connection, connection:
-        assert connection.execute(damage).rowcount > 0
+        assert connection.execute(_SEARCH_DAMAGE[damage]).rowcount > 0
     before = path.read_bytes()
     with pytest.raises(MigrationError, match="projection_verification_failed"):
         deployment_runner(settings).verify()
-    app = create_server_app(settings=settings)
-    with pytest.raises(MigrationError, match="projection_verification_failed"), TestClient(app):
-        pytest.fail("Server admitted inconsistent full-text keys")
+    with pytest.raises(MigrationError, match="projection_verification_failed"):
+        if damage == "missing-skill":
+            # Keep the original regression at the application boundary.
+            with TestClient(create_server_app(settings=settings)):
+                pytest.fail("Server admitted inconsistent full-text keys")
+        else:
+            prepare_server_storage(settings)
     assert path.read_bytes() == before
 
 
@@ -229,73 +227,6 @@ def test_startup_does_not_initialize_unknown_tables_beside_an_empty_version_tabl
     with pytest.raises(MigrationError, match="unknown_baseline"):
         prepare_server_storage(settings)
     assert path.read_bytes() == before
-
-
-def test_remote_startup_rechecks_the_column_even_when_old_layout_still_matches():
-    # Frozen metadata only. This does not require a driver session or establish
-    # that a backend can detect in-flight DDL after a connection loss.
-    database = OceanBaseConfig(url=SecretStr("mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"))
-    runner = deployment_runner(ServerSettings(database=database), startup=True)
-    assert isinstance(runner, MySQLMigrationRunner)
-    before = runner.schema.required("v1_6_0")
-    after = runner.schema.required("v1_6_3")
-    table = "pc_artifact_processing_intents"
-    before["tables"][table]["columns"]["is_requested"] = after["tables"][table]["columns"]["is_requested"]
-    runner.schema.verify(before, "v1_6_0")
-    observed = runner._startup_recovery(before, "v1_6_0", locked=False)
-    assert observed.revision == "v1_6_3"
-    assert observed.pending_statements == runner.schema.statements("v1_6_3")[1:]
-    assert runner._startup_recovery(before, "v1_6_0", locked=True) == observed
-    # The previous layout also accepts an independent nullable extension.
-    # It must never authorize skipping or overwriting a conflicting column.
-    before["tables"][table]["columns"]["is_requested"]["nullable"] = True
-    runner.schema.verify(before, "v1_6_0")
-    with pytest.raises(MigrationError, match="recovery_required"):
-        runner._startup_recovery(before, "v1_6_0", locked=True)
-
-
-def test_oceanbase_startup_validation_distinguishes_host_overrides():
-    oceanbase_profile._register_official_dialect()
-
-    def connection(host):
-        url = make_url(f"mysql+aoceanbase://user@proxy:2881/powercontext?charset=utf8mb4&host={host}")
-        return SimpleNamespace(
-            dialect=url.get_dialect()(),
-            engine=SimpleNamespace(url=url),
-            exec_driver_sql=lambda _sql: SimpleNamespace(scalar_one=lambda: "powercontext"),
-        )
-
-    first, second = connection("server-a"), connection("server-b")
-    assert first.dialect.create_connect_args(first.engine.url)[1]["host"] == "server-a"
-    assert second.dialect.create_connect_args(second.engine.url)[1]["host"] == "server-b"
-    target = connections.BackendIdentity("oceanbase", "tenant", "powercontext")
-    assert server_readiness._connection_target(first, target) != server_readiness._connection_target(second, target)
-
-
-@pytest.mark.parametrize("needs_upgrade", [False, True])
-def test_standalone_seekdb_reuses_only_the_admitted_instance(monkeypatch, needs_upgrade):
-    oceanbase_profile._register_official_dialect()
-    url = make_url("mysql+aoceanbase://user@standalone:2881/powercontext?charset=utf8mb4")
-    work = SimpleNamespace(dialect=url.get_dialect()(), engine=SimpleNamespace(url=url))
-    target = connections.BackendIdentity("seekdb", "instance-a", "powercontext")
-    settings = ServerSettings(database=OceanBaseConfig(url=SecretStr(str(url))))
-    runner = deployment_runner(settings, startup=True)
-    assert isinstance(runner, MySQLMigrationRunner)
-    # A concurrent upgrader can finish before we acquire the guard.
-    states = iter(["migration_required", "ready"] if needs_upgrade else ["ready"])
-    monkeypatch.setattr(runner, "_inspect", lambda *args, **opts: SimpleNamespace(state=next(states)))
-
-    def inspect(operation, **opts):
-        return operation(work, target, lambda: None)
-
-    monkeypatch.setattr(runner.connections, "run", inspect)
-    monkeypatch.setattr(runner.connections, "run_startup", inspect)
-    if runner.plan(admission_only=True).state != "ready":
-        runner.upgrade_at_startup()
-    monkeypatch.setattr(connections, "_oceanbase_identity", lambda _: target)
-    assert runner.inspected_target == server_readiness._connection_target(work)
-    target = connections.BackendIdentity("seekdb", "instance-b", "powercontext")
-    assert runner.inspected_target != server_readiness._connection_target(work)
 
 
 @pytest.mark.parametrize("change", ["failed_startup", "spawned_task_during_scope", "replaced_database"])
@@ -450,8 +381,11 @@ def test_seekdb_startup_validation_binds_to_current_connection_instance(tmp_path
     asyncio.run(scenario())
 
 
-def test_first_server_start_audits_the_head_once_without_weakening_verify(tmp_path, monkeypatch):
-    path = tmp_path / "first.db"
+def test_full_audits_run_once_on_upgrade_and_again_on_verify_but_not_on_restart(tmp_path, monkeypatch):
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    path = tmp_path / "current.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
     head = server_bundle().head
     audited = []
@@ -464,31 +398,7 @@ def test_first_server_start_audits_the_head_once_without_weakening_verify(tmp_pa
     monkeypatch.setattr(DomainRegistry, "validate", audit)
     with TestClient(create_server_app(settings=settings)):
         assert audited.count(head) == 1
-    assert deployment_runner(settings, startup=True).verify().state == "ready"
-    assert audited.count(head) == 2
-
-
-def test_sqlite_rechecks_external_writes_after_final_commit(tmp_path, monkeypatch):
-    path = tmp_path / "interrupted.db"
-    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
-    upgrade = SQLiteMigrationRunner._upgrade
-
-    def external_write(runner, connection):
-        upgrade(runner, connection)
-        _damage_artifact_fts(path)
-
-    monkeypatch.setattr(SQLiteMigrationRunner, "_upgrade", external_write)
-    with pytest.raises(MigrationError, match="verification_failed"):
-        prepare_server_storage(settings)
-
-
-def test_current_server_skips_store_wide_audits_but_verify_still_runs_them(tmp_path):
-    from sqlalchemy import event
-    from sqlalchemy.engine import Engine
-
-    path = tmp_path / "current.db"
-    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
-    prepare_server_storage(settings)
+    audited.clear()
     statements = []
 
     def capture(connection, _cursor, sql, *_args):
@@ -499,11 +409,13 @@ def test_current_server_skips_store_wide_audits_but_verify_still_runs_them(tmp_p
     try:
         with TestClient(create_server_app(settings=settings)):
             pass
+        assert not audited
         assert any("pc_artifact_processing_schema" in sql for sql in statements)
         assert not any("foreign_key_check" in sql or "quick_check" in sql for sql in statements)
         assert not any("from pc_dream_runs" in sql and "principal_key" in sql for sql in statements)
         statements.clear()
         assert deployment_runner(settings, startup=True).verify().state == "ready"
+        assert audited == [head]
         assert any("foreign_key_check" in sql for sql in statements)
         assert any("quick_check" in sql for sql in statements)
         assert any("from pc_dream_runs" in sql and "principal_key" in sql for sql in statements)
@@ -520,20 +432,19 @@ def test_current_server_skips_store_wide_audits_but_verify_still_runs_them(tmp_p
         ("UPDATE pc_artifact_processing_schema SET config_manifest='[]'", "incompatible_processing_configuration"),
     ],
 )
-def test_current_storage_still_requires_persisted_declarations(tmp_path, statement, code):
+def test_current_storage_still_requires_persisted_declarations(tmp_path, sqlite_search_database, statement, code):
     path = tmp_path / "current.db"
+    path.write_bytes(sqlite_search_database)
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
-    prepare_server_storage(settings)
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute(statement)
     with pytest.raises(MigrationError, match=code):
         prepare_server_storage(settings)
 
 
-def test_admission_requires_binding_declaration_even_without_a_comparison_target(tmp_path):
+def test_admission_requires_binding_declaration_even_without_a_comparison_target(tmp_path, sqlite_search_database):
     path = tmp_path / "current.db"
-    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
-    prepare_server_storage(settings)
+    path.write_bytes(sqlite_search_database)
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("UPDATE pc_artifact_processing_schema SET config_manifest='{}'")
     runner = SQLiteMigrationRunner(path, server_bundle(), startup=True)

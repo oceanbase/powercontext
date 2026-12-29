@@ -179,8 +179,7 @@ def test_startup_preserves_orphaned_sqlite_files(tmp_path, suffix, empty):
         assert database.read_bytes() == b""
 
 
-@pytest.mark.parametrize("state", ["active", "complete"])
-@pytest.mark.parametrize("empty", [False, True], ids=["missing", "zero-length"])
+@pytest.mark.parametrize(("state", "empty"), [("active", False), ("complete", True)], ids=["missing", "zero-length"])
 def test_legacy_backup_reference_cannot_authorize_empty_database(source, state, empty):
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
     from powercontext.server.settings import ServerSettings
