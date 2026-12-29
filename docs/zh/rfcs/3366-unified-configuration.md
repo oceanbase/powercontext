@@ -155,9 +155,7 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 | 敏感配置 | 受保护的 `.env`、环境变量、Secret | API Key、Token、签名密钥 | 部署环境、受保护的本机管理入口 |
 | 业务配置 | 已有业务表 | Prompt、Profile Policy、采集目标 | 各业务管理接口 |
 
-其中，非敏感的共享只读参数可以镜像到配置参数表中，供用户统一查询。
-
-镜像只用于展示和一致性检查，其权威来源仍然是部署环境。
+数据库后端类型、后台处理模式和处理能力在配置参数表中保留只读镜像，供统一查询。原始值来自部署配置或主库已有的处理声明，见第 6.3 节。
 
 ### 3.3 `.env` 与数据库的关系
 
@@ -165,11 +163,11 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 
 | 参数 | 权威来源 | 统一管理中的行为 |
 |---|---|---|
-| 数据库后端类型 | 部署配置 | 可展示共享的只读信息，连接串不进入配置参数表 |
-| HTTP 监听端口 | 部署配置或本机 Ops | 只展示当前进程的运行值 |
+| 数据库后端类型 | 部署配置 | 首次初始化共享配置时写入只读镜像，不保存连接串 |
 | 日志级别、召回权重、Worker 并发 | 配置参数表 | 按参数定义的作用域修改配置值 |
 | 模型用量队列容量 | 配置参数表 | 保存后等待相关进程重启 |
-| Generation、Rerank、Decision 模型及服务地址 | 配置参数表 | 按 `config_id` 保存完整模型标识和服务地址，均按 `static` 管理，见第 11.3 节 |
+| Generation、Rerank、Decision 模型及 Generation 服务地址 | 配置参数表 | 整个部署共享，按 `global`、`static` 管理 |
+| Rerank、Decision 独立服务地址 | 配置参数表 | 各 `config_id` 独立设置，按 `server`、`static` 管理，见第 11.3 节 |
 | Embedding Profile | 受管向量库的 `pc_server_storage_profile.embedding_profile` | 统一入口只读，启动时复用已有声明 |
 | 模型凭据 | 部署环境或受保护的本机配置 | 统一入口不导入、不展示、不修改 |
 
@@ -328,8 +326,10 @@ Generation、Rerank 和 Decision 的模型选择和服务地址均按 `static` �
 | `profile_cron`、`profile_timezone` | ✓ | — |
 | `memory_worker_timeout_seconds`、`topic_memory_worker_timeout_seconds`、`profile_worker_timeout_seconds` 等 | — | 候选 |
 | `model_usage_queue_capacity`、`generation_concurrency` | — | ✓ |
-| `generation_model`、`rerank_model`、`decision_model` | — | 候选 |
-| `generation_base_url`、`rerank_base_url`、`decision_base_url` | — | ✓ |
+| `generation_model`、`rerank_model`、`decision_model` | ✓ | — |
+| `generation_base_url` | ✓ | — |
+| `rerank_base_url`、`decision_base_url` | — | ✓ |
+| `embedding_batch_size` | — | ✓ |
 | ~~`gateway_max_concurrent`~~ | ~~✓~~ | ~~—~~ |
 
 “候选”表示建议按该作用域接入，须先通过兼容性验证。验证通过前保留原管理方式。提交的作用域与参数定义不匹配时，拒绝整批修改。
@@ -430,7 +430,7 @@ Profile 通过 `profile_schedule_enabled` 控制启停。
 | `topic_memory_max_workers` | runtime | server | `server-a` | 10 | false | dynamic |
 | `profile_max_workers` | runtime | server | `server-a` | 4 | false | dynamic |
 | `model_usage_queue_capacity` | runtime | server | `server-a` | 512 | true | static |
-| `processing_mode` | runtime | global | — | global | — | readonly |
+| `artifact_processing_supervisor_mode` | runtime | global | — | global | — | readonly |
 
 示例中的并发记录对应第 5.3 节修改后的结果。只有通过第 4.4 节所述的验证后，才能标记为 `dynamic`。
 
@@ -461,19 +461,22 @@ Profile 通过 `profile_schedule_enabled` 控制启停。
 - 同一事务保存参数值、`is_explicit` 和配置版本。即使数值不变，首次显式赋值也会将标记从 `false` 改为 `true`，配置版本随之推进。
 - 一批修改在同一事务内提交。每套有实际变化的配置只推进一次版本。例如，同时修改部署召回权重和 `server-a` 的两项参数，共享版本从 10 变为 11，`server-a` 从 4 变为 5，`server-b` 仍为 7。重复提交相同值和标记、校验失败及事务回退都不推进版本。
 
-### 6.3 只读参数镜像
+### 6.3 只读参数的取值方式
 
-共享且非敏感的只读参数可以写入配置参数表，方便统一查看。
+统一入口提供以下六个只读参数。
 
-- 数据库后端类型。
-- Artifact 处理模式。
-- 已声明的处理能力。
+| 参数 | 读取方式 | 取值来源 |
+|---|---|---|
+| `database_kind` | 只读镜像 | 部署配置中的数据库后端类型 |
+| `artifact_processing_supervisor_mode` | 只读镜像 | 主库已登记的后台处理模式 |
+| `artifact_processing_families` | 只读镜像 | 主库已登记的处理能力，包含推断后登记的 Family |
+| `config_id` | 直接读取 | 当前进程选用的实例配置标识 |
+| `artifact_processing_role` | 直接读取 | 当前进程的角色 |
+| `embedding_profile` | 直接读取 | 受管向量库的 `pc_server_storage_profile.embedding_profile` 完整声明 |
 
-只读镜像由部署初始化或受控维护流程更新。普通副本启动时进行一致性检查，发现差异时报告冲突，避免后启动的副本覆盖已有部署信息。
+首次初始化共享配置时，将三项镜像作为 `global` 记录写入 `pc_config_parameters`。处理模式或能力变更时，由原有维护流程一并更新对应镜像。普通启动沿用已有的处理兼容性检查，无需额外校验或更新镜像。
 
-端口、监听地址、进程角色和选用的 `config_id` 由当前进程提供，不为这些本机属性创建配置记录。
-
-Embedding Profile 直接读取受管向量库已有的声明，不在 `pc_config_parameters` 中复制整份声明或拆分保存各字段。
+直接读取的三项不写入配置参数表。`config_id` 和 `artifact_processing_role` 只反映处理本次查询的进程。
 
 ---
 
@@ -519,7 +522,7 @@ CLI 的 `config show --live`、`config set` 与 Dashboard、Desktop 复用上述
 | `default_value` | 当前版本代码中定义的默认值，供用户参考 |
 | `value` | 可写参数直接读取配置参数表的 `value`。只读项按第 6.3 节从原入口或只读镜像取值 |
 | `is_explicit` | 可写参数的赋值标记，取自配置参数表，见第 5.4 节 |
-| `level` | 参数的作用域，`global` 或 `server` |
+| `level` | 可写参数按定义返回 `global` 或 `server`。只读镜像为 `global`，直接读取的只读项不适用 |
 | `config_id` | 实例配置标识，`global` 参数不适用 |
 | `edit_level` | 修改级别 |
 | `pending_restart` | 仅用于静态参数，表示处理查询的进程是否待重启。无法核实时为未知 |
@@ -539,7 +542,7 @@ CLI 的 `config show --live`、`config set` 与 Dashboard、Desktop 复用上述
 
 客户端通过一次 `PUT /v1/config` 提交要修改的参数，无需提供版本号。Server 检查操作权限和参数的可写性，只接受已接入且作用域、类型和取值范围均符合要求的参数。按第 7.1 节确定 `config_id` 后，同一批次不得重复指定同一条记录。
 
-Server 根据数据库现值和本批修改检查已有的参数依赖和组合约束，拒绝非法组合。例如，Memory 活跃条目上限不能超过清单条目上限。
+Server 根据数据库现值和本批修改检查已有的参数依赖和组合约束，拒绝非法组合。
 
 整批校验、写入和版本更新在同一事务内完成。提交的参数按显式赋值保存，未提交的参数保持不变。多人修改同一条记录时，**以数据库最后一次成功提交的值为准**。
 
@@ -638,7 +641,7 @@ SQLite 和 embedded SeekDB 采用单宿主 `all` 部署，API 请求和后台调
 
 例如，管理员修改全局召回权重后，对于使用默认权重的混合检索，已刷新的 API 副本会使用新权重，尚未刷新的副本仍会使用旧权重。各进程刷新完成后，新请求和新派发的相关任务采用相同的默认权重。
 
-例如，模型选择按实例接入后，修改 `server-a` 的 Generation 模型只影响选用这套配置的进程。使用该模型的 API 和后台进程分别重启并通过校验后采用新模型。分批重启期间，同一标识下的副本也可能使用不同模型。其他 `config_id` 的模型选择保持不变。
+例如，修改共享的 Generation 模型后，所有使用该模型的 API 和后台进程都需要重启并通过校验。分批重启期间，已重启的副本使用新模型，尚未重启的副本仍使用旧模型。若只修改 `server-a` 的独立 Rerank 服务地址，则仅使用这套实例配置的相关进程需要重启。
 
 Dashboard 和 Desktop 通过 Core 提交变更，按需查询参数值及待重启状态。~~Gateway 启动时从 Core 读取允许下发的共享参数，重启后生效。~~ Gateway 继续使用独立部署配置（第 11.4 节）。
 
@@ -740,15 +743,16 @@ Desktop 连接凭据和本机模型凭据的现有管理路径见第 11.5 节。
 
 | 配置组 | 当前方式 | 建议方式 | 必要改造 |
 |---|---|---|---|
-| 数据库后端、数据目录 | 环境配置 | readonly | 只展示允许公开的信息，不返回连接串和敏感路径 |
-| HTTP 监听、UDS | 启动配置 | readonly | 复用部署及本机服务管理 |
+| 数据库后端类型 | 部署配置 | `readonly`，只读镜像 | 仅展示后端类型，不展示连接串或数据目录 |
 | 实例配置标识 `config_id` | 当前无此配置 | 新增部署参数，`readonly` | 启动时读取 `POWERCONTEXT_SERVER_CONFIG_ID`，未指定时使用 `default` |
-| 认证模式 | 环境配置 | readonly | 只公开允许查看的模式信息 |
 | 日志级别 | 启动加载 | `server`，先按 static 接入 | 待所有负责输出日志的进程具备可靠的调级能力后再评估热更新 |
-| 请求并发与容量限制 | 启动加载 | 进程自身的容量限制按 `server` 接入，static | 调整 `max_concurrent_requests` 后，相关进程重启生效 |
+| HTTP 并发上限 `max_concurrent_requests` | 启动加载 | `server`，dynamic 候选 | 新上限用于后续请求，降低上限不终止在途请求 |
+| 普通 HTTP 请求体上限 `max_request_body_bytes`、插件 API 请求体和二进制响应上限 `plugin_api_max_body_bytes` | 启动加载 | `global`，dynamic 候选 | 两项分别设置，各副本对后续请求采用对应上限 |
+| 插件宿主进程上限 `plugin_host_processes`、`plugin_total_host_processes` | 启动加载 | `server`，dynamic 候选 | 按实例调整各插件的进程上限和进程总上限 |
+| 插件目录重扫间隔 `plugins_rescan_seconds` | 启动加载 | `server`，static | 重启后按新间隔重扫 |
 | Source 内容限制 | 启动加载 | `global`，static | 保证写入校验与公开限制一致 |
-| Dashboard 开关 | 启动配置、本机 Ops | readonly | 保留现有本机服务管理能力 |
-| 日志输出、Metrics、Tracing 端点 | 启动配置 | readonly | 统一展示非敏感信息 |
+
+HTTP 监听、UDS、访问控制模式、Dashboard 开关、日志输出方式、Metrics 和 Tracing 继续由原入口管理，统一配置入口不展示这些设置。
 
 内置 Server 支持 HTTP 和 UDS，HTTPS 由外部代理等设施终止。详见[部署 Server](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/deploy-server.md)。
 
@@ -763,13 +767,19 @@ Desktop 连接凭据和本机模型凭据的现有管理路径见第 11.5 节。
 | 上下文组装限制 | 启动加载 | `global`，dynamic 候选 | 多 Scope 共同遵守整次请求上限 |
 | Memory 重排开关 | 启动加载 | static | 校验模型依赖及运行资源 |
 | Memory 写入门控 | 启动加载 | static，后续按项开放 | 保证决策及隐私边界一致 |
-| Memory、Tag 容量限制 | 启动加载 | static，后续按项开放 | 明确已有数据及新增写入行为 |
+| Tag 数量限制 | 启动加载 | `global`，static | 沿用单个制品和单次查询的标签数量限制 |
 | Worker 并发上限 | 按 Family 独立配置，启动加载 | `server`，dynamic 候选 | 仅调整后续派发，保留现有队列和在途任务 |
-| Artifact 自动处理周期 | Memory、Topic Memory、Experience 按间隔执行，Profile 使用独立开关、Cron 和时区 | `global`，dynamic 候选 | 复用原有处理能力检查、检查点及 Profile Policy |
+| Memory、Topic Memory、Experience 自动处理间隔 | 各自按间隔调度 | `global`，dynamic 候选 | 沿用已有的处理能力检查和检查点 |
+| Profile 自动调度开关 `profile_schedule_enabled` | 启动加载 | `global`，static | 重启后按新开关决定是否启用自动调度，仍须满足 Scope 的 Profile Policy |
+| Profile 调度时间 `profile_cron`、`profile_timezone` | 启动加载 | `global`，dynamic 候选 | 调度已开启时，按新规则计算下次触发时间 |
 | Worker 超时 | 按 Family 独立配置，启动加载 | 拟按 `server` 接入，dynamic 候选 | 接管和重试时不得重置已确定的期限或预算 |
-| Dream 预算及处理窗口 | 启动加载 | static，后续按项开放 | 保护已接受任务及持久化预算 |
-| 进程内缓存与队列容量、生成模型调用并发 | 启动加载 | `server`，static | 按当前 `config_id` 读取，重启时重新初始化资源 |
-| 后台处理模式及能力清单 | 部署及维护配置 | readonly | 复用处理迁移机制 |
+| Dream 待处理数量上限及预算 | 启动加载 | `global`，dynamic 候选 | 受理新请求时采用新上限和预算，已创建的任务沿用各自持久化的预算 |
+| Memory、Experience、Profile 和 Topic Memory 的 Source 处理窗口上限 | 启动加载 | `global`，dynamic 候选 | 仅影响新划定的窗口，保留已确定的处理范围和进度 |
+| Scope 缓存容量 `scope_cache_size` | 启动加载 | `server`，dynamic 候选 | 按实例调整进程内 Scope 缓存上限 |
+| 统计队列容量、生成并发 `generation_concurrency` | 启动加载 | `server`，static | 重启后按新容量和并发上限初始化资源 |
+| Topic Memory Worker 内的生成并发 `topic_memory_generation_concurrency` | [设计基线后新增，启动加载](https://github.com/oceanbase/powercontext/blob/b48f1089342468e039fd708cafb78b116924ed92/src/powercontext/builtin/runtime/config.py#L329) | `server`，dynamic 候选 | 新派发的任务采用新上限 |
+| 向量回填 | [设计基线后新增，启动加载](https://github.com/oceanbase/powercontext/blob/b48f1089342468e039fd708cafb78b116924ed92/src/powercontext/builtin/runtime/config.py#L306-L310) | `server`，并发上限为 static。每页扫描条数、请求速率、单次提交规模和写入间隔为 dynamic 候选 | 保留已有回填进度 |
+| 后台处理模式及能力清单 | 部署及维护配置 | `readonly`，只读镜像 | 从主库已登记的处理声明取值，见第 6.3 节 |
 | Artifact 处理队列类型及连接配置 | 部署时指定 | 继续由部署环境管理 | 无需改造 |
 
 **召回与上下文组装**
@@ -787,7 +797,7 @@ Atomic Memory 和 Topic Memory 搜索请求显式指定的 `fusion` 完整替代
 - Memory、Topic Memory 和 Experience 沿用各自的间隔。正数表示开启，`null` 表示关闭，`0` 和 `false` 均为非法间隔。示例见第 5.4 节。
 - Profile 沿用独立开关、Cron 和时区。只有当 Scope 已有 Profile Policy 且 `generation_enabled=true` 时，才允许对该 Scope 自动发起处理。
 - 启用前须具备对应的处理能力和绑定，否则拒绝变更。改变处理能力或绑定关系仍须走维护流程。
-- 修改间隔、Cron 或时区后，沿用已有检查点计算下次触发时间。Profile 关闭期间只保存 Cron 和时区，重新开启后按检查点继续。关闭只停止新的自动准入，已接纳任务、重试和显式请求仍按原契约处理。
+- 修改间隔、Cron 或时区后，沿用已有检查点计算下次触发时间。Profile 调度开关在相关进程重启后生效，重新开启后按检查点继续调度。关闭自动调度只停止新的自动准入，已接纳任务、重试和显式请求仍按原契约处理。
 
 参见[现有调度参数](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/config.py#L225-L306)、[自动调度及处理能力](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py)和 [Profile 自动准入要求](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/workflows/use-profiles.md)。
 
@@ -795,26 +805,26 @@ Atomic Memory 和 Topic Memory 搜索请求显式指定的 `fusion` 完整替代
 
 | 配置组 | 当前方式 | 建议方式 | 必要改造 |
 |---|---|---|---|
-| Generation、Rerank、Decision 模型及服务地址 | 部署配置，Generation 也可通过本机 Ops 设置 | 拟按 `server` 接入，`static`，通过 Core 修改 | 从配置参数表加载模型标识和服务地址，调整启动校验顺序。修改权限与风险见第 10.3 节 |
+| Generation、Rerank、Decision 模型及 Generation 服务地址 | 部署配置，Generation 也可通过本机 Ops 设置 | `global`，static | 相关进程分别重启后生效，地址修改权限与风险见第 10.3 节 |
+| Rerank、Decision 独立服务地址 | 部署配置 | `server`，static | 按 `config_id` 分别加载，沿用模型与地址的配套校验 |
 | Embedding 服务地址及所有模型的认证凭据 | 部署配置，部分支持本机 Ops | 保留原入口，不纳入统一管理 | 沿用现有读取方式 |
 | Embedding Profile | Server 将部署配置或外部注入模型的 Profile 与受管向量库声明核对 | `readonly`，直接展示已有声明。后续将通过独立 PR 优化 Embedding Profile 管理 | 连接已初始化的受管向量库时，Server 从声明中读取模型配置 |
 | Embedding 请求选项 | Pydantic AI 通过 `embedding_model_settings` 接收额外请求参数，`embedding_send_dimensions` 控制是否发送 `dimensions` | 保留部署配置，不开放统一修改或热更新 | 沿用现有规则，即使不发送 `dimensions`，仍按 Profile 声明的维度校验返回向量 |
-| 推理超时、批量大小、请求预算 | 随模型资源初始化 | 可独立管理的项按 `global` 接入，static | 保留 Inference 内部的取值和预算规则。仅接入不会改变模型身份、向量计算结果或已接受任务预算的项 |
+| 模型调用超时、请求次数、上下文窗口及 Token 预算 | 随模型资源初始化 | `global`，static | 沿用 Inference 的取值和预算规则，保留已接受任务的预算 |
+| Embedding 批量大小 `embedding_batch_size` | 随模型资源初始化 | `server`，static | 按实例设置单次请求的文本条数上限，单条和单批 Token 上限仍由整个部署共享 |
 | 推理隐私保护策略 | 部署配置 | 暂留原入口 | 在跨组件保护策略能一致生效前不开放修改 |
 
 #### 模型选择、服务地址与启动校验
 
 **当前基线**　Server 在读取主库前就[校验模型、服务地址和请求头等配置是否配套](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/config.py#L803-L885)。例如，指定 Generation 服务地址时必须同时配置 Generation 模型。Rerank 或 Decision 未单独指定模型时，沿用 Generation 模型。
 
-**本次新增**　按 `config_id` 保存 `generation_model`、`rerank_model`、`decision_model` 的完整模型标识及对应的 `generation_base_url`、`rerank_base_url`、`decision_base_url`。未显式指定的地址保存为 `null`，不将运行时解析出的地址写入表中。
+**本次新增**　`generation_model`、`rerank_model`、`decision_model` 的完整模型标识和 `generation_base_url` 由整个部署共享。`rerank_base_url` 和 `decision_base_url` 按 `config_id` 分别保存。未显式指定的地址保存为 `null`，不将运行时解析出的地址写入表中。
 
-沿用现有校验规则，只有指定了对应模型，才能单独设置该用途的服务地址。Rerank 或 Decision 未单独指定模型时，其模型和地址均保留 `null`，运行时复用同一 `config_id` 下的 Generation 模型和地址。
+沿用现有校验规则，只有指定了对应模型，才能单独设置该用途的服务地址。取消独立的 Rerank 或 Decision 模型时，所有 `config_id` 下对应的独立地址都必须为空。未单独指定模型时，该用途的模型和地址均保留 `null`，运行时复用共享的 Generation 模型和地址。
 
-启动时，Server 将当前 `config_id` 下的模型标识和服务地址与部署侧提供的凭据等配置合并，再按现有 Inference 规则完整校验。各副本仍须满足主库登记的处理能力和已有任务约束。部署方无需在环境中重复填写已接管的模型标识和服务地址。
+启动时，Server 将共享的模型配置、当前 `config_id` 的独立服务地址与部署侧提供的凭据等配置合并，再按现有 Inference 规则完整校验。各副本仍须满足主库登记的处理能力和已有任务约束。部署方无需在环境中重复填写已接管的模型标识和服务地址。
 
 未显式声明处理能力时，Server 先确定 Generation 模型，再[推断处理能力](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/processing_registry.py#L47-L69)，并与[库中登记的处理能力](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/persistence/migrations/server_resources/server_domain.py#L143-L150)核对。
-
-请求被路由到不同副本或后台处理发生接管时，在现有任务约束允许的范围内，实际使用的模型可能不同。要求使用同一模型的副本应选择同一套实例配置，或为各自的标识设置相同模型。Embedding Profile 仍由受管向量库统一声明。
 
 #### Embedding Profile 的存储与使用
 
@@ -941,8 +951,8 @@ Desktop 已有两条与凭据相关的本机路径，分别服务于客户端连
 #### 接入统一配置后的分工
 
 - Desktop 与 Dashboard 通过 Core 管理已接入的 Server、Runtime、Inference ~~和 Gateway~~ 共享参数和实例参数。
-- 接管后，Desktop 通过 Core 修改指定 `config_id` 下 Generation、Rerank 和 Decision 的模型及服务地址。Embedding 服务地址、所有模型的凭据、服务端口及启动选项仍由本机入口管理。
-- 在 Desktop 中更换本机模型服务地址时，仍需重新输入 API Key。本机 Ops 使用当前 `config_id` 下的模型配置和本机凭据完成预检，切换或恢复本机环境文件不得覆盖已接管的参数。
+- 接管后，Desktop 通过 Core 修改部署共享的 Generation、Rerank、Decision 模型标识和 Generation 服务地址，以及指定 `config_id` 的 Rerank、Decision 独立服务地址。Embedding 服务地址、所有模型的凭据、服务端口及启动选项仍由本机入口管理。
+- 在 Desktop 中更换本机模型服务地址时，仍需重新输入 API Key。本机 Ops 使用共享模型配置、当前 `config_id` 的独立服务地址和本机凭据完成预检，切换或恢复本机环境文件不得覆盖已接管的参数。
 - 连接、个人偏好等保存在本机，`desktop` 分类仅预留给共享策略。
 - 新部署可用 `config init` 在 `.env` 中设置初始值。接管后，向导或本机工具修改文件不会更新库中的受管参数，后续修改通过 Core 提交。
 
@@ -1011,7 +1021,7 @@ Server 每次启动时从部署环境确定 `config_id`。主库就绪后，按 
 
 对该套配置的全部受管可写参数，优先采用本次启动的显式设置，标为 `is_explicit=true`。未指定的采用当前版本默认值，标为 `is_explicit=false`。
 
-Server 将初值与已有配置、部署配置合并，按第 7.3 节校验取值和组合约束，并完成模型、向量空间和处理所有权等启动检查。校验通过后，在同一事务中写入整套初值、赋值标记和对应的版本记录。**任一项写入失败，整笔事务回滚。** 多副本并发初始化按第 9.1 节处理。
+Server 将初值与已有配置、部署配置合并，按第 7.3 节校验取值和组合约束，并完成模型、向量空间和处理所有权等启动检查。校验通过后，在同一事务中写入整套初值、赋值标记和对应的版本记录。首次初始化共享配置时，同一事务还写入第 6.3 节的三项只读镜像。**任一项写入失败，整笔事务回滚。** 多副本并发初始化按第 9.1 节处理。
 
 启动结果列出选用的 `config_id` 和本次新增记录的参数名、作用域及赋值来源，不输出原始环境或凭据。
 
@@ -1048,8 +1058,8 @@ Server 将初值与已有配置、部署配置合并，按第 7.3 节校验取�
 | `profile_max_concurrency` 显式设置为 4，与旧默认值相同 | 为当前 `config_id` 写入 `profile_max_workers=4`，`is_explicit=true` |
 | `server-a` 和 `server-b` 均已初始化。1.7.1 新增一个默认值为 1.5 的 `server` 参数，只有使用 `server-a` 的副本启动了新版本 | 为两套实例配置分别写入 1.5，标为 `is_explicit=false`。将 `global` 记录的 `software_version` 更新为 1.7.1 |
 | 从 1.7.1 升级到 1.7.2，配置没有变化 | 首次检查完成后只将 `software_version` 更新为 1.7.2。同版本重启跳过升级检查 |
-| 启动时仅指定 Generation 模型 | 写入 `generation_model` 的完整标识，`rerank_model` 和 `decision_model` 写入默认值 `null`。三个服务地址均写入默认值 `null` |
-| 启动时指定 Generation 模型、服务地址和 API Key | 为当前 `config_id` 写入 `generation_model` 和 `generation_base_url`。API Key 仍从部署环境读取，不写入配置表 |
+| 启动时仅指定 Generation 模型 | 在 `global` 配置中写入 `generation_model`，`rerank_model`、`decision_model` 和 `generation_base_url` 默认为 `null`。当前 `config_id` 的 `rerank_base_url` 和 `decision_base_url` 也默认为 `null` |
+| 启动时指定 Generation 模型、服务地址和 API Key | 在 `global` 配置中写入 `generation_model` 和 `generation_base_url`。API Key 仍从部署环境读取，不写入配置表 |
 | 已有受管向量库 | 沿用现有 Profile 兼容性检查。不兼容时拒绝启动，不用部署输入覆盖已有声明 |
 | 两个副本均未指定 `config_id`，Memory 并发分别为 8 和 3 | 共用 `default`。若指定 3 的副本先成功提交，两个副本均读取 3 |
 | 共享配置和 `server-a` 已初始化，`server-b` 首次启动，指定 Memory 并发为 8，并指定不同的召回权重 | 为 `server-b` 写入并发 8。忽略本次指定的共享召回权重，沿用库中权重。`server-a` 不变 |
