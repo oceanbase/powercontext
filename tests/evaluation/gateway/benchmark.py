@@ -627,6 +627,7 @@ async def run_evaluation(args: argparse.Namespace, output: Path) -> dict[str, An
 async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
     source = args.core_source.resolve()
     fixture_class = load_fixture_class()
+    fixture_path = Path(inspect.getfile(fixture_class))
     gateway_revision = checkout_revision(args.gateway_source)
     core_revision = checkout_revision(source)
     gateway_binary = args.gateway_binary.resolve()
@@ -645,7 +646,10 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             "fixture_contract_sha256": await asyncio.to_thread(
                 file_digest, Path(__file__).with_name("fixture_contract.py")
             ),
-            "process_fixture_sha256": await asyncio.to_thread(file_digest, Path(inspect.getfile(fixture_class))),
+            "process_fixture_sha256": await asyncio.to_thread(file_digest, fixture_path),
+            "core_process_sha256": await asyncio.to_thread(
+                file_digest, fixture_path.with_name("gateway_core_process.py")
+            ),
             "core_python": recorded_interpreter_path(args.core_python),
             "platform": platform.platform(),
             "python": sys.version,

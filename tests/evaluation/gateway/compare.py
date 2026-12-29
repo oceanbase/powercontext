@@ -81,12 +81,16 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
         raise ValueError("both inputs must be Gateway benchmark v1 results")  # noqa: TRY003
     if "process_limits" not in before["environment"] or "process_limits" not in after["environment"]:
         raise ValueError("missing measured process limits")  # noqa: TRY003
+    provenance_fields = ("runner_sha256", "fixture_contract_sha256", "process_fixture_sha256", "core_process_sha256")
     for result in (before, after):
         environment = result["environment"]
-        if environment.get("fixture") != "shared_2466_gateway_process_fixture" or not all(
-            environment.get(field) for field in ("runner_sha256", "fixture_contract_sha256", "process_fixture_sha256")
-        ):
+        if environment.get("fixture") != "shared_2466_gateway_process_fixture":
             raise ValueError("missing shared fixture provenance")  # noqa: TRY003
+        for field in provenance_fields:
+            if not environment.get(field):
+                raise ValueError(  # noqa: TRY003
+                    f"missing shared fixture provenance: environment.{field}; rerun both targets with the same runner"
+                )
         if environment.get("target_binding") != "required":
             raise ValueError("benchmark must use required Core target binding")  # noqa: TRY003
         debug_mode = environment.get("asyncio_debug")
@@ -109,9 +113,7 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
         "python",
         "core_python_version",
         "gateway_build_profile",
-        "runner_sha256",
-        "fixture_contract_sha256",
-        "process_fixture_sha256",
+        *provenance_fields,
         "fixture",
         "target_binding",
         "asyncio_debug",

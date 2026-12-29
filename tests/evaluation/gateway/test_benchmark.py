@@ -525,6 +525,8 @@ def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> N
         and result["environment"]["gateway_build_profile"] == "release"
     )
     assert result["environment"]["fixture"] == "shared_2466_gateway_process_fixture"
+    core_script = Path(__file__).resolve().parents[2] / "e2e" / "gateway_core_process.py"
+    assert result["environment"]["core_process_sha256"] == hashlib.sha256(core_script.read_bytes()).hexdigest()
     assert result["environment"]["target_binding"] == "required"
     for group in result["groups"]:
         assert group["negative_checks"] == {"before_send_zero_send": True, "before_release_zero_content": True}
@@ -696,6 +698,14 @@ def test_batch_throughput_window_excludes_monitor_shutdown(monkeypatch: pytest.M
     assert total - seconds >= 0.025
 
 
+def assert_missing_digest(invocation: list[str]) -> None:
+    failure = subprocess.run(invocation, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "missing shared fixture provenance" in failure.stderr
+    assert "environment.core_process_sha256" in failure.stderr
+    assert "rerun both targets with the same runner" in failure.stderr
+
+
 def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_path: Path) -> None:
     template: dict[str, Any] = {
         "schema": "powercontext.gateway-benchmark.v1",
@@ -713,6 +723,7 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
             "runner_sha256": "runner-hash",
             "fixture_contract_sha256": "fixture-contract-hash",
             "process_fixture_sha256": "process-fixture-hash",
+            "core_process_sha256": "core-process-hash",
             "gateway": {"commit": "before", "dirty": False},
             "core": {"commit": "before", "dirty": False},
             "gateway_build_profile": "release",
@@ -819,6 +830,17 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     assert result["g8a_acceptance"] == "pending"
     assert result["basic_coverage"] == "incomplete"
     assert result["groups"][0]["change_in_delta_p99_ms"] == 3.0
+    changed_script = copy.deepcopy(candidate)
+    changed_script["environment"]["core_process_sha256"] = "different-core-process-hash"
+    after.write_text(json.dumps(changed_script), encoding="utf-8")
+    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "different measurement environment: core_process_sha256" in failure.stderr
+    del changed_script["environment"]["core_process_sha256"]
+    after.write_text(json.dumps(changed_script), encoding="utf-8")
+
+    assert_missing_digest(cmd)
+    assert_missing_digest([*cmd[:2], str(after), str(before), *cmd[4:]])
     mismatched_target_binding = copy.deepcopy(candidate)
     mismatched_target_binding["environment"]["target_binding"] = "compatible"
     after.write_text(json.dumps(mismatched_target_binding), encoding="utf-8")
