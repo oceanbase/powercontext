@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -67,7 +66,7 @@ from powercontext.builtin.persistence.tables import (
     SOURCES_TABLE,
 )
 from powercontext.builtin.sharing_errors import SourceSharingError
-from powercontext.builtin.source_sharing_authority import grant_active, same_principal
+from powercontext.builtin.source_sharing_authority import DeliveryPolicy, same_principal
 from powercontext.builtin.sources.content import ContentSource
 
 Authorize = Callable[[AsyncConnection, str, str], Awaitable[bytes | None]]
@@ -174,18 +173,33 @@ def _check_context(subject_id: str | None, purpose: str | None) -> None:
             raise SourceSharingError(422, "invalid_context")
 
 
+def _check_targets(targets: Sequence[Mapping[str, Any]], source_id: str | None) -> None:
+    if not 1 <= len(targets) <= 100 or len({entry["scope_id"] for entry in targets}) != len(targets):
+        raise SourceSharingError(422, "invalid_targets")
+    for entry in targets:
+        _check_context(entry.get("subject_id"), entry.get("purpose"))
+        if source_id is not None:
+            if "rule" in entry or "expected_revision" in entry:
+                raise SourceSharingError(422, "unexpected_subscription_fields")
+            continue
+        expected = entry.get("expected_revision", 0)
+        if type(expected) is not int or expected < 0:
+            raise SourceSharingError(422, "invalid_revision")
+        rule = entry.get("rule", "all" if expected == 0 else None)
+        if rule not in ("all", "related") or (rule == "related" and not entry.get("subject_id")):
+            raise SourceSharingError(422, "invalid_rule")
+
+
 def _envelope(
     subject_id: str | None,
     purpose: str | None,
     revision: int | None,
-    authority: bytes | None,
 ) -> ReferenceEnvelope:
     return ReferenceEnvelope(
         encoding="scope-reference-v1",
         subject_id=subject_id,
         purpose=purpose,
         revision=revision,
-        authority=None if authority is None else base64.b64encode(authority).decode("ascii"),
     )
 
 
@@ -199,6 +213,7 @@ class SourceSharingService:
     def __init__(self, database: AsyncDatabase, sources: SourceRepository) -> None:
         self._database = database
         self._sources = sources
+        self.delivery_policy = DeliveryPolicy()
         # Revisions and deliveries compete for the same journal heads. Queue
         # them together so new deliveries do not bypass waiting revisions.
         self._subscription_slots = _source_writer_slots(database.engine)
@@ -222,26 +237,41 @@ class SourceSharingService:
         self._sources.verified_original(row, binding)
         return row, binding
 
-    async def share(
+    async def subscribe(
         self,
-        scope_id: str,
-        source_type: str,
-        source_id: str,
+        source_scope_id: str,
         targets: Sequence[Mapping[str, Any]],
         *,
+        source_id: str | None = None,
+        check_target: Callable[[str], Awaitable[None]] | None = None,
         authorize: Authorize | None = None,
     ) -> dict[str, Any]:
-        if not 1 <= len(targets) <= 100:
-            raise SourceSharingError(422, "invalid_targets")
-        async with self._database.transaction() as connection:
-            original, _ = await self._original(connection, scope_id, source_type, source_id)
-            if original["source_state"] == "purged":
-                return {"results": [_failed(entry["scope_id"], "source_purged") for entry in targets]}
+        """Validate the complete batch, then commit each target independently."""
+        _check_targets(targets, source_id)
+        if source_id is not None:
+            async with self._database.transaction() as connection:
+                original, _ = await self._original(connection, source_scope_id, "content", source_id)
+                if original["source_state"] == "purged":
+                    return {"results": [_failed(entry["scope_id"], "source_purged") for entry in targets]}
         results = []
         for entry in targets:
             target = entry["scope_id"]
             try:
-                result = await self._share_one(scope_id, source_type, source_id, entry, authorize)
+                if check_target is not None:
+                    await check_target(target)
+                if source_id is not None:
+                    result = await self._share_one(source_scope_id, source_id, entry, authorize)
+                else:
+                    subscription = await self._revise(
+                        source_scope_id,
+                        target,
+                        entry.get("expected_revision", 0),
+                        entry.get("rule", "all"),
+                        entry.get("subject_id"),
+                        entry.get("purpose"),
+                        authorize,
+                    )
+                    result = {"scope_id": target, "status": "subscribed", "subscription": subscription}
             except SourceSharingError as error:
                 result = _failed(target, error.code)
             except AccessDeniedError:
@@ -254,7 +284,6 @@ class SourceSharingService:
     async def _share_one(
         self,
         scope_id: str,
-        source_type: str,
         source_id: str,
         entry: Mapping[str, Any],
         authorize: Authorize | None,
@@ -263,15 +292,14 @@ class SourceSharingService:
         async with self._database.transaction() as connection:
             if target == scope_id:
                 raise SourceSharingError(422, "self_delivery")
-            _check_context(entry.get("subject_id"), entry.get("purpose"))
             heads = await _heads(connection, scope_id, target)
             authority = None if authorize is None else await authorize(connection, scope_id, target)
-            if not await grant_active(connection, authority, scope_id, target, for_update=True):
+            if not await self.delivery_policy.grant_active(connection, authority, scope_id, target):
                 raise SourceSharingError(403, "authority_revoked")
-            row, binding = await self._original(connection, scope_id, source_type, source_id, lock=True)
+            row, binding = await self._original(connection, scope_id, "content", source_id, lock=True)
             if binding is None:
                 raise SourceSharingError(410, "source_purged")
-            perspective = _envelope(entry.get("subject_id"), entry.get("purpose"), None, authority)
+            perspective = _envelope(entry.get("subject_id"), entry.get("purpose"), None)
             (result,) = await self._deliver(connection, scope_id, target, heads[target], [(row, binding)], perspective)
         return result
 
@@ -299,15 +327,17 @@ class SourceSharingService:
         evidence = []
         freezing = []
         results = []
-        grants: dict[bytes | None, bool] = {}
         payload = perspective.model_dump_json().encode()
         for (row, binding), key, local_id in zip(items, keys, ids, strict=True):
             original = row["source_id"]
             prior = by_id.get(local_id)
-            if prior is not None or key in occupied:
-                reason = await _existing(connection, source, target, prior, original, key, perspective, grants)
-                if reason or prior is None:
-                    results.append(_failed(target, reason or "identity_conflict"))
+            if key in occupied:
+                results.append(_failed(target, "identity_conflict"))
+                continue
+            if prior is not None:
+                reason = _reference_conflict(source, prior, original, key, perspective)
+                if reason:
+                    results.append(_failed(target, reason))
                     continue
                 validate_binding(accepted.get(("content", local_id)), binding)
                 local_position = prior["journal_position"]
@@ -381,22 +411,6 @@ class SourceSharingService:
                     await _mark_plugin_bindings_dirty(connection, scope, intents, increment=1)
         return {"source_state": "purged"}
 
-    async def put_subscription(
-        self,
-        scope_id: str,
-        source_scope_id: str,
-        *,
-        expected_revision: int,
-        rule: str,
-        subject_id: str | None = None,
-        purpose: str | None = None,
-        authorize: Authorize | None = None,
-    ) -> tuple[dict[str, Any], bool]:
-        if rule not in ("all", "related") or (rule == "related" and not subject_id):
-            raise SourceSharingError(422, "invalid_rule")
-        _check_context(subject_id, purpose)
-        return await self._revise(source_scope_id, scope_id, expected_revision, rule, subject_id, purpose, authorize)
-
     async def stop_subscription(
         self,
         scope_id: str,
@@ -405,8 +419,7 @@ class SourceSharingService:
         expected_revision: int,
         authorize: Authorize | None = None,
     ) -> dict[str, Any]:
-        current, _ = await self._revise(source_scope_id, scope_id, expected_revision, "stopped", None, None, authorize)
-        return current
+        return await self._revise(source_scope_id, scope_id, expected_revision, "stopped", None, None, authorize)
 
     async def _revise(
         self,
@@ -417,7 +430,7 @@ class SourceSharingService:
         subject: str | None,
         purpose: str | None,
         authorize: Authorize | None,
-    ) -> tuple[dict[str, Any], bool]:
+    ) -> dict[str, Any]:
         if source == target:
             raise SourceSharingError(422, "self_delivery")
         async with self._subscription_slots, self._database.transaction() as connection:
@@ -436,7 +449,7 @@ class SourceSharingService:
                 .first()
             )
             authority = None if authorize is None else await authorize(connection, source, target)
-            if rule != "stopped" and not await grant_active(connection, authority, source, target, for_update=True):
+            if rule != "stopped" and not await self.delivery_policy.grant_active(connection, authority, source, target):
                 raise SourceSharingError(403, "authority_revoked")
             if (
                 current is not None
@@ -444,7 +457,7 @@ class SourceSharingService:
                 and (current["rule"], current["subject_id"], current["purpose"]) == (rule, subject, purpose)
                 and same_principal(current["authority"], authority)
             ):
-                return _public(current), False
+                return _public(current)
             if expected != (0 if current is None else current["revision"]):
                 raise SourceSharingError(409, "revision_conflict")
             if rule == "stopped" and (not current or current["rule"] == "stopped"):
@@ -479,7 +492,7 @@ class SourceSharingService:
                 "last_conflict_reason": None,
             }
             await connection.execute(insert(_SUB).values(**values))
-            return _public(values), current is None
+            return _public(values)
 
     async def list_subscriptions(
         self, scope_id: str, source_scope_id: str, *, before_revision: int | None = None, limit: int = 50
@@ -587,7 +600,9 @@ class SourceSharingService:
             stop = sub["stop_after"] if sub["stop_after"] is not None else heads[source]
             end = min(start + _BATCH_SIZE, stop, heads[source])
             interval = {"origin": source, "recipient": target, "expected": sub["revision"]}
-            if not await grant_active(connection, sub["authority"], source, target, delivery=True, for_update=True):
+            if not await self.delivery_policy.grant_active(
+                connection, sub["authority"], source, target, background=True
+            ):
                 await connection.execute(
                     _SAVE_INTERVAL.values(
                         blocked_reason="authority_revoked", blocked_position=start + 1, needs_scan=False
@@ -614,7 +629,7 @@ class SourceSharingService:
                 if item is not None:
                     items.append(item)
                 watermark += 1
-            perspective = _envelope(sub["subject_id"], sub["purpose"], sub["revision"], sub["authority"])
+            perspective = _envelope(sub["subject_id"], sub["purpose"], sub["revision"])
             results = await self._deliver(connection, source, target, heads[target], items, perspective, probe=probe)
             changes: dict[str, Any] = {
                 "blocked_position": None,
@@ -773,30 +788,17 @@ async def _existing_references(
     return by_id, occupied
 
 
-async def _existing(
-    connection: AsyncConnection,
-    source: str,
-    target: str,
-    prior: Row | None,
-    original: str,
-    key: bytes,
-    perspective: ReferenceEnvelope,
-    grants: dict[bytes | None, bool],
+def _reference_conflict(
+    source: str, prior: Row, original: str, key: bytes, perspective: ReferenceEnvelope
 ) -> str | None:
     if (
-        prior is None
-        or prior["origin_key"] != key
+        prior["origin_key"] != key
         or prior["origin_scope_id"] != source
         or prior["origin_source_type"] != "content"
         or prior["origin_source_id"] != original
     ):
         return "identity_conflict"
     envelope = ReferenceEnvelope.read(prior)
-    grant = envelope.grant
-    if grant not in grants:
-        grants[grant] = await grant_active(connection, grant, source, target, for_update=True)
-    if not grants[grant]:
-        return "authority_revoked"
     if (envelope.subject_id, envelope.purpose) != (perspective.subject_id, perspective.purpose):
         return "context_conflict"
     return None

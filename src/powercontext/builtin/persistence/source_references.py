@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
@@ -73,7 +72,7 @@ def shareable(source: Source) -> bool:
 
 
 class ReferenceEnvelope(BaseModel):
-    """A delivery is permanent, including the identity of its first grant."""
+    """The receiving Scope keeps the perspective and provenance of the first delivery."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     encoding: Literal["scope-reference-v1"]
@@ -81,11 +80,6 @@ class ReferenceEnvelope(BaseModel):
     purpose: str | None = Field(max_length=512)
     # Direct deliveries have no subscription revision.
     revision: int | None = Field(ge=1)
-    authority: str | None
-
-    @property
-    def grant(self) -> bytes | None:
-        return None if self.authority is None else base64.b64decode(self.authority, validate=True)
 
     @classmethod
     def read(cls, row: Row) -> ReferenceEnvelope:
@@ -110,7 +104,7 @@ def invalid_reference() -> InvalidStoredPayloadError:
     return InvalidStoredPayloadError("source", "content", "invalid reference or historical binding")
 
 
-def validate_binding(local: Row | None, origin: Row | None) -> None:
+def validate_binding(local: Row | None, origin: Row | None) -> Row:
     if (
         not origin
         or not local
@@ -120,20 +114,7 @@ def validate_binding(local: Row | None, origin: Row | None) -> None:
         )
     ):
         raise invalid_reference()
-
-
-def _reference_batch(
-    scope_id: str, rows: Sequence[Row]
-) -> list[tuple[Row, ReferenceEnvelope, tuple[str, bytes | None]]]:
-    references = []
-    for row in rows:
-        if row["origin_scope_id"] is None:
-            continue
-        if row["scope_id"] != scope_id:
-            raise invalid_reference()
-        envelope = ReferenceEnvelope.read(row)
-        references.append((row, envelope, (row["origin_scope_id"], envelope.grant)))
-    return references
+    return origin
 
 
 async def resolve_origins(
@@ -143,43 +124,35 @@ async def resolve_origins(
     *,
     for_update: bool = False,
     bindings: Mapping[tuple[str, str], Row] | None = None,
-    verify_history: bool = False,
-) -> dict[str, tuple[ReferenceEnvelope, Row | None, Row | None]]:
-    """Validate each distinct grant once per batch. Never traverse a second reference."""
+) -> dict[str, tuple[ReferenceEnvelope, Row, Row]]:
+    """Resolve one hop to frozen originals and verify the receiving Scope's evidence."""
     from powercontext.builtin.persistence.sources import SourceRepository
-    from powercontext.builtin.source_sharing_authority import active_grants
 
-    references = _reference_batch(scope_id, rows)
+    references: dict[tuple[str, str, str], tuple[str, ReferenceEnvelope]] = {}
+    for row in rows:
+        if row["origin_scope_id"] is None:
+            continue
+        if row["scope_id"] != scope_id:
+            raise invalid_reference()
+        identity = (row["origin_scope_id"], "content", row["origin_source_id"])
+        references[identity] = row["source_id"], ReferenceEnvelope.read(row)
     if not references:
         return {}
-    # Offline projection validation compares immutable bindings in a pinned
-    # maintenance transaction. It never supplies content to a reader.
-    grants = {key for _, _, key in references}
-    if not verify_history:
-        grants = await active_grants(connection, grants, scope_id, for_update=for_update)
-    authorized: dict[tuple[str, str, str], tuple[str, ReferenceEnvelope]] = {}
-    result: dict[str, tuple[ReferenceEnvelope, Row | None, Row | None]] = {}
-    for row, envelope, key in references:
-        if key not in grants:
-            result[row["source_id"]] = envelope, None, None
-        else:
-            authorized[(key[0], "content", row["origin_source_id"])] = row["source_id"], envelope
-    if not authorized:
-        return result
     if bindings is None:
-        refs = tuple(("content", local_id) for local_id, _ in authorized.values())
+        refs = tuple(("content", local_id) for local_id, _ in references.values())
         bindings = await SourceRepository.bindings(connection, scope_id, refs)
 
-    keys = sorted(authorized)
+    result: dict[str, tuple[ReferenceEnvelope, Row, Row]] = {}
+    keys = sorted(references)
     # A locking recheck must keep the same Scope-by-Scope lock order.
     batches = (tuple(group) for _, group in groupby(keys, key=lambda k: k[0])) if for_update else (keys,)
     for batch in batches:
         records = await SourceRepository.bound_rows(connection, batch, for_update=for_update)
         for identity in batch:
-            local_id, envelope = authorized[identity]
+            local_id, envelope = references[identity]
             material, binding = records.get(identity, (None, None))
             if material is None or material["origin_scope_id"] is not None or not material["share_frozen"]:
                 raise invalid_reference()
-            validate_binding(bindings.get(("content", local_id)), binding)
+            binding = validate_binding(bindings.get(("content", local_id)), binding)
             result[local_id] = envelope, material, binding
     return result

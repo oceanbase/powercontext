@@ -12,6 +12,15 @@ Run the Python snippets in order against a disposable [local Server](../develop/
 The example creates two Scopes, shares a message, subscribes to updates, then clears the first message.
 No model is required. If the Server uses Bearer authentication, set `POWERCONTEXT_TOKEN` for that Server.
 
+Use `POST /v1/source-subscriptions` for both steps. Pass all parameters in the JSON body. The endpoint rejects
+query parameters. Set `source_scope_id` to the Scope that holds the original
+and list 1 to 100 distinct receiving Scopes in `targets`. **Include `source_id` to deliver just that message.
+Omit it to subscribe to future messages.** A blank or null ID is invalid.
+
+Each target commits independently. Even on HTTP 200, check every item in `results` in request order.
+Each item identifies the receiving `scope_id`. A failure returns `status=failed` and a `reason` such as
+`access_denied`. Duplicate targets or invalid inputs reject the entire request with HTTP 422 before any writes.
+
 ## Choose which Scope processes the messages
 
 ```python
@@ -55,16 +64,21 @@ When Dream and Source processing share a queue, the worker checks the request at
 
 ## Deliver one message
 
+With `source_id`, the Server delivers the message synchronously. It writes no subscription record and leaves
+any existing revision and distribution watermark unchanged. Each target may specify `subject_id` and `purpose`.
+Omit `rule` and `expected_revision` for this request.
+
 Use a captured, nonblank plain-text Content Source eligible for generation. Structured objects or arrays,
-Working Notes, handoff receipts, Task Outcomes and references cannot be shared. Anyone authorized to read
-a delivered reference can see the complete text and metadata. Check both before sharing.
+Working Notes, handoff receipts, Task Outcomes and references cannot be shared. All readers of the receiving Scope
+can see the complete text and metadata through the reference. Check that both are suitable for this audience.
 
 ```python
 api("POST", "/sources/content", {
     "scope_id": group, "source_id": "M1", "content": "Lin will publish the schedule on Friday.",
 })
 original = f"/scopes/{group}/sources/content/M1"
-result = api("POST", original + "/share", {
+result = api("POST", "/source-subscriptions", {
+    "source_scope_id": group, "source_id": "M1",
     "targets": [{"scope_id": personal, "subject_id": "lin", "purpose": "Follow up on tasks"}],
 })["results"][0]
 if result["status"] == "failed":
@@ -75,35 +89,40 @@ record = api("GET", f"{inbox}/{ref['source_type']}/{ref['source_id']}")
 print(record["content"], record["origin_scope_id"], record["origin_ref"])
 ```
 
-Send 1 to 100 targets per request. Inspect each result even on HTTP 200. A new delivery returns `delivered`.
-Retrying the same delivery returns `existing` with the same reference and position. A conflicting purpose or
-subject returns `failed` with a reason. The first delivery fixes the original and the receiving perspective.
+A first delivery returns `delivered` with a `source_ref` and `journal_position`. Retrying the same delivery
+returns `existing` with the same reference and position. The first delivery fixes the original and the
+receiving perspective. A conflicting purpose or subject returns `failed` with a reason.
 
 An original has `storage_kind=inline`. A readable reference has `storage_kind=scope_reference`,
-`reference_state=active`, `origin_scope_id` and `origin_ref`. Use the **local** Source ID for the personal Scope's
-detail endpoint. List responses omit unavailable items.
+`reference_state=active`, `origin_scope_id` and `origin_ref`. Use the Source ID from `source_ref` to look
+up the reference in the personal Scope. List responses omit unavailable items.
 
 ## Subscribe to new messages
 
-A subscription starts after the current journal head. Share older messages explicitly.
-The publisher must set `metadata.publish_to_subscribers` to the JSON boolean `true`.
-Use `related` in large groups to limit fan-out. It requires a `subject_id` matching an entry in
-`metadata.related_subject_ids`, an array of nonblank strings. The `all` rule accepts every eligible
-message marked for subscribers. These fields grant no permissions.
+Omit `source_id`. A first subscription needs only the two Scope IDs. The Server defaults to `rule=all`
+and `expected_revision=0`. It returns `subscribed` and the public revision in `subscription`. The worker
+delivers eligible messages asynchronously, starting after the current team journal head. The publisher must
+set `metadata.publish_to_subscribers` to the JSON boolean `true`. Deliver older messages individually as above.
 
 ```python
 pair = f"/scopes/{personal}/source-subscriptions/{group}"
-subscription = api("PUT", pair, {
-    "expected_revision": 0, "rule": "related", "subject_id": "lin", "purpose": "Follow up on tasks",
-})
+result = api("POST", "/source-subscriptions", {
+    "source_scope_id": group,
+    "targets": [{"scope_id": personal}],
+})["results"][0]
+if result["status"] != "subscribed":
+    raise RuntimeError(result["reason"])
+subscription = result["subscription"]
 api("POST", "/sources/content", {
     "scope_id": group, "source_id": "M2", "content": "Lin moved the deadline to Monday.",
-    "metadata": {"publish_to_subscribers": True, "related_subject_ids": ["lin"]},
+    "metadata": {"publish_to_subscribers": True},
 })
 deadline = time.monotonic() + 15
 while True:
     current = api("GET", pair + "?limit=1")["items"][0]
-    if current["blocked_reason"] or current["distribution_watermark"] > subscription["start_after"]:
+    if current.get("blocked_reason"):
+        raise RuntimeError(current)
+    if current["distribution_watermark"] > subscription["start_after"]:
         break
     if time.monotonic() > deadline:
         raise TimeoutError(current)
@@ -111,18 +130,27 @@ while True:
 print(current, api("GET", inbox)["items"])
 ```
 
-The distribution watermark counts journal positions checked, including messages skipped by the rule.
-It does not measure model progress. Inspect `blocked_position`, `blocked_reason`, `conflict_count` and
-`last_conflict_reason` when a message is missing. Page through older revisions with
-`?before_revision=<next_before_revision>`. Use the current revision as `expected_revision` to change the rule
-or stop the subscription. On HTTP 409, read the current revision before deciding whether to retry.
+The watermark counts journal positions checked, including skipped messages. Model processing advances
+independently. For missing deliveries, check `blocked_position`, `blocked_reason`, `conflict_count` and
+`last_conflict_reason`. Page through older revisions with `?before_revision=<next_before_revision>`.
+
+To receive only messages involving Lin, add `"rule": "related", "subject_id": "lin"` to the target.
+The publisher must include `"lin"` in `metadata.related_subject_ids`, an array of nonblank strings.
+These fields grant no permissions. A missing subject for `related`, or an explicit `null` for `rule` or
+`expected_revision`, rejects the entire request with HTTP 422.
+
+Retrying the same request while its revision is current returns `subscribed` with the original starting
+position. To change or restart a subscription, send the complete target settings, including `rule` and
+the current revision as `expected_revision`. Stopping also requires the current revision. If a target returns
+`failed` with `revision_conflict` or a stop returns HTTP 409, read the latest revision before deciding whether
+to retry. A delayed first request cannot restart a stopped subscription.
 
 ## Plan for large groups and short replies
 
 Reuse one Scope per group and one per consumer. Subscribing, stopping and delivering messages create no
 Scopes. If 64 people subscribe with `all`, one published message can add 64 references and 64 evidence
 bindings. Each consumer with processing enabled can incur its own model costs. For short messages, the
-references, grants and indexes can take more space than separate copies. Each subscription change also
+references, evidence bindings and indexes can take more space than separate copies. Each subscription change also
 retains a revision.
 
 The worker checks up to 128 journal positions per subscription revision in a batch. With `related`, it still
@@ -130,21 +158,22 @@ checks the interval for every subscriber, but only matching subscribers receive 
 only for storage and delivery can keep `processing_enabled` off.
 
 Stopping a subscription fixes its last eligible journal position. The worker keeps checking that revision
-until it reaches the cutoff, unless its original grant is revoked. Completed revisions remain in subscription
+until it reaches the cutoff, unless its delivery grant is revoked or expires. Completed revisions remain in subscription
 history and leave the polling index's active range. Each recipient commits independently. If one transaction
 rolls back, that recipient keeps its last committed watermark and other recipients can continue.
 
 For a reply such as “Yes”, set `metadata.context_ref` to the earlier message in the same original Scope,
 for example `{"source_type":"content","source_id":"M1"}`. If the recipient needs M1, deliver it separately
 before the reply. Generation can add at most one earlier message per input, using only readable, eligible
-material already in the local journal through the window's upper bound. It uses spare slots and the same
+material already in the receiving journal through the window's upper bound. It uses spare slots and the same
 text and model budgets as the rest of the window. It never follows another hop or replays a completed
 window when M1 arrives late.
 
 ## Stop delivery or clear a message
 
-Stopping lets the worker finish the interval up to `stop_after` while the original grant remains valid.
-Delivered references remain readable. A new subscription starts at the then-current head.
+When Lin leaves the team, the application can call `stop`. The worker finishes the interval through
+`stop_after` while the delivery grant remains valid. Lin’s personal Scope retains M1 and M2 for reading and
+processing. A new subscription starts at the then-current journal head.
 
 ```python
 print(api("POST", pair + "/stop", {"expected_revision": subscription["revision"]}))
@@ -167,11 +196,17 @@ needs read permission on the original Scope and contribution permission on the r
 worker grant blocks delivery until restored. Either Scope administrator can stop the subscription.
 Only the original Scope administrator can purge.
 
-Reading subscriptions and references requires `scope.read` on the receiving Scope. References depend on
-the exact bindings used for their first delivery. Revoke the relevant binding when a member leaves.
-The worker stops delivering under that grant and detail reads return 403. Regranting permission cannot revive
-old references. Create a new subscription for future messages. Deployments with access control disabled
-have no per-member revocation.
+**Sharing permissions govern delivery.** One-time sharing checks permissions at delivery. Ongoing
+subscriptions store the delivery grant only on the subscription revision. The worker rechecks it for each
+batch. If the grant is revoked or expires, the revision stops delivering, including messages still pending
+before the cutoff. Explicitly resubscribe after permission is restored. Revoking a shared binding affects
+all subscription revisions that depend on it.
+
+**After delivery, the receiving Scope’s existing permissions apply.** Reading subscriptions and references
+requires only `scope.read` on the receiving Scope. Losing that permission makes reads return 403. References
+store no delivery grants. Revoking a delivery grant leaves delivered references available for reading,
+processing, commit, and review. Purging the original still invalidates its references. Deployments with
+access control disabled have no per-member revocation.
 
 Before upgrading the Server, update clients that reject unknown response fields, including older strict
 Python SDKs. Scope and Source reads now include additional fields. Follow the

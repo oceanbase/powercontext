@@ -2296,7 +2296,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share": {
+    "/v1/source-subscriptions": {
         parameters: {
             query?: never;
             header?: never;
@@ -2306,10 +2306,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Share one original Source with consuming Scopes
-         * @description Requires admin and read on the originating Scope. Each target requires contribute permission and commits independently. Retry the original identity and same targets after a lost response.
+         * Deliver one Source or subscribe to future Sources
+         * @description Provide source_id to deliver one original content Source immediately without creating or changing a subscription. Omit source_id to subscribe each target after the current origin journal head. Only eligible originals marked publish_to_subscribers are distributed. First subscriptions default to all and expected_revision 0. To revise or resume, supply the current revision and the complete desired rule and context. Requires admin and read on the origin and contribute on each target. Revoking the delivery grant stops pending and future deliveries under that grant. Delivered references follow the receiving Scope's permissions and remain available until the original is purged. Targets commit independently. Inspect every result, including revision_conflict, and retry with the original parameters after a lost response.
          */
-        post: operations["share_source"];
+        post: operations["subscribe_sources"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2348,11 +2348,7 @@ export interface paths {
          * @description Returns revisions in descending order. The distribution watermark counts examined origin positions, independent of processing progress in the consuming Scope.
          */
         get: operations["list_source_subscriptions"];
-        /**
-         * Create or revise a Source subscription
-         * @description Requires admin and read on the originating Scope and contribute on the consumer. Starts after the current origin journal head. Only eligible originals marked publish_to_subscribers are distributed.
-         */
-        put: operations["put_source_subscription"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -6347,43 +6343,45 @@ export interface components {
             reason?: string | null;
         };
         /** @enum {string} */
-        SourceDeliveryStatus: "delivered" | "existing" | "failed";
+        SourceSubscriptionStatus: "delivered" | "existing" | "subscribed" | "failed";
         /**
-         * @description Related requires subject_id and matches the original's related_subject_ids metadata.
+         * @description Only for ongoing subscriptions. Defaults to all on first creation. Related requires subject_id and matches the original's related_subject_ids metadata.
          * @enum {string}
          */
         SourceSubscriptionRule: "all" | "related";
         /** @enum {string} */
         SourceSubscriptionRevisionRule: "all" | "related" | "stopped";
-        SourceShareTarget: {
+        SourceSubscriptionTarget: {
             scope_id: string;
             subject_id?: string | null;
             purpose?: string | null;
+            rule?: components["schemas"]["SourceSubscriptionRule"];
+            /** @description Only for ongoing subscriptions. Omit or use zero to create. Revising or resuming requires the current positive revision and an explicit rule. */
+            expected_revision?: number;
         };
-        ShareSourceRequest: {
-            targets: components["schemas"]["SourceShareTarget"][];
+        SubscribeSourcesRequest: {
+            source_scope_id: string;
+            /** @description Original content Source ID for one delivery. Do not include rule or expected_revision on any target. Omit this field entirely for ongoing subscriptions. Null is invalid. */
+            source_id?: string;
+            /** @description Supply each target Scope once. Invalid request fields reject the whole batch. */
+            targets: components["schemas"]["SourceSubscriptionTarget"][];
         };
-        SourceShareResult: {
+        /** @description delivered and existing return source_ref and journal_position. subscribed returns the accepted or replayed subscription revision. failed returns reason. */
+        SourceSubscriptionResult: {
             scope_id: string;
-            status: components["schemas"]["SourceDeliveryStatus"];
+            status: components["schemas"]["SourceSubscriptionStatus"];
+            subscription?: components["schemas"]["SourceSubscriptionRevision"];
             source_ref?: components["schemas"]["SourceTypeReference"];
             journal_position?: number | null;
-            /** @description Stable reason code for a failed delivery. */
+            /** @description Stable reason for a failed target, including revision_conflict and access_denied. */
             reason?: string | null;
         };
-        ShareSourceResponse: {
-            results: components["schemas"]["SourceShareResult"][];
+        SubscribeSourcesResponse: {
+            results: components["schemas"]["SourceSubscriptionResult"][];
         };
         PurgeSourceResponse: {
             /** @enum {string} */
             source_state: "purged";
-        };
-        PutSourceSubscriptionRequest: {
-            /** @description Zero for the first subscription, otherwise the current revision. */
-            expected_revision: number;
-            rule: components["schemas"]["SourceSubscriptionRule"];
-            subject_id?: string | null;
-            purpose?: string | null;
         };
         StopSourceSubscriptionRequest: {
             expected_revision: number;
@@ -10654,7 +10652,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The approved Candidate and exact result Artifact. */
+            /** @description The approved Candidate and exact result Artifact, or a rejected Candidate without an Artifact if a required Source was purged before approval. Check the returned status. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -10953,20 +10951,16 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
-    share_source: {
+    subscribe_sources: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                scope_id: string;
-                source_type: string;
-                source_id: string;
-            };
+            path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ShareSourceRequest"];
+                "application/json": components["schemas"]["SubscribeSourcesRequest"];
             };
         };
         responses: {
@@ -10977,7 +10971,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ShareSourceResponse"];
+                    "application/json": components["schemas"]["SubscribeSourcesResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -11052,52 +11046,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            422: components["responses"]["InvalidRequest"];
-            500: components["responses"]["InternalError"];
-            503: components["responses"]["Unavailable"];
-        };
-    };
-    put_source_subscription: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                scope_id: string;
-                source_scope_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PutSourceSubscriptionRequest"];
-            };
-        };
-        responses: {
-            /** @description The subscription was revised or replayed. */
-            200: {
-                headers: {
-                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SourceSubscriptionRevision"];
-                };
-            };
-            /** @description The subscription was created. */
-            201: {
-                headers: {
-                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SourceSubscriptionRevision"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["Unavailable"];

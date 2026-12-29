@@ -209,6 +209,42 @@ def test_stable_handle_binding_requires_scope_admin(tmp_path: Path, backend: str
     asyncio.run(scenario())
 
 
+def test_injected_runtime_accepts_authorized_source_delivery_and_subscription(tmp_path):
+    from starlette.middleware import Middleware
+
+    from powercontext.builtin.runtime import BuiltinConfig, open_builtin_runtime
+    from powercontext.server.app import ServerApplication, create_app
+    from powercontext.server.middleware import AuthenticationMiddleware
+
+    async def scenario():
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'sharing.db'}")
+        config = BuiltinConfig(database=database, runtime=RuntimeConfig(artifact_processing_families=()))
+        async with (
+            open_builtin_access_control(database, bootstrap_administrators=(ADMIN,)) as access,
+            open_builtin_runtime(config) as runtime,
+        ):
+            provider = _Authentication()
+            app = create_app(
+                application=cast(ServerApplication, runtime),
+                access_control=access,
+                access_mode="enforced",
+                authentication_provider=provider,
+                middleware=[Middleware(AuthenticationMiddleware, provider=provider)],
+            )
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                origin = await _scope(client)
+                target = await client.post(
+                    "/v1/scopes", json={"title": "Inbox", "summary": "Tasks", "idempotency_key": "inbox"}
+                )
+                source = await client.post(f"/v1/scopes/{origin}/sources", json={"content": "Team decision"})
+                request = {"source_scope_id": origin, "targets": [{"scope_id": target.json()["scope_id"]}]}
+                for extra, expected in (({"source_id": source.json()["source_id"]}, "delivered"), ({}, "subscribed")):
+                    response = await client.post("/v1/source-subscriptions", json={**request, **extra})
+                    assert response.json()["results"][0]["status"] == expected, response.text
+
+    asyncio.run(scenario())
+
+
 def test_sharing_requires_recheckable_grants_before_acceptance(tmp_path):
     async def scenario():
         async with _server(tmp_path, "casbin") as (_, client, _):
@@ -218,14 +254,49 @@ def test_sharing_requires_recheckable_grants_before_acceptance(tmp_path):
             )
             target = created.json()["scope_id"]
             source = await client.post(f"/v1/scopes/{origin}/sources", json={"content": "Team decision"})
-            original = f"/v1/scopes/{origin}/sources/content/{source.json()['source_id']}"
             subscription = f"/v1/scopes/{target}/source-subscriptions/{origin}"
-            share = await client.post(original + "/share", json={"targets": [{"scope_id": target}]})
-            assert share.json()["results"][0]["status"] == "failed"
-            response = await client.put(subscription, json={"expected_revision": 0, "rule": "all"})
-            assert response.status_code == 503, response.text
+            request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
+            for payload in (request, {**request, "source_id": source.json()["source_id"]}):
+                response = await client.post("/v1/source-subscriptions", json=payload)
+                assert response.status_code == 200, response.text
+                (result,) = response.json()["results"]
+                assert result["status"] == "failed" and result["reason"] == "delivery_unavailable"
             assert (await client.get(subscription)).json()["items"] == []
             assert (await client.get(f"/v1/scopes/{target}/sources")).json()["items"] == []
+
+    asyncio.run(scenario())
+
+
+def test_subscription_checks_cold_targets_independently_and_audits_denials(tmp_path):
+    from powercontext.builtin.scope import ScopeDraft
+
+    async def scenario():
+        async with _server(tmp_path) as (app, client, access):
+            origin = await _scope(client)
+            # Existing Scopes created through the SDK have no Server preset bindings yet.
+            targets = [
+                (
+                    await app.state.application.scopes.create(
+                        ScopeDraft(title=name, summary="Inbox", idempotency_key=name)
+                    )
+                ).scope_id
+                for name in ("Lin", "Chen")
+            ]
+            await _grant(client, origin, "publisher", "scope.admin")
+            await _grant(client, origin, "publisher", "scope.viewer")
+            await _grant(client, targets[1], "publisher", "scope.contributor")
+            request = {"source_scope_id": origin, "targets": [{"scope_id": target} for target in targets]}
+            response = await client.post(
+                "/v1/source-subscriptions", headers={"Authorization": "Bearer publisher"}, json=request
+            )
+            denied, allowed = response.json()["results"]
+            assert denied["reason"] == "access_denied" and allowed["status"] == "subscribed"
+            events = await access.audit.list_audit(resource=ResourceRef.scope(targets[0]), limit=100)
+            assert any(e.operation == "subscribe_sources" and e.allowed is False for e in events)
+
+            first = {**request, "targets": request["targets"][:1]}
+            (subscribed,) = (await client.post("/v1/source-subscriptions", json=first)).json()["results"]
+            assert subscribed["status"] == "subscribed" and subscribed["subscription"]["revision"] == 1
 
     asyncio.run(scenario())
 
@@ -241,31 +312,52 @@ def test_sharing_separates_origin_read_delivery_and_administration(tmp_path):
             source = await client.post(f"/v1/scopes/{origin}/sources", json={"content": "Team decision"})
             original = f"/v1/scopes/{origin}/sources/content/{source.json()['source_id']}"
             subscription = f"/v1/scopes/{target}/source-subscriptions/{origin}"
-            targets = {"targets": [{"scope_id": target}]}
+            request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
+            share = {**request, "source_id": source.json()["source_id"]}
             publisher = {"Authorization": "Bearer publisher"}
             recipient = {"Authorization": "Bearer recipient"}
             await _grant(client, origin, "publisher", "scope.admin")
             await _grant(client, target, "publisher", "scope.contributor")
-            await _grant(client, target, "recipient", "scope.viewer")
-            assert (await client.post(original + "/share", headers=publisher, json=targets)).status_code == 403
+            reader = await _grant(client, target, "recipient", "scope.viewer")
+            for payload in (request, share):
+                denied = await client.post("/v1/source-subscriptions", headers=publisher, json=payload)
+                assert denied.status_code == 403
 
-            await _grant(client, origin, "publisher", "scope.viewer")
-            delivery = await client.post(original + "/share", headers=publisher, json=targets)
+            publisher_read = await _grant(client, origin, "publisher", "scope.viewer")
+            delivery = await client.post("/v1/source-subscriptions", headers=publisher, json=share)
             reference = delivery.json()["results"][0]["source_ref"]
             local = f"/v1/scopes/{target}/sources/content/{reference['source_id']}"
             assert (await client.get(original, headers=recipient)).status_code == 403
             assert (await client.get(local, headers=recipient)).json()["content"] == "Team decision"
-            request = {"expected_revision": 0, "rule": "all"}
-            assert (await client.put(subscription, headers=publisher, json=request)).status_code == 201
+            result = await client.post("/v1/source-subscriptions", headers=publisher, json=request)
+            assert result.json()["results"][0]["status"] == "subscribed"
             assert (await client.get(subscription, headers=recipient)).status_code == 200
             stop = {"expected_revision": 1}
             assert (await client.post(subscription + "/stop", headers=recipient, json=stop)).status_code == 403
 
             await _grant(client, target, "recipient", "scope.admin")
             assert (await client.post(subscription + "/stop", headers=recipient, json=stop)).status_code == 200
+
+            async def revoke(binding):
+                response = await client.post(
+                    "/v1/access/bindings/revoke",
+                    json={
+                        "binding_id": binding["binding_id"],
+                        "expected_version": binding["version"],
+                        "idempotency_key": "revoke-" + binding["binding_id"],
+                    },
+                )
+                assert response.status_code == 200, response.text
+
+            await revoke(publisher_read)
+            assert (await client.get(original, headers=publisher)).status_code == 403
+            assert (await client.get(local, headers=recipient)).json()["content"] == "Team decision"
+            await revoke(reader)
+            assert (await client.get(local, headers=recipient)).status_code == 403
+            assert (await client.get(f"/v1/scopes/{target}/sources", headers=recipient)).status_code == 403
             assert (await client.post(original + "/purge", headers=recipient)).status_code == 403
             assert (await client.post(original + "/purge", headers=publisher)).status_code == 200
-            assert (await client.get(local, headers=recipient)).status_code == 410
+            assert (await client.get(local)).status_code == 410
 
     asyncio.run(scenario())
 

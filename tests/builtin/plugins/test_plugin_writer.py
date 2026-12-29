@@ -87,7 +87,7 @@ def test_incremental_plugin_counts_each_source_once_across_a_reply(tmp_path, run
             for count, item in enumerate((question, reply), start=1):
                 await contexts.records.capture_sources(origin, [item])
                 if shared:
-                    await contexts.source_sharing.share(origin, "content", item.source_id, [{"scope_id": consumer}])
+                    await contexts.source_sharing.subscribe(origin, [{"scope_id": consumer}], source_id=item.source_id)
                 await invoke(contexts.database, directory, consumer)
                 summary = await current(contexts.database, "reports", consumer, "summary")
                 assert summary.content.content == {"count": count}

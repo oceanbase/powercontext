@@ -64,8 +64,8 @@ def test_restart_drains_closed_intervals_in_order_without_filling_stop_gap_or_gr
                 before = await c.scalar(select(func.count()).select_from(SCOPES_TABLE))
             await _write(runtime, group, "history")
             for person, subject in [(lin, "lin"), (chen, "chen")]:
-                await sharing.put_subscription(person, group, expected_revision=0, rule="related", subject_id=subject)
-            await sharing.put_subscription(group, lin, expected_revision=0, rule="all")
+                await sharing.subscribe(group, [{"scope_id": person, "rule": "related", "subject_id": subject}])
+            await sharing.subscribe(lin, [{"scope_id": group}])
             await _write(runtime, group, "m1", related_subject_ids=["lin", "chen"])
             await _write(runtime, group, "m2", related_subject_ids=["lin", None])
             await _write(runtime, group, "m3", related_subject_ids=["chen"])
@@ -73,13 +73,13 @@ def test_restart_drains_closed_intervals_in_order_without_filling_stop_gap_or_gr
             assert stop["start_after"] == stop["stop_after"] == 4
             await _write(runtime, group, "gap", related_subject_ids=["lin"])
             assert await sharing.stop_subscription(lin, group, expected_revision=1) == stop
-            await sharing.put_subscription(lin, group, expected_revision=2, rule="all")
+            await sharing.subscribe(group, [{"scope_id": lin, "expected_revision": 2, "rule": "all"}])
             await _write(runtime, group, "m4", publish_to_subscribers=1)
             await _write(runtime, group, "m5", '{"kind":"task-outcome"}')
             await _write(runtime, group, "m6")
             await _write(runtime, group, "m7")
             await _write(runtime, lin, "local", publish_to_subscribers=False)
-            conflict = await sharing.share(group, "content", "m6", [{"scope_id": lin, "purpose": "different"}])
+            conflict = await sharing.subscribe(group, [{"scope_id": lin, "purpose": "different"}], source_id="m6")
             assert conflict["results"][0]["status"] == "delivered"
             with pytest.raises(SourceSharingError, match="revision_conflict"):
                 await sharing.stop_subscription(lin, group, expected_revision=1)
@@ -117,7 +117,7 @@ def test_shared_evidence_retains_order_and_each_purged_binding_only():
             refs = []
             for name, meta in [("Q", {}), ("R", {"context_ref": {"source_type": "content", "source_id": "Q"}})]:
                 await _write(runtime, group, name, **meta)
-                result = await sharing.share(group, "content", name, [{"scope_id": user}])
+                result = await sharing.subscribe(group, [{"scope_id": user}], source_id=name)
                 refs.append(SourceRef.model_validate(result["results"][0]["source_ref"]))
             revisions = tuple(
                 (ArtifactRef(family="atomic-memory", artifact_id="item", revision=i), order)
@@ -155,7 +155,7 @@ def test_corrupt_input_blocks_at_its_position_and_identity_conflict_does_not():
             group, user = [await _scope(runtime, k) for k in ("group", "person")]
             sharing = runtime.source_sharing
             assert sharing is not None
-            await sharing.put_subscription(user, group, expected_revision=0, rule="all")
+            await sharing.subscribe(group, [{"scope_id": user}])
             for k in ("one", "two", "three", "four"):
                 await _write(runtime, group, k)
             await _write(runtime, user, reference_id(origin_key(group, "content", "three")))
@@ -184,11 +184,11 @@ def test_batch_reuses_deliveries_and_skips_an_origin_claimed_under_a_different_i
             group, user = [await _scope(runtime, k) for k in ("group", "person")]
             sharing = runtime.source_sharing
             assert sharing is not None
-            await sharing.put_subscription(user, group, expected_revision=0, rule="all")
+            await sharing.subscribe(group, [{"scope_id": user}])
             for key in ("replay", "collision", "fresh"):
                 await _write(runtime, group, key)
             for key in ("replay", "collision"):
-                await sharing.share(group, "content", key, [{"scope_id": user}])
+                await sharing.subscribe(group, [{"scope_id": user}], source_id=key)
             # An inconsistent historical row still owns its origin key. Never
             # replace it or abort delivery of the rest of the batch.
             table = SOURCES_TABLE
@@ -226,7 +226,7 @@ def test_each_subscriber_rechecks_original_and_binding_after_first_delivery(muta
             sharing = runtime.source_sharing
             assert sharing is not None
             for member in members:
-                await sharing.put_subscription(member, group, expected_revision=0, rule="all")
+                await sharing.subscribe(group, [{"scope_id": member}])
             await _write(runtime, group, "one")
             # Change the original at the first delivery boundary, independent of
             # which subscriber the worker chooses first.
@@ -273,7 +273,7 @@ def test_members_stopping_and_rejoining_during_group_writes_observe_their_own_cu
             async def subscribe(revision):
                 await asyncio.gather(
                     *(
-                        sharing.put_subscription(member, group, expected_revision=revision, rule="all")
+                        sharing.subscribe(group, [{"scope_id": member, "expected_revision": revision, "rule": "all"}])
                         for member in members
                     )
                 )

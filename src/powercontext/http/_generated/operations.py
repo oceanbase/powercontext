@@ -168,7 +168,6 @@ from powercontext.http._generated.models import (
     PublishRemoteSkillRequest,
     PurgeSourceResponse,
     PutProfilePolicyRequest,
-    PutSourceSubscriptionRequest,
     QueryArtifactTagsRequest,
     ReadinessResponse,
     RecallManifestRequest,
@@ -220,8 +219,6 @@ from powercontext.http._generated.models import (
     SetDefaultScopeRequest,
     SetDeploymentPromptAssignment,
     SetScopeBindingRequest,
-    ShareSourceRequest,
-    ShareSourceResponse,
     SkillArtifact,
     SkillGovernance,
     SkillPackageDownload,
@@ -246,6 +243,8 @@ from powercontext.http._generated.models import (
     SourceTargetUpdateRequest,
     StopSourceSubscriptionRequest,
     SubmitSourceObservationRequest,
+    SubscribeSourcesRequest,
+    SubscribeSourcesResponse,
     TopicMemoryArtifact,
     TopicMemoryProcessingBlock,
     TopicMemoryProcessingStatus,
@@ -3329,7 +3328,9 @@ APPROVE_CANDIDATE = Operation[ApproveCandidateRequest, Candidate](
     responses={
         426: {"$ref": "#/components/responses/ClientUpgradeRequired"},
         200: {
-            "description": "The approved Candidate and exact result Artifact.",
+            "description": "The approved Candidate and exact result Artifact, or a rejected Candidate "
+            "without an Artifact if a required Source was purged before approval. Check "
+            "the returned status.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         404: {"$ref": "#/components/responses/NotFound"},
@@ -3594,16 +3595,16 @@ GET_SOURCE = Operation[None, SourceRecord](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
 )
 
-SHARE_SOURCE = Operation[ShareSourceRequest, ShareSourceResponse](
+SUBSCRIBE_SOURCES = Operation[SubscribeSourcesRequest, SubscribeSourcesResponse](
     method="POST",
-    path="/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share",
-    operation_id="share_source",
-    request_type=ShareSourceRequest,
+    path="/v1/source-subscriptions",
+    operation_id="subscribe_sources",
+    request_type=SubscribeSourcesRequest,
     request_location="body",
-    path_parameters=("scope_id", "source_type", "source_id"),
-    response_type=ShareSourceResponse,
+    path_parameters=(),
+    response_type=SubscribeSourcesResponse,
     success_status=200,
-    summary="Share one original Source with consuming Scopes",
+    summary="Deliver one Source or subscribe to future Sources",
     tags=("sources",),
     scope_mode="none",
     responses={
@@ -3620,7 +3621,7 @@ SHARE_SOURCE = Operation[ShareSourceRequest, ShareSourceResponse](
         500: {"$ref": "#/components/responses/InternalError"},
         503: {"$ref": "#/components/responses/Unavailable"},
     },
-    access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="share_source_access"),
+    access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="subscribe_sources_access"),
 )
 
 PURGE_SOURCE = Operation[None, PurgeSourceResponse](
@@ -3678,41 +3679,6 @@ LIST_SOURCE_SUBSCRIPTIONS = Operation[ListSourceSubscriptionsRequest, SourceSubs
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
-)
-
-PUT_SOURCE_SUBSCRIPTION = Operation[PutSourceSubscriptionRequest, SourceSubscriptionRevision](
-    method="PUT",
-    path="/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}",
-    operation_id="put_source_subscription",
-    request_type=PutSourceSubscriptionRequest,
-    request_location="body",
-    path_parameters=("scope_id", "source_scope_id"),
-    response_type=SourceSubscriptionRevision,
-    success_status=200,
-    summary="Create or revise a Source subscription",
-    tags=("sources",),
-    scope_mode="none",
-    responses={
-        200: {
-            "description": "The subscription was revised or replayed.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
-        },
-        201: {
-            "description": "The subscription was created.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
-        },
-        400: {"$ref": "#/components/responses/BadRequest"},
-        401: {"$ref": "#/components/responses/Unauthorized"},
-        403: {"$ref": "#/components/responses/Forbidden"},
-        404: {"$ref": "#/components/responses/NotFound"},
-        409: {"$ref": "#/components/responses/Conflict"},
-        422: {"$ref": "#/components/responses/InvalidRequest"},
-        500: {"$ref": "#/components/responses/InternalError"},
-        503: {"$ref": "#/components/responses/Unavailable"},
-    },
-    access=AccessRequirement(
-        action=None, resource=None, scope_id_field=None, resolver="put_source_subscription_access"
-    ),
 )
 
 STOP_SOURCE_SUBSCRIPTION = Operation[StopSourceSubscriptionRequest, SourceSubscriptionRevision](

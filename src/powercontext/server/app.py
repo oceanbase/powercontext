@@ -429,7 +429,7 @@ from powercontext.builtin.scope import (
 from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND
 from powercontext.builtin.sharing_errors import SourceSharingError
 from powercontext.builtin.source_eligibility import SourceNotEligibleError
-from powercontext.builtin.source_sharing_authority import capture_authority, sharing_checks, stop_checks
+from powercontext.builtin.source_sharing_authority import DeliveryPolicy, capture_authority, stop_checks
 from powercontext.builtin.sources import (
     ObservedInvocation,
     ObservedOutcome,
@@ -638,7 +638,6 @@ from powercontext.http import (
     PublishRemoteSkillRequest,
     PurgeSourceResponse,
     PutProfilePolicyRequest,
-    PutSourceSubscriptionRequest,
     ReadinessResponse,
     ReadinessStatus,
     ReconcileRemoteSkillsRequest,
@@ -691,8 +690,6 @@ from powercontext.http import (
     SetDefaultScopeRequest,
     SetDeploymentPromptAssignment,
     SetScopeBindingRequest,
-    ShareSourceRequest,
-    ShareSourceResponse,
     SkillArtifact,
     SkillGovernance,
     SkillPackageDownload,
@@ -719,6 +716,8 @@ from powercontext.http import (
     SourceType,
     StopSourceSubscriptionRequest,
     SubmitSourceObservationRequest,
+    SubscribeSourcesRequest,
+    SubscribeSourcesResponse,
     TopicMemoryArtifact,
     UnpublishRemoteSkillRequest,
     UpdateScopeRequest,
@@ -932,7 +931,6 @@ from powercontext.http._generated.operations import (
     PUBLISH_REMOTE_SKILL,
     PURGE_SOURCE,
     PUT_PROFILE_POLICY,
-    PUT_SOURCE_SUBSCRIPTION,
     QUERY_ARTIFACT_TAGS,
     QUERY_CODE,
     RECONCILE_REMOTE_SKILLS,
@@ -967,9 +965,9 @@ from powercontext.http._generated.operations import (
     SET_DEFAULT_SCOPE,
     SET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     SET_SCOPE_BINDING,
-    SHARE_SOURCE,
     STOP_SOURCE_SUBSCRIPTION,
     SUBMIT_SOURCE_OBSERVATION,
+    SUBSCRIBE_SOURCES,
     SYNC_SOURCE_RUNNER,
     UNPUBLISH_REMOTE_SKILL,
     UPDATE_SCOPE,
@@ -1576,6 +1574,14 @@ def create_app(
         ("disabled" if access_control is None else access_control.mode) if access_mode is None else access_mode
     )
     _bind_evidence_access(application, app.state.access_control, app.state.access_mode)
+    # An injected Runtime serves HTTP without the Server lifespan that starts the delivery worker.
+    if (
+        app.state.access_mode == "enforced"
+        and isinstance(application, BuiltinRuntime)
+        and application.source_sharing is not None
+    ):
+        sharing = application.source_sharing
+        sharing.delivery_policy = DeliveryPolicy(access=access_control, worker=sharing.delivery_policy.worker)
     app.state.metrics = metrics
     app.state.tracing = tracing
     app.state.allow_insecure_remote_http = allow_insecure_remote_http
@@ -1708,9 +1714,8 @@ def create_app(
     _add_route(app, PUT_PROFILE_POLICY, put_profile_policy)
     _add_route(app, FLUSH_PROFILE, flush_profile)
     _add_route(app, GET_SOURCE, get_source)
-    _add_route(app, SHARE_SOURCE, share_source, response_model_exclude_unset=True)
+    _add_route(app, SUBSCRIBE_SOURCES, subscribe_sources, response_model_exclude_unset=True)
     _add_route(app, PURGE_SOURCE, purge_source)
-    _add_route(app, PUT_SOURCE_SUBSCRIPTION, put_source_subscription)
     _add_route(app, LIST_SOURCE_SUBSCRIPTIONS, list_source_subscriptions)
     _add_route(app, STOP_SOURCE_SUBSCRIPTION, stop_source_subscription)
     _add_route(app, CREATE_ARTIFACT, create_artifact)
@@ -3096,21 +3101,33 @@ def _require_source_sharing(request: Request) -> SourceSharingService:
     return service
 
 
-async def share_source(
-    scope_id: _ScopePathId,
-    source_type: Annotated[str, Path(min_length=1, max_length=128, pattern=r".*\S.*")],
-    source_id: Annotated[str, Path(min_length=1, max_length=256, pattern=r".*\S.*")],
-    request: ShareSourceRequest,
-    http_request: Request,
-) -> ShareSourceResponse:
-    result = await _require_source_sharing(http_request).share(
-        scope_id,
-        source_type,
-        source_id,
-        [target.model_dump() for target in request.targets],
-        authorize=_sharing_authorizer(http_request, SHARE_SOURCE),
+async def subscribe_sources(request: SubscribeSourcesRequest, http_request: Request) -> SubscribeSourcesResponse:
+    # Ignoring a source_id outside the body would turn a delivery into an ongoing subscription.
+    if http_request.query_params:
+        raise SourceSharingError(422, "unexpected_query_parameters")
+    if "source_id" in request.model_fields_set and request.source_id is None:
+        raise SourceSharingError(422, "invalid_source_id")
+    access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
+
+    async def check_target(target: str) -> None:
+        # Apply the normal static preset and persist denials outside the delivery transaction.
+        # The transaction itself must still capture and verify the exact grants.
+        if access is not None:
+            await _authorize_checks(
+                http_request,
+                access,
+                ((AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(target)),),
+                operation=SUBSCRIBE_SOURCES.operation_id,
+            )
+
+    result = await _require_source_sharing(http_request).subscribe(
+        request.source_scope_id,
+        [target.model_dump(mode="json", exclude_unset=True) for target in request.targets],
+        source_id=request.source_id,
+        check_target=check_target if access is not None else None,
+        authorize=_sharing_authorizer(http_request, SUBSCRIBE_SOURCES),
     )
-    return ShareSourceResponse.model_validate(result)
+    return SubscribeSourcesResponse.model_validate(result)
 
 
 async def purge_source(
@@ -3123,27 +3140,6 @@ async def purge_source(
         scope_id, source_type, source_id, authorize=_sharing_authorizer(http_request, PURGE_SOURCE)
     )
     return PurgeSourceResponse.model_validate(result)
-
-
-async def put_source_subscription(
-    scope_id: _ScopePathId,
-    source_scope_id: _ScopePathId,
-    request: PutSourceSubscriptionRequest,
-    http_request: Request,
-    response: Response,
-) -> SourceSubscriptionRevision:
-    result, created = await _require_source_sharing(http_request).put_subscription(
-        scope_id,
-        source_scope_id,
-        expected_revision=request.expected_revision,
-        rule=request.rule.value,
-        subject_id=request.subject_id,
-        purpose=request.purpose,
-        authorize=_sharing_authorizer(http_request, PUT_SOURCE_SUBSCRIPTION),
-    )
-    if created:
-        response.status_code = status.HTTP_201_CREATED
-    return SourceSubscriptionRevision.model_validate(result)
 
 
 async def list_source_subscriptions(
@@ -6345,7 +6341,13 @@ async def approve_candidate(
         if current.status.value != "approved" or current.version != request.expected_version:
             raise
         result = current
-    if access is not None and attestation is not None and attestation.target is None:
+    # Review can reject a candidate when an input was purged. No Artifact was created in that case.
+    if (
+        result.status.value == "approved"
+        and access is not None
+        and attestation is not None
+        and attestation.target is None
+    ):
         artifact = result.result_artifact
         if artifact is None:
             raise AccessUnavailableError("artifact_owner_pending")
@@ -7066,14 +7068,10 @@ def _path_scope_access(
     return ((action, ResourceRef.scope(_nested_request_value(payload, "scope_id"))),)
 
 
-def _share_source_access(payload: Mapping[str, Any], _deployment_id: str):
-    # Target contribution is checked independently in each delivery transaction.
-    origin = ResourceRef.scope(_nested_request_value(payload, "scope_id"))
+def _subscribe_sources_access(payload: Mapping[str, Any], _deployment_id: str):
+    # Check contribution per target so one denied Scope does not reject the entire request.
+    origin = ResourceRef.scope(_nested_request_value(payload, "source_scope_id"))
     return ((AccessAction.SCOPE_ADMIN, origin), (AccessAction.SCOPE_READ, origin))
-
-
-def _put_source_subscription_access(payload: Mapping[str, Any], _deployment_id: str):
-    return sharing_checks(_nested_request_value(payload, "source_scope_id"), _nested_request_value(payload, "scope_id"))
 
 
 def _stop_source_subscription_access(payload: Mapping[str, Any], _deployment_id: str):
@@ -7346,8 +7344,7 @@ _NAMED_ACCESS_RESOLVERS: dict[
     "exact_experience_access": _exact_experience_access,
     "exact_memory_access": _exact_memory_access,
     "exact_skill_access": _exact_skill_access,
-    "share_source_access": _share_source_access,
-    "put_source_subscription_access": _put_source_subscription_access,
+    "subscribe_sources_access": _subscribe_sources_access,
     "stop_source_subscription_access": _stop_source_subscription_access,
     "path_scope_admin_access": _path_scope_admin_access,
     "path_scope_read_access": _path_scope_read_access,

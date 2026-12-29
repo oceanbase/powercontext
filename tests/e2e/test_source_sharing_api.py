@@ -25,6 +25,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from powercontext.builtin.artifacts.profile.service import ProfileGenerator
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import RuntimeConfig
 from powercontext.client import PowerContextClient, ServerResponseError
@@ -32,25 +33,33 @@ from powercontext.http import (
     CaptureContentSourceRequest,
     CreateScopeRequest,
     ListSourceSubscriptionsRequest,
-    PutSourceSubscriptionRequest,
-    ShareSourceRequest,
-    SourceShareTarget,
     SourceSubscriptionRule,
+    SourceSubscriptionTarget,
     StopSourceSubscriptionRequest,
+    SubscribeSourcesRequest,
 )
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, McpConfig, ServerSettings
 
+_SUBSCRIBE = "/v1/source-subscriptions"
 
-def _app(directory: Path, *, enforced: bool = False, worker: str | None = None):
+
+def _app(
+    directory: Path,
+    *,
+    enforced: bool = False,
+    worker: str | None = None,
+    profile_generator: ProfileGenerator | None = None,
+):
     return create_server_app(
+        profile_generator=profile_generator,
         settings=ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{directory / 'sharing.db'}"),
             auth=BearerAuthConfig(enabled=enforced, token=SecretStr("test-sharing") if enforced else None),
             access=AccessControlConfig(mode="enforced" if enforced else "disabled", background_principal_id=worker),
             runtime=RuntimeConfig(artifact_processing_families=()),
             mcp=McpConfig(enabled=False),
-        )
+        ),
     )
 
 
@@ -99,18 +108,22 @@ def test_client_shares_one_origin_and_purges_without_reviving_it(tmp_path: Path)
             await client.capture_content_source(
                 CaptureContentSourceRequest(scope_id=origin, source_id=source_id, content="Please collect the samples.")
             )
-            request = ShareSourceRequest(
+            request = SubscribeSourcesRequest(
+                source_scope_id=origin,
+                source_id=source_id,
                 targets=[
-                    SourceShareTarget(scope_id=target, subject_id="A", purpose="Receive"),
-                    SourceShareTarget(scope_id=origin),
-                ]
+                    SourceSubscriptionTarget(scope_id=target, subject_id="A", purpose="Receive"),
+                    SourceSubscriptionTarget(scope_id=origin),
+                ],
             )
-            first, failed = (await client.share_source(origin, "content", source_id, request)).results
+            first, failed = (await client.subscribe_sources(request)).results
             assert first.status == "delivered" and first.source_ref is not None
-            assert failed.status == "failed" and failed.reason and failed.source_ref is None
-            second = (await client.share_source(origin, "content", source_id, request)).results[0]
+            assert first.subscription is None
+            assert failed.status == "failed" and failed.reason == "self_delivery" and failed.source_ref is None
+            second = (await client.subscribe_sources(request)).results[0]
             assert second.status == "existing" and second.source_ref == first.source_ref
             assert second.journal_position == first.journal_position
+            assert (await client.list_source_subscriptions(target, origin)).items == []
             ref = first.source_ref
             record = await client.get_source(target, ref.source_type, ref.source_id)
             assert record.content == "Please collect the samples."
@@ -126,7 +139,7 @@ def test_client_shares_one_origin_and_purges_without_reviving_it(tmp_path: Path)
                 with pytest.raises(ServerResponseError) as error:
                     await client.get_source(scope_id, "content", identity)
                 assert error.value.status_code == 410
-            after = await client.share_source(origin, "content", source_id, request)
+            after = await client.subscribe_sources(request)
             assert all(item.status == "failed" and item.reason == "source_purged" for item in after.results)
 
     asyncio.run(run())
@@ -145,8 +158,8 @@ def test_mixed_origins_keep_their_own_material_when_source_ids_collide(tmp_path:
         for owner, content in expected.items():
             payload = {"scope_id": owner, "source_id": "same", "content": content}
             assert client.post("/v1/sources/content", json=payload).status_code == 202
-            share = f"/v1/scopes/{owner}/sources/content/same/share"
-            result = client.post(share, json={"targets": [{"scope_id": target}]}).json()["results"][0]
+            share = {"source_scope_id": owner, "source_id": "same", "targets": [{"scope_id": target}]}
+            result = client.post(_SUBSCRIBE, json=share).json()["results"][0]
             assert result["status"] == "delivered"
 
         def visible() -> dict[str, str]:
@@ -174,22 +187,40 @@ def test_subscription_revision_replay_and_keyset_pagination(tmp_path: Path) -> N
                 await client.create_scope(CreateScopeRequest(title="Lin", summary="Tasks", idempotency_key="Lin"))
             ).scope_id
             path = f"/v1/scopes/{target}/source-subscriptions/{origin}"
-            first = {"rule": "related", "expected_revision": 0, "subject_id": "lin"}
-            created = await transport.put(path, json=first)
-            assert created.status_code == 201
-            replay = await transport.put(path, json=first)
-            assert replay.status_code == 200 and replay.json() == created.json()
-            assert "authority" not in replay.json()
+            first = SubscribeSourcesRequest(source_scope_id=origin, targets=[SourceSubscriptionTarget(scope_id=target)])
+            with pytest.raises(ServerResponseError) as invalid:
+                await client.subscribe_sources(
+                    SubscribeSourcesRequest(source_scope_id=origin, source_id=None, targets=first.targets)
+                )
+            assert invalid.value.status_code == 422
+            (created,) = (await client.subscribe_sources(first)).results
+            assert created.status == "subscribed" and created.subscription is not None
+            assert created.subscription.revision == 1 and created.subscription.rule == "all"
+            assert (await client.subscribe_sources(first)).results == [created]
+            same = {"scope_id": target, "expected_revision": 0, "rule": "all"}
+            replay = await transport.post(_SUBSCRIBE, json={"source_scope_id": origin, "targets": [same]})
+            assert replay.status_code == 200
+            revision = replay.json()["results"][0]["subscription"]
+            assert revision["revision"] == 1 and "authority" not in revision
             stopped = await client.stop_source_subscription(
                 target, origin, StopSourceSubscriptionRequest(expected_revision=1)
             )
             assert stopped.revision == 2 and stopped.rule == "stopped"
             assert stopped.start_after == stopped.stop_after
-            assert (await transport.put(path, json={**first, "expected_revision": 1})).status_code == 409
-            new = await client.put_source_subscription(
-                target, origin, PutSourceSubscriptionRequest(rule=SourceSubscriptionRule.ALL, expected_revision=2)
+            (late,) = (await client.subscribe_sources(first)).results
+            assert late.status == "failed" and late.reason == "revision_conflict"
+            resume = SubscribeSourcesRequest(
+                source_scope_id=origin,
+                targets=[
+                    SourceSubscriptionTarget(
+                        scope_id=target, rule=SourceSubscriptionRule.RELATED, subject_id="lin", expected_revision=2
+                    )
+                ],
             )
-            assert new.revision == 3
+            (new,) = (await client.subscribe_sources(resume)).results
+            assert (
+                new.subscription is not None and new.subscription.revision == 3 and new.subscription.rule == "related"
+            )
             assert (await transport.post(path + "/stop", json={"expected_revision": 1})).status_code == 409
             page = await client.list_source_subscriptions(target, origin, ListSourceSubscriptionsRequest(limit=2))
             assert [item.revision for item in page.items] == [3, 2]
@@ -202,24 +233,131 @@ def test_subscription_revision_replay_and_keyset_pagination(tmp_path: Path) -> N
     asyncio.run(run())
 
 
-def test_revocation_blocks_existing_references_and_cannot_be_undone_by_a_new_grant(tmp_path: Path) -> None:
+def test_invalid_subscription_batches_reject_all_targets_before_writing(tmp_path: Path) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        origin = client.get("/v1/scopes/default").json()["scope_id"]
+        target = client.post(
+            "/v1/scopes", json={"title": "Recipient", "summary": "Call", "idempotency_key": "recipient"}
+        ).json()["scope_id"]
+        evidence = {"scope_id": origin, "source_id": "one", "content": "Team decision"}
+        assert client.post("/v1/sources/content", json=evidence).status_code == 202
+        valid = {"scope_id": target}
+        minimal = {"source_scope_id": origin, "targets": [valid]}
+        assert client.post(f"{_SUBSCRIBE}?source_id=one", json=minimal).status_code == 422
+        for source_id in (None, "", "   "):
+            assert client.post(_SUBSCRIBE, json={**minimal, "source_id": source_id}).status_code == 422
+        for extra, invalid in (
+            ({}, valid),
+            ({}, {"scope_id": "other", "rule": None}),
+            ({}, {"scope_id": "other", "expected_revision": None}),
+            ({}, {"scope_id": "other", "expected_revision": 1}),
+            ({}, {"scope_id": "other", "rule": "related"}),
+            ({"source_id": "one"}, {"scope_id": "other", "rule": "all"}),
+            ({"source_id": "one"}, {"scope_id": "other", "expected_revision": 0}),
+        ):
+            request = {"source_scope_id": origin, **extra, "targets": [valid, invalid]}
+            response = client.post(_SUBSCRIBE, json=request)
+            assert response.status_code == 422, (request, response.text)
+        assert client.get(f"/v1/scopes/{target}/source-subscriptions/{origin}").json()["items"] == []
+        assert client.get(f"/v1/scopes/{target}/sources").json()["items"] == []
+
+
+def test_subscriptions_distribute_per_target_and_manual_backfill_preserves_progress(tmp_path: Path) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        origin = client.get("/v1/scopes/default").json()["scope_id"]
+
+        def recipient(name: str) -> str:
+            data = {"title": name, "summary": "Project updates", "idempotency_key": name}
+            return client.post("/v1/scopes", json=data).json()["scope_id"]
+
+        def publish(identity: str, subject: str) -> None:
+            data = {
+                "scope_id": origin,
+                "source_id": identity,
+                "content": f"Update for {subject}",
+                "metadata": {"publish_to_subscribers": True, "related_subject_ids": [subject]},
+            }
+            assert client.post("/v1/sources/content", json=data).status_code == 202
+
+        def received(scope: str) -> set[str]:
+            items = client.get(f"/v1/scopes/{scope}/sources").json()["items"]
+            return {item["origin_ref"]["source_id"] for item in items}
+
+        team, lin = recipient("Team"), recipient("Lin")
+        publish("old", "lin")
+        targets = [{"scope_id": team}, {"scope_id": lin, "rule": "related", "subject_id": "lin"}]
+        request = {"source_scope_id": origin, "targets": targets}
+        created = client.post(_SUBSCRIBE, json=request).json()["results"]
+        assert [(r["scope_id"], r["status"]) for r in created] == [(team, "subscribed"), (lin, "subscribed")]
+        assert [r["subscription"]["rule"] for r in created] == ["all", "related"]
+        start = created[0]["subscription"]["start_after"]
+        publish("login", "lin")
+        publish("tests", "chen")
+        deadline = time.monotonic() + 10
+        for target in (team, lin):
+            path = f"/v1/scopes/{target}/source-subscriptions/{origin}"
+            while True:
+                (revision,) = client.get(path).json()["items"]
+                if revision["distribution_watermark"] == start + 2:
+                    break
+                assert time.monotonic() < deadline, revision
+                time.sleep(0.1)
+        assert received(team) == {"login", "tests"}
+        assert received(lin) == {"login"}
+        replay = client.post(_SUBSCRIBE, json=request).json()["results"]
+        assert [r["subscription"]["start_after"] for r in replay] == [start, start]
+        lin_path = f"/v1/scopes/{lin}/source-subscriptions/{origin}"
+        before = client.get(lin_path).json()["items"]
+        backfill = {"source_scope_id": origin, "source_id": "old", "targets": [{"scope_id": lin, "subject_id": "lin"}]}
+        assert client.post(_SUBSCRIBE, json=backfill).json()["results"][0]["status"] == "delivered"
+        duplicate = client.post(_SUBSCRIBE, json={**backfill, "source_id": "login"}).json()["results"][0]
+        assert duplicate["status"] == "existing"
+        assert received(lin) == {"login", "old"}
+        assert client.get(lin_path).json()["items"] == before
+
+        change = {"scope_id": team, "rule": "related", "subject_id": "chen", "expected_revision": 1}
+        mixed = {"source_scope_id": origin, "targets": [{"scope_id": lin}, change]}
+        conflict, revised = client.post(_SUBSCRIBE, json=mixed).json()["results"]
+        assert conflict["status"] == "failed" and conflict["reason"] == "revision_conflict"
+        assert revised["subscription"]["revision"] == 2 and revised["subscription"]["rule"] == "related"
+        assert client.get(lin_path).json()["items"] == before
+
+
+def test_revoking_delivery_preserves_received_sources_but_regrant_does_not_resume_subscription(tmp_path: Path) -> None:
     headers = {"Authorization": "Bearer test-sharing"}
     with TestClient(_app(tmp_path, enforced=True), headers=headers) as client:
         origin = client.get("/v1/scopes/default").json()["scope_id"]
         target = client.post(
             "/v1/scopes", json={"title": "Recipient", "summary": "Group tasks", "idempotency_key": "recipient"}
         ).json()["scope_id"]
-        delivery = {"targets": [{"scope_id": target}]}
+        request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
         subscriptions = f"/v1/scopes/{target}/source-subscriptions/{origin}"
-        assert client.put(subscriptions, json={"expected_revision": 0, "rule": "all"}).status_code == 201
-        share = f"/v1/scopes/{origin}/sources/content/one/share"
+        delivery = {**request, "source_id": "one"}
         evidence = {"scope_id": origin, "source_id": "one", "content": "Private note"}
         assert client.post("/v1/sources/content", json=evidence).status_code == 202
-        first = client.post(share, json=delivery).json()["results"][0]
+        first = client.post(_SUBSCRIBE, json=delivery).json()["results"][0]
         assert first["status"] == "delivered", first
         sources = f"/v1/scopes/{target}/sources"
-        reference = f"{sources}/content/{first['source_ref']['source_id']}"
-        assert client.get(reference).json()["content"] == evidence["content"]
+        subscription = client.post(_SUBSCRIBE, json=request).json()["results"][0]["subscription"]
+        published = {
+            "scope_id": origin,
+            "source_id": "news",
+            "content": "Team decision",
+            "metadata": {"publish_to_subscribers": True},
+        }
+        assert client.post("/v1/sources/content", json=published).status_code == 202
+        deadline = time.monotonic() + 10
+        while True:
+            current = client.get(subscriptions).json()["items"][0]
+            if current["distribution_watermark"] == subscription["start_after"] + 1:
+                break
+            assert time.monotonic() < deadline, current
+            time.sleep(0.1)
+        received = client.get(sources).json()["items"]
+        assert {item["origin_ref"]["source_id"]: item["content"] for item in received} == {
+            "one": evidence["content"],
+            "news": published["content"],
+        }
         resource = {"type": "scope", "scope_id": target}
         bindings = client.post(
             "/v1/access/bindings/list",
@@ -236,10 +374,14 @@ def test_revocation_blocks_existing_references_and_cannot_be_undone_by_a_new_gra
                 },
             )
             assert response.status_code == 200, response.text
-        assert client.get(reference).status_code == 403
-        assert client.get(sources).json()["items"] == []
-        assert client.post(share, json=delivery).json()["results"][0]["reason"] == "access_denied"
-        assert client.put(subscriptions, json={"expected_revision": 1, "rule": "all"}).status_code == 403
+        assert client.get(sources).json()["items"] == received
+        for item in received:
+            reference = f"{sources}/content/{item['source_id']}"
+            assert client.get(reference).json()["content"] == item["content"]
+        revision = {"scope_id": target, "expected_revision": 1, "rule": "all"}
+        for payload in (delivery, {"source_scope_id": origin, "targets": [revision]}):
+            denied = client.post(_SUBSCRIBE, json=payload).json()["results"][0]
+            assert denied["status"] == "failed" and denied["reason"] == "access_denied"
         for binding in bindings:
             response = client.post(
                 "/v1/access/bindings/create",
@@ -251,7 +393,7 @@ def test_revocation_blocks_existing_references_and_cannot_be_undone_by_a_new_gra
                 },
             )
             assert response.status_code == 201, response.text
-        queued = {**evidence, "source_id": "queued", "metadata": {"publish_to_subscribers": True}}
+        queued = {**published, "source_id": "queued"}
         assert client.post("/v1/sources/content", json=queued).status_code == 202
         deadline = time.monotonic() + 10
         while True:
@@ -260,17 +402,23 @@ def test_revocation_blocks_existing_references_and_cannot_be_undone_by_a_new_gra
                 break
             assert time.monotonic() < deadline, current
             time.sleep(0.1)
+        assert current["distribution_watermark"] == subscription["start_after"] + 1
         assert current["blocked_position"] == current["distribution_watermark"] + 1
-        assert client.get(sources).json()["items"] == []
+        assert client.get(sources).json()["items"] == received
         assert client.post(subscriptions + "/stop", json={"expected_revision": 1}).status_code == 200
     with TestClient(_app(tmp_path, enforced=True), headers=headers) as client:
-        assert client.get(reference).status_code == 403
-        assert client.post(share, json=delivery).json()["results"][0]["status"] == "failed"
-        assert client.post("/v1/sources/content", json={**evidence, "source_id": "two"}).status_code == 202
-        again = client.post(f"/v1/scopes/{origin}/sources/content/two/share", json=delivery)
-        assert again.json()["results"][0]["status"] == "delivered"
+        assert client.get(sources).json()["items"] == received
+        for item in received:
+            replay = {**request, "source_id": item["origin_ref"]["source_id"]}
+            result = client.post(_SUBSCRIBE, json=replay).json()["results"][0]
+            assert result["status"] == "existing" and result["source_ref"]["source_id"] == item["source_id"]
+            assert result["journal_position"] == item["position"]
+        assert client.get(sources).json()["items"] == received
+        backfill = client.post(_SUBSCRIBE, json={**request, "source_id": "queued"})
+        assert backfill.json()["results"][0]["status"] == "delivered"
+        assert client.post(f"/v1/scopes/{origin}/sources/content/news/purge").status_code == 200
         visible = client.get(sources).json()["items"]
-        assert [item["origin_ref"]["source_id"] for item in visible] == ["two"]
+        assert {item["origin_ref"]["source_id"] for item in visible} == {"one", "queued"}
 
 
 def test_subscription_worker_needs_its_own_permissions_before_advancing(tmp_path: Path) -> None:
@@ -283,7 +431,8 @@ def test_subscription_worker_needs_its_own_permissions_before_advancing(tmp_path
             "/v1/scopes", json={"title": "Recipient", "summary": "Group tasks", "idempotency_key": "recipient"}
         ).json()["scope_id"]
         path = f"/v1/scopes/{target}/source-subscriptions/{origin}"
-        subscription = client.put(path, json={"expected_revision": 0, "rule": "all"}).json()
+        request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
+        subscription = client.post(_SUBSCRIBE, json=request).json()["results"][0]["subscription"]
         start = subscription["start_after"]
         evidence = {
             "scope_id": origin,

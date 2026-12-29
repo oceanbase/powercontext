@@ -107,7 +107,7 @@ def test_backfilled_memory_preserves_newer_facts_without_replaying_the_body(mode
             assert runtime.atomic_memory is not None and runtime.source_sharing is not None
             memory = runtime.atomic_memory.for_scope(user)
             for cursor, name in enumerate(("52", "51" if backfill else "53"), 1):
-                await runtime.source_sharing.share(origin, "content", name, [{"scope_id": user}])
+                await runtime.source_sharing.subscribe(origin, [{"scope_id": user}], source_id=name)
                 assert (await memory.flush()).current_cursor == cursor
             (record,) = (await memory.list()).items
             assert record.artifact.content.text == (_FRIDAY if delivery == "older" else _MONDAY)
@@ -158,7 +158,7 @@ def test_purged_chronology_invalidates_decision_but_keeps_published_memory(retry
                 await runtime.sources.for_scope(origin).capture(
                     CaptureSource(source_id=name, content=text, metadata={})
                 )
-                await runtime.source_sharing.share(origin, "content", name, [{"scope_id": user}])
+                await runtime.source_sharing.subscribe(origin, [{"scope_id": user}], source_id=name)
                 assert (await memory.flush()).current_cursor == cursor
             assert prior_times == [True, False]
             (record,) = (await memory.list()).items

@@ -164,8 +164,12 @@ def _flush(tmp_path, gateway: _Gateway, sources: list[dict[str, object]], *, sha
             ).json()["scope_id"]
             for source in sources:
                 delivery = test_client.post(
-                    f"/v1/scopes/{scope_id}/sources/content/{source['source_id']}/share",
-                    json={"targets": [{"scope_id": consumer, "subject_id": "lin"}]},
+                    "/v1/source-subscriptions",
+                    json={
+                        "source_scope_id": scope_id,
+                        "source_id": source["source_id"],
+                        "targets": [{"scope_id": consumer, "subject_id": "lin"}],
+                    },
                 )
                 assert delivery.json()["results"][0]["status"] == "delivered"
             scope_id = consumer

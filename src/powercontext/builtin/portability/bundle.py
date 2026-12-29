@@ -1740,7 +1740,7 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
             if not all(payload[field] for field in origin_fields):
                 raise BundleFormatError("source has incomplete origin identity")
             try:
-                _ = ReferenceEnvelope.read(_row_values(record)).grant
+                ReferenceEnvelope.read(_row_values(record))
             except (InvalidStoredPayloadError, ValueError) as error:
                 raise BundleFormatError("source has invalid reference envelope") from error
         elif payload["source_state"] == "purged" and (
@@ -2243,8 +2243,7 @@ def _validate_source_reference(index: sqlite3.Connection, record: _Record) -> No
     if (
         subscription["rule"] == "stopped"
         or not subscription["start_after"] < original["journal_position"] <= subscription["distribution_watermark"]
-        or (subscription["subject_id"], subscription["purpose"], _database_value(subscription["authority"]))
-        != (envelope.subject_id, envelope.purpose, envelope.grant)
+        or (subscription["subject_id"], subscription["purpose"]) != (envelope.subject_id, envelope.purpose)
     ):
         raise BundleFormatError("source reference does not match its subscription")
 

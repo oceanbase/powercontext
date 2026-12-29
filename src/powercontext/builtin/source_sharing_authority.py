@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Freeze the exact authorization of a delivery and recheck it against the current database."""
+"""Authorize delivery in its transaction. Only subscription revisions retain grants for later use."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -24,7 +24,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.authz import (
     AccessAction,
@@ -42,22 +42,6 @@ from powercontext.builtin.authz.repository import ACCESS_BINDINGS_TABLE, _decode
 from powercontext.builtin.authz.service import _binding_grants
 
 _Check = tuple[AccessAction, ResourceRef]
-_GrantKey = tuple[str, bytes | None]
-_BINDINGS_PER_STATEMENT = 500
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class _SharingPolicy:
-    access: AccessControlService
-    worker: PrincipalRef | None
-
-
-def configure_sharing_authority(
-    engine: AsyncEngine, *, access: AccessControlService | None, principal: PrincipalRef | None
-) -> None:
-    """Keep each runtime's policy local to its engine, including in spawned workers."""
-    policy = None if access is None else _SharingPolicy(access, principal)
-    engine.update_execution_options(powercontext_source_sharing_policy=policy)
 
 
 class _Grant(BaseModel):
@@ -108,24 +92,15 @@ def _binding_id(decision: AccessDecision, principal: PrincipalRef) -> str:
     return decision.matched_binding_id
 
 
-async def _load_bindings(
-    connection: AsyncConnection, ids: Iterable[str], *, for_update: bool
-) -> dict[str, AccessBinding]:
-    # Fetch only the originally bound IDs, in deterministic lock order.
+async def _lock_bindings(connection: AsyncConnection, ids: tuple[str, ...]) -> dict[str, AccessBinding]:
+    # Each delivery checks at most three bindings. Lock in deterministic order against revocation.
     table = ACCESS_BINDINGS_TABLE
-    keys = sorted(set(ids))
-    bindings: dict[str, AccessBinding] = {}
-    for start in range(0, len(keys), _BINDINGS_PER_STATEMENT):
-        batch = keys[start : start + _BINDINGS_PER_STATEMENT]
-        statement = select(table).where(table.c.binding_id.in_(batch)).order_by(table.c.binding_id)
-        if for_update:
-            statement = statement.with_for_update()
-        try:
-            rows = (await connection.execute(statement)).mappings()
-            bindings.update((row["binding_id"], _decode_binding(row)) for row in rows)
-        except (SQLAlchemyError, ValueError, TypeError) as error:
-            raise AccessUnavailableError() from error
-    return bindings
+    statement = select(table).where(table.c.binding_id.in_(ids)).order_by(table.c.binding_id).with_for_update()
+    try:
+        rows = (await connection.execute(statement)).mappings()
+        return {row["binding_id"]: _decode_binding(row) for row in rows}
+    except (SQLAlchemyError, ValueError, TypeError) as error:
+        raise AccessUnavailableError() from error
 
 
 def _check_bindings(
@@ -156,7 +131,7 @@ async def capture_authority(
     context: AccessAuditContext,
     administrative: bool = False,
 ) -> bytes:
-    """Authorize a new delivery in its write transaction, retaining the exact grants used."""
+    """Capture the grants for a delivery or subscription change in its write transaction."""
     if (
         type(access.provider) is not BuiltinAuthorizationProvider
         or not access.supports_read_snapshot(connection.engine)
@@ -172,7 +147,7 @@ async def capture_authority(
         decisions = await bound.require_any(principal, alternatives, context=context)
         check, decision = next((c, d) for c, d in zip(alternatives, decisions, strict=True) if d.allowed)
         binding = _binding_id(decision, principal)
-        bindings = await _load_bindings(connection, (binding,), for_update=True)
+        bindings = await _lock_bindings(connection, (binding,))
         if not _check_bindings(bindings, principal, (check,), (binding,)):
             raise AccessDeniedError
     else:
@@ -193,70 +168,55 @@ async def capture_authority(
     )
 
 
-async def active_grants(
-    connection: AsyncConnection, keys: set[_GrantKey], target_scope_id: str, *, for_update: bool
-) -> set[_GrantKey]:
-    """Batch binding I/O within this transaction. Each grant still has its own principal and checks."""
-    policy: _SharingPolicy | None = connection.engine.get_execution_options().get("powercontext_source_sharing_policy")
-    if policy is None:
-        return {key for key in keys if key[1] is None}
-    access = policy.access
-    grants: dict[_GrantKey, _Grant] = {}
-    for key in keys:
-        if key[1] is None:
-            continue
-        grant = _Grant.decode(key[1])
-        if access.deployment_id == grant.deployment_id and grant.bindings:
-            grants[key] = grant
-    if not grants:
-        return set()
-    if type(access.provider) is not BuiltinAuthorizationProvider or not access.supports_read_snapshot(
-        connection.engine
-    ):
-        raise AccessUnavailableError("sharing_authority_unavailable")
-    ids = (binding for grant in grants.values() for binding in grant.bindings)
-    bindings = await _load_bindings(connection, ids, for_update=for_update)
-    return {
-        key
-        for key, grant in grants.items()
-        if _check_bindings(
-            bindings,
-            PrincipalRef(grant.principal_type, grant.principal_id),
-            sharing_checks(key[0], target_scope_id),
-            grant.bindings,
-        )
-    }
+@dataclass(frozen=True, slots=True, repr=False)
+class DeliveryPolicy:
+    """Only the sharing service needs to check the publisher and delivery worker."""
 
+    access: AccessControlService | None = None
+    worker: PrincipalRef | None = None
 
-async def grant_active(
-    connection: AsyncConnection,
-    authority: bytes | None,
-    source_scope_id: str,
-    target_scope_id: str,
-    *,
-    delivery: bool = False,
-    for_update: bool = False,
-) -> bool:
-    """A replacement grant cannot revive a reference."""
-    key = (source_scope_id, authority)
-    if key not in await active_grants(connection, {key}, target_scope_id, for_update=for_update or delivery):
-        return False
-    policy: _SharingPolicy | None = connection.engine.get_execution_options().get("powercontext_source_sharing_policy")
-    if delivery and policy is not None:
-        access = policy.access
+    async def grant_active(
+        self,
+        connection: AsyncConnection,
+        authority: bytes | None,
+        source_scope_id: str,
+        target_scope_id: str,
+        *,
+        background: bool = False,
+    ) -> bool:
+        """Lock the exact delivery grant. A new binding cannot resume an old subscription."""
+        access = self.access
+        if access is None:
+            return authority is None
+        if authority is None:
+            return False
+        grant = _Grant.decode(authority)
+        if access.deployment_id != grant.deployment_id or not grant.bindings:
+            return False
+        if type(access.provider) is not BuiltinAuthorizationProvider or not access.supports_read_snapshot(
+            connection.engine
+        ):
+            raise AccessUnavailableError("sharing_authority_unavailable")
         checks = sharing_checks(source_scope_id, target_scope_id)
-        # A misconfigured worker must block the subscription, not terminate the user's grant.
-        worker = policy.worker
-        if worker is None:
-            raise AccessUnavailableError("sharing_worker_unavailable")
-        try:
-            read, contribute = await access.with_connection(connection).require_all(
-                worker, checks[1:], context=AccessAuditContext(transport="background", operation="share_source")
-            )
-            ids = (_binding_id(read, worker), _binding_id(contribute, worker))
-        except AccessDeniedError as error:
-            raise AccessUnavailableError("sharing_worker_unavailable") from error
-        bindings = await _load_bindings(connection, ids, for_update=True)
-        if not _check_bindings(bindings, worker, checks[1:], ids):
-            raise AccessUnavailableError("sharing_worker_unavailable")
-    return True
+        principal = PrincipalRef(grant.principal_type, grant.principal_id)
+        bindings = await _lock_bindings(connection, grant.bindings)
+        if not _check_bindings(bindings, principal, checks, grant.bindings):
+            return False
+        if background:
+            # A misconfigured worker must block the subscription, not terminate the user's grant.
+            worker = self.worker
+            if worker is None:
+                raise AccessUnavailableError("sharing_worker_unavailable")
+            try:
+                read, contribute = await access.with_connection(connection).require_all(
+                    worker,
+                    checks[1:],
+                    context=AccessAuditContext(transport="background", operation="subscribe_sources"),
+                )
+                ids = (_binding_id(read, worker), _binding_id(contribute, worker))
+            except AccessDeniedError as error:
+                raise AccessUnavailableError("sharing_worker_unavailable") from error
+            bindings = await _lock_bindings(connection, ids)
+            if not _check_bindings(bindings, worker, checks[1:], ids):
+                raise AccessUnavailableError("sharing_worker_unavailable")
+        return True

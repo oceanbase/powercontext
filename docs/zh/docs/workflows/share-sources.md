@@ -9,6 +9,10 @@ description: 共享一条文本消息、订阅后续消息，并管理已交付�
 
 在一次性[本地 Server](../develop/api-quickstart.md) 上依次执行以下 Python 代码。示例会创建两个 Scope，共享一条消息，订阅后续消息，最后清除第一条消息。全程无需模型。如果 Server 启用了 Bearer 认证，请为该 Server 设置 `POWERCONTEXT_TOKEN`。
 
+两次操作都用 `POST /v1/source-subscriptions`，所有参数都放在 JSON 请求体中，URL 不接受查询参数。把存放原文的 Scope 填入 `source_scope_id`，在 `targets` 中列出 1 至 100 个不同的接收 Scope。**传入 `source_id` 只交付这一条消息，省略它就持续订阅后续消息。** 空白字符串和 `null` 都不是有效 ID。
+
+每个目标独立提交。即使 HTTP 返回 200，也要逐项检查 `results`。结果与请求顺序一致，每项都有接收方的 `scope_id`。失败时返回 `status=failed` 和 `reason`，例如 `access_denied`。目标重复或参数格式错误时，整批请求会在写入前返回 HTTP 422。
+
 ## 选择在哪个 Scope 加工消息
 
 ```python
@@ -48,14 +52,17 @@ personal = create_scope("Lin", True)
 
 ## 交付一条消息
 
-请选择已采集、适合生成且非空的纯文本 Content Source。结构化对象或数组、Working Note、交接回执、Task Outcome 和引用都不能共享。能读取引用的人可以看到完整正文和元数据，共享前请检查两者。
+指定 `source_id` 时，服务端同步交付这一条消息，不写订阅表，也不改变已有订阅的修订号和分发水位。每个目标可以提供 `subject_id` 和 `purpose`，不能传 `rule` 或 `expected_revision`。
+
+请选择已采集、适合生成且非空的纯文本 Content Source。结构化对象或数组、Working Note、交接回执、Task Outcome 和引用都不能共享。接收 Scope 的所有读者都能通过引用看到完整正文和元数据。共享前请确认两者适合这些读者。
 
 ```python
 api("POST", "/sources/content", {
     "scope_id": group, "source_id": "M1", "content": "Lin will publish the schedule on Friday.",
 })
 original = f"/scopes/{group}/sources/content/M1"
-result = api("POST", original + "/share", {
+result = api("POST", "/source-subscriptions", {
+    "source_scope_id": group, "source_id": "M1",
     "targets": [{"scope_id": personal, "subject_id": "lin", "purpose": "Follow up on tasks"}],
 })["results"][0]
 if result["status"] == "failed":
@@ -66,27 +73,33 @@ record = api("GET", f"{inbox}/{ref['source_type']}/{ref['source_id']}")
 print(record["content"], record["origin_scope_id"], record["origin_ref"])
 ```
 
-每次请求传入 1 至 100 个目标。即使 HTTP 返回 200，也要逐项检查结果。首次交付返回 `delivered`。按相同参数重试会返回 `existing`，引用和位置均不变。用途或主体冲突时返回 `failed` 和原因。首次交付后，原文和接收方视角就固定下来。
+首次交付返回 `delivered`，带有 `source_ref` 和 `journal_position`。按相同参数重试会返回 `existing`，引用和位置均不变。首次交付后，原文和接收方视角就固定下来。用途或主体冲突时返回 `failed` 和原因。
 
-原文的 `storage_kind=inline`。可读引用返回 `storage_kind=scope_reference`、`reference_state=active`、`origin_scope_id` 和 `origin_ref`。在个人 Scope 读取详情时，使用**本地** Source ID。列表会隐藏不可用记录。
+原文的 `storage_kind=inline`。可读引用返回 `storage_kind=scope_reference`、`reference_state=active`、`origin_scope_id` 和 `origin_ref`。在个人 Scope 读取引用详情时，用 `source_ref` 中的 Source ID。列表会隐藏不可用记录。
 
 ## 订阅新消息
 
-订阅从当前 journal 末尾之后开始。需要历史消息时，逐条主动共享。发布方必须把 `metadata.publish_to_subscribers` 设为 JSON 布尔值 `true`。大群建议用 `related` 限制分发范围，此时必须提供 `subject_id`，且它要匹配 `metadata.related_subject_ids` 中的一项。该字段应为非空白字符串组成的数组。`all` 接收所有标记为向订阅者发布的合格消息。这些字段都不授予权限。
+省略 `source_id`。首次订阅只需提供两个 Scope ID，服务端默认使用 `rule=all` 和 `expected_revision=0`。成功时返回 `subscribed`，`subscription` 中包含订阅修订详情。后台从团队 journal 的当前末尾之后开始，异步交付所有符合条件且由发布方显式标记 `metadata.publish_to_subscribers=true` 的消息。该标记必须是 JSON 布尔值。需要历史消息时，按上例逐条交付。
 
 ```python
 pair = f"/scopes/{personal}/source-subscriptions/{group}"
-subscription = api("PUT", pair, {
-    "expected_revision": 0, "rule": "related", "subject_id": "lin", "purpose": "Follow up on tasks",
-})
+result = api("POST", "/source-subscriptions", {
+    "source_scope_id": group,
+    "targets": [{"scope_id": personal}],
+})["results"][0]
+if result["status"] != "subscribed":
+    raise RuntimeError(result["reason"])
+subscription = result["subscription"]
 api("POST", "/sources/content", {
     "scope_id": group, "source_id": "M2", "content": "Lin moved the deadline to Monday.",
-    "metadata": {"publish_to_subscribers": True, "related_subject_ids": ["lin"]},
+    "metadata": {"publish_to_subscribers": True},
 })
 deadline = time.monotonic() + 15
 while True:
     current = api("GET", pair + "?limit=1")["items"][0]
-    if current["blocked_reason"] or current["distribution_watermark"] > subscription["start_after"]:
+    if current.get("blocked_reason"):
+        raise RuntimeError(current)
+    if current["distribution_watermark"] > subscription["start_after"]:
         break
     if time.monotonic() > deadline:
         raise TimeoutError(current)
@@ -94,21 +107,25 @@ while True:
 print(current, api("GET", inbox)["items"])
 ```
 
-分发水位表示已检查到的 journal 位置，包含规则跳过的消息，不代表模型加工进度。消息缺失时可检查 `blocked_position`、`blocked_reason`、`conflict_count` 和 `last_conflict_reason`。用 `?before_revision=<next_before_revision>` 翻阅更早的修订。修改规则或停止订阅时，把当前修订号传入 `expected_revision`。如果收到 HTTP 409，先读取当前修订，再决定是否重试。
+分发水位表示已检查到的 journal 位置，包含跳过的消息。模型加工进度独立推进。消息缺失时可检查 `blocked_position`、`blocked_reason`、`conflict_count` 和 `last_conflict_reason`。用 `?before_revision=<next_before_revision>` 翻阅更早的修订。
+
+如果只想接收与小林有关的消息，在目标中加入 `"rule": "related", "subject_id": "lin"`。发布方需在 `metadata.related_subject_ids` 中列出 `"lin"`，该字段应为非空白字符串组成的数组。这些字段都不授予权限。`related` 缺少主体，或将 `rule`、`expected_revision` 显式设为 `null` 时，整批请求返回 HTTP 422。
+
+只要该修订仍是当前修订，重试相同请求就会返回 `subscribed`，起始位置不变。修改或重新建立订阅时，提交完整的目标配置，明确指定 `rule` 并将当前修订号填入 `expected_revision`。停止订阅也需要当前修订号。若某个目标返回 `failed` 且原因为 `revision_conflict`，或停止订阅返回 HTTP 409，先读取最新修订，再决定是否重试。迟到的首次订阅请求不会重新开启已停止的订阅。
 
 ## 控制大群开销并为简短回复提供前文
 
-每个群和每个消费者各自复用一个 Scope。订阅、停止和消息分发都不会创建 Scope。如果 64 人都用 `all` 订阅，发布一条消息最多会增加 64 条引用和 64 条证据绑定。每个开启加工的消费者都可能独立产生模型费用。消息很短时，引用、授权记录和索引的总开销可能超过逐份复制。每次变更订阅还会保留一个修订。
+每个群和每个消费者各自复用一个 Scope。订阅、停止和消息分发都不会创建 Scope。如果 64 人都用 `all` 订阅，发布一条消息最多会增加 64 条引用和 64 条证据绑定。每个开启加工的消费者都可能独立产生模型费用。消息很短时，引用、证据绑定和索引的总开销可能超过逐份复制。每次变更订阅还会保留一个修订。
 
 后台每批对每个订阅修订最多检查 128 个 journal 位置。使用 `related` 时，后台仍会为每位订阅者检查区间，但只给匹配的人写入引用。群只负责存储和分发时，可以关闭 `processing_enabled`。
 
-停止订阅会固定该修订的最后一个可交付位置。只要原授权仍然有效，后台就会继续检查该修订，直到水位追上截止位置。已完成的修订保留在订阅历史中，退出轮询索引的活跃范围。每个接收方独立提交。某次事务回滚时，该接收方保留上一次已提交的水位，其他接收方可以继续。
+停止订阅会固定该修订的最后一个可交付位置。只要该修订的交付授权仍然有效，后台就会继续检查该修订，直到水位追上截止位置。已完成的修订保留在订阅历史中，退出轮询索引的活跃范围。每个接收方独立提交。某次事务回滚时，该接收方保留上一次已提交的水位，其他接收方可以继续。
 
-对于“可以”这样的回复，用 `metadata.context_ref` 指定同一原文 Scope 中的前文，例如 `{"source_type":"content","source_id":"M1"}`。如果接收方需要 M1，请在回复之前单独交付 M1。生成时每条输入最多补读一条前文，且前文必须在本次窗口上界内已进入本地 journal，仍可读且符合加工资格。补读使用窗口剩余名额，共用文本和模型预算。后台不会继续追溯，M1 迟到也不会触发已完成窗口的重放。
+对于“可以”这样的回复，用 `metadata.context_ref` 指定同一原文 Scope 中的前文，例如 `{"source_type":"content","source_id":"M1"}`。如果接收方需要 M1，请在回复之前单独交付 M1。生成时每条输入最多补读一条前文，且前文必须在本次窗口上界内已进入接收方的 journal，仍可读且符合加工资格。补读使用窗口剩余名额，共用文本和模型预算。后台不会继续追溯，M1 迟到也不会触发已完成窗口的重放。
 
 ## 停止分发或清除消息
 
-停止订阅后，只要原授权有效，后台仍会处理到 `stop_after`。已经交付的引用仍可读取。重新建立订阅时，从那时的 journal 末尾开始。
+例如，小林退群时，应用可以调用 `stop`。只要交付授权有效，后台仍会处理到 `stop_after`。小林的个人 Scope 保留已收到的 M1 和 M2，可以继续读取和加工。重新订阅从那时的 journal 末尾开始。
 
 ```python
 print(api("POST", pair + "/stop", {"expected_revision": subscription["revision"]}))
@@ -124,6 +141,8 @@ print(api("POST", original + "/purge"))
 
 启用[访问控制](scopes-and-access.md)后，主动共享、创建或修改订阅要求原文 Scope 的 `scope.admin` 和 `scope.read`，以及接收 Scope 的 `scope.contribute`。请使用与业务数据同库的内置关系型授权存储，直接为主体绑定角色。后台身份也要有原文 Scope 的读取权限和接收 Scope 的贡献权限。后台权限缺失时分发会阻塞，补齐后继续。任一方的 Scope 管理员都能停止订阅，只有原文 Scope 的管理员可执行清除。
 
-查看订阅和读取引用需要接收 Scope 的 `scope.read`。引用还依赖首次交付时用到的具体角色绑定。成员退群时，应用应撤销对应绑定。后台将停止使用这份授权投递，引用详情返回 403。重新授权不会恢复旧引用，需要新建订阅才能继续接收后续消息。关闭访问控制的部署无法按成员撤权。
+**共享授权只管交付。** 一次性共享在交付时检查权限。持续订阅只在订阅修订上保存交付授权，后台每批分发时复核。授权被撤销或过期后，该修订停止交付，连截止位置之前未交付的消息也不再分发。恢复授权后需显式重新订阅。撤销共用绑定会影响所有依赖它的订阅修订。
+
+**交付后沿用接收 Scope 的权限。** 查看订阅和读取引用只需要接收 Scope 的 `scope.read`，失去该权限后读取返回 403。引用不保存交付授权。撤销交付授权不影响已交付引用的读取、加工、提交和审核，原文清除仍会使引用失效。关闭访问控制的部署无法按成员撤权。
 
 升级 Server 前，请先升级会拒绝未知响应字段的客户端，包括旧版严格校验的 Python SDK。Scope 和 Source 读取响应都增加了字段。已有部署请按[数据库迁移指南](../operate/database-migrations.md)操作。

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Sharing archives retain original journal positions, causal inputs and delivery authority."""
+"""Sharing archives retain original journal positions, causal inputs and subscription grants."""
 
 import asyncio
 import base64
@@ -77,9 +77,10 @@ async def _sharing_archive(directory: Path):
             await context.sources.add(value)
 
         await capture("direct")
-        result = await sharing.share(source, "content", "direct", [{"scope_id": target}])
+        result = await sharing.subscribe(source, [{"scope_id": target}], source_id="direct")
         assert result["results"][0]["status"] == "delivered"
         async with contexts.database.transaction() as connection:
+            assert await connection.scalar(select(SOURCE_SUBSCRIPTIONS_TABLE.c.revision)) is None
             candidates = contexts.repositories.candidates
             ref = SourceRef.model_validate(result["results"][0]["source_ref"])
             candidate = await candidates.create(
@@ -95,7 +96,7 @@ async def _sharing_archive(directory: Path):
             )
             await candidates.bind_inputs(connection, target, [candidate], contexts.repositories.sources, [ref])
         await sharing.purge(source, "content", "direct")
-        await sharing.put_subscription(target, source, expected_revision=0, rule="all", purpose="Delivery")
+        await sharing.subscribe(source, [{"scope_id": target, "purpose": "Delivery"}])
         await capture("delivered")
         await sharing.drain_once()
         await capture("pending")
@@ -137,6 +138,9 @@ def test_archive_restores_originals_before_references_and_resumes_closed_interva
             assert sorted(
                 (row.origin_source_id, row.journal_position) for row in sources if row.scope_id == target
             ) == [("delivered", 2), ("direct", 1), ("pending", 3)]
+            for row in sources:
+                if row.scope_id == target:
+                    assert "authority" not in json.loads(row.payload)
             assert next(row for row in sources if row.scope_id == source and row.source_id == "direct").payload == b""
             assert [(row.revision, row.stop_after, row.distribution_watermark) for row in subscriptions] == [
                 (1, 3, 3),
@@ -146,12 +150,29 @@ def test_archive_restores_originals_before_references_and_resumes_closed_interva
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("damage", ["evidence", "gap", "watermark", "origin", "candidate", "body", "pending-body"])
+@pytest.mark.parametrize(
+    "damage",
+    ["evidence", "gap", "watermark", "origin", "candidate", "body", "pending-body", "perspective", "reference-grant"],
+)
 def test_archive_rejects_missing_sharing_dependencies_before_restore(tmp_path: Path, damage: str) -> None:
     async def scenario():
         path, source, target, _ = await _sharing_archive(tmp_path)
 
         def corrupt(records):
+            if damage in ("perspective", "reference-grant"):
+                ref = next(
+                    item["payload"]["payload"]
+                    for item in records
+                    if item["record_type"] == "source" and item["payload"]["origin_source_id"] == "delivered"
+                )
+                envelope = json.loads(base64.b64decode(ref["base64"]))
+                if damage == "perspective":
+                    envelope["purpose"] = "Different purpose"
+                else:
+                    # Never silently convert a grant-bound draft reference into unconditional delivery.
+                    envelope["authority"] = None
+                ref["base64"] = base64.b64encode(json.dumps(envelope).encode()).decode()
+                return records
             if damage in ("body", "pending-body"):
                 original = "pending" if damage == "pending-body" else "delivered"
                 row = next(

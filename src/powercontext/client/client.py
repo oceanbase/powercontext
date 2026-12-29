@@ -159,7 +159,6 @@ from powercontext.http import (
     PublishRemoteSkillRequest,
     PurgeSourceResponse,
     PutProfilePolicyRequest,
-    PutSourceSubscriptionRequest,
     ReadinessResponse,
     ReconcileRemoteSkillsRequest,
     ReconcileRemoteSkillsResponse,
@@ -202,8 +201,6 @@ from powercontext.http import (
     ServerInfo,
     SetDefaultScopeRequest,
     SetScopeBindingRequest,
-    ShareSourceRequest,
-    ShareSourceResponse,
     SkillArtifact,
     SkillGovernance,
     SkillPackageDownload,
@@ -217,6 +214,8 @@ from powercontext.http import (
     SourceSubscriptionRevision,
     StopSourceSubscriptionRequest,
     SubmitSourceObservationRequest,
+    SubscribeSourcesRequest,
+    SubscribeSourcesResponse,
     TopicMemoryArtifact,
     UnpublishRemoteSkillRequest,
     UpdateScopeRequest,
@@ -331,7 +330,6 @@ from powercontext.http._generated.operations import (
     PUBLISH_REMOTE_SKILL,
     PURGE_SOURCE,
     PUT_PROFILE_POLICY,
-    PUT_SOURCE_SUBSCRIPTION,
     QUERY_ARTIFACT_TAGS,
     QUERY_CODE,
     RECONCILE_REMOTE_SKILLS,
@@ -363,9 +361,9 @@ from powercontext.http._generated.operations import (
     SEARCH_TOPIC_MEMORY,
     SET_DEFAULT_SCOPE,
     SET_SCOPE_BINDING,
-    SHARE_SOURCE,
     STOP_SOURCE_SUBSCRIPTION,
     SUBMIT_SOURCE_OBSERVATION,
+    SUBSCRIBE_SOURCES,
     UNPUBLISH_REMOTE_SKILL,
     UPDATE_SCOPE,
     UPDATE_SKILL_LIFECYCLE,
@@ -745,31 +743,15 @@ class PowerContextClient:
             path_parameters={"scope_id": scope_id, "source_type": source_type, "source_id": source_id},
         )
 
-    async def share_source(
-        self, scope_id: str, source_type: str, source_id: str, request: ShareSourceRequest
-    ) -> ShareSourceResponse:
-        """Share an original with one or more Scopes. Check each target's result."""
-        return await self._request(
-            SHARE_SOURCE,
-            request,
-            path_parameters={"scope_id": scope_id, "source_type": source_type, "source_id": source_id},
-        )
+    async def subscribe_sources(self, request: SubscribeSourcesRequest) -> SubscribeSourcesResponse:
+        """Deliver one content Source by ID or subscribe to future publications. Check each result."""
+        return await self._request(SUBSCRIBE_SOURCES, request)
 
     async def purge_source(self, scope_id: str, source_type: str, source_id: str) -> PurgeSourceResponse:
         """Clear an original and make its references unavailable."""
         return await self._request(
             PURGE_SOURCE,
             path_parameters={"scope_id": scope_id, "source_type": source_type, "source_id": source_id},
-        )
-
-    async def put_source_subscription(
-        self, scope_id: str, source_scope_id: str, request: PutSourceSubscriptionRequest
-    ) -> SourceSubscriptionRevision:
-        """Start or change a subscription at the current originating journal head."""
-        return await self._request(
-            PUT_SOURCE_SUBSCRIPTION,
-            request,
-            path_parameters={"scope_id": scope_id, "source_scope_id": source_scope_id},
         )
 
     async def list_source_subscriptions(

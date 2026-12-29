@@ -496,10 +496,8 @@ class SourceRepository:
         for row in rows:
             resolved = origins.get(row["source_id"]) if row["origin_scope_id"] is not None else None
             material = row if resolved is None else resolved[1]
-            if material is None or material["source_state"] == "purged":
+            if material["source_state"] == "purged":
                 if require_available:
-                    if material is None:
-                        raise SourceSharingError(403, "authority_revoked")
                     raise SourceSharingError(410, "source_purged")
                 ref = SourceRef(source_type=row["source_type"], source_id=row["source_id"])
                 # An internal placeholder is never returned by public reads.
@@ -716,9 +714,7 @@ class SourceRepository:
         manifests = await SourceDefinitionManifestRepository().evidence_many(
             connection, ((binding["definition_name"], binding["definition_version"]) for binding in bindings.values())
         )
-        origins = await resolve_origins(
-            connection, scope_id, tuple(by_ref.values()), bindings=bindings, verify_history=verify_history
-        )
+        origins = await resolve_origins(connection, scope_id, tuple(by_ref.values()), bindings=bindings)
         materials: list[SourceEvidence] = []
         fingerprints: dict[tuple[str, str], str | None] = {}
         for ref in identities:
@@ -1678,13 +1674,11 @@ def _evidence_origin(
     scope_id: str,
     reference: SourceRef,
     row: Row | None,
-    origins: Mapping[str, tuple[ReferenceEnvelope, Row | None, Row | None]],
+    origins: Mapping[str, tuple[ReferenceEnvelope, Row, Row]],
 ) -> tuple[Row, SourceRef]:
     if row is None:
         raise RepositoryNotFoundError("source", (scope_id, reference))
     if row["origin_scope_id"] is None:
         return row, reference
     _, original, _ = origins[reference.source_id]
-    if original is None:
-        raise SourceSharingError(403, "authority_revoked")
     return original, SourceRef(source_type=original["source_type"], source_id=original["source_id"])

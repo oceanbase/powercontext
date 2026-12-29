@@ -4142,9 +4142,10 @@ class ReplaceMemoryArtifactEntry(BaseModel):
     text: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
 
 
-class SourceDeliveryStatus(StrEnum):
+class SourceSubscriptionStatus(StrEnum):
     DELIVERED = "delivered"
     EXISTING = "existing"
+    SUBSCRIBED = "subscribed"
     FAILED = "failed"
 
 
@@ -4159,20 +4160,45 @@ class SourceSubscriptionRevisionRule(StrEnum):
     STOPPED = "stopped"
 
 
-class SourceShareTarget(BaseModel):
+class SourceSubscriptionTarget(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     subject_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1, pattern=".*\\S.*")] = None
     purpose: Annotated[StrictStr | None, Field(max_length=512, min_length=1, pattern=".*\\S.*")] = None
+    rule: SourceSubscriptionRule | None = None
+    expected_revision: Annotated[
+        StrictInt | None,
+        Field(
+            description="Only for ongoing subscriptions. Omit or use zero to create. Revising or resuming requires the current positive revision and an explicit rule.",
+            ge=0,
+        ),
+    ] = None
 
 
-class ShareSourceRequest(BaseModel):
+class SubscribeSourcesRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    targets: Annotated[list[SourceShareTarget], Field(max_length=100, min_length=1)]
+    source_scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    source_id: Annotated[
+        StrictStr | None,
+        Field(
+            description="Original content Source ID for one delivery. Do not include rule or expected_revision on any target. Omit this field entirely for ongoing subscriptions. Null is invalid.",
+            max_length=256,
+            min_length=1,
+            pattern=".*\\S.*",
+        ),
+    ] = None
+    targets: Annotated[
+        list[SourceSubscriptionTarget],
+        Field(
+            description="Supply each target Scope once. Invalid request fields reject the whole batch.",
+            max_length=100,
+            min_length=1,
+        ),
+    ]
 
 
 class SourceState(StrEnum):
@@ -4181,18 +4207,6 @@ class SourceState(StrEnum):
 
 class PurgeSourceResponse(BaseModel):
     source_state: SourceState
-
-
-class PutSourceSubscriptionRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    expected_revision: Annotated[
-        StrictInt, Field(description="Zero for the first subscription, otherwise the current revision.", ge=0)
-    ]
-    rule: SourceSubscriptionRule
-    subject_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1, pattern=".*\\S.*")] = None
-    purpose: Annotated[StrictStr | None, Field(max_length=512, min_length=1, pattern=".*\\S.*")] = None
 
 
 class StopSourceSubscriptionRequest(BaseModel):
@@ -6408,16 +6422,20 @@ class ReplaceSkillArtifactRequest(BaseModel):
     reason: Annotated[StrictStr | None, Field(max_length=1024, min_length=1, pattern=".*\\S.*")] = None
 
 
-class SourceShareResult(BaseModel):
+class SourceSubscriptionResult(BaseModel):
     scope_id: StrictStr
-    status: SourceDeliveryStatus
+    status: SourceSubscriptionStatus
+    subscription: SourceSubscriptionRevision | None = None
     source_ref: SourceTypeReference | None = None
     journal_position: Annotated[StrictInt | None, Field(ge=1)] = None
-    reason: Annotated[StrictStr | None, Field(description="Stable reason code for a failed delivery.")] = None
+    reason: Annotated[
+        StrictStr | None,
+        Field(description="Stable reason for a failed target, including revision_conflict and access_denied."),
+    ] = None
 
 
-class ShareSourceResponse(BaseModel):
-    results: list[SourceShareResult]
+class SubscribeSourcesResponse(BaseModel):
+    results: list[SourceSubscriptionResult]
 
 
 class SourceRecord(BaseModel):

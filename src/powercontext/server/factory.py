@@ -719,17 +719,16 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
 
 
 async def _start_sharing(resources, runtime, settings, access, legacy_principal):
-    from powercontext.builtin.source_sharing_authority import configure_sharing_authority
+    from powercontext.builtin.source_sharing_authority import DeliveryPolicy
 
     if runtime.source_sharing is None:
         return
     principal = None
     if settings.access.background_principal_id is not None or legacy_principal is not None:
         principal = _scheduled_principal(settings, legacy_static_principal=legacy_principal)
-    configure_sharing_authority(
-        runtime.primary_database.engine,
+    runtime.source_sharing.delivery_policy = DeliveryPolicy(
         access=access if settings.access.mode == "enforced" else None,
-        principal=principal,
+        worker=principal,
     )
     if settings.runtime.artifact_processing_role != "api":
         await resources.enter_async_context(runtime.source_sharing.worker())

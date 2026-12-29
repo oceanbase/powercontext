@@ -377,7 +377,7 @@ def test_experience_review_depends_only_on_shared_context_that_fits(oversized: b
                 await runtime.sources.for_scope(origin).capture(
                     CaptureSource(source_id=name, content=content, metadata=metadata)
                 )
-                shared = await runtime.source_sharing.share(origin, "content", name, [{"scope_id": user}])
+                shared = await runtime.source_sharing.subscribe(origin, [{"scope_id": user}], source_id=name)
                 inputs.append(SourceRef.model_validate(shared["results"][0]["source_ref"]))
 
             question, reply = inputs

@@ -58,8 +58,8 @@ async def _set_processing(runtime, scope, enabled):
 async def _shared(runtime, origin, target, name, text, *, previous=None):
     metadata = {} if previous is None else {"context_ref": {"source_type": "content", "source_id": previous}}
     await runtime.sources.for_scope(origin).capture(CaptureSource(source_id=name, content=text, metadata=metadata))
-    response = await runtime.source_sharing.share(
-        origin, "content", name, [{"scope_id": target, "subject_id": "lin", "purpose": "deliveries"}]
+    response = await runtime.source_sharing.subscribe(
+        origin, [{"scope_id": target, "subject_id": "lin", "purpose": "deliveries"}], source_id=name
     )
     result = response["results"][0]
     assert result["status"] == "delivered"
@@ -90,7 +90,7 @@ def test_consumers_get_the_same_transcript_with_independent_perspectives():
             ]
             text = "Lin (u17): I receive the samples. Chen (u42): I arrange delivery."
             await runtime.sources.for_scope(origin).capture(CaptureSource(source_id="call", content=text, metadata={}))
-            await runtime.source_sharing.share(origin, "content", "call", targets)
+            await runtime.source_sharing.subscribe(origin, targets, source_id="call")
             for target in targets:
                 scope = target["scope_id"]
                 await runtime.profiles.put_policy(scope, generation_enabled=True, expected_version=0)
@@ -165,7 +165,7 @@ def test_backfilled_profile_compares_the_previous_revision_without_replaying_its
 
         async with open_builtin_runtime(config, profile_generator=generator) as runtime:
             assert runtime.profiles is not None and runtime.source_sharing is not None
-            await runtime.source_sharing.share(origin, "content", "51", [{"scope_id": user}])
+            await runtime.source_sharing.subscribe(origin, [{"scope_id": user}], source_id="51")
             result = await runtime.profiles.flush(user)
             assert (result.status, result.current_cursor, result.processed_source_count) == ("noop", 2, 1)
             request = generator.requests[-1]
@@ -206,7 +206,7 @@ def test_profile_keeps_comparison_times_across_an_unrelated_update():
             for name, text in (("50", "Lin has a cat."), ("51", "Monday delivery."), ("52", "Friday delivery.")):
                 await group.capture(CaptureSource(source_id=name, content=text, metadata={}))
             for name in ("52", "50", "51"):
-                await runtime.source_sharing.share(origin, "content", name, [{"scope_id": user}])
+                await runtime.source_sharing.subscribe(origin, [{"scope_id": user}], source_id=name)
                 result = await runtime.profiles.flush(user)
             request = generator.requests[-1]
             assert "Friday" in request["previous_content"] and "cat" in request["previous_content"]
@@ -243,7 +243,7 @@ def test_profile_backfill_allows_an_explicit_time_or_a_new_direct_correction(con
             )
             await _shared(rt, origin, user, "52", "Original delivery day.")
             await rt.profiles.flush(user)
-            await rt.source_sharing.share(origin, "content", "51", [{"scope_id": user}])
+            await rt.source_sharing.subscribe(origin, [{"scope_id": user}], source_id="51")
             if direct:
                 await rt.sources.for_scope(user).capture(CaptureSource(source_id="direct", content=direct, metadata={}))
             result = await rt.profiles.flush(user)
@@ -253,6 +253,61 @@ def test_profile_backfill_allows_an_explicit_time_or_a_new_direct_correction(con
             assert current is not None and current.content.content.strip() == (direct or content)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("purge", [False, True])
+def test_profile_review_uses_delivered_evidence_after_origin_read_access_is_revoked(tmp_path, purge):
+    from fastapi.testclient import TestClient
+
+    from tests.e2e.test_source_sharing_api import _app
+
+    generator = _Profile()
+    app = _app(tmp_path, enforced=True, profile_generator=generator)
+    with TestClient(app, headers={"Authorization": "Bearer test-sharing"}) as client:
+        origin = client.get("/v1/scopes/default").json()["scope_id"]
+        target = client.post(
+            "/v1/scopes", json={"title": "Lin", "summary": "Personal", "idempotency_key": "lin"}
+        ).json()["scope_id"]
+        policy = {"generation_enabled": True, "activation_mode": "review_required", "expected_version": 0}
+        assert client.put(f"/v1/scopes/{target}/profile-policy", json=policy).status_code == 200
+        source = {"scope_id": origin, "source_id": "call", "content": "Lin prefers Friday delivery."}
+        assert client.post("/v1/sources/content", json=source).status_code == 202
+        delivery = {"source_scope_id": origin, "source_id": "call", "targets": [{"scope_id": target}]}
+        (result,) = client.post("/v1/source-subscriptions", json=delivery).json()["results"]
+        assert result["status"] == "delivered"
+
+        # Keep origin administration for purge, but remove every way to read the original directly.
+        resource = {"type": "scope", "scope_id": origin}
+        bindings = client.post("/v1/access/bindings/list", json={"management_resource": resource}).json()["items"]
+        for binding in bindings:
+            if binding["role"] == "scope.admin":
+                continue
+            revoke = {
+                "binding_id": binding["binding_id"],
+                "expected_version": binding["version"],
+                "idempotency_key": "revoke-" + binding["binding_id"],
+            }
+            assert client.post("/v1/access/bindings/revoke", json=revoke).status_code == 200
+        original = f"/v1/scopes/{origin}/sources/content/call"
+        assert client.get(original).status_code == 403
+
+        pending = client.post("/v1/profile/flush", json={"scope_id": target}).json()
+        assert pending["candidate_id"] and pending["current_cursor"] == 0
+        assert generator.inputs[0][0]["content"] == source["content"]
+        if purge:
+            assert client.post(original + "/purge").status_code == 200
+        request = {"scope_id": target, "candidate_id": pending["candidate_id"], "expected_version": 1}
+        response = client.post("/v1/candidates/approve", json=request)
+        assert response.status_code == 200, response.text
+        decision = response.json()
+        profile = client.get(f"/v1/scopes/{target}/artifacts/profile/profile")
+        if purge:
+            assert decision["status"] == "rejected" and decision["decision_reason"] == "source_input_unavailable"
+            assert profile.status_code == 404
+        else:
+            assert decision["status"] == "approved"
+            assert profile.json()["sources"] == [result["source_ref"]]
+            assert client.post("/v1/profile/flush", json={"scope_id": target}).json()["current_cursor"] == 1
 
 
 def test_profile_rechecks_previous_shared_times_at_approval_and_omits_purged_inputs():
@@ -550,7 +605,7 @@ def test_predecessor_is_added_only_for_a_consumer_that_already_received_it():
             question = await _shared(runtime, origin, user, "Q", "May we deliver on Friday?")
             assert (await runtime.profiles.flush(user)).current_cursor == 1
             reply = await _shared(runtime, origin, user, "R", "Yes.", previous="Q")
-            await runtime.source_sharing.share(origin, "content", "R", [{"scope_id": other.scope_id}])
+            await runtime.source_sharing.subscribe(origin, [{"scope_id": other.scope_id}], source_id="R")
             assert (await runtime.profiles.flush(user)).current_cursor == 2
             assert [source["name"] for source in generator.inputs[-1]] == [reply.source_id, question.source_id]
             assert (await runtime.profiles.flush(other.scope_id)).current_cursor == 1
@@ -631,8 +686,8 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
             content = "Keep this." * (4_000 if fragmented else 1)
             for text in ("Discard this.", content):
                 row = await contexts.records.create_source(origin, "content", text)
-                await contexts.source_sharing.share(
-                    origin, "content", row.source_id, [{"scope_id": user, "subject_id": "lin"}]
+                await contexts.source_sharing.subscribe(
+                    origin, [{"scope_id": user, "subject_id": "lin"}], source_id=row.source_id
                 )
                 if text == "Discard this.":
                     await contexts.source_sharing.purge(origin, "content", row.source_id)

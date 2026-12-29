@@ -1506,16 +1506,12 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
-	share_source: {
+	subscribe_sources: {
 		method: "POST",
-		path: "/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share",
+		path: "/v1/source-subscriptions",
 		location: "body",
 		scopeMode: "none",
-		pathParameters: [
-			"scope_id",
-			"source_type",
-			"source_id"
-		],
+		pathParameters: [],
 		queryParams: [],
 		headerParams: [],
 		successStatuses: [200],
@@ -1545,17 +1541,6 @@ const OPERATIONS = {
 		queryParams: ["before_revision", "limit"],
 		headerParams: [],
 		successStatuses: [200],
-		emptyStatuses: []
-	},
-	put_source_subscription: {
-		method: "PUT",
-		path: "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: ["scope_id", "source_scope_id"],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200, 201],
 		emptyStatuses: []
 	},
 	stop_source_subscription: {
