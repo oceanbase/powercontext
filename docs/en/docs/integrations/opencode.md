@@ -96,9 +96,9 @@ opencode service stop
 ```
 
 A running service reads the saved connection only when it loads the plugin. Running setup again reloads the plugin.
-`powercontext config agent opencode` does not, so stop the service after changing the connection with it. After either
-change, also restart any terminal client that is already open. Until you do, its status line and `/pc` commands,
-including `/pc remember`, can keep using the previous connection.
+`powercontext config agent opencode` does not, so stop the service after changing the connection with it. A terminal
+client that is already open needs no restart: `/pc` uses the new connection at once, and the status line follows within
+30 seconds.
 
 Each OpenCode session resolves an explicit `POWERCONTEXT_OPENCODE_SCOPE_ID`, its durable Session binding, the
 checkout's cross-host `shared` workspace binding (real Git root path) ahead of OpenCode's legacy directory binding,

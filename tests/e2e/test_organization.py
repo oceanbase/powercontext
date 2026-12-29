@@ -368,6 +368,22 @@ async def test_server_run_enables_organization_management_with_existing_bearer_a
         assert isinstance(code, str) and code
         assert (await _register(client, code, ADMIN_AUTHORIZATION_VALUE)).status_code == 409
 
+        # An ambiguous directory must block invitations without disabling unrelated credentials.
+        ambiguous = [
+            *identities,
+            {
+                "credential_id": "other",
+                "token_digest": sha256(b"other").hexdigest(),
+                "subject": {"type": "user", "id": "other"},
+                "verified_email": "mei@example.test",
+            },
+        ]
+        identity_file.write_text(json.dumps({"identities": ambiguous}), encoding="utf-8")
+        assert (await client.get("/v1/access/me", headers=admin)).status_code == 200
+        unavailable = await client.post(invite, headers=admin, json=new_member)
+        assert unavailable.status_code == 503, unavailable.text
+        assert unavailable.json()["error"]["code"] == "organization_identity_unavailable"
+
         identities.append({
             "credential_id": "chen",
             "token_digest": sha256(b"chen").hexdigest(),

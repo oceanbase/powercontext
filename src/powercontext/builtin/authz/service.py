@@ -168,6 +168,12 @@ class AccessRequest:
 
 
 @dataclass(slots=True)
+class _DeferredDecisionAudit:
+    events: list[AccessAuditEvent]
+    preserve_ingress: bool
+
+
+@dataclass(slots=True)
 class _PointDecisionBatch:
     principal: PrincipalRef
     groups: tuple[GroupRef, ...]
@@ -736,7 +742,7 @@ class AccessControlService:
         self._static_scope_principal = static_scope_principal
         self.scope_eligibility: ScopeEligibility | None = None
         self._background_principal: PrincipalRef | None = None
-        self._deferred_decisions: ContextVar[list[AccessAuditEvent] | None] = ContextVar(
+        self._deferred_decisions: ContextVar[_DeferredDecisionAudit | None] = ContextVar(
             "powercontext_deferred_access_decisions",
             default=None,
         )
@@ -1911,7 +1917,7 @@ class AccessControlService:
         return self.relationships
 
     @asynccontextmanager
-    async def defer_decision_audit(self) -> AsyncIterator[None]:
+    async def defer_decision_audit(self, *, preserve_ingress: bool = False) -> AsyncIterator[None]:
         """Check current authority inside a business transaction; flush audit after it closes.
 
         The Access store may use a separate connection to the same SQLite file.
@@ -1921,20 +1927,45 @@ class AccessControlService:
         if self._deferred_decisions.get() is not None:
             yield
             return
-        events: list[AccessAuditEvent] = []
-        token = self._deferred_decisions.set(events)
+        pending = _DeferredDecisionAudit(events=[], preserve_ingress=preserve_ingress)
+        token = self._deferred_decisions.set(pending)
         try:
             yield
         finally:
             self._deferred_decisions.reset(token)
-            if events:
-                await _drain_uninterruptible(_access_call(self._flush_decision_audits(events)))
+            if pending.events:
+                batch = tuple(pending.events)
+                pending.events.clear()
+                await _drain_uninterruptible(
+                    _access_call(self._flush_decision_audits(batch, preserve_ingress=preserve_ingress))
+                )
 
-    async def _flush_decision_audits(self, events: Iterable[AccessAuditEvent]) -> None:
+    async def flush_deferred_decision_audit(self) -> None:
+        """Flush buffered decision audit events for the active deferred scope without closing it."""
+
+        pending = self._deferred_decisions.get()
+        if pending is None or not pending.events:
+            return
+        batch = tuple(pending.events)
+        pending.events.clear()
+        await _drain_uninterruptible(
+            _access_call(self._flush_decision_audits(batch, preserve_ingress=pending.preserve_ingress))
+        )
+
+    async def _flush_decision_audits(
+        self, events: Iterable[AccessAuditEvent], *, preserve_ingress: bool = False
+    ) -> None:
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
         if type(self.audit) is RelationalAccessRepository:
-            await self.audit.append_audits(tuple(events))
+            batch = tuple(events)
+            try:
+                await self.audit.append_audits(batch)
+            except Exception:
+                # Keep the ingress decision durable even if a downstream event aborts the HTTP read batch.
+                if preserve_ingress and len(batch) > 1:
+                    await self.audit.append_audit_once(batch[0])
+                raise
         else:
             for event in events:
                 await self.audit.append_audit(event)
@@ -1944,7 +1975,7 @@ class AccessControlService:
         if pending is None:
             await self._flush_decision_audits(events)
         else:
-            pending.extend(tuple(events))
+            pending.events.extend(tuple(events))
 
     async def _record_decision(
         self,
@@ -1960,7 +1991,7 @@ class AccessControlService:
         if pending is None:
             await self.audit.append_audit(event)
         else:
-            pending.append(event)
+            pending.events.append(event)
 
     def _decision_audit_event(
         self,
