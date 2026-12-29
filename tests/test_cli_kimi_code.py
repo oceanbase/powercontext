@@ -182,6 +182,20 @@ def test_authentication_mode_is_preserved_without_storing_token(kimi_home, monke
     assert kimi_code.KimiInstaller().verify()["credentials"].detail == "authentication_failed"
 
 
+def test_boundary_flush_is_opt_in_and_survives_setup(kimi_home, installed_agent_checks):
+    runner = CliRunner()
+    setup = ["setup", "kimi-code", "--source", str(REPOSITORY), "--json"]
+    result = runner.invoke(create_cli(), [*setup, "--scope-id", "scope-test", "--boundary-flush"])
+    assert result.exit_code == 0, result.output
+    settings = kimi_home / "plugins/managed/powercontext/powercontext.json"
+    assert json.loads(settings.read_text())["boundary_flush"] is True
+    install_plugin("kimi-code", source=str(REPOSITORY))
+    assert json.loads(settings.read_text())["boundary_flush"] is True
+    result = runner.invoke(create_cli(), [*setup, "--no-boundary-flush"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(settings.read_text())["boundary_flush"] is False
+
+
 def test_reconfiguration_rejects_installed_source_with_stale_scope(kimi_home):
     installed = Path(install()["plugin_path"])
     before = (installed / "powercontext.json").read_bytes()

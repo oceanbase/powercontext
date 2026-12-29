@@ -267,7 +267,10 @@ def setup_agents(
         typer.Option("--workspace-scope", help="Kimi Code: resolve workspace bindings, then the Server default Scope."),
     ] = False,
     boundary_flush: Annotated[
-        bool | None, typer.Option("--boundary-flush/--no-boundary-flush", help="ZCode boundary capture preference.")
+        bool | None,
+        typer.Option(
+            "--boundary-flush/--no-boundary-flush", help="Kimi Code and ZCode only. Flush pending Sources at Stop."
+        ),
     ] = None,
     profile: Annotated[
         str | None,

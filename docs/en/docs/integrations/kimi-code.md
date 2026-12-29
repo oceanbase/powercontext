@@ -54,7 +54,7 @@ powercontext setup kimi-code --source /path/to/powercontext --no-capture-prompts
 
 The Hook has a 4-second total budget within Kimi's 5-second hook timeout. Its requests share the first 3.7 seconds, each limited to 3 seconds, and context prepared in time is returned through Kimi's message field even when capture uses the rest of that budget. The message holds this request's binding metadata, followed by the Server's prepared context unchanged when one is ready; that context starts with the Server's trust policy, and the plugin adds no notice of its own. Failures continue ordinary work and emit redacted stderr diagnostics. A capture response lost after sending is unknown and is not retried automatically. Separate submissions, including identical text, get separate Source IDs.
 
-Explicit Memory operations need no Generation API. Automatic Memory requires the Server's Generation configuration and scheduled processing; Source acceptance alone does not prove Memory creation, and the plugin does not flush. Kimi credentials do not supply Server Generation credentials.
+Explicit Memory operations need no Generation API. Automatic Memory requires Server Generation and normally uses scheduled processing. An accepted Source alone does not prove Memory creation. Stop flushing is opt-in. Kimi credentials do not supply Server Generation credentials.
 
 
 ## Workspace Scope binding
@@ -258,6 +258,24 @@ session.
 
 See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection) and
 [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
+
+## Optional Stop processing
+
+By default the Server schedules Memory processing. To request earlier processing when Kimi delivers `Stop`, enable `--boundary-flush` during setup. The second command turns it off again. Updates preserve the preference. `POWERCONTEXT_KIMI_BOUNDARY_FLUSH=true` or `false` overrides the installed setting at runtime.
+
+```text
+powercontext setup kimi-code --source /path/to/powercontext --scope-id <existing-scope-id> --boundary-flush
+powercontext config agent kimi-code --no-boundary-flush
+```
+
+While enabled, the plugin tracks confirmed prompt Source positions under `powercontext/pending` in the Kimi home. Empty files encode hashed endpoint, workspace, session and Scope identities and numeric positions. Tracking is limited to 256 receipts per endpoint, workspace and session. A tracking failure leaves capture intact. Stop checks the current Scope against pending receipts, skips re-entry and allows 800 ms for network requests. `POST /v1/memory/flush` can process **other Sources in the same Scope** and incur Generation charges. Only positions covered by the returned cursor are cleared. A missing Stop event leaves scheduled processing available.
+
+Inspect a specific session and Scope offline with the first command. A timeout, lost reply or invalid success response keeps the receipts and pauses automatic retries. Check the Server outcome before using the second command. It acknowledges uncertainty and permits a future Stop to try again. It sends no request and refuses to release a marker less than five seconds old.
+
+```text
+node "<Kimi home>/plugins/managed/powercontext/scripts/pending.mjs" status --cwd /absolute/project --session-id <session-id> --scope-id <scope-id>
+node "<Kimi home>/plugins/managed/powercontext/scripts/pending.mjs" resume-flush --cwd /absolute/project --session-id <session-id> --scope-id <scope-id> --accept-unknown-outcome
+```
 
 ## Diagnose
 

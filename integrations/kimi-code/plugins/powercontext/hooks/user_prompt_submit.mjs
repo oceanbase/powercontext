@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { authorization, diagnostic, Failure, loadSettings, MAX_CONTEXT_BYTES, preparedText, request, resolveScope } from '../shared/runtime.mjs'
 import { startObservation } from '../shared/observations.mjs'
 import { scrubSecrets } from '../shared/prompt-privacy.mjs'
+import { trackReceipt } from '../shared/pending.mjs'
 import { boundedRecallQuery } from '../shared/recall-query.mjs'
 
 const MAX_SOURCE_CHARACTERS = 200000
@@ -98,6 +99,10 @@ async function run(input) {
         throw new Failure('invalid_response', status, true)
       }
       observation?.record('capture', 'accepted', { source_position: value.position })
+      if (settings.boundaryFlush && input.session_id) {
+        try { await trackReceipt(input, settings, scopeId, value.position) }
+        catch { diagnostic('pending', new Failure('runtime_unavailable')) }
+      }
     } catch (error) { observation?.fail('capture', error, true); diagnostic('capture_source', error) }
   } else {
     observation?.record('capture', 'skipped', { reason: !settings.capturePrompts ? 'disabled' :

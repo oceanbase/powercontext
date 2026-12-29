@@ -60,7 +60,7 @@ def validate_native_options(selected: Sequence[str], **options: Any) -> None:
         "capture_prompts": ("antigravity", "claude-code", "kimi-code", "zcode"),
         "scope_id": ("kimi-code",),
         "workspace_scope": ("kimi-code",),
-        "boundary_flush": ("zcode",),
+        "boundary_flush": ("kimi-code", "zcode"),
         "profile": ("dsh", "kimi-code"),
         "dsh_command": ("dsh",),
         "minimax_data_dir": ("minimax",),
@@ -105,7 +105,7 @@ def native_options(host: str, **options: Any) -> dict[str, Any]:
         "antigravity": ("capture_prompts",),
         "claude-code": ("capture_prompts",),
         "dsh": ("dsh_target",),
-        "kimi-code": ("scope_id", "capture_prompts", "workspace_scope", "profile"),
+        "kimi-code": ("scope_id", "capture_prompts", "workspace_scope", "profile", "boundary_flush"),
         "zcode": ("capture_prompts", "boundary_flush"),
         "minimax": ("minimax_data_dir", "minimax_command"),
     }

@@ -603,13 +603,23 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
             if entry["enabledTools"] != profiles["minimal"]:
                 raise ValueError("Kimi default tools do not match its minimal profile")
             return set(profiles["full"])
-        script = (plugin / "hooks/user_prompt_submit.mjs").read_text(encoding="utf-8")
-        expected = {"event": "UserPromptSubmit", "command": "node ./hooks/user_prompt_submit.mjs", "timeout": 5}
-        if manifest.get("hooks") != [expected] or not all(
-            marker in script for marker in ("/v1/context/prepare", "/v1/sources/content", "message")
-        ):
-            raise ValueError("missing Kimi prompt capture or context output")
-        return {"kimi-code:UserPromptSubmit"}
+        definitions = {
+            "UserPromptSubmit": ("user_prompt_submit", 5, ("/v1/context/prepare", "/v1/sources/content", "message")),
+            "Stop": ("stop", 2, ("Stop", "stop_hook_active", "flushBoundary")),
+        }
+        expected = []
+        for event, (filename, timeout, markers) in definitions.items():
+            command = f"node ./hooks/{filename}.mjs"
+            expected.append({"event": event, "command": command, "timeout": timeout})
+            script = (plugin / f"hooks/{filename}.mjs").read_text(encoding="utf-8")
+            if not all(marker in script for marker in markers):
+                raise ValueError(f"incomplete Kimi {event} Hook")
+        pending = (plugin / "shared/pending.mjs").read_text(encoding="utf-8")
+        if "/v1/memory/flush" not in pending or "current_cursor" not in pending:
+            raise ValueError("missing Kimi receipt tracking")
+        if manifest.get("hooks") != expected:
+            raise ValueError("mismatched Kimi Hook declarations")
+        return {f"kimi-code:{event}" for event in definitions}
     if probe is ToolSurfaceProbe.ANTIGRAVITY_PROMPT_HOOK:
         return _antigravity_prompt_hook_ids(root)
     if probe is ToolSurfaceProbe.ZCODE_PROMPT_HOOK:
