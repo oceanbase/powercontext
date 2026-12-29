@@ -302,6 +302,10 @@ Before raising `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS`, test representative
 Queries with many distinct terms can slow text search. Check the input token limits and costs of any embedding and
 reranking models you use.
 
+Allow for diagnostic storage as well. For `POST /v1/context/prepare`, the built-in Server attempts to save the full
+query in [context diagnostics](../../development/dashboard.md#context-diagnostics), even when no results match and
+`include_receipt` is omitted. Saved queries are unredacted and never expire. Remove secrets from logs before submitting them.
+
 The recall channel weights are a ratio and apply to Atomic Memory and Topic Memory only after hybrid candidates pass
 their channel admission floors. Single-channel searches remain unweighted; `auto` applies the weights only when it
 selects hybrid search. Atomic Memory excludes zero-weight channels from `matched_by` and recall-gate relevance.

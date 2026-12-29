@@ -241,6 +241,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 ### 召回权重、充分性门控与 Embedding 超时
 
 - **查询长度**：调高 `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS` 前，请在实际使用的数据库后端测试典型查询。大量不同的词项可能拖慢文本检索。若使用 Embedding 或重排模型，还需评估其输入 Token 上限和调用成本。
+  还应预留诊断存储空间。对于 `POST /v1/context/prepare`，即使没有命中结果且未传 `include_receipt`，内置 Server 也会尝试将完整查询保存到[上下文诊断](../../development/dashboard.md#上下文诊断)。已保存的查询不脱敏、不会自动过期。提交日志前请移除密钥等敏感信息。
 - **召回通道权重**：仅作用于 hybrid 融合（单通道搜索不变，请求显式传入 `fusion` 时覆盖部署权重）。同比例缩放不改结果，设为 `0` 从融合中排除该通道（不关闭底层检索与 embedding 计算）；非零归一化权重不得低于 IEEE 754 binary64 最小正规数（`2.2250738585072014e-308`）。调高 FTS 权重可能影响 `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD`（默认 `70`）选出的历史 Topic 集合。
 - **召回充分性门控**：默认关闭。开启后在 `prepare_context` 评估首轮候选数、来源覆盖、最优分与词法覆盖，不足时最多追加两轮并放宽语义相似度下限（第 1、2 轮须严格递减，复用已生成查询向量）。关系型 Runtime 将观测累计至内部表 `pc_recall_effort_daily`（主键 `(scope_id, usage_date, policy_id, assessment)`，UTC 日期，不含查询或正文），在 `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` 内尝试写入一次，失败不影响返回结果。
 - **查询 Embedding 共享预算**：`POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS`（默认 `0.5` 秒）由同一上下文准备内所有 Scope/reference 的 Atomic 与 Topic 检索共享，仅计算等待 embedding 的耗时；预算耗尽时记 `memory.search.embedding_fallback` 或 `topic_memory.search.embedding_fallback`，后续检索复用已有向量或改用词法匹配。请将其设为小于宿主超时（Cindy hook 1.3s / OpenClaw 2.5s / Kimi Code·ZCode·DSH 单次 3s、总预算 4s）。
