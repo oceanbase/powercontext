@@ -32,12 +32,14 @@ A successful `result` has `schema_version: 1`, `hosts` and `other_configurations
 | --- | --- |
 | `install_state` | `installed`, `config_only_cli_not_found`, `not_installed` or `unsupported_on_platform`. The search only covers known locations. |
 | `integration_status` | `not_installed`, `installed_not_configured`, `configured`, `disabled`, `needs_repair`, `unreadable_config` or `unsupported_on_platform`. Configuration alone cannot establish successful use. |
-| `credential_status` | `configured`, `not_configured`, `invalid`, `unsafe_permissions`, `url_mismatch` or `not_applicable`. A saved credential must be selected by the enabled native entry to count. |
+| `credential_status` | `configured`, `not_configured`, `invalid`, `unsafe_permissions`, `url_mismatch` or `not_applicable`. For the Codex plugin, an enabled native entry must select the saved credential and match the helper’s URL binding, including host spelling and explicit ports. For MiniMax and MCP-only entries, this field describes the header independently of enablement. |
 | `plugin_enabled` | Boolean or `null` if absent or unknown. A separate private MiniMax MCP connection can remain active while the plugin is disabled. |
 | `capture_prompts` | `false` when capture is unavailable or disabled. For an enabled Codex hook this reflects the explicit setting visible to Ops, or `null` when unknown. Desktop clears the helper environment. This field does not prove that a prompt was captured. |
 | `supported_actions` | Empty or `["verify"]` for an eligible target. Recheck the opaque `instance_ref` before acting. Discovery grants no permission to modify configuration. |
 
-Unknown versions remain `null`. A malformed file for one host does not prevent inspection of the other. A nonempty MiniMax WAL keeps enablement unknown. For a closed database without pending WAL data, Ops queries only a private in-memory copy.
+Unknown versions remain `null`. A malformed file for one host does not prevent inspection of the other. A nonempty MiniMax WAL, a zero-byte state database or a database larger than 2 MiB leaves plugin enablement unknown. For a closed, nonempty database up to 2 MiB without pending WAL data, Ops queries only a private in-memory copy when SQLite deserialization is available. If enablement is unknown, an enabled private MCP entry can still provide the connection. Otherwise the helper reports `needs_repair` with `plugin_state_unknown`.
+
+When falling back to macOS application bundles, Ops selects the newest numeric version with a usable embedded Codex CLI. A bundle without a usable CLI does not hide another installation. For npm Codex and MiniMax launchers, Ops resolves Node from known installation prefixes without using the shell's PATH. If Node is unavailable, the installation remains visible without a verification action.
 
 ## Operator binding and invocation
 
