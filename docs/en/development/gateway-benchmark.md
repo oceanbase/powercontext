@@ -56,6 +56,8 @@ uv run python /absolute/path/to/benchmark-checkout/tests/evaluation/gateway/comp
   --output /tmp/gateway-comparison.json
 ```
 
+The runner records the SHA-256 of its Core launch script (`tests/e2e/gateway_core_process.py`) in `environment.core_process_sha256`. Comparison rejects missing or differing script digests even when both target checkouts are clean. Keep older results as historical evidence and rerun both targets with the same runner for a new comparison.
+
 The comparison command verifies `samples.jsonl` against each result's recorded SHA-256 and record count, then recomputes raw arm/round outcomes, successful latency percentiles, throughput arithmetic, and derived budget/qualification verdicts; missing, modified, or mismatched samples invalidate the comparison. Throughput uses the reported per-arm elapsed window, which cannot be independently recovered from per-request samples. CPU/RSS measurements, environment provenance, negative probes, and budget thresholds likewise cannot be authenticated from the sample file; neither an adjacent SHA-256 nor this consistency check is a signature against coordinated edits. `result.json` records the runner's inherited OS soft/hard limits for address space, open files, and CPU time (or `unavailable` where unsupported); comparison rejects missing or different limits. This does not prove that external container quotas, affinity, or throttling match: preregister these separately for formal runs. Archive result files alongside their raw samples.
 
 ## Method and results
@@ -65,3 +67,15 @@ Each group alternates direct and Gateway on the same Core and local provider (3 
 `ΔP99 = P99(Gateway first content release) − P99(matched-check direct first content release)`. Throughput is completed requests per measured second for each arm. This is non-streaming Chat: first client response body, strict release, and complete client response are separately recorded. A local fixture cannot produce real model TTFT. CPU and sampled peak RSS cover Core and Gateway processes together; they are not retained logical bytes or exact per-stage costs, and short peaks may be missed.
 
 The output directory contains `samples.jsonl` (including warmups and failures), `result.json` (environment, commits, workload, budgets, round results, and the raw sample file count/SHA-256), `report.md`, and process logs. The manifest records the selected Core interpreter as an absolute path without dereferencing virtual-environment symlinks. Startup/preflight failure produces `failure.json`; partial results are not a pass. These results apply only to the stated machine, commits, and workload. Cross-commit latency changes across different security semantics cannot be attributed solely to any one feature. Accurate replay, capacity/cancellation recovery, full-task token/cost accounting, and real-model quality require #2465, #2464, #2463, and separately authorized experiments respectively. This entry alone does not complete #2467.
+
+## SQLite audit diagnostics
+
+Add `--audit-timing` to the local benchmark command to investigate #3567. Repeat the same workload without the flag to check probe overhead. The disposable Core adds monotonic timestamps to its check events, without SQL, parameters or request content. Instrumented runs cannot qualify for G8-A or be loaded by `compare.py`.
+
+For each arm and round, `result.json` reports `audit_timing` after warmup. It counts audit batches and executions longer than 10 ms and gives P50/P95/P99 in milliseconds for three SQLAlchemy intervals.
+
+- `execute_ms` spans the before/after cursor execution events for the batched audit insert, including driver scheduling.
+- `precommit_ms` runs from execution return to the start of commit.
+- `commit_to_checkin_ms` includes commit, cleanup and return to the connection pool.
+
+A failed measured request, unexpected check count (two per request), or missing or invalid batch timing (one batch per successful check) makes the arm incomplete. These intervals cannot isolate SQLite lock waits, worker queue time or event-loop resumption. Percentiles from separate intervals do not add up to end-to-end latency.

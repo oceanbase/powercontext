@@ -193,6 +193,7 @@ class GatewayProcessFixture:
         timeout_seconds: float = 30,
         target_binding_required: bool = False,
         upstream_chat_override: str | None = None,
+        audit_timing: bool = False,
     ) -> None:
         self.gateway_binary = gateway_binary.resolve()
         self.core_source = core_source.resolve()
@@ -205,6 +206,7 @@ class GatewayProcessFixture:
         self.timeout_seconds = timeout_seconds
         self.target_binding_required = target_binding_required
         self.upstream_chat_override = upstream_chat_override
+        self.audit_timing = audit_timing
         self.core_base = ""
         self.gateway_base = ""
         self.provider_base = ""
@@ -249,6 +251,7 @@ class GatewayProcessFixture:
                     str(workspace),
                     str(core_port),
                     target,
+                    *(["--audit-timing"] if self.audit_timing else []),
                 ],
                 {**env, "PC_G8A_CORE_TOKEN": CORE_TOKEN},
                 core_log,

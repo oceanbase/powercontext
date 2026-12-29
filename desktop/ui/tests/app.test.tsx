@@ -60,6 +60,8 @@ vi.mock("../src/shared/ipc", () => ({
     retryConnection: vi.fn(),
     defaultScope: vi.fn(),
     selectScope: vi.fn(),
+    createScope: vi.fn(),
+    updateScope: vi.fn(),
     scopes: vi.fn(),
     stats: vi.fn(),
     cancelStats: vi.fn(async () => undefined),
@@ -232,6 +234,7 @@ test.each([
     recovery: "succeeded",
   },
   { operation: "restart", selected: true, mayStart: true, recovery: "failed" },
+  { operation: "restart", selected: true, mayStart: true, recovery: "stale" },
   {
     operation: "restart",
     selected: true,
@@ -297,12 +300,14 @@ test.each([
       });
     }
     vi.mocked(desktopApi.state).mockResolvedValue(connected);
+    const restoredGeneration =
+      recovery === "stale" ? connected.generation - 1 : 3;
     vi.mocked(desktopApi.retryConnection).mockResolvedValue({
       ...connected,
-      generation: 3,
+      generation: restoredGeneration,
       active: {
         ...connected.active!,
-        generation: 3,
+        generation: restoredGeneration,
         scope: recovery === "scope-denied" ? null : connected.active!.scope,
       },
     });
@@ -513,7 +518,7 @@ test.each([
     }
     expect(
       !!screen.queryByText(/Could not reopen the previous memory space/),
-    ).toBe(recovery === "failed" || recovery === "scope-denied");
+    ).toBe(["failed", "stale", "scope-denied"].includes(recovery));
     await user.click(screen.getByRole("button", { name: "Close dialog" }));
     if (recovery === "succeeded") {
       await user.click(screen.getByRole("button", { name: "Home" }));
@@ -649,7 +654,7 @@ test.each(["stale_context", "forbidden"] as const)(
   },
 );
 
-test("copies and discards uncertain recovery text without unlocking a retry", async () => {
+async function openUncertainRecovery(user: ReturnType<typeof userEvent.setup>) {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();
   const uncertain = memoryReceipt("unknown");
@@ -660,10 +665,6 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
     record: uncertain,
     result: null,
   });
-  const user = userEvent.setup();
-  const writeClipboard = vi
-    .spyOn(navigator.clipboard, "writeText")
-    .mockResolvedValue(undefined);
   render(
     <TooltipProvider>
       <App />
@@ -676,6 +677,11 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await answerConfirmation(user, true);
+}
+
+test("preserves uncertain recovery text after closing a draft and changing pages", async () => {
+  const user = userEvent.setup();
+  await openUncertainRecovery(user);
   await user.click(screen.getByRole("button", { name: "Record memory" }));
   expect(
     screen.getByLabelText<HTMLTextAreaElement>("Memory content").value,
@@ -698,19 +704,54 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
     screen.getByText("Original space: Original space (original-space)"),
   ).toBeTruthy();
   expect(screen.getByText("original-deployment")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Copy recovery text" }));
-  expect(writeClipboard).toHaveBeenCalledWith("An uncertain save");
+  expect(desktopApi.remember).toHaveBeenCalledTimes(1);
+});
+
+test("copies and discards uncertain recovery text without unlocking a retry", async () => {
+  const user = userEvent.setup();
+  const writeClipboard = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue(undefined);
+  try {
+    await openUncertainRecovery(user);
+    await user.click(
+      screen.getByRole("button", { name: "Copy recovery text" }),
+    );
+    expect(writeClipboard).toHaveBeenCalledWith("An uncertain save");
+    expect((await enterMemory(user, "An uncertain save")).disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await answerConfirmation(user, true);
+    await user.click(
+      screen.getByRole("button", { name: "Discard recovery copy" }),
+    );
+    expect(
+      screen.queryByRole("textbox", { name: "Recover a memory submission" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Copy recovery text" }),
+    ).toBeNull();
+
+    const save = await enterMemory(user, "An uncertain save");
+    expect(save.disabled).toBe(true);
+    const draft = screen.getByRole("textbox", { name: "Memory content" });
+    await user.clear(draft);
+    await user.paste("Different memory");
+    expect(save.disabled).toBe(false);
+    await user.clear(draft);
+    await user.paste("  An uncertain save  ");
+    expect(save.disabled).toBe(true);
+    expect(desktopApi.remember).toHaveBeenCalledTimes(1);
+  } finally {
+    writeClipboard.mockRestore();
+  }
+});
+
+test("requires explicit acknowledgement before retrying a discarded uncertain submission", async () => {
+  const user = userEvent.setup();
+  await openUncertainRecovery(user);
   await user.click(
     screen.getByRole("button", { name: "Discard recovery copy" }),
   );
-  expect(
-    screen.queryByRole("textbox", { name: "Recover a memory submission" }),
-  ).toBeNull();
-  expect(
-    screen.queryByRole("button", { name: "Copy recovery text" }),
-  ).toBeNull();
-  expect(desktopApi.remember).toHaveBeenCalledTimes(1);
-
   expect((await enterMemory(user, "An uncertain save")).disabled).toBe(true);
   const draft = screen.getByLabelText("Memory content") as HTMLTextAreaElement;
   fireEvent.change(draft, { target: { value: "Different memory" } });
@@ -730,14 +771,7 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
   expect(
     screen.queryByRole("region", { name: "Recover a memory submission" }),
   ).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Record memory" }));
-  expect(
-    (
-      screen.getByRole("button", {
-        name: "Save to current space",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(false);
+  expect((await enterMemory(user, "An uncertain save")).disabled).toBe(false);
   expect(desktopApi.remember).toHaveBeenCalledTimes(1);
 });
 
@@ -806,7 +840,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   await user.click(
     await screen.findByRole("menuitem", { name: "Edit connection" }),
   );
-  const dialog = screen.getByRole("dialog", { name: "Edit connection" });
+  const dialog = await screen.findByRole("dialog", { name: "Edit connection" });
   const address = within(dialog).getByLabelText("Service address");
   const save = within(dialog).getByRole("button", { name: "Save" });
   fireEvent.change(address, { target: { value: "" } });
@@ -824,7 +858,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   fireEvent.change(address, {
     target: { value: "https://first.example.com/api" },
   });
-  await user.type(credential, "fixture-credential-for-first-address");
+  await pasteInto(user, credential, "fixture-credential-for-first-address");
   await user.click(
     within(dialog).getByRole("button", { name: "Show credential" }),
   );
@@ -846,7 +880,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   expect(desktopApi.save).not.toHaveBeenCalled();
 
   const newCredential = "fixture-credential-for-new-address";
-  await user.type(credential, newCredential);
+  await pasteInto(user, credential, newCredential);
   await user.click(save);
   expect(await screen.findByText(editedProfile.endpoint)).toBeTruthy();
   expect(desktopApi.save).toHaveBeenCalledWith(
