@@ -1054,3 +1054,64 @@ def test_comparison_refuses_invalid_sample_timing_without_traceback(tmp_path: Pa
     assert failed.returncode == 2
     assert "sample archive mismatch: invalid" in failed.stderr
     assert "Traceback" not in failed.stderr
+
+
+def test_audit_timing_requires_two_complete_checks_per_success(tmp_path: Path) -> None:
+    log = tmp_path / "core.log"
+    warmup = b'{"event":"core_context_check","status":403}\n'
+    sample = benchmark.Sample("S", 1, 0, "direct", False, 1, "ok")
+
+    def record(stamps: list[int]) -> bytes:
+        return json.dumps({"event": "core_context_check", "status": 200, "audit_batches_ns": [stamps]}).encode() + b"\n"
+
+    first = record([0, 10_000_000, 11_000_000, 13_000_000])
+    second = record([1, 12_000_001, 13_000_001, 15_000_001])
+    log.write_bytes(warmup + first + second)
+    stats = benchmark.audit_timings(log, len(warmup), [sample])
+    assert stats["execute_ms"]["p50"] == 11
+    assert stats["precommit_ms"]["p99"] == 1
+    assert stats["commit_to_checkin_ms"]["p95"] == 2
+    assert stats["over_10ms"] == 1
+    assert benchmark.audit_timings(log, 0, [sample]) == {"status": "incomplete"}
+    for extra in (b"", record([1, 3, 2, 4]), record([1, 2, 3]), second + second):
+        log.write_bytes(first + extra)
+        assert benchmark.audit_timings(log, 0, [sample]) == {"status": "incomplete"}
+
+
+def test_gateway_audit_diagnostic_excludes_warmup_and_formal_acceptance(tmp_path: Path) -> None:
+    binary = os.environ.get("PC_GATEWAY_BINARY")
+    if not binary:
+        pytest.skip("Set PC_GATEWAY_BINARY for the local smoke test")
+    output = tmp_path / "diagnostic"
+    run_smoke_process(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("benchmark.py")),
+            "--gateway-binary",
+            binary,
+            "--output",
+            str(output),
+            "--audit-timing",
+            "--samples",
+            "3",
+            "--warmup",
+            "1",
+            "--rounds",
+            "1",
+            "--sizes",
+            "S",
+        ],
+        timeout=90,
+    )
+    path = output / "result.json"
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert result["environment"]["formal_eligible"] is False
+    assert result["basic_budget_pass"] is None
+    for group in result["groups"]:
+        for arm in ("direct", "gateway"):
+            stats = group["rounds"][0]["arms"][arm]["audit_timing"]
+            assert stats["status"] == "complete"
+            assert stats["batches"] == 6
+    assert "not evaluated (audit diagnostic)" in (output / "report.md").read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="audit timing diagnostics"):
+        load_result(path)

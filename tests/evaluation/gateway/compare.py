@@ -250,6 +250,8 @@ def verify_sample_summary(path: Path, result: dict[str, Any]) -> None:  # noqa: 
         raise ValueError("sample archive mismatch: summary outcomes differ from raw samples")  # noqa: TRY003
 
     config = result["config"]
+    if isinstance(config, dict) and config.get("audit_timing"):
+        raise ValueError("audit timing diagnostics are not comparable baselines")  # noqa: TRY003
     environment = result["environment"]
     formal_eligible = (
         not environment["gateway"]["dirty"]
