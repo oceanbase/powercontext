@@ -22,9 +22,10 @@ import json
 import logging
 from contextlib import asynccontextmanager, suppress
 from hashlib import sha256
+from itertools import groupby
 from uuid import uuid4
 
-from sqlalchemy import delete, insert, select, tuple_, update
+from sqlalchemy import and_, delete, insert, select, tuple_, update
 
 from powercontext._logging import log_safely
 from powercontext.artifacts import ArtifactAddress, ArtifactRef
@@ -38,6 +39,7 @@ from powercontext.builtin.persistence.sharing import (
     DELIVERY_GRANTS,
     ENTRIES,
     GRANTS,
+    READY,
     SHARES,
     STREAMS,
 )
@@ -49,19 +51,54 @@ logger = logging.getLogger(__name__)
 _CONTEXT = AccessAuditContext(transport="background", operation="pull_share")
 
 
-async def pending(database, after):
-    # Discover work without holding the organization mutation lock. Re-read
-    # every stream and its current offset inside the delivery transaction.
-    s, c = STREAMS.c, CHANGES.c
-    keys = (s.grant_id, s.source_scope_id, s.family)
-    changed = select(c.position).where(
-        c.source_scope_id == s.source_scope_id, c.family == s.family, c.position > s.position
+_PAGE_SIZE = 32
+
+
+async def pending(database, after=None):
+    """Drive the bounded lookup from changed sources, including stale notifications."""
+    r, s = READY.c, STREAMS.c
+    key = (r.source_scope_id, r.family)
+    match = and_(s.source_scope_id == r.source_scope_id, s.family == r.family, s.position < r.position)
+    statement = (
+        select(*key, r.position, s.grant_id)
+        .select_from(READY.outerjoin(STREAMS, match))
+        .order_by(*key)
+        .limit(_PAGE_SIZE + 1)
     )
-    statement = select(*keys).where(changed.exists()).order_by(*keys).limit(32)
     if after is not None:
-        statement = statement.where(tuple_(*keys) > tuple_(*after))
+        statement = statement.where(tuple_(*key) > tuple_(*after))
     async with database.transaction() as conn:
         return (await conn.execute(statement)).all()
+
+
+async def subscribers(database, source, after=None):
+    scope_id, family, position = source
+    s = STREAMS.c
+    key = (s.position, s.grant_id)
+    statement = (
+        select(*key)
+        .where(s.source_scope_id == scope_id, s.family == family, s.position < position)
+        .order_by(*key)
+        .limit(_PAGE_SIZE)
+    )
+    if after is not None:
+        statement = statement.where(tuple_(*key) > tuple_(*after))
+    async with database.transaction() as conn:
+        return (await conn.execute(statement)).all()
+
+
+async def acknowledge(database, source):
+    # Another worker may be draining the same source. A concurrent write
+    # advances the position and must survive acknowledgement of the old one.
+    scope_id, family, position = source
+    s, r = STREAMS.c, READY.c
+    lagging = select(s.grant_id).where(s.source_scope_id == scope_id, s.family == family, s.position < position)
+    async with database.transaction() as conn:
+        await conn.execute(
+            delete(READY).where(
+                r.source_scope_id == scope_id, r.family == family, r.position == position, ~lagging.exists()
+            )
+        )
 
 
 async def copy_revision(conn, publications, share, grant, source):
@@ -162,24 +199,58 @@ async def pull(organization, publications, worker, grant_id, scope_id, family):
         return True
 
 
-async def _run(organization, publications, worker):
-    after = None
-    while True:
-        advanced = False
+async def _drain_page(organization, publications, worker, source, grants):
+    advanced = failed = False
+    for grant_id in grants:
         try:
-            batch = await pending(organization.database, after)
-            for key in batch:
-                after = key
-                try:
-                    if await pull(organization, publications, worker, *key):
-                        advanced = True
-                except AccessDeniedError:
-                    # Service grants can be restored independently of the subscription.
-                    continue
-            if len(batch) < 32:
-                after = None
+            if await pull(organization, publications, worker, grant_id, *source[:2]):
+                advanced = True
+        except AccessDeniedError:
+            # Service grants can be restored independently of the subscription.
+            continue
         except Exception:
-            log_safely(logger, logging.WARNING, "Share delivery failed. Pending changes will be retried.")
+            # A publication failure for one recipient must not starve its peers.
+            failed = True
+    if failed:
+        log_safely(logger, logging.WARNING, "Share delivery failed. Pending changes will be retried.")
+    await acknowledge(organization.database, source)
+    return advanced
+
+
+async def _round(organization, publications, worker, cursors):
+    after = None
+    advanced = False
+    following = {}
+    while batch := await pending(organization.database, after):
+        for source, rows in groupby(batch[:_PAGE_SIZE], key=lambda row: row[:3]):
+            after = source[:2]
+            try:
+                if len(batch) > _PAGE_SIZE and batch[-1][:3] == source:
+                    # Give other sources a turn before resuming a large fanout.
+                    # These hints are disposable. STREAMS owns committed progress.
+                    page = await subscribers(organization.database, source, cursors.get(after))
+                    if len(page) == _PAGE_SIZE:
+                        following[after] = page[-1]
+                    grants = [grant for _, grant in page]
+                else:
+                    grants = [row.grant_id for row in rows if row.grant_id is not None]
+                if await _drain_page(organization, publications, worker, source, grants):
+                    advanced = True
+            except Exception:
+                log_safely(logger, logging.WARNING, "Share delivery failed. Pending changes will be retried.")
+        if len(batch) <= _PAGE_SIZE:
+            break
+    return advanced, following
+
+
+async def _run(organization, publications, worker):
+    cursors = {}
+    while True:
+        try:
+            advanced, cursors = await _round(organization, publications, worker, cursors)
+        except Exception:
+            log_safely(logger, logging.WARNING, "Share discovery failed. Pending changes will be retried.")
+            advanced = False
         if not advanced:
             await asyncio.sleep(1)
 

@@ -17,7 +17,19 @@
 
 from collections.abc import Sequence
 
-from sqlalchemy import BigInteger, Column, Index, Integer, MetaData, Table, UniqueConstraint, insert, inspect, select
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    Index,
+    Integer,
+    MetaData,
+    Table,
+    UniqueConstraint,
+    insert,
+    inspect,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef
@@ -73,6 +85,14 @@ STREAMS = Table(
     "pc_share_streams",
     METADATA,
     Column("grant_id", _ID, primary_key=True),
+    Column("source_scope_id", _SCOPE, primary_key=True),
+    Column("family", identity_string(32), primary_key=True),
+    Column("position", BigInteger, nullable=False),
+    Index("ix_pc_stream_source", "source_scope_id", "family", "position", "grant_id"),
+)
+READY = Table(
+    "pc_share_ready",
+    METADATA,
     Column("source_scope_id", _SCOPE, primary_key=True),
     Column("family", identity_string(32), primary_key=True),
     Column("position", BigInteger, nullable=False),
@@ -155,6 +175,17 @@ async def record_experiences(connection: AsyncConnection, scope_id: str, refs: S
             for i, ref in enumerate(refs, 1)
         ],
     )
+
+    # Subscription activation takes the same Scope lock as watermark(). A
+    # later subscriber starts after this write, so it needs no notification.
+    s = STREAMS.c
+    interested = select(s.grant_id).where(s.source_scope_id == scope_id, s.family == "experience").limit(1)
+    if await connection.scalar(interested.with_for_update()) is not None:
+        key = {"source_scope_id": scope_id, "family": "experience"}
+        position = start + len(refs)
+        changed = await connection.execute(update(READY).filter_by(**key).values(position=position))
+        if not changed.rowcount:
+            await connection.execute(insert(READY).values(**key, position=position))
 
 
 async def delivery(connection: AsyncConnection, scope_id: str, ref: ArtifactRef):

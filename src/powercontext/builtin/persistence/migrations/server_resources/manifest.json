@@ -79,7 +79,7 @@
   ],
   "gateway_state": {
     "revision": "000",
-    "sqlite_fingerprint": "2510297c7c1ba588f62a52ae7a116b345cac37ef2237e17a1ecf9ed21149c41f"
+    "sqlite_fingerprint": "97afcf74ccddeec3784fd9fc7e1b8955a257024ed64fc98cf1e0ec694691fd46"
   },
   "sqlite_baselines": {
     "11e8770068a5fe32dfb25681564dbbe586ba0fd0238ed01adf1b09dde8a49f22": "s1300"
@@ -134,7 +134,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "61f9685769b94864aa6b93bed67c11abbb3d745154753150503bedc614036152"
+      "cda5c7632bca8b839b2c9f7df266274c19cf3c60a48a6eadd35724b1fb750c2d"
     ]
   },
   "affected_objects": [
@@ -288,6 +288,8 @@
     "ix_pc_grant_share",
     "pc_share_rules",
     "pc_share_streams",
+    "ix_pc_stream_source",
+    "pc_share_ready",
     "pc_share_changes",
     "pc_share_deliveries",
     "pc_share_delivery_grants"

@@ -29,7 +29,8 @@
         "CREATE TABLE pc_share_entries (\n\tshare_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tadmin_binding VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tread_binding VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (share_id, source_scope_id, family)\n)",
         "CREATE TABLE pc_share_grants (\n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tshare_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tread_binding VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsubscription VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tversion INTEGER NOT NULL, \n\tPRIMARY KEY (grant_id),\n\tKEY ix_pc_grant_recipient (target_scope_id, share_id),\n\tKEY ix_pc_grant_share (share_id)\n)",
         "CREATE TABLE pc_share_rules (\n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tprovider_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tenabled INTEGER NOT NULL, \n\tversion INTEGER NOT NULL, \n\tPRIMARY KEY (target_scope_id, provider_id, family)\n)",
-        "CREATE TABLE pc_share_streams (\n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tposition BIGINT NOT NULL, \n\tPRIMARY KEY (grant_id, source_scope_id, family)\n)",
+        "CREATE TABLE pc_share_streams (\n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tposition BIGINT NOT NULL, \n\tPRIMARY KEY (grant_id, source_scope_id, family),\n\tKEY ix_pc_stream_source (source_scope_id, family, position, grant_id)\n)",
+        "CREATE TABLE pc_share_ready (\n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tposition BIGINT NOT NULL, \n\tPRIMARY KEY (source_scope_id, family)\n)",
         "CREATE TABLE pc_share_changes (\n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tposition BIGINT NOT NULL, \n\tartifact_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trevision INTEGER NOT NULL, \n\tPRIMARY KEY (source_scope_id, family, position)\n)",
         "CREATE TABLE pc_share_deliveries (\n\tdelivery_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcopy_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcopy_revision INTEGER NOT NULL, \n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tartifact_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trevision INTEGER NOT NULL, \n\tcontent_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tretain INTEGER NOT NULL, \n\tderive_skill INTEGER NOT NULL, \n\tPRIMARY KEY (delivery_key), \n\tCONSTRAINT uq_pc_share_copy UNIQUE (target_scope_id, copy_id, copy_revision)\n)",
         "CREATE TABLE pc_share_delivery_grants (\n\tdelivery_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tgrant_version INTEGER NOT NULL, \n\tshare_version INTEGER NOT NULL, \n\tPRIMARY KEY (delivery_key, grant_id)\n)"
@@ -3602,6 +3603,90 @@
                 null,
                 "asc"
               ],
+              [
+                "source_scope_id",
+                null,
+                "asc"
+              ],
+              [
+                "family",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {
+              "ix_pc_stream_source": {
+                "columns": [
+                  [
+                    "source_scope_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "family",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "position",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "grant_id",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_share_ready": {
+            "columns": {
+              "source_scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "family": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "position": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
               [
                 "source_scope_id",
                 null,
