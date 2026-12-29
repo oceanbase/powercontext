@@ -1,0 +1,41 @@
+tests/builtin/persistence/test_startup_guard.py
+  s_0775e71aa8f89c::t_ae461c208f0157 121-123
+  s_0775e71aa8f89c::t_40e023f064e3a1 99-100,103,116-120
+src/powercontext/service/startup_progress.py
+  s_0775e71aa8f89c::t_d731bd4bf33975 218-225,228-229
+  s_0775e71aa8f89c::t_ae461c208f0157 226-227
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_947ed463c0472d 6
+tests/test_service_startup_progress.py
+  s_0775e71aa8f89c::t_ae461c208f0157 203-204
+  s_0775e71aa8f89c::t_40e023f064e3a1 181-202,205-208
+src/powercontext/builtin/persistence/migrations/startup_guard.py
+  s_0775e71aa8f89c::t_634fcb73b96489 74-75,78,83
+  s_0775e71aa8f89c::t_d731bd4bf33975 27,70-71,73,76-77,79-82,84-85,106-107,126
+  s_0775e71aa8f89c::t_87adb59f34e001 72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "2dd657db3deb9fa3b854e64074d0a2cdea88e42f",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_40e023f064e3a1": 14,
+    "t_634fcb73b96489": 14,
+    "t_7a0071539dc9f8": 14,
+    "t_87adb59f34e001": 14,
+    "t_947ed463c0472d": 14,
+    "t_ae461c208f0157": 14,
+    "t_d731bd4bf33975": 14
+  }
+}
