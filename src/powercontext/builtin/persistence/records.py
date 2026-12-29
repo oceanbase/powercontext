@@ -273,10 +273,9 @@ class RelationalRecordService:
                 stored = await self._sources.add_many_with_status(connection, scope_id, sources)
                 new_positions = [item.journal_position for item, created in stored if created]
                 if new_positions and self._processing_pending is not None:
-                    for binding_name in self._source_processing_bindings:
-                        await self._processing_pending.note_source(
-                            connection, scope_id, binding_name, max(new_positions)
-                        )
+                    await self._processing_pending.note_source_many(
+                        connection, scope_id, self._source_processing_bindings, max(new_positions)
+                    )
         except StoredPayloadConflictError as error:
             scope, ref = cast(tuple[str, SourceRef], error.identity)
             raise BaseValueConflictError("source", (scope, ref.source_type, ref.source_id)) from error
