@@ -289,6 +289,30 @@ def test_mysql_topic_bundle_refuses_managed_server_storage(backend: _BackendTarg
     assert not list(backend.evidence_directory.rglob("topic-memory-recovery.json"))
 
 
+def test_server_resumes_gateway_ddl_after_revision_commit(backend: _BackendTarget) -> None:
+    _load_full_server_baseline(backend)
+    settings = ServerSettings(database=backend.config, gateway_state_token=SecretStr("state-token"))
+
+    def server_runner(pending: str | None = None) -> MySQLMigrationRunner:
+        runner = deployment_runner(
+            settings,
+            bundle="server",
+            evidence_dir=backend.evidence_directory,
+            lock_coordination="single-host" if isinstance(backend.config, OceanBaseConfig) else None,
+            acknowledge_previous_run=pending,
+        )
+        assert isinstance(runner, MySQLMigrationRunner)
+        return runner
+
+    runner = server_runner()
+    _interrupt_after_ddl(runner, "CREATE TABLE pc_gateway_conversations")
+    recovery = runner.plan(backup_policy="manual")
+    assert recovery.state == "recovery_required" and recovery.source_revision == runner.bundle.head
+    resumed = server_runner((recovery.coordination or {}).get("pending_run_id"))
+    assert _apply(resumed, policy="manual").changed
+    assert resumed.verify().state == "ready"
+
+
 def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
     from powercontext.builtin.persistence.gateway_sessions import (
         GatewayReplayBlock,
