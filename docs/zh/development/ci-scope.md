@@ -72,7 +72,7 @@ flowchart TD
 
 内部 Linux 资源池可按需求扩容，并统一复用缓存和镜像，减少托管并发额度和重复外网下载对吞吐的影响。浏览器和服务测试本身不要求 GitHub 托管环境，而 macOS/Windows 原生行为需要在对应 OS 验证。
 
-已有的 `ubuntu-*` 配置是历史状态，不是例外理由。仍使用 hosted 标签、却没有记录具体平台要求的 Linux 任务属于迁移缺口。`knowledge-base` 使用内部 standard 池，并通过共享缓存 helper 恢复 Python、npm 和浏览器下载；每个新 runner 仍会检查并安装浏览器系统依赖。托管资源候选构建的 `linux-x86_64` 目标也使用内部 standard 池，Windows 和 macOS 目标保留原有托管 runner。Ubuntu 软件包使用阿里云镜像，保留原有 Ubuntu 签名密钥、发行版和组件；依赖安装失败时恢复官方源重试。也要检查可复用工作流内部的 `runs-on`：`workflow_call` 不会继承调用方的 runner，只有被调用工作流明确声明时，才能使用对应的 runner 输入。OS 矩阵只调整 Linux 项，保留原生 macOS/Windows 项。
+已有的 `ubuntu-*` 配置是历史状态，不是例外理由。仍使用 hosted 标签、却没有记录具体平台要求的 Linux 任务属于迁移缺口。`knowledge-base` 使用 `powercontext-ci-python` 池，整个 Runner Pod 申请 16C。独立的 `knowledge-base-evaluation` 预演仍使用 `powercontext-ci-light` 池。回归任务通过共享缓存 helper 恢复 Python、npm 和浏览器下载。每个新 runner 仍会检查并安装浏览器系统依赖。托管资源候选构建的 `linux-x86_64` 目标也使用内部 standard 池，Windows 和 macOS 目标保留原有托管 runner。Ubuntu 软件包使用阿里云镜像，保留原有 Ubuntu 签名密钥、发行版和组件；依赖安装失败时恢复官方源重试。也要检查可复用工作流内部的 `runs-on`：`workflow_call` 不会继承调用方的 runner，只有被调用工作流明确声明时，才能使用对应的 runner 输入。OS 矩阵只调整 Linux 项，保留原生 macOS/Windows 项。
 
 复用 `setup-python-env`、`setup-uv`、`cache-npm`、`cache-pnpm` 等共用 action，以及完整的恢复、安装和保存步骤。只改标签或单独调用 `setup-uv`、缓存 helper，不会包装后续安装命令：普通 Python 安装使用 `setup-python-env`，npm/pnpm 安装使用 `PC_CI_NODE_INSTALLER` 提供的安装器。保留共用的 Python 阿里云镜像、npm/pnpm npmmirror 镜像、镜像直连、内部缓存和官方源回退，不改变锁定版本和哈希。Pod 也会将原始命令和安装后脚本中的受支持下载接入下述透明下载缓存。helper 仍负责安装、重试或回退及快照行为；网络缓存不会替代这些步骤，也不覆盖任意 URL。
 
@@ -218,6 +218,8 @@ Helm chart 改动选择部署合约检查。托管资源生产器通过 Main 选
 OceanBase 验收任务的上限为 125 分钟：共享启动 15 分钟、原生回归 60 分钟、回放 40 分钟，另留 10 分钟用于诊断、证据和清理。回放包含镜像构建和独立的完整 Server schema 迁移。SQLite 回放保持 40 分钟的步骤上限，并另外预留 10 分钟用于启动、证据和清理。这些是上限，未选中的工作会跳过。原生进程的截止时间在自身步骤中开始计算，启动步骤显式传递容器 ID。原生报告校验和上传使用同一份 JUnit 文件。
 
 Main 的 preflight 已检查全仓库的 lint 和格式；其 harness 验证运行 `make harness-test`，保留 harness 类型检查、场景测试、CLI 验证及 Compose 验证。独立运行仍通过 `make harness-lint` 检查格式；本地 `make harness-check` 同时执行两个目标。
+
+`[full_exclusions].knowledge_base` 中的三个精确路径（`.env.example`、`scripts/generate_api.py` 和 `tests/builtin/conftest.py`）保留完整 Python 矩阵和其他所有检查。它们本身不触发两个知识库任务。插件和前端 README 触发文档测试，评估 README 触发评估检查。同一批改动中只要有其他变更需要知识库覆盖，两个任务仍会运行。
 
 `[exclusions].database` 中的精确测试路径使用 SQLite 或内存行为，仍由普通 Python 测试及其他匹配范围覆盖。仅修改这些测试时，不启动整套数据库验收。文件新增原生数据库用例时，需要移除对应例外。例外不能抵消其他变更文件、共享夹具、公共运行时选择或全量兜底。升级验收被选中时，PR/push 运行全部 4 个 SQLite 配置，夜间运行全部 12 个配置。
 

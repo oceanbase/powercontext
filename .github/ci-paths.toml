@@ -3,7 +3,7 @@
 nightly_suites = ["database", "oceanbase_acceptance", "seekdb_lock"]
 
 full = [
-  "Makefile", "tox.ini",
+  "Makefile", "tox.ini", ".env.example", "scripts/generate_api.py",
   ".mise.toml", ".pre-commit-config.yaml", ".github/actions/setup-python-env/**",
   ".github/workflows/ci-changes.yml", ".github/workflows/master.yml",
   ".github/ci-paths.toml", "scripts/ci_changes.py", "tests/test_ci_changes.py", "tests/test_ci_pipeline.py",
@@ -21,9 +21,17 @@ ignore = [
   "scripts/ci_queue_report.py",
 ]
 
+# These exact full-scope inputs do not exercise the optional plugin. Retain
+# the full Python matrix and all other consumers. Mixed changes use the union.
+[full_exclusions]
+knowledge_base = [".env.example", "scripts/generate_api.py", "tests/builtin/conftest.py"]
+
 [suites]
 
-knowledge_base = ["evaluation/knowledge_base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
+knowledge_base = [
+  "evaluation/knowledge_base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**",
+  "tests/e2e/test_knowledge_base*.py", "tests/e2e/test_plugin_pages.py",
+]
 
 gateway = [
   "gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py",
@@ -127,7 +135,9 @@ website = [
 ]
 # Root tests assert exact sentences in published docs, so documentation edits must
 # exercise them without paying for the complete tests matrix.
-docs_tests = ["docs/**", "README*.md"]
+docs_tests = [
+  "docs/**", "README*.md", "plugins/knowledge-base/README.md", "plugins/knowledge-base/frontend/README.md",
+]
 native = ["tests/native/**", "tests/test_service*.py", "tests/test_cursor_secret.py", "tests/test_server.py"]
 harness = [
   "scripts/oceanbase_ci.py",
@@ -222,11 +232,14 @@ skill_guidance = [
   ".github/workflows/skill-guidance.yml",
 ]
 
+# Exclusions affect direct matches only. Shared and full-scope rules take precedence.
+[exclusions]
+knowledge_base = [
+  "plugins/knowledge-base/README.md", "plugins/knowledge-base/frontend/README.md", "evaluation/knowledge_base/README.md",
+]
 # Audited SQLite/in-memory tests retain ordinary unit/e2e coverage. Exact paths
 # avoid exempting future native tests matched by the broad database patterns.
-# Exclusions affect direct matches only; shared and full-scope rules take precedence.
 # Remove a file from this list if it gains native database cases.
-[exclusions]
 database = [
   "tests/builtin/runtime/test_recall_sufficiency.py",
   "tests/builtin/runtime/test_statistics.py", "tests/builtin/runtime/test_model_usage_recorder.py",

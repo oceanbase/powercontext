@@ -485,6 +485,7 @@ jobs:
         run: |
           uv run --locked python -m pytest -q -ra \
             tests/test_release_version.py \
+            tests/test_knowledge_base_install_docs.py \
             tests/test_integration_guidance_evaluation.py \
             tests/test_docs_remote_access_contract.py \
             tests/e2e/test_mcp_full_profile.py
@@ -1990,7 +1991,7 @@ jobs:
   knowledge-base:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
-    runs-on: powercontext-ci-standard
+    runs-on: powercontext-ci-python
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
