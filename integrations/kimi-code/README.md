@@ -1,8 +1,10 @@
 # PowerContext for Kimi Code
 
-A native Kimi plugin with opt-in workflow profiles: Memory search/save and exact Artifact readback through HTTP MCP, plus bounded prompt recall and Source capture through UserPromptSubmit. Operations share the current Server-resolved Scope: explicit configuration, Kimi session binding, workspace binding, then Server default. Server owns memory generation; the Hook does not flush.
+The Kimi plugin provides Memory search and save, exact Artifact readback over HTTP MCP, and bounded prompt recall and Source capture through `UserPromptSubmit`. Each operation uses the Scope resolved by the Server. The Server also handles Memory generation.
 
 Install from a local checkout with powercontext setup kimi-code --source /path/to/powercontext --scope-id <existing-id>. Alternatively use `--workspace-scope` and the installed `scripts/scope.mjs bind --cwd <absolute-workspace> --scope-id <existing-id>` to select per-workspace Scopes. Keep Node on PATH, start Server, and open a fresh Kimi session afterwards.
+
+In workspace mode, add `--session-id <id>` to `scope.mjs bind`, `resolve` or `unbind` to target one Kimi session. An explicit Scope takes priority, followed by the session binding, the workspace binding and the Server default.
 
 See the [English guide](../../docs/en/docs/integrations/kimi-code.md) or [中文指南](../../docs/zh/docs/integrations/kimi-code.md).
 
