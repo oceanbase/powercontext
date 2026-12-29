@@ -178,7 +178,7 @@ def setup(
                 installer = installers()[host](**options)
             if host == "minimax":
                 report = installer.install(source_package, connection=connection, package=package)
-            elif getattr(installer, "checks_shared_server_url", False):
+            elif host == "opencode" or getattr(installer, "checks_shared_server_url", False):
                 report = installer.install(source_package, connection=connection)
             else:
                 report = installer.install(source_package)

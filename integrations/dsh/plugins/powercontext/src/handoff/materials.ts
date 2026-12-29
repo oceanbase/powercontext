@@ -36,6 +36,28 @@ const URL_USERINFO = /:\/\/[^\s/?#@]+@/u
 const SHELL_OPERATOR = /[\s;&|()<>]/u
 const SHELL_VAR_START = /[A-Za-z_@*#?0-9!-]/u
 
+// Match short options only after their client, so ls -a and redis-cli -p remain useful evidence.
+const CLIENT_AUTH_OPTIONS: readonly [RegExp, RegExp][] = [
+  [/(?:^|[\s/\\<>])(?:redis|valkey)-(?:cli|benchmark)(?:\.exe)?(?=[\s<>])/iu, /(?:^|[\s<>])(?:-a|AUTH(?:\s|$))/iu],
+  [/(?:^|[\s/\\<>])https?(?:\.exe)?(?=\s)/iu, /(?:^|\s)-a/u],
+  [/(?:^|[\s/\\<>])(?:sshpass|mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)(?:\.exe)?(?=[\s<>])/iu, /(?:^|[\s<>])-p/u],
+  [/(?:^|[\s/\\<>])(?:docker|podman)(?:\.exe)?\s+login(?=\s)/iu, /(?:^|\s)-p/u],
+  [/(?:^|[\s/\\<>])curl(?:\.exe)?(?=\s)/iu, /(?:^|\s)-[a-zA-Z0-9#]*[bE]/u],
+]
+
+function credentialArguments(text: string): boolean {
+  if (CREDENTIAL_OPTION.test(text) || SHORT_AUTH_OPTION.test(text) || URL_USERINFO.test(text)
+    || /\b(?:REDISCLI|VALKEYCLI)_AUTH=/iu.test(text)) return true
+  // Shell redirections such as 2>&1 do not start another command.
+  for (const command of text.split(/[;|()\r\n]|(?<![<>])&(?!>)/u)) {
+    for (const [client, option] of CLIENT_AUTH_OPTIONS) {
+      const match = client.exec(command)
+      if (match && option.test(command.slice(match.index + match[0].length))) return true
+    }
+  }
+  return false
+}
+
 function normalizeCommandForCredentialScreening(command: string): string | null {
   // Command/parameter substitution and ANSI-C quotes can synthesize option names or expand secret values.
   if (command.includes('`') || command.includes('$(') || command.includes('${') || command.includes("$'")) return null
@@ -118,13 +140,17 @@ function normalizeCommandForCredentialScreening(command: string): string | null 
 
 /** Shell output can echo another command, including credentials absent from the original invocation. */
 export function shellCredentials(text: string): boolean {
-  return CREDENTIAL_OPTION.test(text) || SHORT_AUTH_OPTION.test(text) || URL_USERINFO.test(text)
+  if (credentialArguments(text)) return true
+  // Echoed commands and scripts inside sh -c can have another layer of quoting or escaping.
+  const unquoted = text.replace(/\\\r?\n|['"\x60\\]/gu, '')
+  return unquoted !== text && credentialArguments(unquoted)
 }
 
 export function unsafeCommandEvidence(command: string): boolean {
   const normalized = normalizeCommandForCredentialScreening(command)
   if (normalized === null) return true
-  return shellCredentials(normalized) || secret(command) || (normalized !== command && secret(normalized))
+  return shellCredentials(command) || secret(command)
+    || (normalized !== command && (shellCredentials(normalized) || secret(normalized)))
 }
 
 export type WorkEvent = {

@@ -175,11 +175,67 @@ it.each([
   expect(JSON.stringify(work)).not.toContain(value)
 })
 
-it.each(['pnpm test', 'sh run.sh'])('omits credentials echoed by %s', async command => {
-  const materials = await shellMaterials(command, '+ curl --user alice:fixture-echo')
+it.each([
+  'redis-cli -a demo-pass PING',
+  'redis-cli 2>&1 -a demo-pass PING',
+  'redis-cli -ademo-pass PING',
+  'env LANG=C /usr/bin/redis-cli -h localhost "-a" demo-pass PING',
+  "sh -c 'redis-cli -\\a demo-pass PING'",
+  "printf ready && sudo redis-'cli' -\\\na demo-pass PING | cat",
+  'redis-cli -a demo-pass PING && pnpm test',
+  'valkey-cli -a demo-pass PING',
+  'REDISCLI_AUTH=demo-pass redis-cli PING',
+  'redis-cli AUTH demo-pass',
+  'http -a alice:demo-pass https://example.invalid',
+  'sshpass -pdemo-pass ssh host',
+  'mysql -pdemo-pass database',
+  'docker login -p demo-pass registry.example',
+  'curl -b session=demo-pass https://example.invalid',
+])('omits both the credential-bearing command and its result (%#)', async command => {
+  const materials = await shellMaterials(command, 'private-result')
+  expect(materials?.content.objective).toBe('Fix the defect')
+  expect(materials?.serialized).not.toMatch(/demo-pass|private-result/)
+  expect(materials?.content.events).not.toContainEqual(expect.objectContaining({ seq: 4 }))
+  expect(JSON.stringify(deterministicWork(materials!))).not.toMatch(/demo-pass|private-result/)
+})
+
+it.each([
+  'ls -a',
+  'git commit -am "update"',
+  'redis-cli -p 6379 PING',
+  'redis-cli PING && ls -a',
+  'redis-cli PING | grep -a PONG',
+  'docker run -p 8080:80 example',
+  'cargo test -p example',
+])('keeps unrelated short flags and their output (%s)', async command => {
+  const materials = await shellMaterials(command, 'public-result')
+  expect(materials?.serialized).toContain('public-result')
+})
+
+it.each([
+  ['pnpm test', '+ curl --user alice:fixture-echo'],
+  ['sh run.sh', '+ curl --user alice:fixture-echo'],
+  ['pnpm test', '+ redis-cli -a fixture-echo PING'],
+  ['sh run.sh', "+ /bin/redis-cli '-a' fixture-echo PING"],
+  ['pnpm test', 'trace: `redis-cli -a fixture-echo PING`'],
+])('omits credentials echoed by %s', async (command, output) => {
+  const materials = await shellMaterials(command, output)
   expect(materials?.serialized).not.toContain('fixture-echo')
   expect(materials?.content.omissions).toContain('Shell output containing possible credentials was omitted.')
   if (command === 'pnpm test') expect(materials?.content.events).toContainEqual(expect.objectContaining({ kind: 'check', command }))
+})
+
+it('screens check commands and echoed details from other boundary readers', async () => {
+  const materials = await collectMaterials(context, source, async () => ({
+    source, objective: 'Fix the defect', selectedReply: { messageId: 'answer', seq: 3, text: 'Done' }, workspace: null,
+    events: [
+      { sessionId: 'session', seq: 1, kind: 'check', status: 'failed', command: 'redis-cli -a demo-pass PING', details: 'private-result' },
+      { sessionId: 'session', seq: 2, kind: 'check', status: 'passed', command: 'pnpm test', details: '+ redis-cli -\\a demo-pass PING' },
+    ],
+  }), 32768)
+  expect(materials?.content.events).toEqual([expect.objectContaining({ command: 'pnpm test' })])
+  expect(materials?.serialized).not.toMatch(/demo-pass|private-result/)
+  expect(materials?.content.omissions).toContain('At least one observed check failed but its command could not be included.')
 })
 
 it('requires manual input when the original objective is outside the bounded event window', async () => {

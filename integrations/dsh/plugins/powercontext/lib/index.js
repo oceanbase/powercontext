@@ -341,10 +341,10 @@ const OPERATIONS = {
 	get_capabilities: {
 		method: "GET",
 		path: "/v1/capabilities",
-		location: null,
+		location: "query",
 		scopeMode: "none",
 		pathParameters: [],
-		queryParams: [],
+		queryParams: ["include_vector_backfill"],
 		headerParams: [],
 		successStatuses: [200],
 		emptyStatuses: []
@@ -4206,6 +4206,41 @@ function createGatewaySessions(effect) {
 }
 
 //#endregion
+//#region src/host-config.ts
+function envString(env, name$1) {
+	return env[name$1]?.trim() || void 0;
+}
+function envBoolean(env, name$1) {
+	const value = envString(env, name$1)?.toLowerCase();
+	if (!value) return void 0;
+	if ([
+		"1",
+		"true",
+		"yes",
+		"on"
+	].includes(value)) return true;
+	if ([
+		"0",
+		"false",
+		"no",
+		"off"
+	].includes(value)) return false;
+	throw new Error(`${name$1} must be a boolean`);
+}
+/** Only an absent `raw` uses `fallback`, which is checked like a parsed value and returned without a copy. */
+function contextAssembly(raw, fallback) {
+	let value;
+	try {
+		value = raw === void 0 ? fallback : JSON.parse(raw);
+	} catch {
+		throw new Error("PowerContext context assembly must be a JSON object");
+	}
+	if (value === void 0) return void 0;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
+	return value;
+}
+
+//#endregion
 //#region src/config.ts
 const DEFAULTS = {
 	sources: {
@@ -4226,27 +4261,6 @@ const DEFAULTS = {
 	flushMaxCalls: 4,
 	ownerLocal: void 0
 };
-function envString(env, name$1) {
-	const value = env[name$1]?.trim();
-	return value ? value : void 0;
-}
-function envBoolean(env, name$1) {
-	const value = env[name$1]?.trim().toLowerCase();
-	if (!value) return void 0;
-	if ([
-		"1",
-		"true",
-		"yes",
-		"on"
-	].includes(value)) return true;
-	if ([
-		"0",
-		"false",
-		"no",
-		"off"
-	].includes(value)) return false;
-	throw new Error(`${name$1} must be a boolean`);
-}
 /** Largest delay `AbortSignal.timeout` honors; Node fires a longer one after 1 ms. */
 const MAX_TIMER_MS = 2147483647;
 /** An empty YAML value (`timeoutMs:`) arrives as null and, like an absent one, keeps the default. */
@@ -4265,17 +4279,6 @@ function optionalText(value) {
 	const trimmed$1 = value?.trim();
 	return trimmed$1 ? trimmed$1 : void 0;
 }
-function contextAssembly(raw, fallback) {
-	let value;
-	try {
-		value = raw === void 0 ? fallback : JSON.parse(raw);
-	} catch {
-		throw new Error("PowerContext context assembly must be a JSON object");
-	}
-	if (value === void 0) return void 0;
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
-	return structuredClone(value);
-}
 function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
@@ -4293,7 +4296,7 @@ function resolveConfig(config = {}, env = process.env) {
 	const pluginAuthorization = optionalText(config.authorization);
 	const savedAuthorization = environmentAuthorization ?? pluginAuthorization ? void 0 : storedAuthorization("dsh", env, transport.baseUrl);
 	return {
-		contextAssembly: contextAssembly(envString(env, "POWERCONTEXT_DSH_CONTEXT_ASSEMBLY"), config.contextAssembly),
+		contextAssembly: structuredClone(contextAssembly(envString(env, "POWERCONTEXT_DSH_CONTEXT_ASSEMBLY"), config.contextAssembly)),
 		sources: {
 			baseUrl: transport.source,
 			authorization: environmentAuthorization ? "environment" : pluginAuthorization ? "plugin" : savedAuthorization ? "saved" : "default",
@@ -6443,6 +6446,21 @@ const SHORT_AUTH_OPTION = /(?:^|[\s;&|()<>])-[a-z0-9#]*u/iu;
 const URL_USERINFO = /:\/\/[^\s/?#@]+@/u;
 const SHELL_OPERATOR = /[\s;&|()<>]/u;
 const SHELL_VAR_START = /[A-Za-z_@*#?0-9!-]/u;
+const CLIENT_AUTH_OPTIONS = [
+	[/(?:^|[\s/\\<>])(?:redis|valkey)-(?:cli|benchmark)(?:\.exe)?(?=[\s<>])/iu, /(?:^|[\s<>])(?:-a|AUTH(?:\s|$))/iu],
+	[/(?:^|[\s/\\<>])https?(?:\.exe)?(?=\s)/iu, /(?:^|\s)-a/u],
+	[/(?:^|[\s/\\<>])(?:sshpass|mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)(?:\.exe)?(?=[\s<>])/iu, /(?:^|[\s<>])-p/u],
+	[/(?:^|[\s/\\<>])(?:docker|podman)(?:\.exe)?\s+login(?=\s)/iu, /(?:^|\s)-p/u],
+	[/(?:^|[\s/\\<>])curl(?:\.exe)?(?=\s)/iu, /(?:^|\s)-[a-zA-Z0-9#]*[bE]/u]
+];
+function credentialArguments(text$1) {
+	if (CREDENTIAL_OPTION.test(text$1) || SHORT_AUTH_OPTION.test(text$1) || URL_USERINFO.test(text$1) || /\b(?:REDISCLI|VALKEYCLI)_AUTH=/iu.test(text$1)) return true;
+	for (const command$2 of text$1.split(/[;|()\r\n]|(?<![<>])&(?!>)/u)) for (const [client, option] of CLIENT_AUTH_OPTIONS) {
+		const match = client.exec(command$2);
+		if (match && option.test(command$2.slice(match.index + match[0].length))) return true;
+	}
+	return false;
+}
 function normalizeCommandForCredentialScreening(command$2) {
 	if (command$2.includes("`") || command$2.includes("$(") || command$2.includes("${") || command$2.includes("$'")) return null;
 	let normalized = "";
@@ -6542,12 +6560,14 @@ function normalizeCommandForCredentialScreening(command$2) {
 }
 /** Shell output can echo another command, including credentials absent from the original invocation. */
 function shellCredentials(text$1) {
-	return CREDENTIAL_OPTION.test(text$1) || SHORT_AUTH_OPTION.test(text$1) || URL_USERINFO.test(text$1);
+	if (credentialArguments(text$1)) return true;
+	const unquoted = text$1.replace(/\\\r?\n|['"\x60\\]/gu, "");
+	return unquoted !== text$1 && credentialArguments(unquoted);
 }
 function unsafeCommandEvidence(command$2) {
 	const normalized = normalizeCommandForCredentialScreening(command$2);
 	if (normalized === null) return true;
-	return shellCredentials(normalized) || secret(command$2) || normalized !== command$2 && secret(normalized);
+	return shellCredentials(command$2) || secret(command$2) || normalized !== command$2 && (shellCredentials(normalized) || secret(normalized));
 }
 function boundary(value) {
 	if (!value || !trimmed(value.sessionId, 256) || !trimmed(value.messageId, 256) || !Number.isSafeInteger(value.throughSeq) || value.throughSeq < 0 || !trimmed(value.cwd, 4096) || value.cwd.includes("\0") || !trimmed(value.workspaceObservedAt, 64) || !Number.isFinite(Date.parse(value.workspaceObservedAt))) invalid();
