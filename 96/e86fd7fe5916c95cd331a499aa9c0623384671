@@ -1,0 +1,74 @@
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_c846740fb6e28e 53
+  s_0775e71aa8f89c::t_3f66698e99518b 518,520,846-847,1205,1219-1220
+  s_0775e71aa8f89c::t_058386e2ca78ba 1212-1214
+tests/builtin/persistence/test_full_server_migrations.py
+  s_0775e71aa8f89c::t_112111ad4c5def 154-184,190,192,194-195,199-202
+  s_0775e71aa8f89c::t_0a84e2976dc781 348-349
+  s_0775e71aa8f89c::t_a96aa44bb78aee 350-351
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_ec7249b40a64bb 6-7
+tests/builtin/persistence/test_mysql_migration_runner.py
+  s_0775e71aa8f89c::t_0a84e2976dc781 1100-1106,1109-1116
+  s_0775e71aa8f89c::t_a96aa44bb78aee 1107-1108
+tests/test_database_migration_cli.py
+  s_0775e71aa8f89c::t_112111ad4c5def 144-158
+  s_0775e71aa8f89c::t_62c8c9e382d50f 143
+tests/e2e/test_vector_online_backfill_native.py
+  s_0775e71aa8f89c::t_180e536367e6a2 239
+  s_0775e71aa8f89c::t_bf7924bf76fa98 241-242,249
+tests/builtin/persistence/test_mysql_vector_admission.py
+  s_0775e71aa8f89c::t_180e536367e6a2 484-485,493-499,501,503-504
+  s_0775e71aa8f89c::t_4065bd4d0218ac 486-492,500,502
+  s_0775e71aa8f89c::t_5617fab5b56808 237,259-262,264
+tests/e2e/test_server_startup_validation.py
+  s_0775e71aa8f89c::t_dbdd6c3d85a432 157-158,163,172-175
+  s_0775e71aa8f89c::t_90dceee8b33d56 131-156,159-162,164-171,176-179
+src/powercontext/builtin/persistence/migrations/sqlite.py
+  s_0775e71aa8f89c::t_3f66698e99518b 385-386,690-691,984-985
+  s_0775e71aa8f89c::t_1751fa47ad6950 210-211,327,342,521-522,525-536,541-545
+  s_0775e71aa8f89c::t_59fe21f9ca18f3 546
+src/powercontext/server/database_migration.py
+  s_0775e71aa8f89c::t_1751fa47ad6950 146-147
+tests/builtin/runtime/test_vector_online_backfill.py
+  s_0775e71aa8f89c::t_180e536367e6a2 564-565
+  s_0775e71aa8f89c::t_bf7924bf76fa98 578-580
+src/powercontext/builtin/persistence/migrations/domains.py
+  s_0775e71aa8f89c::t_c846740fb6e28e 34-45,84,203-205
+src/powercontext/builtin/persistence/migrations/bundle.py
+  s_0775e71aa8f89c::t_3f66698e99518b 149-155
+src/powercontext/builtin/persistence/migrations/mysql_schema.py
+  s_0775e71aa8f89c::t_3f66698e99518b 198,205-209,575-577
+  s_0775e71aa8f89c::t_31a9a8be97f893 578
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_0775e71aa8f89c::t_1376c045d0f4b5 182-184,187,189-190,195,200,202,204-205,208-210
+  s_0775e71aa8f89c::t_5bea6bf93d7a6b 185-186,188,191-194,196-199,201,203,212
+tests/builtin/persistence/test_processing_intent_marker_migration.py
+  s_0775e71aa8f89c::t_0a84e2976dc781 21-22,24,40-65,68-74
+  s_0775e71aa8f89c::t_a96aa44bb78aee 66-67
+  s_0775e71aa8f89c::t_b1a991a107c432 75-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "96e86fd7fe5916c95cd331a499aa9c0623384671",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_058386e2ca78ba": 19,
+    "t_180e536367e6a2": 19,
+    "t_3f66698e99518b": 19,
+    "t_4065bd4d0218ac": 19,
+    "t_5617fab5b56808": 19,
+    "t_bf7924bf76fa98": 19
+  }
+}
