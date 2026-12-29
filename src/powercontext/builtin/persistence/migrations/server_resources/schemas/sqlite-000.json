@@ -10,5 +10,8 @@
     "\nCREATE TABLE pc_gateway_tool_calls (\n\tcall_key VARCHAR(64) NOT NULL, \n\tinvocation_key VARCHAR(64) NOT NULL, \n\tclaim_hash VARCHAR(64) NOT NULL, \n\tcreated_at BIGINT NOT NULL, \n\texpires_at BIGINT, \n\tresult BLOB, \n\tPRIMARY KEY (call_key), \n\tCONSTRAINT uq_pc_gateway_tool_invocation UNIQUE (invocation_key)\n)\n\n",
     "CREATE INDEX ix_pc_gateway_tool_expiry ON pc_gateway_tool_calls (expires_at, call_key)"
   ],
-  "gateway_replay_fingerprint": "d9188b56f3f8a708431fe03ca7639b55fc7fac76bf281530884ba33ea2309626"
+  "gateway_replay_fingerprint": "d9188b56f3f8a708431fe03ca7639b55fc7fac76bf281530884ba33ea2309626",
+  "vector_statements": [
+    "CREATE TABLE pc_vector_backfill_state (\n\tfamily VARCHAR(128) NOT NULL, \n\tprofile_fingerprint VARCHAR(64) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\tcursor_json TEXT, \n\tprogress_json TEXT NOT NULL, \n\tlast_error_code VARCHAR(64), \n\tverified_at DATETIME, \n\tupdated_at DATETIME NOT NULL, \n\tPRIMARY KEY (family), \n\tCONSTRAINT ck_pc_vector_backfill_family CHECK (family IN ('atomic-memory', 'topic-memory')), \n\tCONSTRAINT ck_pc_vector_backfill_status CHECK (status IN ('running', 'verifying', 'failed', 'completed')), \n\tCONSTRAINT ck_pc_vector_backfill_verified CHECK ((status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)), \n\tCONSTRAINT ck_pc_vector_backfill_error CHECK ((status = 'failed' AND last_error_code IS NOT NULL) OR (status <> 'failed' AND last_error_code IS NULL))\n)"
+  ]
 }
