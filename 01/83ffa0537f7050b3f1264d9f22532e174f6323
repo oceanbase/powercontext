@@ -1,0 +1,40 @@
+tests/builtin/persistence/test_mysql_vector_admission.py
+  s_0775e71aa8f89c::t_ed0ef1ca544c2c 355-357
+  s_0775e71aa8f89c::t_77aa0b1a87af70 430
+  s_0775e71aa8f89c::t_fbddd69cf33c8f 410-423
+tests/test_registered_source_maintenance_cli.py
+  s_0775e71aa8f89c::t_77aa0b1a87af70 91-97
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_bc43c98f4c45e2 6-7
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_abf7002fd8d23c 859-864
+src/powercontext/builtin/persistence/migrations/sqlite.py
+  s_0775e71aa8f89c::t_c1e74b80dd2df1 967-972
+tests/e2e/server_storage.py
+  s_0775e71aa8f89c::t_2fe14256ce5634 47-71
+tests/e2e/test_managed_startup_read_consistency.py
+  s_0775e71aa8f89c::t_856aa9de78a5ba 28,38,84-119,153,155-164,166,173-183,186-194
+tests/e2e/test_managed_startup_snapshot.py
+  s_0775e71aa8f89c::t_450c2b2ae774bc 24,28,62,64-72,78-79,85-92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "0183ffa0537f7050b3f1264d9f22532e174f6323",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_77aa0b1a87af70": 17,
+    "t_ed0ef1ca544c2c": 17,
+    "t_fbddd69cf33c8f": 17
+  }
+}
