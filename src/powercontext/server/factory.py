@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
+from pydantic import SecretStr, TypeAdapter
 from starlette.datastructures import State
 from starlette.middleware import Middleware
 
@@ -85,6 +86,7 @@ from powercontext.http import (
     Capabilities,
     ContextProtectionCapabilities,
     ExtractionStatus,
+    FamilyVectorBackfill,
     MemorySearchMode,
     PreparedContextSchema,
     PromptCapability,
@@ -108,6 +110,8 @@ from powercontext.server.context import current_principal, current_request_id
 from powercontext.server.cursor_secret import resolve_cursor_secret
 from powercontext.server.dashboard import mount_dashboard
 from powercontext.server.dream_access import DreamAccess
+from powercontext.server.gateway_epoch_api import mount_gateway_epoch_api
+from powercontext.server.gateway_epochs import EpochStore
 from powercontext.server.http_limits import HttpAdmissionMiddleware, HttpRequestBodyLimitMiddleware
 from powercontext.server.identity import ServerIdentityRepository
 from powercontext.server.info import server_info
@@ -124,6 +128,8 @@ from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
 from powercontext.server.worker_tracing import WorkerTracing
 
 logger = logging.getLogger(__name__)
+
+_VECTOR_BACKFILL = TypeAdapter(dict[str, FamilyVectorBackfill] | None)
 
 
 class BackgroundRoleRequiresBackgroundRunnerError(RuntimeError):
@@ -288,6 +294,8 @@ def create_server_app(  # noqa: C901
                 runtime = await resources.enter_async_context(
                     open_builtin_runtime(
                         config,
+                        # Only the serving lifespan owns backfill, including in split-role deployments.
+                        _run_vector_backfill=True,
                         candidate_pipeline=candidate_pipeline,
                         experience_pipeline=experience_pipeline,
                         experience_generator=experience_generator,
@@ -428,8 +436,11 @@ def create_server_app(  # noqa: C901
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
+                vector_backfill, modes = runtime.vector_capabilities()
                 return capabilities.model_copy(
                     update={
+                        "vector_backfill": _VECTOR_BACKFILL.validate_python(vector_backfill),
+                        "search_modes": [MemorySearchMode(mode) for mode in modes],
                         "extraction": (
                             None if extraction is None else ExtractionStatus.model_validate(extraction.model_dump())
                         ),
@@ -439,6 +450,7 @@ def create_server_app(  # noqa: C901
             app.state.capabilities = capabilities
             app.state.capability_provider = current_capabilities
             app.state.server_info = server_info(server_id)
+            await _initialize_gateway_epoch_state(app, runtime, resolved.gateway_state_token, resources, metrics)
             await readiness_probe()
             if metrics is not None:
                 await resources.enter_async_context(readiness_probe.monitor())
@@ -586,6 +598,22 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
             deployment_id=server_id,
         )
     return server_id
+
+
+async def _initialize_gateway_epoch_state(
+    app: FastAPI,
+    runtime: BuiltinRuntime,
+    token: SecretStr | None,
+    resources: AsyncExitStack,
+    metrics: ServerMetrics | None,
+) -> None:
+    if token is None:
+        return
+    store = EpochStore(runtime.primary_database)
+    await store.initialize()
+    await resources.enter_async_context(store.periodic_cleanup(metrics=metrics))
+    app.state.gateway_epoch_store = store
+    mount_gateway_epoch_api(app, store, token.get_secret_value())
 
 
 def _resolve_security_providers(
@@ -856,6 +884,7 @@ async def _server_capabilities(
         external_skill_registry=capabilities.external_skill_registry,
         handoff_generation=capabilities.handoff_generation,
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
+        vector_backfill=_VECTOR_BACKFILL.validate_python(capabilities.vector_backfill),
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
             "check_versions": check_versions,
