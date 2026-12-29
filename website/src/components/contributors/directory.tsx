@@ -17,10 +17,15 @@
 'use client';
 
 import Link from 'next/link';
-import { ArrowUpRight, ChevronLeft, ChevronRight, FlipHorizontal2, Layers, Search, Shuffle, X } from 'lucide-react';
+import { ArrowUpRight, ChevronLeft, ChevronRight, FlipHorizontal2, Layers, Search, Shuffle, Snowflake, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Card } from './card';
 import { ThemedCardFace } from './card-face';
+import { AnnualBadge } from './festive/annual-badge';
+import { FESTIVE_ONLY } from './festive/card-details';
+import { HAT_SYMBOL, PixelHatSprite } from './festive/pixel-art';
+import { useFestive } from './festive/use-festive';
+import { useRosterGlow } from './festive/use-roster-glow';
 import {
   CONTRIBUTOR_ROLES,
   evidenceLabel,
@@ -130,6 +135,7 @@ function pageList(current: number, last: number) {
 
 export function Directory({ people, lang }: { people: Contributor[]; lang: LanguageKey }) {
   const zh = lang === 'zh';
+  const festive = useFestive();
   const [query, setQuery] = useState('');
   const [role, setRole] = useState<Role>('All');
   const [focus, setFocus] = useState(people[0]?.login);
@@ -158,6 +164,7 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
   const index = Math.max(0, found.findIndex((p) => p.login === focus));
   const pages = Math.max(1, Math.ceil(count / PAGE_SIZE));
   const shown = found.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  useRosterGlow(list, festive && count > 0);
   const live = useRef({ count, found });
   live.current = { count, found };
 
@@ -476,7 +483,7 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
                     aria-label={person.login}
                     onClick={() => aim(i)}
                   >
-                    <ThemedCardFace person={person} lang={lang} />
+                    <ThemedCardFace person={person} lang={lang} festive={festive} />
                   </button>
                 )}
                 <span className={styles.depthScrim} aria-hidden />
@@ -556,28 +563,44 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
 
       {count > 0 && (
         <>
-          <div ref={list} className={styles.roster}>
+          {festive && <PixelHatSprite />}
+          <div ref={list} className={festive ? `${styles.roster} ${styles.winter}` : styles.roster}>
             {shown.map((p) => (
-              <article key={p.login} data-login={p.login}>
+              <article key={p.login} data-login={p.login} data-appointed={p.role !== 'Contributor' || undefined}>
+                {festive && (
+                  <span className={`${styles.frost} ${FESTIVE_ONLY}`} aria-hidden>
+                    <Snowflake strokeWidth={1} />
+                  </span>
+                )}
                 <header>
-                  {p.github ? (
-                    <img
-                      src={withBasePath('/contributor-art/avatars/' + p.serial + '.webp')}
-                      alt=""
-                      loading="lazy"
-                      width="44"
-                      height="44"
-                    />
-                  ) : (
-                    <span className={styles.initial}>{p.login.slice(0, 1)}</span>
-                  )}
+                  <span className={styles.portrait}>
+                    {p.github ? (
+                      <img
+                        src={withBasePath('/contributor-art/avatars/' + p.serial + '.webp')}
+                        alt=""
+                        loading="lazy"
+                        width="44"
+                        height="44"
+                      />
+                    ) : (
+                      <span className={styles.initial}>{p.login.slice(0, 1)}</span>
+                    )}
+                    {festive && (
+                      <svg className={`${styles.hat} ${FESTIVE_ONLY}`} viewBox="0 0 19 16" aria-hidden focusable="false">
+                        <use href={`#${HAT_SYMBOL}`} />
+                      </svg>
+                    )}
+                  </span>
                   <div>
                     <small>No. {p.serial}</small>
                     <strong>{p.login}</strong>
                   </div>
                   {p.role !== 'Contributor' && <em>{p.role}</em>}
                 </header>
-                <p className={styles.title}>{p.nickname[lang]}</p>
+                <div className={styles.titleRow}>
+                  <p className={styles.title}>{p.nickname[lang]}</p>
+                  {festive && p.annual && <AnnualBadge annual={p.annual} lang={lang} />}
+                </div>
                 <ul>
                   {p.latest.slice(0, 2).map((r) => (
                     <li key={r.id}>

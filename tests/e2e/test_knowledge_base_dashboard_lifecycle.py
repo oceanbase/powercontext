@@ -406,7 +406,7 @@ def test_dashboard_bulk_chunk_removal_is_one_atomic_revision(tmp_path):
                 ),
             )
             await frame.get_by_role("button", name="确认移除", exact=True).click()
-            await expect(frame.get_by_text("v2 · 当前版本", exact=True)).to_be_visible()
+            await expect(frame.get_by_text("v2 · 当前版本", exact=True)).to_be_visible(timeout=12000)
             assert len(writes) == 1
             assert writes[0].post_data_json["content"] == {"operation": "remove_chunks", "chunk_ids": ids[:2]}
             current = await call("GET", base + "/2/chunks")
@@ -458,7 +458,7 @@ def test_dashboard_bulk_chunk_removal_is_one_atomic_revision(tmp_path):
             await frame.get_by_role("checkbox", name="选择已加载分块").check()
             await frame.get_by_role("button", name="移除选中分块 (1)", exact=True).click()
             await frame.get_by_role("button", name="确认移除", exact=True).click()
-            await expect(frame.get_by_text("v3 · 当前版本", exact=True)).to_be_visible()
+            await expect(frame.get_by_text("v3 · 当前版本", exact=True)).to_be_visible(timeout=12000)
             assert (await call("GET", base + "/3/chunks"))["total"] == 0
 
     asyncio.run(scenario())

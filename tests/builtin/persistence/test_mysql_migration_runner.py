@@ -1624,3 +1624,114 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
     # A recovery acknowledgement belongs to the interrupted operation only.
     # A later invocation must not resend its already-consumed token.
     assert not _apply(_full_server_runner(backend), policy="manual").changed
+
+
+def test_native_recovers_interrupted_fresh_vector_initialization(backend: _BackendTarget):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+
+    profile = EmbeddingProfile(profile_id="native-initialization", model="fixture", dimension=3)
+    configuration = {
+        "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
+        "embedding_enabled": True,
+        "embedding_profile": profile.model_dump(mode="json"),
+    }
+
+    def runner(acknowledgement=None):
+        return MySQLMigrationRunner(
+            backend.connections(acknowledge_previous_run=acknowledgement),
+            server_bundle(embedding_profile=profile),
+            evidence_directory=backend.evidence_directory,
+            configuration=configuration,
+        )
+
+    original = runner()
+    _interrupt_after_ddl(original, "CREATE TABLE pc_server_storage_profile", policy="skip")
+    recovery = original.plan(backup_policy="skip")
+    assert recovery.state == "recovery_required"
+    assert "embedding_enablement" not in recovery.domain_steps
+    assert _apply(runner((recovery.coordination or {}).get("pending_run_id")), policy="skip").changed
+    assert runner().verify().state == "ready"
+
+
+def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarget):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+    from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
+
+    original = _full_server_runner(backend)
+    _apply(original, policy="skip")
+    from fastapi.testclient import TestClient
+
+    from powercontext.builtin.runtime.composition import open_builtin_contexts
+    from powercontext.builtin.scope import ScopeDraft
+    from powercontext.server.factory import create_server_app
+    from powercontext.server.settings import McpConfig
+    from tests.builtin.runtime.test_vector_online_backfill import BlockingEmbedding, wait_ready
+
+    async def seed():
+        async with open_builtin_contexts(BuiltinConfig(database=backend.config)) as contexts:
+            async with contexts.database.transaction() as connection:
+                assert "pc_vector_backfill_state" not in (await connection.exec_driver_sql("SHOW TABLES")).scalars()
+            scope = await contexts.scopes.create(
+                ScopeDraft(title="Native backfill", summary="Fixture", idempotency_key="native-backfill")
+            )
+            await contexts.records.create_atomic_memories(
+                scope.scope_id, ({"kind": "fact", "text": "Historical native knowledge"},)
+            )
+            return scope.scope_id
+
+    scope_id = asyncio.run(seed())
+    profile = EmbeddingProfile(profile_id="enablement", model="fixture", dimension=3)
+    target = MySQLMigrationRunner(
+        backend.connections(),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration={
+            "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
+            "embedding_enabled": True,
+            "embedding_profile": profile.model_dump(mode="json"),
+        },
+    )
+    plan = target.plan(backup_policy="skip")
+    assert plan.revisions == ()
+    assert plan.domain_steps == ("embedding_enablement",)
+    # Exercise recovery after vector DDL has committed but before publication.
+    _interrupt_after_ddl(target, "CREATE VECTOR INDEX", policy="skip")
+    recovery = target.plan(backup_policy="skip")
+    target = MySQLMigrationRunner(
+        backend.connections(acknowledge_previous_run=(recovery.coordination or {}).get("pending_run_id")),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration=target.configuration,
+    )
+    assert _apply(target, policy="skip").changed
+    # Acknowledgement belongs only to the interrupted run. Subsequent invocations
+    # must not reuse its token after recovery has closed that run.
+    target = MySQLMigrationRunner(
+        backend.connections(),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration=target.configuration,
+    )
+    assert not _apply(target, policy="skip").changed
+    assert target.verify().state == "ready"
+
+    def verify(connection, _identity, _guard):
+        check_server_schema(connection)
+        assert connection.exec_driver_sql("SELECT count(*) FROM pc_vector_backfill_state").scalar_one() == 0
+        assert connection.exec_driver_sql("SELECT shape FROM pc_topic_memory_retrieval_shape").scalar_one() == "hybrid"
+
+    backend.connections().run(verify)
+
+    model = BlockingEmbedding()
+    model.profile = profile
+    model.release.set()
+    settings = ServerSettings(database=backend.config, mcp=McpConfig(enabled=False))
+    with TestClient(create_server_app(settings=settings, embedding_model=model)) as client:
+        wait_ready(client)
+        assert model.started.is_set()
+        response = client.post(
+            "/v1/memory/search",
+            json={"scope_id": scope_id, "query": "Historical", "mode": "vector"},
+        )
+        assert response.status_code == 200, response.text
+        assert len(response.json()["hits"]) == 1
