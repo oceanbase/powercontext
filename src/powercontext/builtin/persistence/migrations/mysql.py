@@ -51,7 +51,9 @@ from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
 from .connections import BackendIdentity, MaintenanceConnections
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
-from .mysql_schema import MySQLRecovery, MySQLSchema, _quote, addition_target, mysql_inventory, read_revision
+from .mysql_schema import INDEX_WAIT_SECONDS as _INDEX_WAIT_SECONDS
+from .mysql_schema import MySQLRecovery, MySQLSchema, addition_target, mysql_inventory, read_revision
+from .mysql_schema import index_status as _index_status
 from .server_baselines import recognize_mysql_server_baseline
 from .sources import MigrationSources
 from .sqlite import verify_release_checksums
@@ -211,9 +213,6 @@ def require_completed_domain_maintenance(
             )
 
 
-_INDEX_WAIT_SECONDS = 30
-
-
 def _reviewed_additions(schema: MySQLSchema, revision: str) -> bool:
     # These frozen additions survive subsequent revisions. Identify the
     # unpublished changes by their objects, never authorize every draft.
@@ -227,18 +226,6 @@ def _reviewed_additions(schema: MySQLSchema, revision: str) -> bool:
     )
     statements = schema.statements(revision)
     return bool(statements) and all(sql.startswith(reviewed) for sql in statements)
-
-
-def _index_status(connection: Connection, table: str, index: str) -> str | None:
-    # SHOW CREATE supplies the actual definition. Visible and Index_comment
-    # do not indicate whether an OceanBase index has finished building.
-    rows = connection.exec_driver_sql(f"SHOW INDEX FROM {_quote(table)}").mappings()
-    states = {str(row.get("Comment")).lower() for row in rows if row["Key_name"] == index}
-    if not states:
-        return None
-    if len(states) != 1 or not states <= {"available", "unavailable", "index_error", "error"}:
-        raise MigrationError("recovery_required", "Cannot confirm the state of the required index.")
-    return states.pop()
 
 
 def _intent_flags_incomplete(connection: Connection) -> bool:
@@ -426,6 +413,8 @@ class MySQLMigrationRunner:
 
         if isinstance(self.connections.config, SeekDBConfig) and not require_existing_database:
             return self.connections.run(inspect, allow_missing_database=True)
+        if self.startup and admission_only:
+            return self.connections.run(inspect, preflight=True)
         return self.connections.run(inspect)
 
     def verify(self) -> MigrationResult:
@@ -437,6 +426,8 @@ class MySQLMigrationRunner:
             plan = self._inspect(connection, identity, backup_policy="skip" if self.startup else policy)
             if plan.state != "ready":
                 raise MigrationError(plan.state, "Check the target and run Server startup before verification.")
+            if self.startup and connection is not None:
+                self.schema.verify_indexes(connection, self.bundle.head)
             return MigrationResult(
                 revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope
             )
@@ -465,7 +456,7 @@ class MySQLMigrationRunner:
             return plan.state != "ready"
 
         self._assert_unchanged()
-        if self.connections.run(inspect):
+        if self.connections.run(inspect, preflight=True):
             self.connections.run_startup(
                 partial(self._startup_locked, prepare_vectors=True), expected_identity=self._inspected_identity
             )
@@ -501,7 +492,7 @@ class MySQLMigrationRunner:
         if plan.adopt_baseline:
             if current is None:
                 raise MigrationError("unknown_baseline", "Cannot adopt an unidentified baseline.")
-            self.schema.verify(mysql_inventory(connection), current)
+            self._verify_revision(connection, mysql_inventory(connection), current, guard)
             connection.commit()
             guard()
             connection.exec_driver_sql("START TRANSACTION")
@@ -512,7 +503,9 @@ class MySQLMigrationRunner:
         for revision in plan.revisions:
             report_startup("applying", revision=current, applying=revision)
             logging.getLogger(__name__).info("Applying Server revision %s", revision)
-            self._upgrade(connection, config, current, revision, guard)
+            # Only a predecessor committed under this same guard rules out
+            # an invisible first request from a previous owner.
+            self._upgrade(connection, config, current, revision, guard, advanced_here=current != plan.source_revision)
             report_startup("committed", revision=revision)
             current = revision
         self._prepare_vector_state(connection, guard, plan, journal, evidence)
@@ -801,6 +794,19 @@ class MySQLMigrationRunner:
         evidence.adopting = False
         journal.write(evidence)
 
+    def _verify_revision(
+        self,
+        connection: Connection,
+        inventory: dict[str, Any],
+        revision: str,
+        guard: Callable[[], None],
+        *,
+        previous: str | None = None,
+    ) -> None:
+        self.schema.verify(inventory, revision)
+        if self.startup:
+            self.schema.verify_indexes(connection, revision, previous=previous, guard=guard)
+
     def _upgrade(
         self,
         connection: Connection,
@@ -808,6 +814,8 @@ class MySQLMigrationRunner:
         source: str | None,
         target: str,
         guard: Callable[[], None],
+        *,
+        advanced_here: bool = False,
     ) -> None:
         def lock_write() -> None:
             if self.startup and self.connections.config.kind == "oceanbase":
@@ -822,7 +830,7 @@ class MySQLMigrationRunner:
             guard()
             inventory = mysql_inventory(connection)
             recovery = (
-                self._startup_recovery(inventory, source, locked=True)
+                self._startup_recovery(inventory, source, locked=True, advanced_here=advanced_here)
                 if self.startup
                 else self.schema.recovery(inventory, source)
             )
@@ -842,7 +850,7 @@ class MySQLMigrationRunner:
 
             self._execute_statements(connection, source, recovery, guard, lock_write, refresh)
             final = mysql_inventory(connection)
-            self.schema.verify(final, revision)
+            self._verify_revision(connection, final, revision, guard, previous=source)
             lock_write()
             if self.startup and revision == self.bundle.head and self.bundle.vector_profile is not None:
                 ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
@@ -1372,7 +1380,9 @@ class MySQLMigrationRunner:
         elif current not in {evidence.last_revision, evidence.pending_revision}:
             raise MigrationError("recovery_required", "The database head is outside the stored migration intent.")
 
-    def _startup_recovery(self, inventory: dict[str, Any], current: str | None, *, locked: bool) -> MySQLRecovery:
+    def _startup_recovery(
+        self, inventory: dict[str, Any], current: str | None, *, locked: bool, advanced_here: bool = False
+    ) -> MySQLRecovery:
         # A new nullable column or ordinary index can be compatible with the
         # preceding revision. Always check the prefix, even if verify() passes.
         recovery = self.schema.recovery(inventory, current)
@@ -1384,6 +1394,12 @@ class MySQLMigrationRunner:
         ):
             raise MigrationError("unknown_baseline", "An empty revision row cannot authorize a nonempty database.")
         if locked and self.connections.config.kind == "oceanbase" and recovery.pending_statements:
+            if at_start and not advanced_here and (name := self.schema.transient_first_addition(recovery.revision)):
+                raise MigrationError(
+                    "recovery_required",
+                    f"An earlier {recovery.revision} request may still create {name} after removal. "
+                    "Isolate the earlier writer and verify the in-flight DDL before completing the original operation.",
+                )
             if _reviewed_additions(self.schema, recovery.revision):
                 # Extension tolerance must not hide conflicting or out-of-order
                 # columns, indexes or tables owned by the pending revision.

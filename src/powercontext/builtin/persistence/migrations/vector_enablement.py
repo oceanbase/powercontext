@@ -220,7 +220,7 @@ class NativeVectorEnablement:
                 raise MigrationError("embedding_profile_mismatch", "Vector storage has no profile declaration.")
 
     def prepare_layout(self, connection, guard):
-        from .mysql_schema import mysql_inventory
+        from .mysql_schema import mysql_inventory, verify_indexes
 
         position = self.position(mysql_inventory(connection))
         for expected_position in range(position, len(self.statements)):
@@ -238,6 +238,9 @@ class NativeVectorEnablement:
             guard()
             if self.position(mysql_inventory(connection)) != expected_position + 1:
                 raise MigrationError("verification_failed", "Vector enablement DDL postcondition differs.")
+        # A resumed layout can already contain every definition while a build is still pending.
+        guard()
+        verify_indexes(connection, self.prefixes[-1], previous=self.prefixes[0], guard=guard)
 
     def apply(self, connection, guard):
         from .mysql_schema import mysql_inventory

@@ -22,14 +22,18 @@ version row; this module never writes or stamps a revision.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 
 from sqlalchemy import Connection
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.util import await_only
 
 from .bundle import MigrationBundle
 from .models import MigrationError, digest, migration_storage_error
@@ -38,6 +42,7 @@ _LEXEME = re.compile(
     r"\s+|`(?:``|[^`])*`|'(?:''|\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9$]*|[0-9]+|>=|<=|<>|!=|[(),.=<>+*/%\^&|~!?:@-]"
 )
 
+INDEX_WAIT_SECONDS = 30
 _CONTROL_TABLE = "pc_schema_revision"
 MAINTENANCE_TABLE = "pc_maintenance_state"
 MAINTENANCE_DDL = "CREATE TABLE pc_maintenance_state (singleton INT NOT NULL, PRIMARY KEY (singleton))"
@@ -160,6 +165,63 @@ def _reflect_tables(
             if reflected_name != name:
                 raise MigrationError("incompatible_schema", "A reflected table identity is inconsistent.")
             inventory["tables"][name] = table
+
+
+def _index_states(connection: Connection, table: str, required: set[str]) -> dict[str, str]:
+    # SHOW CREATE verifies definitions. Only SHOW INDEX.Comment reports the
+    # engine state, potentially once per column of the same composite key.
+    states: dict[str, str] = {}
+    for row in connection.exec_driver_sql(f"SHOW INDEX FROM {_quote(table)}").mappings():
+        name = row.get("Key_name")
+        if not isinstance(name, str) or not name:
+            raise MigrationError("recovery_required", f"Cannot identify an index on {table}.")
+        if name not in required:
+            continue
+        state = str(row.get("Comment")).lower()
+        if state not in {"available", "unavailable", "index_error", "error"} or states.get(name, state) != state:
+            raise MigrationError("recovery_required", f"Cannot confirm the state of required index {table}.{name}.")
+        states[name] = state
+    return states
+
+
+def index_status(connection: Connection, table: str, index: str) -> str | None:
+    """Check one reviewed addition while deciding whether a retry is safe."""
+    return _index_states(connection, table, {index}).get(index)
+
+
+def verify_indexes(
+    connection: Connection,
+    expected: dict[str, Any],
+    *,
+    previous: dict[str, Any] | None = None,
+    guard: Callable[[], None] | None = None,
+) -> None:
+    """Check index usability without granting permission to reissue any DDL."""
+    deadline = monotonic() + INDEX_WAIT_SECONDS
+    before = previous["tables"] if previous is not None else {}
+    for table, layout in expected["tables"].items():
+        existing = before.get(table, {}).get("indexes", {})
+        required = {name for name, spec in layout["indexes"].items() if existing.get(name) != spec}
+        if not required:
+            continue
+        states = _index_states(connection, table, required)
+        # Only a guarded writer waits for a build. Diagnostics report the
+        # observed state immediately. Never replay DDL from this check.
+        while (
+            guard is not None
+            and "unavailable" in states.values()
+            and states.keys() == required
+            and set(states.values()) <= {"available", "unavailable"}
+            and monotonic() < deadline
+        ):
+            await_only(asyncio.sleep(0.25))
+            guard()
+            states = _index_states(connection, table, required)
+        for name in sorted(required):
+            if states.get(name) != "available":
+                raise MigrationError(
+                    "recovery_required", f"Required index {table}.{name} is not available. Check it before retrying."
+                )
 
 
 def validate_maintenance_table(connection: Connection, table: dict[str, Any], triggers: list[dict[str, Any]]) -> bool:
@@ -492,6 +554,33 @@ class MySQLSchema:
     def required(self, revision: str) -> dict[str, Any]:
         """Return the immutable revision's semantic storage requirements."""
         return copy.deepcopy(self._schemas[revision])
+
+    def verify_indexes(
+        self,
+        connection: Connection,
+        revision: str,
+        *,
+        previous: str | None = None,
+        guard: Callable[[], None] | None = None,
+    ) -> None:
+        """Check changed indexes per step and all required indexes before the final stamp."""
+        before = self._schemas[previous] if previous is not None and revision != self.bundle.head else None
+        verify_indexes(connection, self._schemas[revision], previous=before, guard=guard)
+
+    def transient_first_addition(self, revision: str) -> str | None:
+        """Return a first-step object that a later frozen revision removes."""
+        before, after = self._prefixes[revision][:2]
+        tables = before["tables"]
+        for name, table in after["tables"].items():
+            if name not in tables:
+                if name in self._removed_tables:
+                    return name
+                continue
+            added = table["columns"].keys() - tables[name]["columns"].keys()
+            removed = added.intersection(self._removed_columns.get(name, ()))
+            if removed:
+                return f"{name}.{min(removed)}"
+        return None
 
     def statements(self, revision: str) -> tuple[str, ...]:
         return self._statements[revision]

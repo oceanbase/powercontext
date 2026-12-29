@@ -52,6 +52,8 @@ from .models import MigrationError, digest, migration_storage_error
 from .oceanbase import oceanbase_migration_lock, pending_run
 
 _T = TypeVar("_T")
+# Bound the whole remote inspection, including login, to one migration statement budget.
+_PREFLIGHT_TIMEOUT_SECONDS = 600
 
 
 def migration_database_config(config: SQLiteConfig | SeekDBConfig | OceanBaseConfig) -> dict[str, object]:
@@ -114,6 +116,7 @@ class MaintenanceConnections:
         *,
         writable: bool = False,
         allow_missing_database: bool = False,
+        preflight: bool = False,
     ) -> _T:
         if isinstance(self.config, SQLiteConfig):
             return self._sqlite(operation, self.config, writable=writable)
@@ -154,6 +157,8 @@ class MaintenanceConnections:
                         allow_missing_database=allow_missing_database,
                     )
                 )
+        if preflight and not writable:
+            return self._run_remote_startup(operation, self.config, writable=False)
         return asyncio.run(self._oceanbase(operation, self.config, writable=writable))
 
     def run_startup(
@@ -166,18 +171,34 @@ class MaintenanceConnections:
         config = self.config
         if not isinstance(config, OceanBaseConfig):
             return self.run(operation, writable=True)
+        return self._run_remote_startup(operation, config, writable=True, expected_identity=expected_identity)
 
+    def _run_remote_startup(
+        self,
+        operation: Callable[[Connection | None, BackendIdentity, Callable[[], None]], _T],
+        config: OceanBaseConfig,
+        *,
+        writable: bool,
+        expected_identity: BackendIdentity | None = None,
+    ) -> _T:
         async def run() -> _T:
             # aiomysql's connect_timeout does not bound a stalled driver or proxy after login.
-            timeout = asyncio.timeout(startup_guard.STARTUP_TIMEOUT_SECONDS)
+            timeout = asyncio.timeout(startup_guard.STARTUP_TIMEOUT_SECONDS if writable else _PREFLIGHT_TIMEOUT_SECONDS)
             try:
                 async with timeout:
+                    if not writable:
+                        return await self._oceanbase(operation, config, writable=False)
                     return await self._oceanbase(
                         operation, config, writable=True, startup=True, expected_identity=expected_identity
                     )
             except TimeoutError as error:
                 if not timeout.expired():
                     raise
+                if not writable:
+                    raise MigrationError(
+                        "storage_connection_unavailable",
+                        "Database preflight timed out. Check connectivity and retry.",
+                    ) from error
                 raise MigrationError(
                     "recovery_required", "Database startup timed out. Check powercontext server db-migrate status."
                 ) from error

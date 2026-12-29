@@ -386,6 +386,56 @@ def test_startup_bounds_stalled_driver_without_dispatching_work(monkeypatch):
     assert factory.call_args.kwargs["connect_args"]["connect_timeout"] > 0
 
 
+@pytest.mark.parametrize("stall", ["login", "inspection"])
+def test_remote_server_preflight_times_out_before_opening_a_write_session(monkeypatch, stall):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.settings import ServerSettings
+
+    class StalledSession(_RemoteSession):
+        async def __aenter__(self):
+            if stall == "login":
+                await asyncio.sleep(0)
+                pytest.fail("Startup did not bound the connection attempt")
+            return self
+
+        async def run_sync(self, operation):
+            if operation is connections._oceanbase_identity:
+                return await super().run_sync(operation)
+            await asyncio.sleep(0)
+            pytest.fail("Startup did not bound inspection after login")
+
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    engine = SimpleNamespace(connect=Mock(return_value=StalledSession(1)), dispose=AsyncMock())
+    factory = Mock(return_value=engine)
+    monkeypatch.setattr(connections, "create_async_engine", factory)
+    monkeypatch.setattr(connections, "begin_mysql_read_snapshot", AsyncMock())
+    monkeypatch.setattr(connections, "_PREFLIGHT_TIMEOUT_SECONDS", 0)
+    with pytest.raises(MigrationError, match=r"storage_connection_unavailable.*preflight"):
+        prepare_server_storage(ServerSettings(database=config))
+    engine.connect.assert_called_once()
+    engine.dispose.assert_awaited_once()
+    assert factory.call_args.kwargs["connect_args"] == {"init_command": "SET autocommit = 0"}
+
+
+def test_remote_preflight_preserves_inner_timeout_and_leaves_regular_reads_unbounded(monkeypatch):
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    adapter = MaintenanceConnections(config)
+    driver_timeout = TimeoutError("driver timed out")
+    driver = AsyncMock(side_effect=driver_timeout)
+    monkeypatch.setattr(adapter, "_oceanbase", driver)
+    with pytest.raises(TimeoutError) as caught:
+        adapter.run(Mock(), preflight=True)
+    assert caught.value is driver_timeout
+
+    async def read(*_args, **_kwargs):
+        await asyncio.sleep(0)
+        return "result"
+
+    monkeypatch.setattr(adapter, "_oceanbase", read)
+    monkeypatch.setattr(connections, "_PREFLIGHT_TIMEOUT_SECONDS", 0)
+    assert adapter.run(Mock()) == "result"
+
+
 def test_oceanbase_write_requires_an_explicit_single_host_coordinator() -> None:
     config = OceanBaseConfig.model_validate({
         "url": "mysql+aoceanbase://probe:secret@example.invalid:2881/scratch?charset=utf8mb4"

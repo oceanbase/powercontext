@@ -37,7 +37,12 @@ from powercontext.builtin.persistence.migrations.connections import MaintenanceC
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError, digest
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
-from powercontext.builtin.persistence.migrations.mysql_schema import MySQLSchema, mysql_inventory, read_revision
+from powercontext.builtin.persistence.migrations.mysql_schema import (
+    MySQLSchema,
+    mysql_inventory,
+    read_revision,
+    verify_indexes,
+)
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 
 _RESOURCES = Path(__file__).parents[3] / "src/powercontext/builtin/persistence/migrations/resources"
@@ -885,7 +890,9 @@ def test_real_seekdb_vector_index_is_reflected_as_an_index(short_tmp_path: Path)
         assert connection is not None
         connection.exec_driver_sql(_VECTOR_TABLE)
         connection.commit()
-        table = mysql_inventory(connection)["tables"]["pc_vector_projection"]
+        inventory = mysql_inventory(connection)
+        verify_indexes(connection, inventory)
+        table = inventory["tables"]["pc_vector_projection"]
         assert set(table["columns"]) == {"id", "embedding"}
         index = table["indexes"]["ix_embedding"]
         assert index["kind"] == "vector"

@@ -20,15 +20,16 @@ from unittest.mock import Mock
 
 import pytest
 from pymysql.err import OperationalError as MySQLError
-from sqlalchemy import Connection, create_engine
+from sqlalchemy import Connection, create_engine, event
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.util import greenlet_spawn
 
-from powercontext.builtin.persistence.migrations import mysql
-from powercontext.builtin.persistence.migrations.connections import MaintenanceConnections
+from powercontext.builtin.persistence.migrations import mysql, mysql_schema
+from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
+from powercontext.builtin.persistence.migrations.mysql_schema import _parse_table, verify_indexes
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from tests.builtin.persistence.test_mysql_migration_schema import _ReflectedDatabase
 
@@ -50,6 +51,52 @@ def test_interrupted_additions_resume_from_every_registered_prefix(runner, revis
     for layout in runner.schema._prefixes[revision]:
         recovery = runner._startup_recovery(layout, source, locked=True)
         assert recovery == runner.schema.recovery(layout, source)
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "object_name"),
+    [
+        ("v1_4_1_005", "v1_4_1_006", "pc_source_write_plugins"),
+        ("v1_4_1_006", "v1_5_0_001", "pc_artifact_processing_binding_states"),
+    ],
+)
+def test_transient_additions_cannot_be_reissued_by_a_new_owner(runner, monkeypatch, source, target, object_name):
+    initial = runner.schema.required(source)
+    identity = BackendIdentity("oceanbase", "db", "test")
+    runner._inspected_identity = identity
+    previous = runner.bundle.revisions[runner.bundle.revisions.index(source) - 1]
+    plan = Mock(
+        state="migration_required",
+        source_revision=previous,
+        revisions=(source, target),
+        adopt_baseline=False,
+        compatibility_steps=(),
+    )
+    monkeypatch.setattr(runner, "_inspect", lambda *_args, **_kwargs: plan)
+    monkeypatch.setattr(mysql, "mysql_inventory", lambda _: initial)
+    monkeypatch.setattr(
+        mysql.command, "upgrade", lambda config, revision: config.attributes["execute_revision"](revision)
+    )
+    upgrade = runner._upgrade
+
+    def after_predecessor(work, config, current, revision, guard, *, advanced_here):
+        if revision == source:
+            return  # A just committed the predecessor under its own guard.
+        upgrade(work, config, current, revision, guard, advanced_here=advanced_here)
+
+    monkeypatch.setattr(runner, "_upgrade", after_predecessor)
+    dispatch = Mock(side_effect=MigrationError("migration_lock_lost", "lost after dispatch"))
+    monkeypatch.setattr(runner.schema, "execute", dispatch)
+    with pytest.raises(MigrationError, match="migration_lock_lost"):
+        runner._startup_locked(Mock(), identity, lambda: None)
+    assert dispatch.call_args.args[1] == runner.schema.statements(target)[0]
+    # B sees the same committed predecessor, but cannot tell if A's request is in flight.
+    plan.source_revision, plan.revisions = source, (target,)
+    with pytest.raises(MigrationError, match=f"recovery_required.*{object_name}"):
+        runner._startup_locked(Mock(), identity, lambda: None)
+    dispatch.assert_called_once()
+    complete = runner.schema.required(target)
+    assert runner._startup_recovery(complete, source, locked=True).completed_revision == target
 
 
 @pytest.mark.parametrize("conflict", ["column", "index", "order"])
@@ -187,6 +234,111 @@ def test_index_readiness_uses_engine_state_not_visibility_or_user_comment(state)
             mysql._index_status(work, _TABLE, "ix")
     else:
         assert mysql._index_status(work, _TABLE, "ix") == state
+
+
+@pytest.mark.parametrize(
+    ("index", "state"),
+    [("ix_normal", "unavailable"), ("ix_unique", "index_error"), ("ix_search", None), ("ix_vector", "building")],
+)
+def test_required_indexes_need_engine_confirmation_before_publication(index, state):
+    table, layout = _parse_table(
+        "CREATE TABLE docs (id INT, body VARCHAR(200), embedding VECTOR(3), "
+        "KEY ix_normal (id), UNIQUE KEY ix_unique (id), FULLTEXT KEY ix_search (body), "
+        "VECTOR KEY ix_vector (embedding) WITH (DISTANCE=L2, TYPE=HNSW))"
+    )
+    connection = Mock()
+    rows = [{"Key_name": name, "Comment": "available"} for name in layout["indexes"] if name != index]
+    if state is not None:
+        rows.append({"Key_name": index, "Comment": state, "Visible": "YES", "Index_comment": "available"})
+    connection.exec_driver_sql.return_value.mappings.return_value = rows
+    with pytest.raises(MigrationError, match=rf"recovery_required.*docs.*{index}"):
+        verify_indexes(connection, {"tables": {table: layout}})
+    connection.exec_driver_sql.assert_called_once_with("SHOW INDEX FROM `docs`")
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_guarded_index_acceptance_waits_only_for_builds(lost):
+    connection = Mock()
+    expected = {"tables": {"docs": {"indexes": {"ix": {}}}}}
+    connection.exec_driver_sql.return_value.mappings.side_effect = [
+        [{"Key_name": "ix", "Comment": state}] for state in ("unavailable", "available")
+    ]
+    guard = Mock()
+    if lost:
+        guard.side_effect = MigrationError("migration_lock_lost", "lost guard")
+        with pytest.raises(MigrationError, match="migration_lock_lost"):
+            asyncio.run(greenlet_spawn(verify_indexes, connection, expected, guard=guard))
+    else:
+        asyncio.run(greenlet_spawn(verify_indexes, connection, expected, guard=guard))
+    guard.assert_called_once()
+    assert connection.exec_driver_sql.call_count == (1 if lost else 2)
+    assert all(call.args == ("SHOW INDEX FROM `docs`",) for call in connection.exec_driver_sql.call_args_list)
+
+
+def test_index_acceptance_groups_new_and_changed_keys_by_table():
+    previous = {"tables": {"docs": {"indexes": {"same": {}, "changed": {"unique": False}}}}}
+    expected = {"tables": {"docs": {"indexes": {"same": {}, "changed": {"unique": True}, "added": {}}}}}
+    connection = Mock()
+    rows = [
+        {"Key_name": "extension", "Comment": "unknown"},
+        {"Key_name": "changed", "Comment": "available"},
+        {"Key_name": "added", "Comment": "available"},
+        {"Key_name": "added", "Comment": "AVAILABLE"},
+    ]
+    connection.exec_driver_sql.return_value.mappings.return_value = rows
+    verify_indexes(connection, previous, previous=previous)
+    connection.exec_driver_sql.assert_not_called()
+    verify_indexes(connection, expected, previous=previous)
+    connection.exec_driver_sql.assert_called_once_with("SHOW INDEX FROM `docs`")
+    rows[-1]["Comment"] = "unavailable"
+    with pytest.raises(MigrationError, match=r"recovery_required.*docs.*added"):
+        verify_indexes(connection, expected, previous=previous)
+    rows.pop()
+    rows.pop(1)
+    with pytest.raises(MigrationError, match=r"recovery_required.*docs.*changed"):
+        verify_indexes(connection, expected, previous=previous)
+
+
+def test_incomplete_index_metadata_cannot_authorize_replay():
+    work = Mock()
+    work.exec_driver_sql.return_value.mappings.return_value = [{"Comment": "available"}]
+    with pytest.raises(MigrationError, match="recovery_required"):
+        mysql._index_status(work, _TABLE, "ix")
+
+
+def test_unavailable_unique_index_blocks_alembic_stamp_until_retry(runner, monkeypatch):
+    source, target = "s1402", "v1_4_1_004"
+    assert not mysql._reviewed_additions(runner.schema, target)
+    # The CREATE TABLE is already visible after interruption. Keep the real
+    # revision transaction and Alembic stamp, supplying native metadata only.
+    layout = runner.schema.required(target)
+    monkeypatch.setattr(mysql, "mysql_inventory", lambda _: layout)
+    monkeypatch.setattr(runner.schema, "validate_data", Mock())
+    monkeypatch.setattr(runner.bundle.domains, "apply", Mock())
+    monkeypatch.setattr(runner.bundle.domains, "validate", Mock())
+    status = "unavailable"
+    monkeypatch.setattr(mysql_schema, "INDEX_WAIT_SECONDS", 0)
+    with create_engine("sqlite://").connect() as work:
+        work.exec_driver_sql("CREATE TABLE pc_schema_revision (version_num TEXT PRIMARY KEY)")
+        work.exec_driver_sql("INSERT INTO pc_schema_revision VALUES (?)", (source,))
+        work.commit()
+
+        @event.listens_for(work, "before_cursor_execute", retval=True)
+        def translate(_connection, _cursor, statement, parameters, _context, _many):
+            if statement == "SHOW INDEX FROM `pc_access_owner_recovery`":
+                return "SELECT 'uq_pc_access_owner_recovery_pending' AS Key_name, ? AS Comment", (status,)
+            if statement == "START TRANSACTION":
+                return "BEGIN", parameters
+            return statement.removesuffix(" FOR UPDATE"), parameters
+
+        config = runner._config(work)
+        with pytest.raises(MigrationError, match=r"recovery_required.*uq_pc_access_owner_recovery_pending"):
+            runner._upgrade(work, config, source, target, lambda: None)
+        work.rollback()
+        assert work.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == source
+        status = "available"
+        runner._upgrade(work, config, source, target, lambda: None)
+        assert work.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == target
 
 
 @pytest.mark.parametrize("code", [1050, 1060])

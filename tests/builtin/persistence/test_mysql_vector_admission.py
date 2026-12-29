@@ -74,6 +74,11 @@ def modeled(tmp_path, monkeypatch):
     monkeypatch.setattr(migration, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
     monkeypatch.setattr(mysql_schema, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
 
+    def index_states(_connection, table, required):
+        return {name: "available" for name in required if name in inventory["tables"][table]["indexes"]}
+
+    monkeypatch.setattr(mysql_schema, "_index_states", index_states)
+
     def execute(operation, *, writable):
         engine = create_engine(f"sqlite:///{database}")
         try:
@@ -91,8 +96,8 @@ def modeled(tmp_path, monkeypatch):
         finally:
             engine.dispose()
 
-    def run(operation, *, writable=False, allow_missing_database=False):
-        del allow_missing_database
+    def run(operation, *, writable=False, allow_missing_database=False, preflight=False):
+        del allow_missing_database, preflight
         assert not writable, "Admission must fail before requesting a write connection"
         return execute(operation, writable=False)
 
@@ -384,7 +389,8 @@ def test_prepare_vectors_rejects_unqualified_remote_backends_before_writes(full_
         connections, full_text.bundle, startup=True, evidence_directory=None, configuration=full_text.configuration
     )
 
-    def remote(operation):
+    def remote(operation, *, preflight):
+        assert preflight
         with _seed(full_text.database) as connection:
             connection.connection.driver_connection.create_function("VERSION", 0, lambda: version)
             return operation(connection, BackendIdentity(product, "remote", "test"), lambda: None)
@@ -439,3 +445,28 @@ def test_current_native_admission_avoids_full_audit_but_verify_checks_data(manag
     assert not audits
     assert runner.verify().state == "ready"
     assert audits == [runner.bundle.head]
+
+
+def test_explicit_verify_rejects_unavailable_index_on_current_schema(managed, monkeypatch):
+    runner = managed.runner(startup=True)
+    runner.plan()
+    runner.upgrade_at_startup()
+    monkeypatch.setattr(mysql_schema, "_index_states", lambda *_: {})
+    with pytest.raises(MigrationError, match="not available"):
+        runner.verify()
+
+
+def test_vector_layout_rechecks_unavailable_index_without_replaying_ddl(managed, monkeypatch):
+    layout = migration.NativeVectorEnablement(managed.bundle)
+    checked = []
+
+    def index_states(_connection, table, required):
+        checked.append(table)
+        return {name: "unavailable" if name == layout.vector_index_name else "available" for name in required}
+
+    monkeypatch.setattr(mysql_schema, "_index_states", index_states)
+    monkeypatch.setattr(mysql_schema, "INDEX_WAIT_SECONDS", 0)
+    with _seed(managed.database) as connection, pytest.raises(MigrationError, match=layout.vector_index_name):
+        connection.exec_driver_sql("PRAGMA query_only=ON")
+        layout.prepare_layout(connection, lambda: None)
+    assert "pc_atomic_memory_current" in checked

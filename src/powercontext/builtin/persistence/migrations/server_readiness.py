@@ -433,7 +433,7 @@ def _admit_remote_worker(database, profile):
         check_server_schema(connection, _bundle=bundle)
         return _record_validated_startup(_connection_target(connection), bundle.head, profile)
 
-    return MaintenanceConnections(database).run(verify)
+    return MaintenanceConnections(database).run(verify, preflight=True)
 
 
 def _processing_configuration_guidance(error, runner, database):
@@ -514,7 +514,7 @@ def _check_unmanaged_optional_profile(database):
 
     if database.kind != "sqlite":
         MaintenanceConnections(database).run(
-            lambda connection, identity, guard: check(connection) if connection is not None else None
+            lambda connection, identity, guard: check(connection) if connection is not None else None, preflight=True
         )
         return
     from pathlib import Path
