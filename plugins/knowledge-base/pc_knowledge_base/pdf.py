@@ -96,6 +96,10 @@ class PageGeometry:
     unit: float
 
     @property
+    def unrotated(self) -> PageGeometry:
+        return replace(self, rotation=0) if self.rotation else self
+
+    @property
     def transform(self):
         left, bottom, right, top = (v * self.unit for v in self.bounds)
         width, height = right - left, top - bottom
@@ -109,6 +113,10 @@ class PageGeometry:
     def canonical(self, x, y):
         a, b, c, d, e, f = self.transform
         return a * x * self.unit + b * y * self.unit + c, d * x * self.unit + e * y * self.unit + f
+
+    def canonical_box(self, polygon):
+        xs, ys = zip(*(self.canonical(x, y) for x, y in polygon), strict=True)
+        return min(xs), min(ys), max(xs), max(ys)
 
     def locator(self, page, polygon):
         return PageLocator(
@@ -144,19 +152,19 @@ class PageGeometry:
         return tuple(points)
 
     def raster_bounds(self, polygon, width, height):
-        points = [self.canonical(x, y) for x, y in polygon]
+        left, top, right, bottom = self.canonical_box(polygon)
         return (
-            max(0, math.floor(min(p[0] for p in points) * width)),
-            max(0, math.floor(min(p[1] for p in points) * height)),
-            min(width, math.ceil(max(p[0] for p in points) * width)),
-            min(height, math.ceil(max(p[1] for p in points) * height)),
+            max(0, math.floor(left * width)),
+            max(0, math.floor(top * height)),
+            min(width, math.ceil(right * width)),
+            min(height, math.ceil(bottom * height)),
         )
 
 
 @dataclass(frozen=True)
 class TextRegion:
     text: str
-    box: tuple[float, float, float, float]  # canonical top-left coordinates
+    box: tuple[float, float, float, float]  # top-left layout coordinates in reading orientation
     polygon: tuple[tuple[float, float], ...]  # unrotated canvas coordinates
     spans_columns: bool = False
     glyph_centers: tuple[tuple[str, float], ...] = ()
@@ -168,9 +176,7 @@ class TextRegion:
         if self.ink_band is None:
             return self
         bottom, top = self.ink_band
-        x1, y1 = geometry.canonical(self.polygon[0][0], bottom)
-        x2, y2 = geometry.canonical(self.polygon[2][0], top)
-        box = (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+        box = geometry.canonical_box(((self.polygon[0][0], bottom), (self.polygon[2][0], top)))
         return replace(self, box=box, ink_band=None)
 
 
@@ -834,6 +840,9 @@ def _split_line(line, column_starts):
 
 def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
     lines = _native_lines(page, geometry, allow_unreliable=allow_unreliable, text_pixels=text_pixels)
+    # PDFium supplies glyph positions on the unrotated page. Keep that frame
+    # for sorting lines and grouping paragraphs, including the ink-band retry.
+    layout = geometry.unrotated
     column_starts = _column_starts(lines)
     regions = []
     for line in lines:
@@ -848,22 +857,16 @@ def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
                 if word_gap and not (previous.text.isspace() or char.text.isspace()):
                     value += " "
                 value += char.text
-            polygon = _polygon(group)
-            points = [geometry.canonical(x, y) for x, y in polygon]
-            box = (
-                min(p[0] for p in points),
-                min(p[1] for p in points),
-                max(p[0] for p in points),
-                max(p[1] for p in points),
-            )
             if value.strip():
+                polygon = _polygon(group)
+                box = layout.canonical_box(polygon)
                 glyph_centers = (
                     tuple((char.text, (char.box[0] + char.box[2]) / 2) for char in group) if allow_unreliable else ()
                 )
                 bands = [char.ink_band for char in group if not char.text.isspace()]
                 ink_band = (min(b[0] for b in bands), max(b[1] for b in bands))
                 regions.append(TextRegion(value.strip(), box, polygon, glyph_centers=glyph_centers, ink_band=ink_band))
-    return _reading_order(regions, geometry=geometry)
+    return _reading_order(regions, geometry=layout)
 
 
 def paragraph_blocks(regions, geometry, page):
@@ -1294,6 +1297,9 @@ class PdfSession:
             facts, conflicts = fuse_regions(native, facts, geometry, size)
         except ValueError:
             raise self.fail("pdf_fusion_ambiguous", "fusion", page=index) from None
+        # Align OCR fragments with native baselines when available. Scan-only
+        # pages take their reading orientation from the rendered image.
+        layout = geometry.unrotated if native else geometry
         regions: list[TextRegion] = list(native)
         warnings = []
         for fact in facts:
@@ -1307,14 +1313,7 @@ class PdfSession:
                     )
                 )
             else:
-                points = [geometry.canonical(x, y) for x, y in polygon]
-                box = (
-                    min(p[0] for p in points),
-                    min(p[1] for p in points),
-                    max(p[0] for p in points),
-                    max(p[1] for p in points),
-                )
-                regions.append(TextRegion(fact.text, box, polygon))
+                regions.append(TextRegion(fact.text, layout.canonical_box(polygon), polygon))
         warnings.extend(
             ParseWarning(
                 code="unreadable_region", feature="pdf_native_ocr_conflict", locator=geometry.locator(index, r.polygon)
@@ -1327,7 +1326,10 @@ class PdfSession:
         warnings = unique_warnings([*warnings, *obligations])
         if len(warnings) > 64:
             raise self.fail("pdf_output_limit", "ocr", page=index)
-        ordered = merge_mixed_lines(regions, aspect_ratio=size.width / size.height)
+        width, height = size.width, size.height
+        if native and geometry.rotation in (90, 270):
+            width, height = height, width
+        ordered = merge_mixed_lines(regions, aspect_ratio=width / height)
         blocks = paragraph_blocks(ordered, geometry, index)
         return PageParseResult(
             source_digest=self.digest,

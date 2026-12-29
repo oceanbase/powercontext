@@ -79,15 +79,32 @@ def test_native_pdf_restores_reading_order_paragraphs_and_source_pages():
     assert all(0 <= v <= 1 for b in document.blocks for p in page_geometry(b).canonical_polygon for v in p)
 
 
+@pytest.mark.parametrize(
+    ("rotation", "display_start"),
+    [(0, (0.075, 0.1)), (90, (0.9, 0.075)), (180, (0.925, 0.9)), (270, (0.1, 0.925))],
+)
+def test_page_rotation_preserves_native_paragraph_order_and_display_locator(rotation, display_start):
+    commands = text("Second line", 30, 430) + text("First line", 30, 450)
+    document = parse_pdf(pdf_bytes([commands], rotation=rotation))
+
+    assert [block.text for block in document.blocks] == ["First line\nSecond line"]
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+    region = page_geometry(document.blocks[0])
+    assert region.transform((30, 450)) == pytest.approx(display_start)
+    assert min(y for _, y in region.native_polygon) <= 430 < 450 <= max(y for _, y in region.native_polygon)
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 @pytest.mark.parametrize("right_x", [92, 105])
-def test_aligned_native_lines_preserve_a_narrow_column_gutter(right_x):
+def test_aligned_native_lines_preserve_a_narrow_column_gutter(right_x, rotation):
     commands = (
         text("Left item 1", 30, 370)
         + text("Right item 1", right_x, 370)
         + text("Left item 2", 30, 350)
         + text("Right item 2", right_x, 350)
     )
-    document = parse_pdf(pdf_bytes([commands]))
+    document = parse_pdf(pdf_bytes([commands], rotation=rotation))
     assert [block.text for block in document.blocks] == ["Left item 1\nLeft item 2", "Right item 1\nRight item 2"]
     assert document.coverage.covered == 1
 
@@ -160,14 +177,15 @@ def test_aligned_spaces_keep_step_numbers_with_their_instructions(body_x):
     assert document.pages[0].method == "native" and document.coverage.covered == 1
 
 
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 @pytest.mark.parametrize("leading", [13, 14])
-def test_readable_native_lines_can_share_font_leading(leading):
+def test_readable_native_lines_can_share_font_leading(leading, rotation):
     # Helvetica metrics vary by platform. At 13 pt even the narrower font
     # boxes overlap, while the rendered lines still have a clear gap.
     commands = (
         f"BT /F1 12 Tf {leading} TL 30 210 Td (Daily backups run at noon.) Tj T* (Restore the latest copy.) Tj ET"
     )
-    document = parse_pdf(pdf_bytes([commands]))
+    document = parse_pdf(pdf_bytes([commands], rotation=rotation))
 
     assert [block.text for block in document.blocks] == ["Daily backups run at noon.\nRestore the latest copy."]
     assert document.pages[0].method == "native" and document.coverage.covered == 1
@@ -1034,6 +1052,20 @@ def test_mixed_page_preserves_native_title_and_real_scanned_body():
     assert read_parsed_document(serialize_parsed_document(document)) == document
 
 
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_rotated_mixed_page_orders_scanned_and_native_columns_together(rotation):
+    commands = text("Left item 1", 28.8, 210) + text("Left item 2", 28.8, 184)
+    source = mixed_pdf(commands, scan_text="Right first\n\nRight next", scan_xy=(265, 84))
+    buffer = io.BytesIO()
+    with closing(pdfium.PdfDocument(source)) as pdf, closing(pdf[0]) as page:
+        page.set_rotation(rotation)
+        pdf.save(buffer)
+    document = parse_pdf(buffer.getvalue())
+
+    assert [block.text for block in document.blocks] == ["Left item 1\nLeft item 2", "Right first\nRight next"]
+    assert document.pages[0].method == "mixed" and document.coverage.covered == 1
+
+
 def test_same_line_mixed_sources_preserve_scan_suffix_and_multiple_native_fragments():
     commands = text("Native", 28.8, 180) + text("prefix", 70, 180)
     document = parse_pdf(mixed_pdf(commands, scan_text="scanned suffix.", scan_xy=(310, 170)))
@@ -1200,6 +1232,25 @@ def test_short_ocr_fragment_on_a_rotated_native_line_is_not_a_second_line(monkey
 
     assert [block.text for block in document.blocks] == ["Hello world"]
     assert document.coverage.covered == 1 and not document.pages[0].warnings
+
+
+def test_rotated_partial_ocr_warning_excludes_the_native_line(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import OcrRegion, PdfOcr
+
+    commands = text("Hello world", 28.8, 210) + "BT /F1 12 Tf 30 160 Td 3 Tr (Hidden) Tj ET"
+    source = pdf_bytes([commands], width=360, height=252, rotation=90)
+    # The detector extends past the end of the native line, down the rotated raster.
+    fact = OcrRegion("", 0.0, ((576, 80), (614, 80), (614, 400), (576, 400)), "empty")
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: (fact,))
+
+    document = parse_pdf(source)
+
+    (warning,) = document.pages[0].warnings
+    assert warning.feature == "pdf_ocr_empty"
+    native = page_geometry(document.blocks[0]).canonical_polygon
+    gap = page_geometry(warning).canonical_polygon
+    assert min(y for _, y in gap) > max(y for _, y in native)
+    assert max(y for _, y in gap) == pytest.approx(0.4)
 
 
 @pytest.mark.parametrize("mode,cropbox", [(3, None), (0, (0, 400, 400, 500)), (0, None)])

@@ -126,8 +126,10 @@ def remaining_gaps(fact, native, geometry, size):
     shape = Polygon(tuple((x / size.width, y / size.height) for x, y in fact.polygon))
     pieces = [shape]
     for region in native:
-        left, top, right, bottom = region.box
-        height = bottom - top
+        # Subtract in the detector's display frame, with padding based on
+        # the line height in reading orientation even for vertical raster boxes.
+        left, top, right, bottom = geometry.canonical_box(region.polygon) if geometry.rotation else region.box
+        height = region.box[3] - region.box[1]
         left, top, right, bottom = left - height * 0.4, top - height * 0.4, right + height * 0.4, bottom + height * 0.4
         # Four disjoint half-planes avoid polygons with holes, whose exterior
         # alone would put already-covered native text back into a gap locator.
