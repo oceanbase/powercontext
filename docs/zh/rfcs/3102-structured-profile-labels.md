@@ -15,6 +15,9 @@ description: "在现有 Profile 中增加可直接读取的属性，支持默认
 服务端合并为一份完整画像。业务系统可以直接赋值、锁定或解锁某个属性，无需调用模型。
 锁定和解锁都保留当前值。解锁后模型可以根据新对话继续更新。本文描述拟议能力。
 
+第一阶段通过 `.env` 或进程环境设置部署默认策略，个人策略仍可在线修改。数据库只需在 `pc_profile_policies`
+增加一个可空列，HTTP 只新增个人属性 `PATCH`。部署默认策略后续再接入统一配置管理。
+
 # 动机
 
 客户在售前说“请发短信，预算三十万元”，又在售后说“周末方便上门”。
@@ -24,34 +27,20 @@ description: "在现有 Profile 中增加可直接读取的属性，支持默认
 
 # 使用指南
 
-## 1. 设置一次默认画像策略
+## 1. 在 .env 中设置默认画像策略
 
-同一主库上的 Server 和 Worker 共用一份默认策略。管理员先查询，首次配置时会得到下面的默认值。
+第一阶段在 Server 启动时读取 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY`。不设置时保持纯文本模式。
+在已有的 `.env` 中加入下面一行即可使用 `occupation`、`communication_preference` 等内置字段。
 
-```http
-GET /v1/profile/default-policy
+```bash
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY='{"enabled":true}'
 ```
 
-```json
-{
-  "version": 0,
-  "enabled": false,
-  "attributes": true,
-  "lock_on_set": true,
-  "on_invalid_output": "block"
-}
-```
+如果售前和售后都需要联系渠道、购车预算和上门时段，用下面的完整配置替换这一行。
+同一份文件只定义一次该变量。外层单引号包住整个 JSON 对象，字符串属性只写描述即可。
 
-只要内置的 `occupation`、`communication_preference` 等字段时，提交
-`{"expected_version":0,"enabled":true}` 即可。下面以售前和售后共用的三个业务字段为例。
-两种方式任选一种，均从版本 0 开始。
-
-```http
-PUT /v1/profile/default-policy
-Content-Type: application/json
-
-{
-  "expected_version": 0,
+```bash
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY='{
   "enabled": true,
   "lock_on_set": true,
   "on_invalid_output": "block",
@@ -64,12 +53,18 @@ Content-Type: application/json
     "budget": {"description": "客户明确给出的购车预算，单位为元", "type": "integer"},
     "visit_availability": "客户明确说明的方便上门时段"
   }
-}
+}'
 ```
 
-成功返回 `200` 和完整策略，响应以 `version: 1` 替代请求中的 `expected_version`。只写描述即可定义字符串属性。
-此后通过主体双写新建的个人 Scope 从第一条消息起就使用这三个字段。每人的取值和依据各自保存。
-无需重启服务、分发文件或逐人设置。已有个人 Scope 可通过自己的画像策略启用。模型和后台调度沿用原配置。
+保留已有的数据库、模型和调度配置。单进程部署可在该文件所在目录启动服务。
+
+```bash
+powercontext server run --env-file .env
+```
+
+多实例部署要为所有 API 和后台进程提供相同的画像配置。修改后需协调重启，运行中的进程不会重新读取文件。
+以下示例使用三个自定义字段。主体双写自动新建的个人 Scope 从首条消息起跟随部署配置，
+每个人的取值和依据分开保存。已有个人 Scope 可以通过个人策略接口启用。
 
 ## 2. 将售前和售后对话写入同一个人的 Scope
 
@@ -288,14 +283,13 @@ Content-Type: application/json
 
 ## 接口与版本
 
-以下路径相对于 `/v1`。新增默认策略的 `GET`、`PUT` 和个人属性的 `PATCH`。
-现有个人策略接口扩展 `attributes`，`flush` 支持可选的 `initial_sources`，画像读取兼容 v1 和 v2。
-这些扩展由 Profile 自己提供。已有纯文本用法见[生成和审核 Scope 画像](../docs/workflows/use-profiles.md)。
+以下路径相对于 `/v1`。第一阶段只新增 `PATCH /scopes/{scope_id}/profile/attributes`。
+个人策略的 `GET` 和 `PUT` 扩展 `attributes`，`flush` 支持可选的 `initial_sources`，画像读取兼容 v1 和 v2。
+部署默认策略由启动配置提供，不提供读写部署默认策略的 HTTP 接口。
+已有纯文本用法见[生成和审核 Scope 画像](../docs/workflows/use-profiles.md)。
 
 | 操作 | 输入和权限 | 成功结果 |
 | --- | --- | --- |
-| `GET /profile/default-policy` | `server.observe` 或 `server.admin`，无请求体 | 200，返回完整默认策略及其 `version` |
-| `PUT /profile/default-policy` | `server.admin`，提交 `expected_version` 和要修改的设置 | 200，返回保存后的完整默认策略 |
 | `POST /scopes/{scope_id}/subject-sources` | 业务 Scope。必填 `subject_key`、`content`。双边写权限，新建绑定需 `server.admin` | 201，返回个人 Scope ID 和两份 Source |
 | `GET /scopes/{scope_id}/profile-policy` | 个人 Scope，`scope.read` | 200，读取策略及其 `version`。尚无策略时为 404 |
 | `PUT /scopes/{scope_id}/profile-policy` | 个人 Scope，`scope.admin` | 200，返回更新后的策略 |
@@ -310,39 +304,33 @@ Content-Type: application/json
 
 ## 配置字段与覆盖规则
 
-### 读写部署级默认策略
+### 部署配置的来源和优先级
 
-`GET /v1/profile/default-policy` 从主库读取。没有默认行时返回使用指南中的版本 0，不写库。
-读取失败时返回错误，不能把故障当成未配置。`PUT /v1/profile/default-policy` 至少提交一项设置，
-省略项保留原值，首次写入时沿用上述默认值。策略只保存规则和开关，个人取值走画像接口。
+沿用 [Server 配置加载规则](../docs/operate/configuration.md)。`server run` 默认读取当前目录的 `.env`。
+`--env-file <path>` 改用指定文件，`--no-env-file` 关闭文件加载。该策略没有单独的命令行选项。
 
-| 字段 | 请求规则 | 含义 |
+对 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY`，按 **同名进程环境变量 > 所选环境文件 > 产品默认值**
+选取一个完整的值，再解析 JSON、补齐缺省项并校验。各来源之间不合并对象。
+例如文件定义了三个业务字段，但进程环境只提供 `{"enabled":true}`，最终使用内置字段。
+要继续使用三个业务字段，应移除进程覆盖或在高优先级来源中提供完整配置。
+
+| 字段 | 缺省值 | 规则 |
 | --- | --- | --- |
-| `expected_version` | 必填，非负整数 | 首次传 `0`，之后传刚读取的默认策略版本 |
-| `enabled` | 布尔值，默认 `false` | 结构化画像总开关。关闭时保留字段表和个人选择，不改变调度或审核设置 |
-| `attributes` | 默认 `true`，或非空字段表 | `true` 使用内置集合。对象整体替换字段表。关闭用 `enabled`，此处拒绝 `false` |
-| `lock_on_set` | 布尔值，默认 `true` | 业务方执行 `set` 时默认锁定写入的键 |
-| `on_invalid_output` | 默认 `"block"`，也可选 `"skip"` | 常规结构化输出无效时保留窗口重试，或跳过实际送模窗口 |
-| `version` | 仅响应，非负整数 | 这份默认策略的版本，与个人策略版本、画像版本分别计数 |
+| `enabled` | `false` | 布尔值，控制整个部署的结构化画像，包括自定义了字段的个人 Scope。调度和审核独立设置 |
+| `attributes` | `true` | `true` 选择内置集合，非空字段表整体替换内置集合。这里不接受 `false`，暂停用 `enabled` |
+| `lock_on_set` | `true` | 布尔值，控制业务方 `set` 时是否默认锁定写入的键 |
+| `on_invalid_output` | `"block"` | 常规生成的结构化输出无效时，`"block"` 保留窗口重试，`"skip"` 跳过实际送模的窗口 |
 
-内置集合为 `name`、`occupation`、`location`、`language`、`interests` 和 `communication_preference`，均为字符串。
-例如，沿用使用指南的版本 1，只想让新赋值默认不锁定，并允许跳过无效输出，提交下面的请求。
+内置字段 `name`、`occupation`、`location`、`language`、`interests` 和 `communication_preference` 均为字符串。
+未提供变量时采用整套缺省值。显式空字符串、无效 JSON、非对象、未知成员、`null`、类型错误或无效字段定义
+都会导致启动失败，即使 `enabled=false` 也校验完整对象。错误指出变量名和出错位置，不打印配置原文，也不退回低优先级来源。
 
-```http
-PUT /v1/profile/default-policy
-Content-Type: application/json
+下面的配置只提取预算，新赋值默认不锁定，并允许跳过无效输出。要暂停后再恢复原配置，
+保留其余成员，仅切换 `enabled` 并重启。每次启动都从选定的完整对象取值，省略成员会回到缺省值。
 
-{"expected_version":1,"lock_on_set":false,"on_invalid_output":"skip"}
+```bash
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY='{"enabled":true,"attributes":{"budget":{"type":"integer","description":"购车预算，单位为元"}},"lock_on_set":false,"on_invalid_output":"skip"}'
 ```
-
-返回 `version=2`，三个字段及启用状态均保留。要暂停结构化画像，只需提交
-`{"expected_version":2,"enabled":false}`。再提交 `{"expected_version":3,"enabled":true}`
-即可按原来的三个字段恢复。要改字段表，先读出整表，编辑后传回完整的 `attributes`。
-只发 `budget` 会移除另外两个字段。传 `attributes: true` 才会改用内置集合。
-
-同一事务内校验并保存整份策略。首次插入版本为 1，后续每次成功写入版本加一。并发首次创建或同版本更新只有一次成功。
-版本冲突返回 409，重新读取后再决定是否提交。未知参数、空更新、`null`、类型错误或字段定义无效返回 422，
-指出错误位置。无权限返回 403。失败不修改值或版本。客户端不能指定 `policy_key` 或 `scope_id`。
 
 `lock_on_set` 只影响后续 `PATCH` 的 `set`。设为 `false` 时，新键不锁定，已有键维持原状态。
 同键显式的 `lock` 或 `unlock` 优先。默认开启时，解锁过的预算会在下次普通 `set` 时重新锁定。
@@ -366,7 +354,7 @@ Content-Type: application/json
 | `enum` | 选项中的一个字符串 | `"sms"` |
 
 没有隐式类型转换。例如 `"300000"` 和 `true` 都不能写入整数预算。数组和嵌套对象不作为属性值。
-共享配置和个人策略使用同一套字段校验，错误返回 422 并指出出错的键。
+部署配置和个人策略使用同一套字段校验。前者校验失败时停止启动，个人策略 `PUT` 校验失败时返回 422 并指出出错的键。
 两处均不限制字段数量，不设置字段定义的 Token 预算。
 
 ### 个人 Scope 如何选择字段
@@ -381,9 +369,11 @@ Content-Type: application/json
 | `enabled=true` | `true` | 跟随默认字段表。默认策略的 `attributes` 为 `true` 时用内置集合 |
 | `enabled=true` | 非空字段表 | 仅使用个人字段表，默认字段表变更不影响它 |
 
-`subject-sources` 自动新建个人 Scope 时，在双写事务内创建策略，记录主体键和 `attributes: true`。
-首条消息即可按当前默认策略处理，不需要双写后再补一次策略。关闭期间新建的个人 Scope 先走文本流程，
-开启后自动跟随。只保存跟随选择，不复制字段表。绑定已有 Scope 不改变其选择，升级前的旧策略保持文本模式，直至显式启用。
+`subject-sources` 自动新建个人 Scope 时，在双写事务内创建策略，记录主体键和 `attributes: true`，
+沿用 `generation_enabled=true`、`activation_mode=automatic` 和初始版本 1。只保存跟随选择，不复制字段表。
+双写成功表示消息已保存，首条消息可以在下一次调度或 `flush` 时按部署配置处理。
+关闭期间新建的个人 Scope 先走文本流程，开启后自动跟随。绑定已有 Scope 不改变其选择。
+升级前的旧策略保持文本模式，直至显式启用。
 
 管理员先读 `GET /v1/scopes/S_EXISTING/profile-policy`。假设个人策略版本为 5，
 要为该用户启用默认的三个字段并保留人工审核，提交以下请求。
@@ -407,7 +397,24 @@ Content-Type: application/json
 | `expected_version` | 是 | 首次创建策略传 `0`，已有策略传刚读到的 `version`。生成也可能更新策略版本 |
 | `attributes` | 否 | 省略时保留原选择，手动新建策略时省略等同 `false`。传 `true` 恢复跟随，非空字段表整组覆盖，`false` 关闭。拒绝 `null` |
 
-策略响应的 `attributes` 表示保存的选择，旧行未选择时返回 `false`。上例返回 `version=6` 和 `attributes: true`。
+个人策略 `GET` 和 `PUT` 都返回保存的选择。跟随时返回 `true`，不展开部署字段表。旧行未选择时返回 `false`。
+上例成功后返回 HTTP 200。
+
+```json
+{
+  "scope_id": "S_EXISTING",
+  "generation_enabled": true,
+  "activation_mode": "review_required",
+  "pending_candidate_id": null,
+  "version": 6,
+  "updated_at": "2026-12-07T10:00:00Z",
+  "attributes": true
+}
+```
+
+首次创建传 `expected_version=0`。并发创建或使用同一版本修改时只有一次成功，版本冲突返回 409，
+重新读取后再决定是否提交。个人接口不接受部署级开关。
+
 另一位用户 `S_OTHER` 的策略版本为 2，使用自动发布。下面的请求只为该用户提取上门时段。
 
 ```http
@@ -424,8 +431,9 @@ Content-Type: application/json
 }
 ```
 
-此时 `S_OTHER` 的个人策略版本为 3。假设管理员把默认字段表改为只含 `budget`，下一次生成时，
-`S_EXISTING` 只提取预算，`S_OTHER` 仍只提取上门时段。若后者的版本仍为 3，可用下面的请求恢复跟随。
+此时 `S_OTHER` 的个人策略版本为 3。假设管理员把部署字段表改为只含 `budget` 并完成统一重启。
+下一次生成时，`S_EXISTING` 只提取预算，`S_OTHER` 仍只提取上门时段。
+若后者的版本仍为 3，可用下面的请求恢复跟随。
 
 ```http
 PUT /v1/scopes/S_OTHER/profile-policy
@@ -435,7 +443,7 @@ Content-Type: application/json
 ```
 
 两人共用 `lock_on_set` 和 `on_invalid_output`。双写自动创建的策略已有版本，不能用 `expected_version=0` 覆盖。
-修改个人策略时使用当前个人版本，修改默认策略时使用默认版本。写入画像使用画像的 `ETag`，审批使用候选自身的版本。
+更改部署配置不会增加个人策略的 `version`。写入画像使用画像的 `ETag`，审批使用候选自身的版本。
 
 指定已有且无策略的 Scope 时，双写只建立或复用主体路由，不创建策略。此时个人策略 `GET` 仍返回 404。
 首次选择跟随或自定义字段时，记录唯一路由的主体键。多个主体键已指向同一 Scope 时返回 409，保留原策略。
@@ -443,16 +451,23 @@ Content-Type: application/json
 后续键不符则返回 409，两份写入都不生效。默认策略暂停期间仍检查已记录的主体键。
 群聊和归属不明的历史资料保留文本流程。
 
-### 多实例如何使用同一份策略
+### 多实例部署与配置切换
 
-同一主库只有一份默认策略。需要解析策略的新操作在执行或派发时按键读取默认策略和个人策略。
-`PATCH` 先鉴权，再查幂等回执。精确重试返回原结果。重放回执和读取历史版本都无需重新解析默认策略。
-Worker 使用派发时的值。模型调用期间不持有数据库锁，不逐字段查库。更新默认策略只写一行，无需扫描个人 Scope。
+每个 Server 启动时解析一次默认策略。API 和独立的 `background` 进程各自加载配置，子 Worker 使用父进程
+传入的已校验配置。远程客户端使用服务端配置。独立运行的 Python SDK 可通过 `RuntimeConfig.profile_default_policy`
+显式传入同一策略对象，省略时采用产品默认值，不自动查找 Server 的 `.env`。
 
-在创建个人策略、提交画像或候选、执行审批或推进游标的短事务中，原子复核相关设置与版本。
-复核必须覆盖默认行从不存在到首次创建的竞争。仅版本变化时比较实际使用的设置，个人覆盖不因无关的默认字段变化而失败。
-例如，实例 A 先把 `skip` 改为 `block`，实例 B 不能再按旧值跳过窗口。B 的 `flush` 返回 `conflict`，
-保留游标并重新读取策略。业务写入或审批的相关冲突返回 409。无法核实策略时不写入、不推进游标。
+同一主库上的各进程必须使用相同的有效策略。共用数据库不会同步环境变量。
+例如从 `skip` 切到 `block` 时，仍在运行的旧进程可能继续跳过无效结果。按以下顺序更新。
+
+1. 暂停新的画像写入和任务派发，让在途操作完成或停止，确保旧进程不会再提交。
+2. 更新所有 API 和后台实例的配置，检查是否有同名进程变量覆盖文件。按原部署方式重启并重新创建 Worker。
+3. 确认各实例使用相同设置后，恢复写入和派发。切换失败时，统一恢复原配置并重启。
+
+需要选择字段的新操作从内存取得部署默认值，结合当前个人策略确定字段。读取历史版本和重放回执无需解析当前策略。
+无需查询全局策略行、逐字段查库或改写所有个人策略。
+模型调用期间不持有数据库锁。提交画像、候选、审批或游标时，在短事务中复核权限、个人策略、画像版本和游标。
+个人策略并发变更导致本次操作不再适用时，`flush` 返回 `conflict`，业务写入或审批返回 409，保留画像和游标。
 
 ## 生成结果与处理进度
 
@@ -524,8 +539,8 @@ Worker 使用派发时的值。模型调用期间不持有数据库锁，不逐�
 | `block`（默认） | HTTP 503，`error.code` 为 `invalid_model_output`，游标仍为 2 | 本轮停止，后台沿用现有失败退避，也可稍后手动重试。下次从位置 3 开始 |
 | `skip` | HTTP 200，`status=noop`，`previous_cursor=2`、`current_cursor=3`、`processed_source_count=1` | 只消费本次送模的连续窗口，位置 4、5 仍待处理。常规生成不会自动重放位置 3 |
 
-以最终送模的窗口末位和材料数为准，不能用缩窗前的上界。`skip` 提交前同样复核权限、个人策略、
-生效配置、画像版本和游标。发生并发冲突时不能跳过。若需要补回跳过的更正，有画像时可用
+以最终送模的窗口末位和材料数为准，不能用缩窗前的上界。`skip` 使用本进程启动时的设置，
+提交前同样复核权限、个人策略、画像版本和游标。发生并发冲突时不能跳过。若需要补回跳过的更正，有画像时可用
 `Dream.revise_profile` 选取原话，无画像时可按首建条件使用 `initial_sources`。
 
 对可解析的输出，优先检查权限、锁定键和证据范围。虚构或越界引用、修改锁定键或权限失败时，
@@ -665,7 +680,7 @@ If-Match: "revision:3"
 
 先检查当前权限（无权返回 403），再按幂等键查回执。比较规范化后的操作内容及版本条件。
 只有新操作才读取 `lock_on_set` 并校验当前模式、字段定义和版本条件。
-默认值变化后，精确重试仍返回原版本及当时的锁定状态。并发重试只能提交一次。
+使用新默认值重启后，精确重试仍返回原版本及当时的锁定状态。并发重试只能提交一次。
 在同一事务中合并最新画像、记录调用方、发布并以内部 `lineage_only` Source 保存回执，
 无变化的幂等请求将回执关联到已有版本。精确重试不替换字段依据。无幂等键时，间隔一次其他写入后的重试可能重新覆盖该键。
 
@@ -773,8 +788,9 @@ Content-Type: application/json
   再用新的候选版本审批。普通驳回通过 `POST /v1/candidates/reject` 提交同样的身份和版本，另附 `reason`。
   驳回消费该窗口，保留原画像。读取候选需 `scope.read`，审核操作需 `scope.review`，沿用现有归属检查。
 - 人工替换、恢复、Dream 或 `PATCH`（含仅改变锁定状态）抢先发布时，在同一事务使待审提案失效、清除指针并保留审核历史。
-  生效配置变化也要在继续处理或决策前检查。过时审批返回 409。系统失效不推进游标，
-  普通窗口可在下一次 `flush` 重试原通话。提交前复核画像版本、生效配置、权限和游标。
+- 待审提案（含 Dream 和 `initial_sources`）随提案保存当时的结构化启用状态和实际字段定义指纹。
+  在 `flush` 返回 `review_pending` 前以及修订或审批前，按当前有效策略核对这两项，重启后也要核对。若模式或生效定义已变化，
+  在事务中使旧提案失效并清除相应指针，保留审核历史。过时审批返回 409。失效不推进游标，下一次 `flush` 可重试普通窗口。
 - 人工替换仍须提供 `If-Match`，仅提交旧格式文本不能覆盖 v2。通用编辑、审核及 Dream 不能改锁，也不能改写锁定的键。
   解锁后的修订同样遵守新证据要求。恢复历史会追加完整版本，若会回退锁定状态、取证起点、最后一次有效业务操作的回执，
   或改变锁定值、外部值及其撤回记录，则返回 409。即使锁定、解锁又锁定后数值相同，也不能恢复第一次锁定的回执。
@@ -831,50 +847,55 @@ Dream 仍需审核，不改变常规游标。
 
 ### 存储与升级
 
-仅修改 `pc_profile_policies`，新增 `policy_key` 和 `attribute_config` 两列。默认策略与个人策略共用此表，
-不新增表，不修改 `pc_scope_settings`，也无需创建特殊 Scope。以下类型以 OceanBase 的 MySQL 模式为例。
+第一阶段只给 `pc_profile_policies` 增加一个可空列。下例展示 OceanBase 的 MySQL 模式下的目标变更。
 
-| 列 | 类型与变更 | 默认策略行 | 个人策略行 |
-| --- | --- | --- | --- |
-| `policy_key` | 新增 `VARCHAR(262)`，非空主键 | 固定为 `default`，至多一行 | `scope:` 加原始 Scope ID，最长 6 + 256 个字符 |
-| `scope_id` | `VARCHAR(256)`，从主键改为可空唯一键，保留外键 | 必须为 `NULL` | 必须指向真实 Scope，每个 Scope 至多一行 |
-| `attribute_config` | 新增可空 `MEDIUMTEXT`，存储经校验的 JSON 对象 | 必填，保存 `enabled`、`attributes`、`lock_on_set` 和 `on_invalid_output` | 保存个人 `attributes` 和已知的 `subject_key`。旧行可为 `NULL` |
-| `generation_enabled` | 保留非空布尔值 | 固定 `false`，默认行不参与调度 | 个人常规生成开关 |
-| `activation_mode` | 保留 `VARCHAR(32)` | 固定 `automatic`，不参与审核判断 | `automatic` 或 `review_required` |
-| `pending_candidate_id` | 保留可空列及其与 `scope_id` 组成的候选外键 | 必须为 `NULL` | 仅指向本人的待审候选 |
-| `version` | 保留正整数 `BIGINT` | 独立递增，首次创建为 1 | 沿用个人策略并发控制 |
-| `updated_at` | 保留 `DATETIME(6)` | 默认策略提交时间 | 个人策略提交时间 |
+```sql
+ALTER TABLE pc_profile_policies
+    ADD COLUMN attribute_config MEDIUMTEXT
+    CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL;
+```
 
-写入器从行的用途和原始 ID 派生 `policy_key`，按现有标识符规则精确比较。用数据库约束保证两种行形态互斥。
-即使某个 Scope 的 ID 恰为 `default`，其策略键也是 `scope:default`。删除 Scope 仍级联删除其个人策略，默认行保留。
-调度、待审列表和个人策略查询只处理真实 Scope。默认行的 `generation_enabled=false` 与 JSON 中的 `enabled` 相互独立。
+| 列 | 类型 | 用途与变更 |
+| --- | --- | --- |
+| `scope_id` | `VARCHAR(256)` | 保留非空主键和指向 `pc_scopes` 的外键。删除 Scope 时级联删除个人策略 |
+| `generation_enabled` | 布尔值 | 保留常规生成开关 |
+| `activation_mode` | `VARCHAR(32)` | 保留 `automatic` 或 `review_required` |
+| `pending_candidate_id` | `VARCHAR(128) NULL` | 保留与 `scope_id` 组成的外键，指向 `pc_candidate_heads`，被引用的候选不能直接删除 |
+| `version` | `BIGINT` | 保留正整数个人策略版本，个人策略写入仍校验版本 |
+| `updated_at` | `DATETIME(6)` | 保留个人策略更新时间 |
+| `attribute_config` | `MEDIUMTEXT NULL` | 新增。以 JSON 保存个人 `attributes` 选择和已知的 `subject_key`。`NULL` 表示未选择 |
 
-假设刚保存使用指南中的配置，随后为 `U1` 和 `U2` 双写首条消息。以下是生成前的存储示例，默认字段表用文字简写。
+每个 Scope 至多一行。部署默认值只在进程内存中使用，不创建默认行或系统 Scope。
+不新增表、索引或外键，不改主键和已有外键，也不修改 `pc_scope_settings` 或 `pc_server_identity`。
 
-| `policy_key` | `scope_id` | `attribute_config` | `version` |
-| --- | --- | --- | --- |
-| `default` | `NULL` | 使用指南中的四项设置，包含三个字段的完整定义 | 1 |
-| `scope:S_U1` | `S_U1` | `{"attributes":true,"subject_key":"U1"}` | 1 |
-| `scope:S_U2` | `S_U2` | `{"attributes":true,"subject_key":"U2"}` | 1 |
+以下是个人策略的存储示例。在 `attribute_config` 中，调用方只能通过个人策略接口设置 `attributes`。
+服务端根据主体绑定写入 `subject_key`。
+配置和个人取值分开保存，画像正文、属性值和依据仍随 `pc_artifacts` 的画像版本保存。
+
+| `scope_id` | `attribute_config` | 启用部署配置后的行为 |
+| --- | --- | --- |
+| `S_U1` | `{"attributes":true,"subject_key":"U1"}` | 跟随部署字段表 |
+| `S_U2` | `{"attributes":true,"subject_key":"U2"}` | 使用相同定义，取值和依据独立 |
+| `S_OTHER` | `{"attributes":{"visit_availability":"客户明确说明的方便上门时段"}}` | 只提取上门时段 |
+| `S_OLD` | `NULL` | 保持文本模式，直至主动选择 |
 
 **迁移和恢复**
 
-- 按[数据库迁移流程](../docs/operate/database-migrations.md)使用累计迁移 `000`，同步两条迁移链、快照及恢复布局。
-  停写并备份后添加两列，按原 `scope_id` 回填 `policy_key`，旧行的 `attribute_config` 保持 `NULL`。
-  验证键唯一，先为 `scope_id` 增加唯一索引，将主键切到 `policy_key` 后再允许 `scope_id` 为空，校验约束和外键。
-- 升级不生成默认行，不修改旧策略的开关、版本、时间、待审关联或处理游标。核对旧行数和关联后再启用新读写器。
-  主键变更可能重建整表，需评估迁移时间与临时空间，阻止旧写入器继续写入。
-- 默认策略随整库备份恢复。个人 Scope 导出只带个人策略和 `attribute_config`，导入时按目标 Scope 派生键。
-  旧包缺失该列时按 `NULL` 处理。导入不能覆盖目标默认策略。跟随者在下次发布或审批前按目标策略重新校验。
-- `pc_artifacts`、来源关系和 Candidate 继续使用现有表。随画像版本保存 `locked`、逐键取证起点和最后有效业务回执引用，
+- 按[数据库迁移流程](../docs/operate/database-migrations.md)使用累计迁移 `000`，同步两条迁移链、快照、恢复布局和注册信息。
+  停写并备份后加列，旧行保持 `NULL`，无需回填。核对行数、主外键、开关、版本、时间、待审关联及游标后再启用新读写器。
+- 个人 Scope 导出携带本人的 `attribute_config`。旧包缺少该列时按 `NULL` 导入。
+  跟随者使用目标部署的默认值，发布或审批前按目标策略复核。个人导入和整库恢复均不携带部署环境，
+  恢复原部署时应单独恢复相同的启动配置。
+- 来源关系和 Candidate 沿用现有表。随画像版本保存 `locked`、逐键取证起点和最后有效业务回执引用，
   重启和恢复后不按当前开关重算。Markdown 仍限 256 KiB，现有存储和引用约束继续生效。
   OpenAPI、SDK、Dashboard 和历史读取同步支持两种画像格式。
 
 ## 验收场景
 
-1. 在 OceanBase 上验证默认策略首次读取为版本 0，并发创建和同版本修改各只有一次成功。
-   从另一个实例读回并派发任务。覆盖权限、无效写入、整表替换、个人覆盖与恢复跟随、首条消息、暂停和恢复。
-   两人共享字段且材料隔离。长字段表可保存，模型上下文不足时不消费材料。
+1. 验证不设置变量、内置字段、完整自定义配置、指定文件和禁用文件加载。文件中只定义联系渠道、进程中只定义预算时，
+   仅预算生效。无效的高优先级值导致启动失败。验证 API、独立后台和子 Worker 的生效配置一致，修改文件后仅重启生效。
+   在 OceanBase 上验证个人策略并发更新、权限、字段覆盖与恢复跟随、首条消息、暂停和恢复。两人共享定义且材料隔离。
+   模型上下文不足时不消费材料。
 2. 从售前和售后写入同一用户，按字段查看不同原话。错误的目标主体拒绝整个双写。多主体 Scope 启用失败时保留原策略。
 3. 只改预算时，模型省略其余键。保留原证据和时间。覆盖未知、矛盾、撤回、仅证据变化及无变化。
 4. 用错误 JSON 和错误类型分别验证 `block` 和 `skip`。两种模式均不发布部分结果或候选，只记一条脱敏 `WARN`。
@@ -885,15 +906,16 @@ Dream 仍需审核，不改变常规游标。
 6. 验证撤回后解锁及解锁配置外的键。在同一窗口内，`position <= H` 的原文不能改预算，仍可更新其他合格字段。
    覆盖解锁后重发、迟到补录与上游去重，验证按新记录的位置判断资格。待审时并发人工替换或仅改变锁，
    旧提案不能发布。重试能处理同一通话的其他字段。
-7. 在 OceanBase 上迁移含待审候选的旧策略，验证默认行唯一且不被调度，删除个人 Scope 不影响默认行。
-   检查个人导入不覆盖默认策略、全库恢复保留默认策略。验证已消费但未建档的首次生成、配置切换、旧客户端写入保护、历史恢复及升级后重启读回。
-   字段顺序变更不影响历史、依据或候选。在另一实例将 `skip` 改为 `block` 后，旧任务不能跳过失败窗口。
+7. 在 OceanBase 上迁移含待审候选的旧策略。核对旧列原值、新列 `NULL`、主键、外键及级联删除和候选删除限制。
+   覆盖新旧包导入、整库与部署配置分别恢复、已消费但未建档的首次生成、旧客户端写入保护及重启读回。
+   调整字段顺序不影响历史、依据或候选，改变生效定义后旧候选不能获批。演练排空旧任务后从 `skip` 切换至 `block`。
 8. 用带标注的真实对话核对主体归属、取值和依据。复现摘要三十万、外部预算四十万和“再加五万”的场景，
    验证外部值与回执未注入模型，预算保持原值，联系渠道正常更新。撤回后业务读取不得从摘要恢复预算。
    分别测量单字段更新与完整输出的 Token、重试次数及延迟。
 
 # 缺点
 
+第一阶段修改部署默认值需要协调重启。不同进程若加载了不同设置，同一用户可能在不同实例上得到不同的字段或失败处理结果。
 字段越多、描述越长，每次生成的输入开销越大，可容纳的对话越少。
 持续返回无效结构时，`block` 会积压该用户的材料，`skip` 可能漏掉唯一一次预算更正。
 增量输出可能遗漏应修改的属性。一个陈旧的偏好可能一直保留到明确更正或撤回。
@@ -917,6 +939,23 @@ Dream 仍需审核，不改变常规游标。
 发布前需用代表性负载测量不同字段规模下的输入开销和结构化失败率，验证不同模型对省略、撤回和冲突的处理质量。
 
 # 未来可能性
+
+## 第二阶段接入统一配置管理
+
+第一阶段可独立交付。待 [#3366 统一配置管理](https://github.com/oceanbase/powercontext/pull/3366) 落地后，
+再将部署默认策略注册为一个 `global` 参数 `profile_default_policy`。个人选择、主体绑定、审核和版本控制继续由
+`pc_profile_policies` 和个人策略接口管理。接入范围仅限部署默认值。
+
+1. 接入时为完整策略对象定义类型和校验规则，沿用上述四项设置。首次接管时把部署实际生效的配置一次性写入
+   `pc_config_parameters`，由 `pc_config_head` 管理共享配置版本。已初始化统一配置的部署也需显式导入原值。
+   不覆盖已接管的配置，导入失败时不切换配置来源。
+2. 接管成功后，按 #3366 提议的 `GET /v1/config` 和 `PUT /v1/config` 读写完整策略对象，使用 `level=global`，
+   不传 `config_id`。配置表成为唯一来源。后续重启不再用 `.env` 或进程环境变量覆盖表内值。
+   修改默认值无需批量更新个人策略。跟随者在新配置生效后使用新字段，个人覆盖继续生效。
+3. 在线生效前需明确多副本刷新和在途任务的处理规则，特别是 `skip` 切换为 `block` 时旧任务能否推进游标。
+   第一阶段不依赖配置表、在线修改接口或动态刷新能力。
+
+## 其他扩展
 
 跨用户检索由 [#3257](https://github.com/oceanbase/powercontext/pull/3257) 单独讨论，需要另行约定属性与索引的映射。
 外部事件排序、允许外部值参与推断及自动过期可按实际需求分别评审。
