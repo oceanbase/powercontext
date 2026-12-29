@@ -369,6 +369,27 @@ class Sharing:
             if grant["subscription"] != "expired":
                 await self.authority.grant(grant)
 
+    async def activate_pending_after_renewal(self, share_id):
+        rule = select(RULES).where(
+            RULES.c.target_scope_id == GRANTS.c.target_scope_id,
+            RULES.c.provider_id == self.provider_id,
+            RULES.c.family == GRANTS.c.family,
+            RULES.c.enabled == 1,
+        )
+        pending = await rows(
+            self.conn, GRANTS, GRANTS.c.share_id == share_id, GRANTS.c.subscription == "pending", rule.exists()
+        )
+        if not pending:
+            return
+        # Recipient access was confirmed before replacing the selection. Another
+        # lapsed source can still prevent the whole invitation from activating.
+        try:
+            await self.authority.sources(share_id)
+        except AccessDeniedError:
+            return
+        for grant in pending:
+            await transition(self.conn, grant, "automatic")
+
     async def replace(self, share_id, sources, expected, confirmed, renew):
         share = await self.owned(share_id)
         check_version(share, expected)
@@ -394,6 +415,8 @@ class Sharing:
                 if grant["subscription"] in ACTIVE:
                     await start_stream(self.conn, grant["grant_id"], entries[source])
         await self.advance(share, entries=json.dumps([entries[source] for source in sorted(sources)]))
+        if renew:
+            await self.activate_pending_after_renewal(share_id)
         return await self.view(share_id)
 
     async def offer(self, share_id, kind, identifier, expected, *, retain, derive_skill):

@@ -1310,6 +1310,8 @@
   "sharing_new": "新建共享",
   "sharing_create": "创建共享",
   "sharing_edit": "编辑来源",
+  "sharing_paused": "已暂停 · 暂无来源",
+  "sharing_pause_hint": "保存空清单将暂停共享。接收方保留已有副本。",
   "sharing_save": "保存来源",
   "sharing_name": "共享名称",
   "sharing_sources": "来源空间",

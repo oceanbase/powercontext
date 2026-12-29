@@ -519,6 +519,74 @@ async def test_ordinary_publication_does_not_confer_dream_use(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_renewal_activates_only_eligible_pending_projects_from_current_heads(client):
+    operator = _headers("admin")
+    admin, personal = await _bootstrap_admin(client, operator)
+    (member,) = (await client.get("/v1/my/orgs", headers=admin)).json()
+    lab = await client.post(
+        "/v1/scopes", headers=operator, json={"title": "Lab", "summary": "Benchmarks", "idempotency_key": "lab"}
+    )
+    scope = lab.json()["scope_id"]
+    assert (await _grant(client, operator, scope, member["account_id"], "scope.admin")).status_code == 201
+    read = await _grant(client, operator, scope, member["account_id"], "scope.contributor")
+    share = await create_share(client, admin, personal)
+    url = f"{ROOT}/shares/{share['share_id']}/entries"
+    entries = [*share["entries"], {"source_scope_id": scope, "family": "experience"}]
+    expanded = await client.put(
+        url, headers=admin, json={"entries": entries, "expected_version": 1, "confirmed_grant_ids": []}
+    )
+    assert expanded.status_code == 200, expanded.text
+    projects = [
+        await _create_entity(client, admin, name=name) for name in ("Active", "Waiting", "Stopped", "Unmatched")
+    ]
+    grants = [await offer(client, admin, share, project, version) for version, project in enumerate(projects, 2)]
+    assert (await subscribe(client, admin, grants[0])).status_code == 200
+    assert (await subscribe(client, admin, grants[2], False)).status_code == 200
+    assert (await _revoke(client, operator, read.json())).status_code == 200
+    for grant in grants[1:3]:
+        rule = {
+            "recipient": grant["recipient"],
+            "provider_id": member["id"],
+            "family": "experience",
+            "enabled": True,
+            "expected_version": 0,
+        }
+        assert (await client.put(f"{ROOT}/auto-subscriptions", headers=admin, json=rule)).status_code == 200
+    assert (
+        await _grant(client, operator, scope, member["account_id"], "scope.contributor", key="again")
+    ).status_code == 201
+    inbox = f"{ROOT}/share-inbox/project/{projects[1]['project_id']}"
+    waiting = (await client.get(inbox, headers=admin)).json()["grants"][0]
+    assert waiting["subscription"] == "pending" and waiting["source_status"] == "partial"
+    await write(client, admin, personal, "Already active")
+    await write(client, admin, scope, "During lapse")
+    data = {
+        "entries": entries,
+        "expected_version": 6,
+        "confirmed_grant_ids": [g["grant_id"] for g in grants],
+        "renew_source_scope_ids": [scope],
+    }
+    renewed = await client.put(url, headers=admin, json=data)
+    assert renewed.status_code == 200, renewed.text
+    states = {g["grant_id"]: g["subscription"] for g in renewed.json()["grants"]}
+    assert [states[g["grant_id"]] for g in grants] == ["manual", "automatic", "stopped", "pending"]
+    activated = (await client.get(inbox, headers=admin)).json()["grants"][0]
+    assert activated["subscription"] == "automatic" and activated["source_status"] == "available"
+    await write(client, admin, personal, "New personal")
+    await write(client, admin, scope, "New lab")
+    await copies(client, admin, projects[0]["scope_id"], 3)
+    target = projects[1]["scope_id"]
+    rows = await copies(client, admin, target, 2)
+    lessons = {
+        (await client.get(f"/v1/scopes/{target}/artifacts/experience/{row['artifact_id']}", headers=admin)).json()[
+            "content"
+        ]["lesson"]
+        for row in rows
+    }
+    assert lessons == {"New personal", "New lab"}
+
+
+@pytest.mark.anyio
 async def test_lapsed_source_role_cannot_activate_a_pending_invitation(client):
 
     operator = _headers("admin")

@@ -149,7 +149,10 @@ function edit(share) {
     el('expansion').hidden = !expanded;
     el('expand').checked = false;
     el('expand').required = !!expanded;
-    confirmAction.disabled = !picker.items.length || !el('name').value.trim();
+    const empty = !picker.items.length;
+    el('consequence').textContent = t.pause_hint;
+    el('consequence').hidden = !share || !empty;
+    confirmAction.disabled = (!share && empty) || !el('name').value.trim();
   };
   picker.on('change', check);
   el('name').oninput = check;
@@ -182,7 +185,7 @@ function shareCard(share) {
     node('h2', 'mb-0 me-auto text-break', share.name),
     button(t.edit, () => edit(share)), button(t.add, () => grant(share), 'btn btn-sm btn-outline-primary'));
   const sources = share.entries.map(entry => title(entry.source_scope_id));
-  const body = node('div', 'card-body pb-0', actions, node('p', 'mt-2 mb-3 text-secondary', sources.join(' / ')));
+  const body = node('div', 'card-body pb-0', actions, node('p', 'mt-2 mb-3 text-secondary', sources.join(' / ') || t.paused));
   if (!share.grants.length) body.append(row(t.none));
   for (const item of share.grants) {
     const name = title(item.recipient.id);

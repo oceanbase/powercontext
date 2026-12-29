@@ -1310,6 +1310,8 @@
   "sharing_new": "New share",
   "sharing_create": "Create share",
   "sharing_edit": "Edit sources",
+  "sharing_paused": "Paused · No sources",
+  "sharing_pause_hint": "Saving without sources pauses sharing. Recipients keep their existing copies.",
   "sharing_save": "Save sources",
   "sharing_name": "Share name",
   "sharing_sources": "Source workspaces",
