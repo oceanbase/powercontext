@@ -488,6 +488,43 @@ def percentile(values: list[float], percentile_: float) -> float | None:
     return ordered[lower] + (ordered[min(lower + 1, len(ordered) - 1)] - ordered[lower]) * (index - lower)
 
 
+def audit_timings(log: Path, offset: int, samples: list[Sample]) -> dict[str, Any]:
+    """Attribute complete check batches only within a drained, failure-free arm."""
+    batches = []
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        for line in stream:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get("event") != "core_context_check":
+                continue
+            timings = record.get("audit_batches_ns")
+            if record.get("status") != 200 or not isinstance(timings, list) or len(timings) != 1:
+                return {"status": "incomplete"}
+            stamps = timings[0]
+            if not isinstance(stamps, list) or len(stamps) != 4 or not all(type(t) is int for t in stamps):
+                return {"status": "incomplete"}
+            start, end, commit, returned = stamps
+            if not 0 <= start <= end <= commit <= returned:
+                return {"status": "incomplete"}
+            batches.append((start, end, commit, returned))
+    if not samples or len(batches) != 2 * len(samples) or any(s.status != "ok" for s in samples):
+        return {"status": "incomplete"}
+    execute = [(end - start) / 1e6 for start, end, _, _ in batches]
+    gap = [(commit - end) / 1e6 for _, end, commit, _ in batches]
+    exit_ms = [(returned - commit) / 1e6 for _, _, commit, returned in batches]
+    return {
+        "status": "complete",
+        "batches": len(batches),
+        "execute_ms": {f"p{p}": percentile(execute, p) for p in (50, 95, 99)},
+        "precommit_ms": {f"p{p}": percentile(gap, p) for p in (50, 95, 99)},
+        "commit_to_checkin_ms": {f"p{p}": percentile(exit_ms, p) for p in (50, 95, 99)},
+        "over_10ms": sum(ms > 10 for ms in execute),
+    }
+
+
 def summarize(samples: list[Sample], seconds: float) -> dict[str, Any]:
     released = [s.first_release_ms for s in samples if s.status == "ok" and s.first_release_ms is not None]
     return {
@@ -625,6 +662,7 @@ async def run_evaluation(args: argparse.Namespace, output: Path) -> dict[str, An
 
 
 async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
+    audit_timing = getattr(args, "audit_timing", False)
     source = args.core_source.resolve()
     fixture_class = load_fixture_class()
     gateway_revision = checkout_revision(args.gateway_source)
@@ -670,6 +708,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             "capacity_recovery": "not_run",
         },
         "config": {
+            **({"audit_timing": True} if audit_timing else {}),
             "warmup": args.warmup,
             "samples": args.samples,
             "rounds": args.rounds,
@@ -682,7 +721,8 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
         "basic_coverage": "incomplete" if set(args.sizes) != {"S", "L"} else "requested_all",
     }
     results["environment"]["formal_eligible"] = (
-        not gateway_revision["dirty"]
+        not audit_timing
+        and not gateway_revision["dirty"]
         and not core_revision["dirty"]
         and results["environment"]["gateway_build_profile"] == "release"
     )
@@ -691,6 +731,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
         request = rendered_request_body(SIZES[size])
         response = response_body(SIZES[size])
         fixture = fixture_class(
+            audit_timing=audit_timing,
             **fixture_arguments(
                 gateway_binary=gateway_binary,
                 core_source=source,
@@ -700,7 +741,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                 provider_delay_ms=20,
                 timeout_seconds=args.timeout,
                 target_binding_required=True,
-            )
+            ),
         )
         async with fixture:
             core = fixture.core_client
@@ -770,6 +811,8 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                                 monitored,
                                 args.timeout,
                             )
+                            core_log = output / f"fixture-{size}" / "core.log"
+                            offset = core_log.stat().st_size if audit_timing else 0
                             samples, seconds, resources = await batch(
                                 arm,
                                 size,
@@ -791,6 +834,8 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                                 for sample in (*warm, *samples):
                                     sample_file.write(json.dumps(asdict(sample), ensure_ascii=False) + "\n")
                             entries[arm] = summarize(samples, seconds)
+                            if audit_timing:
+                                entries[arm]["audit_timing"] = audit_timings(core_log, offset, samples)
                             entries[arm]["resources"] = resources
                             entries[arm]["warmup_attempted"] = len(warm)
                             entries[arm]["warmup_outcomes"] = dict(Counter(s.status for s in warm))
@@ -862,6 +907,16 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
     return results
 
 
+def audit_report(audit: dict[str, Any]) -> str:
+    if audit["status"] != "complete":
+        return "    - SQLite audit timing incomplete."
+    return (
+        f"    - SQLite audit batches {audit['batches']}, execute P99 {audit['execute_ms']['p99']:.3f} ms, "
+        f"over 10 ms {audit['over_10ms']}, precommit gap P99 {audit['precommit_ms']['p99']:.3f} ms, "
+        f"commit to checkin P99 {audit['commit_to_checkin_ms']['p99']:.3f} ms."
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gateway-binary", type=Path, required=True)
@@ -872,6 +927,9 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=200)
     parser.add_argument("--samples", type=int, default=2000)
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument(
+        "--audit-timing", action="store_true", help="Diagnose SQLite audit batches outside formal acceptance"
+    )
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--sizes", nargs="+", choices=("S", "L"), default=["S", "L"])
     args = parser.parse_args()
@@ -929,7 +987,9 @@ def main() -> None:
         for index, round_ in enumerate(group["rounds"], 1):
             direct, gateway = (round_["arms"][arm] for arm in ("direct", "gateway"))
             verdict = (
-                "not evaluated (smoke)"
+                "not evaluated (audit diagnostic)"
+                if args.audit_timing
+                else "not evaluated (smoke)"
                 if not round_["full_workload"]
                 else "not evaluated (dirty checkout or non-release build)"
                 if not results["environment"]["formal_eligible"]
@@ -956,6 +1016,8 @@ def main() -> None:
                     f"CPU {stats['resources']['cpu_seconds']!r} s; "
                     f"sampled peak RSS {stats['resources']['peak_rss_bytes']} bytes."
                 )
+                if args.audit_timing:
+                    lines.append(audit_report(stats["audit_timing"]))
         lines.append("")
     (args.output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(args.output / "report.md")
