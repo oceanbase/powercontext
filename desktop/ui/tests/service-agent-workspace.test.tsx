@@ -260,7 +260,9 @@ test("keeps local installation and native process actions separate from a remote
   workspace.rerender(
     <ServiceAgentWorkspace {...props} localServiceRevision={1} />,
   );
-  const localCard = screen.getByRole("region", { name: "Local service" });
+  const localCard = await screen.findByRole("region", {
+    name: "Local service",
+  });
   expect(await within(localCard).findByText("Running")).toBeTruthy();
   await user.click(
     within(localCard).getByRole("button", { name: "More actions" }),
@@ -297,7 +299,9 @@ test("keeps Stop accessible when configuration inspection fails on first load", 
       onServiceOperation={onServiceOperation}
     />,
   );
-  const card = within(screen.getByRole("region", { name: "Local service" }));
+  const card = within(
+    await screen.findByRole("region", { name: "Local service" }),
+  );
   await user.click(await card.findByRole("button", { name: "More actions" }));
   expect(
     card.queryByRole("button", { name: "Connect to local service" }),
@@ -337,7 +341,9 @@ test("keeps setup reachable after an interrupted first install", async () => {
       onServiceOperation={vi.fn()}
     />,
   );
-  const card = within(screen.getByRole("region", { name: "Local service" }));
+  const card = within(
+    await screen.findByRole("region", { name: "Local service" }),
+  );
   await card.findByText("Unregistered");
   expect(card.queryByRole("button", { name: "Repair service" })).toBeNull();
   await user.click(card.getByRole("button", { name: "Install service" }));
@@ -373,7 +379,9 @@ test.each([
         onServiceOperation={vi.fn()}
       />,
     );
-    const card = within(screen.getByRole("region", { name: "Local service" }));
+    const card = within(
+      await screen.findByRole("region", { name: "Local service" }),
+    );
     await card.findByText(
       registration === "installed" ? "Stopped" : "Unregistered",
     );
@@ -409,7 +417,9 @@ test("retries login startup detection on focus after a transient failure", async
       onServiceOperation={vi.fn()}
     />,
   );
-  const card = within(screen.getByRole("region", { name: "Local service" }));
+  const card = within(
+    await screen.findByRole("region", { name: "Local service" }),
+  );
   await card.findByText("Running");
   await user.click(card.getByRole("button", { name: "More actions" }));
   const action = { name: "Enable start at login" };
@@ -453,7 +463,9 @@ test("offers repair for a managed service and surfaces an interrupted repair on 
     onServiceOperation,
   };
   const workspace = render(<ServiceAgentWorkspace {...props} />);
-  const card = within(screen.getByRole("region", { name: "Local service" }));
+  const card = within(
+    await screen.findByRole("region", { name: "Local service" }),
+  );
   await user.click(await card.findByRole("button", { name: "More actions" }));
   await user.click(screen.getByRole("menuitem", { name: "Repair service" }));
   expect(onServiceOperation).toHaveBeenLastCalledWith({
@@ -652,7 +664,9 @@ test("explains why an unverified configuration blocks re-registration", async ()
       onServiceOperation={vi.fn()}
     />,
   );
-  const card = within(screen.getByRole("region", { name: "Local service" }));
+  const card = within(
+    await screen.findByRole("region", { name: "Local service" }),
+  );
   expect(
     await card.findByText(/cannot verify the last active configuration/i),
   ).toBeTruthy();
@@ -1825,3 +1839,64 @@ test.each([previewRemoteConnectionId, previewLocalConnectionId])(
     }
   },
 );
+
+test("marks shared addresses without merging profiles or checking the wrong one", async () => {
+  const connected = previewDesktopState(null, "zh", previewLocalConnectionId);
+  const first = connected.profiles.find(
+    (p) => p.id === previewLocalConnectionId,
+  )!;
+  const native = {
+    ...connected,
+    profiles: [
+      first,
+      {
+        ...first,
+        id: "other",
+        name: "wu",
+        endpoint: first.endpoint.replace(/\/$/, "") + "/",
+      },
+    ],
+  };
+  const check = vi.spyOn(desktopApi, "check").mockResolvedValue(native);
+  render(
+    <ServiceAgentWorkspace
+      state={native}
+      language="zh"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+    />,
+  );
+  expect(screen.getAllByText("同址配置")).toHaveLength(2);
+  expect(screen.getByText("当前连接")).toBeTruthy();
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "检查连接状态 · wu" }));
+  expect(check).toHaveBeenCalledWith("other", false);
+});
+
+test("puts the active profile first and switches only on explicit selection", async () => {
+  const connected = previewDesktopState(null, "zh", previewLocalConnectionId);
+  const first = connected.profiles.find(
+    (p) => p.id === previewLocalConnectionId,
+  )!;
+  const onActivateConnection = vi.fn();
+  render(
+    <ServiceAgentWorkspace
+      state={{ ...connected, profiles: [state.profiles[0], first] }}
+      language="zh"
+      onState={vi.fn()}
+      onActivateConnection={onActivateConnection}
+      onOpenExistingServer={vi.fn()}
+    />,
+  );
+  expect(screen.getAllByRole("region")[0].getAttribute("aria-label")).toBe(
+    first.name,
+  );
+  expect(onActivateConnection).not.toHaveBeenCalled();
+  await userEvent
+    .setup()
+    .click(
+      screen.getByRole("button", { name: /切换.*团队服务|使用.*团队服务/ }),
+    );
+  expect(onActivateConnection).toHaveBeenCalledExactlyOnceWith("team");
+});

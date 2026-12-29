@@ -961,6 +961,16 @@ export function ServiceAgentWorkspace({
   const visibleServices = savedServices.filter(
     (service) => !hiddenRemoteServiceIds.includes(service.profile.id),
   );
+  const activeId = state?.active?.connectionId;
+  visibleServices.sort(
+    (a, b) =>
+      Number(b.profile.id === activeId) - Number(a.profile.id === activeId),
+  );
+  const addressCounts = new Map<string, number>();
+  for (const { profile } of visibleServices) {
+    const key = connectionEndpointKey(profile.endpoint);
+    addressCounts.set(key, (addressCounts.get(key) ?? 0) + 1);
+  }
   const hasAnyService = displayedLocalPresent || visibleServices.length > 0;
 
   async function runManagedServiceOperation(
@@ -1459,9 +1469,20 @@ export function ServiceAgentWorkspace({
         <>
           <header className="service-agent-heading">
             <h1>{t.title}</h1>
-            <PageActionButton onClick={onOpenExistingServer}>
-              {t.connectExisting}
-            </PageActionButton>
+            <div className="service-header-actions">
+              {!model.simulated &&
+                onDeployLocal &&
+                !realLocalManaged &&
+                !managedProfile && (
+                  <Button variant="ghost" size="sm" onClick={onDeployLocal}>
+                    <Monitor aria-hidden="true" />
+                    {language === "zh" ? "安装本机服务" : "Install service"}
+                  </Button>
+                )}
+              <PageActionButton onClick={onOpenExistingServer}>
+                {t.connectExisting}
+              </PageActionButton>
+            </div>
           </header>
           <div className="service-accordion">
             {showLocalService && !managedService && (
@@ -1642,7 +1663,7 @@ export function ServiceAgentWorkspace({
             {!model.simulated &&
               onDeployLocal &&
               !managedProfile &&
-              (!realLocalManaged || managedService) && (
+              managedService && (
                 <ManagedLocalService
                   language={language}
                   service={managedService}
@@ -1656,6 +1677,11 @@ export function ServiceAgentWorkspace({
             {visibleServices.map((service) => (
               <SavedService
                 key={service.profile.id}
+                sharedAddress={
+                  (addressCounts.get(
+                    connectionEndpointKey(service.profile.endpoint),
+                  ) ?? 0) > 1
+                }
                 profile={service.profile}
                 kind={service.kind}
                 state={state}
@@ -1871,7 +1897,6 @@ const managedCopy = {
     title: "本机服务",
     type: "托管本机服务",
     setup: "安装服务",
-    setupDescription: "在此电脑上安装 PowerContext 服务。",
     connect: "连接本机服务",
     repair: "修复服务",
     repairNeeded: "服务运行时需要修复。",
@@ -1887,7 +1912,6 @@ const managedCopy = {
     title: "Local service",
     type: "Managed local service",
     setup: "Install service",
-    setupDescription: "Install the PowerContext service on this computer.",
     connect: "Connect to local service",
     repair: "Repair service",
     repairNeeded: "The service runtime needs repair.",
@@ -2129,7 +2153,7 @@ function ManagedLocalService({
 }: {
   panels: ReactNode;
   language: Language;
-  service: OpsComponents | undefined;
+  service: OpsComponents;
   current: boolean;
   loginStartChoice: boolean;
   onSetup: () => void;
@@ -2138,7 +2162,7 @@ function ManagedLocalService({
   const t = copy[language];
   const managed = managedCopy[language];
   const register =
-    service && canRegisterService(service, current) && onOperation
+    canRegisterService(service, current) && onOperation
       ? () => onOperation({ kind: "operation", operation: "register" })
       : undefined;
   return (
@@ -2146,23 +2170,20 @@ function ManagedLocalService({
       <ServiceHeader
         local
         metadata={
-          service && (
-            <ServiceMetadataCard
-              type={managed.type}
-              status={managedStatus(service, current, language)}
-              statusTone={managedStatusTone(service, current)}
-              address={service.endpoint ?? "—"}
-              labels={{
-                type: t.serviceType,
-                status: t.serviceStatus,
-                address: t.serviceAddressLabel,
-              }}
-            />
-          )
+          <ServiceMetadataCard
+            type={managed.type}
+            status={managedStatus(service, current, language)}
+            statusTone={managedStatusTone(service, current)}
+            address={service.endpoint ?? "—"}
+            labels={{
+              type: t.serviceType,
+              status: t.serviceStatus,
+              address: t.serviceAddressLabel,
+            }}
+          />
         }
         name={managed.title}
         actions={
-          service &&
           canManageService(service, current) &&
           onOperation && (
             <DropdownMenu>
@@ -2188,7 +2209,7 @@ function ManagedLocalService({
           )
         }
       />
-      {service && onOperation && (
+      {onOperation && (
         <ManagedRepairNotice
           language={language}
           service={service}
@@ -2197,47 +2218,45 @@ function ManagedLocalService({
         />
       )}
       {panels}
-      {service && current && registrationBlocked(service) && (
+      {current && registrationBlocked(service) && (
         <PageFeedback
           compact
           kind="warning"
           title={messages[language].registrationBlocked}
         />
       )}
-      {(!service ||
-        (current &&
-          !service.installationObservation &&
-          !registrationBlocked(service) &&
-          (needsInstallRecovery(service) ||
-            service.registration === "not_installed" ||
-            (!needsServiceRepair(service) &&
-              service.liveness === "live")))) && (
-        <section className="service-accordion-panel local-empty-panel">
-          <div className="service-agent-empty">
-            {!service && <p>{managed.setupDescription}</p>}
-            <Button size="sm" onClick={register ?? onSetup}>
-              {register
-                ? managed.register
-                : !service ||
-                    needsInstallRecovery(service) ||
-                    service.registration === "not_installed"
-                  ? managed.setup
-                  : managed.connect}
-            </Button>
-          </div>
-        </section>
-      )}
+      {current &&
+        !service.installationObservation &&
+        !registrationBlocked(service) &&
+        (needsInstallRecovery(service) ||
+          service.registration === "not_installed" ||
+          (!needsServiceRepair(service) && service.liveness === "live")) && (
+          <section className="service-accordion-panel local-empty-panel">
+            <div className="service-agent-empty">
+              <Button size="sm" onClick={register ?? onSetup}>
+                {register
+                  ? managed.register
+                  : needsInstallRecovery(service) ||
+                      service.registration === "not_installed"
+                    ? managed.setup
+                    : managed.connect}
+              </Button>
+            </div>
+          </section>
+        )}
     </section>
   );
 }
 
 function ServiceHeader({
   name,
+  badges,
   local,
   metadata,
   actions,
 }: {
   name: string;
+  badges?: ReactNode;
   local: boolean;
   metadata: ReactNode;
   actions?: ReactNode;
@@ -2247,7 +2266,10 @@ function ServiceHeader({
     <div className="service-accordion-header service-strip">
       <Mark aria-hidden="true" className="service-mark" />
       <div className="service-header-copy">
-        <h2>{name}</h2>
+        <div className="service-row-title">
+          <h2>{name}</h2>
+          {badges}
+        </div>
         {metadata}
       </div>
       {actions}
@@ -2335,6 +2357,7 @@ function SpaceMenuActions({
 }
 
 function SavedService({
+  sharedAddress,
   profile,
   kind,
   state,
@@ -2353,6 +2376,7 @@ function SavedService({
   onCreateSpace,
   onRenameSpace,
 }: {
+  sharedAddress: boolean;
   profile: ProfileView;
   kind: "local" | "remote";
   state: DesktopState | null;
@@ -2450,6 +2474,7 @@ function SavedService({
       {confirmation}
       <section
         className="service-connection remote-service-item"
+        data-current={state?.active?.connectionId === profile.id}
         aria-label={displayProfile.name}
       >
         <ServiceHeader
@@ -2476,8 +2501,53 @@ function SavedService({
             />
           }
           name={displayProfile.name}
+          badges={
+            <>
+              {state?.active?.connectionId === profile.id && (
+                <>
+                  <span className="service-label current">
+                    {language === "zh" ? "当前连接" : "Current"}
+                  </span>
+                  {state.active.scope?.title && (
+                    <span className="service-scope">
+                      {state.active.scope.title}
+                    </span>
+                  )}
+                </>
+              )}
+              {sharedAddress && (
+                <span className="service-label">
+                  {language === "zh" ? "同址配置" : "Shared address"}
+                </span>
+              )}
+            </>
+          }
           actions={
             <div className="service-header-actions">
+              {onActivate && state?.active?.connectionId !== profile.id && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!!busy || activationPending}
+                  aria-label={t.useConnection + " · " + displayProfile.name}
+                  onClick={onActivate}
+                >
+                  {language === "zh" ? "切换" : "Switch"}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant={
+                  state?.active?.connectionId === profile.id
+                    ? "default"
+                    : "ghost"
+                }
+                disabled={!!busy || activationPending}
+                aria-label={t.checkConnection + " · " + displayProfile.name}
+                onClick={() => void checkConnection()}
+              >
+                {language === "zh" ? "检查连接" : "Check"}
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
