@@ -47,27 +47,38 @@ class KimiProfile(StrEnum):
     FULL = "full"
 
 
-HOOKS = [
-    {"event": "SessionStart", "command": "node ./hooks/session_start.mjs", "timeout": 2},
-    {"event": "PostCompact", "command": "node ./hooks/session_start.mjs", "timeout": 2},
-    {"event": "UserPromptSubmit", "command": "node ./hooks/user_prompt_submit.mjs", "timeout": 5},
-]
-REQUIRED_FILES = (
+@dataclass(frozen=True)
+class _Hook:
+    event: str
+    path: str
+    timeout: int
+
+
+_PLUGIN_FILES = (
     "kimi.plugin.json",
     "profiles.json",
-    "shared/mcp.mjs",
-    "hooks/session_start.mjs",
+    _Hook("SessionStart", "hooks/session_start.mjs", 2),
+    _Hook("PostCompact", "hooks/session_start.mjs", 2),
     "shared/restore.mjs",
-    "hooks/user_prompt_submit.mjs",
+    "shared/mcp.mjs",
+    _Hook("UserPromptSubmit", "hooks/user_prompt_submit.mjs", 5),
     "shared/runtime.mjs",
     "shared/git-worktree.mjs",
     "shared/observations.mjs",
+    "shared/prompt-privacy.mjs",
+    "shared/recall-query.mjs",
     "scripts/doctor.mjs",
     "scripts/scope.mjs",
     "scripts/status.mjs",
     "skills/powercontext-project-context/SKILL.md",
     "skills/powercontext-project-context/references/host.md",
 )
+REQUIRED_FILES = frozenset(entry.path if isinstance(entry, _Hook) else entry for entry in _PLUGIN_FILES)
+HOOKS = [
+    {"event": entry.event, "command": f"node ./{entry.path}", "timeout": entry.timeout}
+    for entry in _PLUGIN_FILES
+    if isinstance(entry, _Hook)
+]
 
 
 def kimi_home() -> Path:

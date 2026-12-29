@@ -595,6 +595,7 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
     if probe in {ToolSurfaceProbe.KIMI_CODE_MCP, ToolSurfaceProbe.KIMI_CODE_PROMPT_HOOK}:
         plugin = root / "integrations/kimi-code/plugins/powercontext"
         manifest = json.loads((plugin / "kimi.plugin.json").read_text(encoding="utf-8"))
+        hooks = []
         if probe is ToolSurfaceProbe.KIMI_CODE_MCP:
             entry = manifest["mcpServers"]["powercontext"]
             if entry.get("url") != "http://127.0.0.1:8000/mcp":
@@ -603,21 +604,20 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
             if entry["enabledTools"] != profiles["minimal"]:
                 raise ValueError("Kimi default tools do not match its minimal profile")
             return set(profiles["full"])
-        definitions = {
-            "SessionStart": ("session_start", 2, ("SessionStart", "markRestore")),
-            "PostCompact": ("session_start", 2, ("PostCompact", "markRestore")),
-            "UserPromptSubmit": ("user_prompt_submit", 5, ("/v1/context/prepare", "/v1/sources/content", "message")),
-        }
-        expected = []
-        for event, (filename, timeout, markers) in definitions.items():
-            command = f"node ./hooks/{filename}.mjs"
-            expected.append({"event": event, "command": command, "timeout": timeout})
-            script = (plugin / f"hooks/{filename}.mjs").read_text(encoding="utf-8")
-            if not all(marker in script for marker in markers):
-                raise ValueError(f"incomplete Kimi {event} Hook")
-        if manifest.get("hooks") != expected:
+        script = (plugin / "hooks/user_prompt_submit.mjs").read_text(encoding="utf-8")
+        start = (plugin / "hooks/session_start.mjs").read_text(encoding="utf-8")
+        for event in ("SessionStart", "PostCompact"):
+            if event not in start or "markRestore" not in start or "consumeRestore" not in script:
+                raise ValueError(f"incomplete Kimi {event} recovery")
+            hooks.append({"event": event, "command": "node ./hooks/session_start.mjs", "timeout": 2})
+        expected = {"event": "UserPromptSubmit", "command": "node ./hooks/user_prompt_submit.mjs", "timeout": 5}
+        hooks.append(expected)
+        if not all(marker in script for marker in ("/v1/context/prepare", "/v1/sources/content", "message")):
+            raise ValueError("missing Kimi prompt capture or context output")
+        declared = manifest.get("hooks")
+        if not isinstance(declared, list) or len(declared) != len(hooks) or not all(hook in declared for hook in hooks):
             raise ValueError("mismatched Kimi Hook declarations")
-        return {f"kimi-code:{event}" for event in definitions}
+        return {f"kimi-code:{hook['event']}" for hook in hooks}
     if probe is ToolSurfaceProbe.ANTIGRAVITY_PROMPT_HOOK:
         return _antigravity_prompt_hook_ids(root)
     if probe is ToolSurfaceProbe.ZCODE_PROMPT_HOOK:
