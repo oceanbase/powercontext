@@ -1,0 +1,39 @@
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_fec4943ef17bd0 6-7
+src/powercontext/builtin/persistence/migrations/connections.py
+  s_0775e71aa8f89c::t_1e8571904ab733 55-56,119,160-161,174,176-183,186,189-190,197-201
+src/powercontext/builtin/persistence/migrations/mysql.py
+  s_0775e71aa8f89c::t_dc9b73e7eed51d 54-56,416-417,429-430,459,495,506-508,797-809,817-818,833,853,1383-1385,1397-1402
+src/powercontext/builtin/persistence/migrations/mysql_schema.py
+  s_0775e71aa8f89c::t_5289210fd53faa 25,29,31,36,45,170-226,558-584
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_0775e71aa8f89c::t_d01baf94489569 436,517
+src/powercontext/builtin/persistence/migrations/vector_enablement.py
+  s_0775e71aa8f89c::t_1bba624db6e21a 223,241-243
+tests/builtin/persistence/test_database_migration_connections.py
+  s_0775e71aa8f89c::t_a4172977693c81 389-438
+tests/builtin/persistence/test_mysql_migration_schema.py
+  s_0775e71aa8f89c::t_37e19d22dd48e7 40-45,893-895
+tests/builtin/persistence/test_mysql_vector_admission.py
+  s_0775e71aa8f89c::t_b0021b7358bfab 77-81,99-100,392-393,448-472
+tests/builtin/persistence/test_startup_ddl.py
+  s_0775e71aa8f89c::t_fbd5e70d8115b4 23,27-28,32,56-101,239-343
+tests/e2e/test_background_startup_admission.py
+  s_0775e71aa8f89c::t_f0215feb73c2fa 41,44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "5ad5e7918e9af9761f70e4b8a1898e1dfd11f5f2",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
