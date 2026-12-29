@@ -23,7 +23,7 @@ import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
-from powercontext.builtin.artifacts.profile.models import ProfileAttributeDetail, ProfileSnapshot
+from powercontext.builtin.artifacts.profile.models import ProfileAttributeDetail, ProfileSnapshot, ProfileWriteContent
 from powercontext.builtin.artifacts.profile.structured import (
     STRUCTURED_PROFILE_OPERATION,
     StructuredProfileOutputError,
@@ -41,7 +41,7 @@ from powercontext.builtin.runtime import composition
 from powercontext.builtin.runtime.config import GenerationRequestBudgetConfig, InferenceConfig, RuntimeConfig
 from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY, ContentSource
 from powercontext.server.logging import JsonFormatter
-from powercontext.sources import SourceMaterialization, SourceRef
+from powercontext.sources import SourceMaterialization, SourceRef, SourceSequenceLocator
 
 _FIELDS = {
     "budget": AttributeDefinition(description="Budget", type="integer"),
@@ -115,6 +115,15 @@ def test_both_model_paths_hide_external_values_and_gate_each_unlocked_key():
     assert updated.attribute_details["budget"].sources == (profile_evidence(sources[1]),)
     assert updated.attribute_details["budget"].last_receipt == previous.attribute_details["budget"].last_receipt
     assert updated.attribute_details["city"] == previous.attribute_details["city"]
+
+
+def test_reusing_candidate_evidence_keeps_the_locator_and_recomputes_the_digest():
+    source = _source(1, "Budget is 500000")
+    original = profile_evidence(source)
+    citation = original.model_copy(update={"locator": SourceSequenceLocator(sequence=1), "content_digest": "stale"})
+    edit = ProfileWriteContent(attribute_updates={"budget": 500000}, evidence={"budget": (citation,)})
+    cited = source.model_copy(update={"ref": edit.evidence["budget"][0]})
+    assert profile_evidence(cited) == original.model_copy(update={"locator": citation.locator})
 
 
 def test_incremental_evidence_refresh_conflict_and_withdrawal():

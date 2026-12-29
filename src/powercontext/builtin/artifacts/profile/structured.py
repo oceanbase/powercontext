@@ -223,7 +223,12 @@ def profile_evidence(item: StoredSource) -> ProfileEvidence:
     from powercontext.builtin.persistence.records import _content_digest, _source_content
 
     body = _source_content(item.value) if isinstance(item.value, ContentSource) else item.value.model_dump(mode="json")
-    return ProfileEvidence(**item.ref.model_dump(), content_digest=_content_digest(body))
+    return ProfileEvidence(
+        source_type=item.ref.source_type,
+        source_id=item.ref.source_id,
+        locator=item.ref.locator,
+        content_digest=_content_digest(body),
+    )
 
 
 def merge_profile(
