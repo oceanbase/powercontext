@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { PowerContextClient } from './client.ts'
+import { ServerResponseError } from './errors.ts'
 import {
   SHARED_WORKSPACE_INTEGRATION,
   workspaceIdentity,
@@ -75,7 +76,12 @@ export async function resolveScopeId(
   if (typeof scopeId !== 'string' || !scopeId.trim()) throw new Error('PowerContext returned an invalid Scope')
   const resolved = scopeId.trim()
   if (input.persistSession && !input.configuredScopeId && sessionID) {
-    await client.request('set_scope_binding', { key: sessionBindingKey(sessionID), scope_id: resolved }, signal)
+    try {
+      await client.request('set_scope_binding', { key: sessionBindingKey(sessionID), scope_id: resolved }, signal)
+    } catch (error) {
+      // A reader can use the selected Scope even when the Server forbids pinning it.
+      if (!(error instanceof ServerResponseError && error.statusCode === 403 && error.code === 'forbidden')) throw error
+    }
   }
   return resolved
 }

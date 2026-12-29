@@ -86,7 +86,7 @@ def resolve_scope_id(
 ) -> str:
     """Resolve explicit, session, workspace, then server-default binding.
 
-    With ``persist_session``, the resolved Scope is then bound to the session, unless the settings name a Scope.
+    With ``persist_session``, pin an implicit selection when the caller can manage the binding.
     With ``retry_transient``, retry the lookup once on a transport failure or HTTP 502, 503 or 504.
     """
 
@@ -119,14 +119,19 @@ def resolve_scope_id(
     if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
         raise ScopeBindingResponseError
     if persist_session and session_id is not None and settings.scope_id is None:
-        _request_json(
-            "/v1/scope-bindings",
-            {"key": session_binding_key(host, session_id), "scope_id": scope_id},
-            host=host,
-            settings=settings,
-            deadline=deadline,
-            method="PUT",
-        )
+        try:
+            _request_json(
+                "/v1/scope-bindings",
+                {"key": session_binding_key(host, session_id), "scope_id": scope_id},
+                host=host,
+                settings=settings,
+                deadline=deadline,
+                method="PUT",
+            )
+        except ScopeBindingStatusError as error:
+            # A readable Scope remains usable even when the host cannot pin the session.
+            if error.status != 403 or error.code != "forbidden":
+                raise
     return scope_id
 
 

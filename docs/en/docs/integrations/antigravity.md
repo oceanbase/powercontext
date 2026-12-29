@@ -99,6 +99,9 @@ Scope resolution uses this order:
 3. a durable workspace binding stored by PowerContext;
 4. the Server's default Scope.
 
+If automatic Session binding returns `403 forbidden`, the host uses the resolved Scope without saving a new binding.
+Without a saved Session binding, later resolution can follow a changed workspace. Explicit binding commands still report errors.
+
 Bind a known Scope to the checkout with the bundled resolver:
 
 ```bash

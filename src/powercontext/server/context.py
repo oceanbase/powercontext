@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar, Token
 
-from powercontext.builtin.authz import PrincipalRef
+from powercontext.builtin.authz import AccessAuditContext, AccessIdentityRequiredError, PrincipalRef
 from powercontext.server.authentication import AuthenticationResult
 
 _internal_bridge: ContextVar[bool] = ContextVar("powercontext_internal_bridge", default=False)
@@ -81,7 +81,26 @@ def is_internal_bridge() -> bool:
     return _internal_bridge.get()
 
 
+def require_principal() -> PrincipalRef:
+    principal = current_principal()
+    if principal is None:
+        raise AccessIdentityRequiredError
+    return principal
+
+
+def access_audit_context(operation: str) -> AccessAuditContext:
+    authentication = current_authentication()
+    return AccessAuditContext(
+        transport="mcp" if is_internal_bridge() else "http",
+        operation=operation,
+        request_id=current_request_id(),
+        actor=None if authentication is None else authentication.actor,
+        subject_groups=() if authentication is None else authentication.subject_groups,
+    )
+
+
 __all__ = [
+    "access_audit_context",
     "bind_authentication",
     "bind_internal_bridge",
     "bind_principal",
@@ -90,6 +109,7 @@ __all__ = [
     "current_principal",
     "current_request_id",
     "is_internal_bridge",
+    "require_principal",
     "reset_authentication",
     "reset_internal_bridge",
     "reset_principal",

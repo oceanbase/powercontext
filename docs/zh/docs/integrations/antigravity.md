@@ -97,6 +97,9 @@ Scope 按以下顺序解析：
 3. PowerContext 保存的持久 workspace binding；
 4. Server 的默认 Scope。
 
+自动保存 Session 绑定收到 `403 forbidden` 时，宿主沿用本次解析结果，不新增绑定。
+没有已保存的 Session 绑定时，后续解析可能随工作目录改绑而变化。手动绑定命令仍会报告错误。
+
 使用随附 resolver 将 checkout 绑定到一个已知 Scope：
 
 ```bash

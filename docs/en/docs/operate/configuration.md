@@ -424,8 +424,11 @@ be reconstructed in a child process, even when automatic schedules are disabled:
 The built-in provider supports this reconstruction. Injected providers and model objects remain usable by synchronous
 SDK/Server operations with background capabilities disabled (`ARTIFACT_PROCESSING_FAMILIES=[]`).
 
-Dream reconstructs the original requester's current permissions inside Experience/Skill Workers, and Candidate ownership
-remains with that requester. Background service Principal permissions do not replace that identity. An OceanBase split
+For every explicit Dream request, the Worker checks the original requester's current permissions before generation
+and again before committing the result. The requester retains Candidate ownership. The background service Principal
+needs no separate `scope.contribute` grant for Dream.
+
+An OceanBase split
 deployment can declare `ARTIFACT_PROCESSING_FAMILIES=["experience","skill"]` on a model-free API process and declare the same
 capabilities with model configuration on the background process; automatic schedules may reference only declared Families.
 SQLite uses `all`. Dream pins its model identity on first execution, and disabling automatic schedules does not prevent

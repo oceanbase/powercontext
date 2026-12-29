@@ -78,7 +78,7 @@
   ],
   "gateway_state": {
     "revision": "000",
-    "sqlite_fingerprint": "00eae4332c9b19d2db3de0c40e38af9fcbdc58bb09ac821b55fa1fecae22bf27"
+    "sqlite_fingerprint": "e7c1393aee8b539af5f97457e4a756727c730e1597a0e632410b6daaab06b6dd"
   },
   "sqlite_baselines": {
     "374ad3217e4dc286c3942708da52cc8262e30581e2b836bedd0c4e693f1b75bc": "r1400"
@@ -133,7 +133,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "897f72685b5b66f28659ed829cf09f8f20cc04785680a3e9bd5900e29d8ca9c3"
+      "88d32ca840b1893cce4dfdc0408fb8d2460c6fb5185daf7a45719da8b2d2d862"
     ]
   },
   "affected_objects": [
@@ -256,7 +256,18 @@
     "pc_source_runners",
     "pc_source_collect_targets",
     "ix_pc_dream_operation_list",
-    "pc_vector_backfill_state"
+    "pc_vector_backfill_state",
+    "ix_pc_invitation_codes_member",
+    "ix_pc_org_members_account",
+    "ix_pc_org_members_email",
+    "ix_pc_org_members_team",
+    "pc_invitation_codes",
+    "pc_organization_accounts",
+    "pc_organization_members",
+    "pc_organization_scope_owners",
+    "pc_organizations",
+    "pc_projects",
+    "pc_teams"
   ],
   "readiness_scope": "server",
   "retained_objects": [

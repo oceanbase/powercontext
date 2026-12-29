@@ -354,8 +354,8 @@ eligibility checks applied:
   organization, while still satisfying existing Access management permissions.
 - An administrator who creates a team or project receives `scope.admin` on its Scope; per existing role definitions,
   `scope.admin` does not imply `scope.read`.
-- When a member is activated, existing Access grants `scope.contributor` on their personal Scope and publishes it with
-  the member record.
+- When a member is activated, Access grants them `scope.admin`, `scope.contributor`, and `scope.reviewer` on their
+  personal Scope in the same transaction as the member record.
 - Sources and Artifact revisions remain owned by their Scope. Product organizations and the RFC 1345 `Organization
   Parent` edge do not substitute for each other's authorization.
 

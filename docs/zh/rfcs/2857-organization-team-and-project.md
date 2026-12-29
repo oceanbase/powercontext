@@ -314,7 +314,8 @@ Authenticated account + organization slug
 - 组织管理员只能将团队 Scope 角色授予当前团队的活跃成员（`scope.admin` 也可授予其他活跃组织管理员），将项目
   Scope 角色授予当前组织的活跃成员，且仍须满足 Access 原有的管理权限。
 - 创建团队或项目的管理员获得该 Scope 的 `scope.admin`；按现有权限定义，`scope.admin` 不隐含 `scope.read`。
-- 成员激活时，通过现有 Access 授予其个人 Scope 的 `scope.contributor`，并与成员记录一并发布。
+- 成员激活时，Access 在写入成员记录的同一事务中授予该成员个人 Scope 的 `scope.admin`、
+  `scope.contributor` 和 `scope.reviewer`。
 - Source 和 Artifact 修订版本仍归 Scope 所有，产品组织与 RFC 1345 的 `Organization Parent` 互不替代授权。
 
 ### 记忆场景的访问行为

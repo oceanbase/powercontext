@@ -36,7 +36,7 @@ from powercontext.server.dashboard.operation_outcomes import DETAIL_CONCURRENCY
 from powercontext.server.dashboard.pagination import PAGE_SIZE
 from powercontext.server.dashboard.preferences import CATALOGS
 from powercontext.sources import SourceRef
-from tests.test_dashboard import capture_source, commit_handoff, create_experience, create_scope
+from tests.test_dashboard import authenticate_as, capture_source, commit_handoff, create_experience, create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_review_reading import propose
 from tests.test_dashboard_scope_selection import _grant, _revoke
@@ -490,8 +490,10 @@ def test_tag_result_is_metadata_and_keeps_exact_content_basis(dashboard, monkeyp
         after_tags=("verified",),
     )
 
+    actor = PrincipalRef(**dashboard.get("/v1/access/me").json()["principal"])
+
     async def propose_tags():
-        principal = bind_principal(dashboard.app.state.authentication_provider._principal)
+        principal = bind_principal(actor)
         try:
             return await dashboard.app.state.application.catalog_changes.for_scope(scope).propose(
                 proposal,
@@ -682,14 +684,14 @@ def test_record_only_access_and_revocation_do_not_expose_scope_history(dashboard
     )
     params = {"scope": scope, "artifact": selected["artifact_id"], "revision": 1, "lang": "en"}
     with monkeypatch.context() as patch:
-        patch.setattr(dashboard.app.state.authentication_provider, "_principal", PrincipalRef(**reader))
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
         response = dashboard.get("/dashboard/notes", params=params)
         assert response.status_code == 200, response.text
         assert "Saved independent content." in response.text
         assert CATALOGS["en"]["outcomes_scope_unavailable"] in response.text
         assert "scope-secret-operation" not in response.text
     _revoke(dashboard, binding)
-    monkeypatch.setattr(dashboard.app.state.authentication_provider, "_principal", PrincipalRef(**reader))
+    authenticate_as(monkeypatch, dashboard.app, PrincipalRef(**reader))
     denied = dashboard.get("/dashboard/notes", params=params)
     assert denied.status_code == 403
     assert "Saved independent content." not in denied.text and "scope-secret-operation" not in denied.text

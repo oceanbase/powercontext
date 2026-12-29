@@ -28,7 +28,7 @@ from powercontext.builtin.runtime import PrepareContextRequest
 from powercontext.builtin.runtime.application import ScopedContextApplication
 from powercontext.builtin.runtime.receipt_builder import ReceiptEvidence
 from powercontext.server.context_diagnostics import diagnostic_sink
-from tests.test_dashboard import create_scope
+from tests.test_dashboard import authenticate_as, create_scope
 from tests.test_dashboard import dashboard as dashboard
 
 
@@ -354,10 +354,9 @@ def test_retained_body_reauthorizes_referenced_scope_and_completed_audit(dashboa
     assert "private reference content" in record["prepared_content"]
     reader = {"type": "user", "id": "retained-context-reader"}
     _grant(dashboard, reader, {"type": "scope", "scope_id": scope}, "scope.viewer")
-    authentication = dashboard.app.state.authentication_provider
     params = {"scope": scope, "diagnostic": record["record_id"]}
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", PrincipalRef(**reader))
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
         denied = dashboard.get("/dashboard/context-diagnostic-detail", params=params)
         assert denied.status_code == 403 and "private reference content" not in denied.text
         refused_prepare = prepare(dashboard, scope)
@@ -375,12 +374,12 @@ def test_retained_body_reauthorizes_referenced_scope_and_completed_audit(dashboa
     assert created.status_code == 201
     grant = created.json()
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", PrincipalRef(**reader))
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
         allowed = dashboard.get("/dashboard/context-diagnostic-detail", params=params)
         assert allowed.status_code == 200 and "private reference content" in allowed.text
     _revoke(dashboard, grant)
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", PrincipalRef(**reader))
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
         denied = dashboard.get("/dashboard/context-diagnostic-detail", params=params)
         assert denied.status_code == 403 and "private reference content" not in denied.text
 

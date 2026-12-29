@@ -58,6 +58,11 @@ class ScopeRelationshipError(ScopeError, ValueError):
         super().__init__(f"invalid Scope {relationship}: {issue}")
 
 
+class ScopeManagedParentError(ScopeRelationshipError):
+    def __init__(self) -> None:
+        super().__init__("parent", "organization-managed Scopes cannot have a parent")
+
+
 class ScopeBindingNotFoundError(ScopeError, LookupError):
     """Raised when no explicit, durable, or default binding can be resolved."""
 

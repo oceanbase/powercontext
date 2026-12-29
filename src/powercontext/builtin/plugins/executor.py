@@ -25,6 +25,7 @@ import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -119,13 +120,14 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
 
         security = await resources.enter_async_context(open_worker_security(spec.security, database))
 
-        async def authorize(connection) -> None:
-            if generate.scopes is not None and scope_id not in generate.scopes:
-                raise PluginWriteError("the Scope is outside the plugin's scopes")  # noqa: TRY003
-            if security is not None:
-                await security.authorize_transaction(connection, scope_id)
-
-        invocation = ScopeInvocation(assignment, authorize_transaction=authorize)
+        if generate.scopes is not None and scope_id not in generate.scopes:
+            raise PluginWriteError("the Scope is outside the plugin's scopes")  # noqa: TRY003
+        invocation = ScopeInvocation(
+            assignment,
+            authorize_transaction=None
+            if security is None
+            else partial(security.authorize_transaction, scope_id=scope_id),
+        )
         inputs = generate.inputs
         try:
             async with database.transaction() as connection:

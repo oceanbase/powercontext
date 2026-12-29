@@ -59,6 +59,7 @@ from powercontext.builtin.plugins.storage import open_plugin_resources
 from powercontext.builtin.plugins.writer import PluginArtifactWriter, PluginContractError, PluginWriteError, UserChange
 from powercontext.builtin.records import ArtifactRevisionPreconditionError, BaseValueConflictError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess
+from powercontext.builtin.runtime.processing_execution import require_unmanaged_scope
 from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND
 from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 from powercontext.errors import RevisionConflictError
@@ -229,7 +230,7 @@ class _Host:
         self.database = profile.database
         from powercontext.builtin.authz.worker import build_host_access, open_worker_security
 
-        self.access = build_host_access(spec.security, self.database)
+        self.access = await build_host_access(spec.security, self.database)
         # Upgrade writes act as the plugin itself, with the background identity the Server passes.
         self.security = await resources.enter_async_context(open_worker_security(spec.upgrade_security, self.database))
         if spec.security is not None:
@@ -293,15 +294,18 @@ class _Host:
         security = self.security
         enforced = self.access is not None
 
+        if spec.scopes is not None and scope_id not in spec.scopes:
+            raise PluginWriteError("the Scope is outside the plugin's scopes")  # noqa: TRY003
+
         async def authorize(connection: Any) -> None:
-            if spec.scopes is not None and scope_id not in spec.scopes:
-                raise PluginWriteError("the Scope is outside the plugin's scopes")  # noqa: TRY003
             if security is not None:
                 await security.authorize_transaction(connection, scope_id)
             elif enforced:
                 raise PluginWriteError(  # noqa: TRY003
                     "upgrade writes Artifacts under enforced access only with ACCESS_BACKGROUND_PRINCIPAL_ID"
                 )
+            else:
+                await require_unmanaged_scope(connection, scope_id)
 
         return PluginArtifactWriter(
             database=self.database,

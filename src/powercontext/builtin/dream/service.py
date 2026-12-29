@@ -40,6 +40,7 @@ from powercontext.builtin.artifacts.profile.models import (
 from powercontext.builtin.artifacts.prompt.models import PromptContent
 from powercontext.builtin.artifacts.skill import SkillContent
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
+from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.catalog_changes.models import CatalogChangeCandidate, CatalogChangeProposal, TagChangeProposal
 from powercontext.builtin.catalog_changes.service import CatalogChangeService
 from powercontext.builtin.dream.bindings import (
@@ -48,7 +49,12 @@ from powercontext.builtin.dream.bindings import (
     operation_spec,
     operations_for_binding,
 )
-from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator, LLMDreamGenerator
+from powercontext.builtin.dream.generation import (
+    DreamGenerationInput,
+    DreamGenerator,
+    DreamGeneratorFactory,
+    LLMDreamGenerator,
+)
 from powercontext.builtin.dream.models import (
     DREAM_PROMPT_VERSION,
     CreateDreamRunRequest,
@@ -260,7 +266,12 @@ class DreamService:
         async with self._transaction() as connection:
             return await self.repository.list(connection, scope_id, request)
 
-    async def execute(self) -> bool:  # noqa: C901 - fenced admission, fair dispatch, and bounded recovery
+    async def execute(  # noqa: C901
+        self,
+        *,
+        generator_factory: DreamGeneratorFactory | None = None,
+        authorize_sources: Callable[[AsyncConnection, str], Awaitable[None]] | None = None,
+    ) -> bool:
         """Execute one accepted Run attempt within a Supervisor Scope invocation.
 
         Returning false leaves a non-Dream invocation to the Family processor.
@@ -274,18 +285,21 @@ class DreamService:
         operations = operations_for_binding(work.binding_name)
         if not operations:
             raise ValueError("Dream operation and processing binding do not match")  # noqa: TRY003
-        async with self._transaction() as connection:
-            await self.processing.start(connection)
-            record = await self.repository.next_pending(
+
+        async def next_pending(connection: AsyncConnection) -> DreamRecord | None:
+            return await self.repository.next_pending(
                 connection,
                 work.scope_id,
                 operations,
                 through_generation=work.claimed_request_generation,
                 binding=work.binding_name,
             )
+
+        async with self.authorization_context(), self.database.transaction() as connection:
+            intent = await self.processing.start(connection)
+            record = await next_pending(connection)
             if record is None:
                 return False
-            intent = await self.processing.guard(connection)
             yield_to_sources = (
                 intent.consecutive_dream_attempts >= 4
                 and intent.dirty_generation > intent.clean_generation
@@ -298,12 +312,26 @@ class DreamService:
                 yield_to_sources = (
                     await topic_memory_processing_block(connection, work.scope_id, work.binding_name) is None
                 )
+            if yield_to_sources and authorize_sources is not None:
+                # A denied Source pass cannot acknowledge the queue or reset the fairness counter.
+                try:
+                    await authorize_sources(connection, work.scope_id)
+                except AccessDeniedError:
+                    yield_to_sources = False
             if yield_to_sources:
                 # The Source pass acknowledges this invocation. Keep the queued
                 # Dream runnable even if that pass consumes all ordinary input.
                 if intent.requested_generation == work.claimed_request_generation:
                     await self.intents.request(connection, work.scope_id, work.binding_name)
                 return False
+
+        # Cold provider setup can outlive SQLite's busy timeout. Release the write
+        # lock, then recheck the invocation and the exact run before claiming it.
+        if generator_factory is not None:
+            self.generator = await generator_factory(record.run.budget)
+        async with self._transaction() as connection:
+            if await next_pending(connection) != record:
+                raise DreamError("attempt_conflict")
             record = await self.repository.claim(
                 connection, record, model_config_id=None if self.generator is None else self.generator.config_id
             )
@@ -912,6 +940,8 @@ def _add_tokens(previous: int | None, current: int | None, *, first: bool) -> in
 
 
 def _error_code(error: Exception) -> str:
+    if isinstance(error, AccessDeniedError):
+        return "access_revoked"
     if isinstance(error, EvidenceResolutionError) and error.code in {"invalid_memory_citation", "reference_not_found"}:
         return "evidence_unavailable"
     if isinstance(error, (DreamError, EvidenceResolutionError)):

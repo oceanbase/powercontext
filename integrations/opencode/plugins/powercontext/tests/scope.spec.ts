@@ -20,6 +20,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { PowerContextClient } from '../src/client.ts'
 import { resolveScopeId } from '../src/scope.ts'
 
 type BindingInput = { binding_keys: { integration: string; kind: string; external_id: string }[] }
@@ -161,5 +162,25 @@ describe('Scope binding', () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Automatic session binding', () => {
+  it.each([
+    [403, 'forbidden', true],
+    [403, 'other', false],
+    [401, 'unauthorized', false],
+    [503, 'unavailable', false],
+  ] as const)('handles HTTP %i %s when persisting a readable Scope', async (status, code, optional) => {
+    const client = new PowerContextClient({
+      baseUrl: 'http://127.0.0.1:8000',
+      requestTimeoutMs: 1000,
+      fetch: async (url) => String(url).endsWith('/resolve')
+        ? Response.json({ scope_id: 'scope-a' })
+        : Response.json({ error: { code, message: 'Cannot pin' } }, { status }),
+    })
+    const result = resolveScopeId(client, { sessionID: 'active', persistSession: true })
+    if (optional) await expect(result).resolves.toBe('scope-a')
+    else await expect(result).rejects.toMatchObject({ statusCode: status, code })
   })
 })
