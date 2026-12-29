@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import plistlib
 import shlex
 import shutil
 import sqlite3
@@ -179,11 +180,47 @@ sys.addaudithook(audit)
     assert before == {file: file.stat().st_mtime_ns for file in home.rglob("*")}
 
 
-@pytest.mark.parametrize("broken", ["xml", "cycle", "date", "encoding", "key"])
-def test_broken_codex_app_plist_does_not_abort_other_host(
-    home: Path, monkeypatch: pytest.MonkeyPatch, broken: str
-) -> None:
+@pytest.fixture
+def mac_applications(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (home / ".local/bin/codex").unlink()
+    monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_PREFIXES", ())
+    monkeypatch.setattr(agents.agent_hosts.sys, "platform", "darwin")
+    applications = home / "system/Applications"
+    monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_APPLICATIONS", applications)
+    return applications
+
+
+@pytest.mark.parametrize("first_has_cli", [False, True])
+def test_codex_uses_newest_runnable_bundle(home: Path, mac_applications: Path, first_has_cli: bool) -> None:
+    _codex(home)
+
+    def install(folder: Path, name: str, release: str, executable: bool = True) -> Path:
+        contents = folder / name / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps({
+                "CFBundleIdentifier": "com.openai.codex",
+                "CFBundleShortVersionString": release,
+            })
+        )
+        cli = contents / "Resources/codex"
+        if executable:
+            _write(cli, "#!/bin/sh\nexit 1")
+            cli.chmod(0o700)
+        return cli
+
+    install(home / "Applications", "Codex.app", "26.9.10", first_has_cli)
+    install(mac_applications, "Codex.app", "26.9.15")
+    newest = install(mac_applications, "ChatGPT.app", "26.10.1")
+    status = agents.discover(["codex"])["hosts"][0]
+    assert status["host_version"] == "26.10.1"
+    assert agents.revalidate_instance("codex", status["instance_ref"]).executable == newest
+    newest.unlink()
+    assert agents.discover(["codex"])["hosts"][0]["host_version"] == "26.9.15"
+
+
+@pytest.mark.parametrize("broken", ["xml", "cycle", "date", "encoding", "key"])
+def test_broken_codex_app_plist_does_not_abort_other_host(home: Path, mac_applications: Path, broken: str) -> None:
     plist = home / "Applications/Codex.app/Contents/Info.plist"
     if broken == "cycle":
         plist.parent.mkdir(parents=True)
@@ -203,8 +240,6 @@ def test_broken_codex_app_plist_does_not_abort_other_host(
     binary.chmod(0o700)
     _codex(home)
     _minimax(home)
-    monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_PREFIXES", ())
-    monkeypatch.setattr(agents.agent_hosts.sys, "platform", "darwin")
 
     codex, minimax = agents.discover()["hosts"]
 
@@ -215,11 +250,8 @@ def test_broken_codex_app_plist_does_not_abort_other_host(
 
 
 @pytest.mark.parametrize("app", ["Codex.app", "ChatGPT.app"])
-def test_codex_embedded_cli_is_found_only_inside_the_app(home: Path, monkeypatch: pytest.MonkeyPatch, app: str) -> None:
-    (home / ".local/bin/codex").unlink()
+def test_codex_embedded_cli_is_found_only_inside_the_app(home: Path, mac_applications: Path, app: str) -> None:
     _codex(home)
-    monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_PREFIXES", ())
-    monkeypatch.setattr(agents.agent_hosts.sys, "platform", "darwin")
     contents = home / "Applications" / app / "Contents"
     _write(
         contents / "Info.plist",
@@ -379,6 +411,27 @@ def test_revalidate_rejects_replaced_root_and_ambiguous_cache(home: Path) -> Non
         agents.revalidate_instance("codex", current["instance_ref"])
 
 
+@pytest.mark.parametrize("hosts", [["codex", "minimax"], ["minimax", "codex"]])
+@pytest.mark.parametrize("use_private", [False, True])
+def test_empty_minimax_database_preserves_host_isolation(home: Path, hosts: list[str], use_private: bool) -> None:
+    _codex(home)
+    root = _minimax(home)
+    if not use_private:
+        (root / "mcp.json").unlink()
+    db = root / "v2/sqlite/runtime-state.sqlite"
+    db.parent.mkdir(parents=True)
+    sqlite3.connect(db).close()
+    reply = _launch(home, protocol.canonical(_REQUEST | {"hosts": hosts}))
+    by_host = {item["host_id"]: item for item in reply["hosts"]}
+    assert by_host["codex"]["integration_status"] == "configured"
+    minimax = by_host["minimax"]
+    assert minimax["plugin_enabled"] is None
+    assert minimax["integration_status"] == ("configured" if use_private else "needs_repair")
+    if not use_private:
+        assert minimax["diagnostic_code"] == "plugin_state_unknown"
+    assert db.read_bytes() == b"" and list(db.parent.iterdir()) == [db]
+
+
 @pytest.mark.parametrize("disabled", [True, False])
 def test_closed_wal_database_reports_minimax_plugin_state_without_side_effects(home: Path, disabled: bool) -> None:
     if not hasattr(sqlite3.Connection, "deserialize"):
@@ -445,6 +498,47 @@ def test_redacted_credential_status(home: Path, expected: str) -> None:
     assert status["integration_status"] == ("configured" if expected == "configured" else "needs_repair")
     target = agents.revalidate_instance("codex", status["instance_ref"])
     assert target.credential_file == (path if expected == "configured" else None)
+
+
+@pytest.mark.parametrize(
+    ("native", "stored", "usable"),
+    [
+        ("https://SERVICE.example/Team-a/mcp/", _ENDPOINT, False),
+        ("https://service.example:443/Team-a/mcp", _ENDPOINT, False),
+        ("https://SERVICE.example:443/Team-a/mcp/", "https://SERVICE.example:443/Team-a/", True),
+        (_ENDPOINT + "/mcp/", _ENDPOINT, True),
+        (_ENDPOINT + "/mcp/", _ENDPOINT.lower(), False),
+        (_ENDPOINT + "/mcp/mcp/", _ENDPOINT + "/mcp", False),
+    ],
+)
+def test_codex_discovery_matches_the_bundled_header_helper(home: Path, native: str, stored: str, usable: bool) -> None:
+    root = _codex(home, helper=True)
+    plugin = next(root.rglob(".mcp.json")).parent
+    shutil.copytree(
+        _INTEGRATIONS / "codex/plugins/powercontext",
+        plugin,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns(".mcp.json", ".venv", "__pycache__", "hooks", ".codex-plugin"),
+    )
+    config = json.loads((plugin / ".mcp.json").read_bytes())
+    config["mcpServers"]["powercontext"]["url"] = native
+    _write(plugin / ".mcp.json", config)
+    path = root / "powercontext/credentials.json"
+    _write(path, {"version": 1, "authorization": "Bearer secret", "server_url": stored})
+    path.chmod(0o600)
+    helper = subprocess.run(
+        [sys.executable, "-B", str(plugin / "mcp_headers.py"), "--credential-file", str(path)],
+        cwd=home,
+        env={"HOME": str(home), "PATH": ""},
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    assert ("Authorization" in json.loads(helper.stdout)) is usable
+    status = _launch(home)["hosts"][0]
+    assert status["credential_status"] == ("configured" if usable else "url_mismatch")
+    assert status["integration_status"] == ("configured" if usable else "needs_repair")
+    assert agents.revalidate_instance("codex", status["instance_ref"]).credential_file == (path if usable else None)
 
 
 def test_saved_credential_requires_a_native_binding(home: Path) -> None:
@@ -619,18 +713,23 @@ def test_cyclic_npm_metadata_does_not_abort_discovery(home: Path) -> None:
 
 
 @pytest.mark.parametrize("runtime", [".npm-global", ".local", "brew"])
-def test_npm_codex_revalidates_node_without_shell_path(
-    home: Path, monkeypatch: pytest.MonkeyPatch, runtime: str
+@pytest.mark.parametrize(
+    ("host", "binary", "package", "entry"),
+    [("codex", "codex", "@openai/codex", "bin/codex.js"), ("minimax", "mcode", "@minimax-ai/code", "cli.js")],
+)
+def test_npm_launcher_revalidates_node_without_shell_path(
+    home: Path, monkeypatch: pytest.MonkeyPatch, runtime: str, host: str, binary: str, package: str, entry: str
 ) -> None:
-    _codex(home)
-    (home / ".local/bin/codex").unlink()
+    (_codex if host == "codex" else _minimax)(home)
+    (home / ".local/bin" / binary).unlink()
     prefix = home / ".npm-global"
-    script = prefix / "lib/node_modules/@openai/codex/bin/codex.js"
+    module = prefix / "lib/node_modules" / package
+    script = module / entry
     _write(script, "#!/usr/bin/env node\n")
     script.chmod(0o700)
     (prefix / "bin").mkdir()
-    (prefix / "bin/codex").symlink_to(script)
-    _write(script.parents[1] / "package.json", {"name": "@openai/codex", "version": "0.174.0"})
+    (prefix / "bin" / binary).symlink_to(script)
+    _write(module / "package.json", {"name": package, "version": "0.174.0"})
     monkeypatch.setattr(agents.agent_hosts, "_SYSTEM_PREFIXES", (home / "brew",))
     monkeypatch.setenv("PATH", str(home / "untrusted"))
     outside = home / "untrusted/node"
@@ -642,17 +741,17 @@ def test_npm_codex_revalidates_node_without_shell_path(
     _write(target, '#!/bin/sh\necho executed > "$HOME/unexpected"\n')
     target.chmod(0o700)
     node.symlink_to(target)
-    status = agents.discover(["codex"])["hosts"][0]
+    status = agents.discover([host])["hosts"][0]
     assert status["host_version"] == "0.174.0"
-    instance = agents.revalidate_instance("codex", status["instance_ref"])
+    instance = agents.revalidate_instance(host, status["instance_ref"])
     assert instance.executable == script and instance.node == target
     assert not (home / "unexpected").exists()
     node.unlink()
     node.symlink_to(outside)
-    current = agents.discover(["codex"])["hosts"][0]
+    current = agents.discover([host])["hosts"][0]
     assert current["install_state"] == "installed" and not current["supported_actions"]
     with pytest.raises(protocol.OpsError, match="instance_changed"):
-        agents.revalidate_instance("codex", status["instance_ref"])
+        agents.revalidate_instance(host, status["instance_ref"])
 
 
 def test_symlinked_root_is_never_a_second_managed_configuration(home: Path) -> None:
