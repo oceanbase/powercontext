@@ -1315,7 +1315,7 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
 
 
 @asynccontextmanager
-async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource lifetimes stay together.
+async def open_builtin_contexts(
     config: BuiltinConfig,
     *,
     candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
@@ -1390,19 +1390,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                         recovery=_archive_recovery,
                     )
                 else:
-                    await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
-                    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    await ensure_skill_distribution_schema(connection)
-                    await ensure_topic_memory_tag_schema(connection)
-                    await ensure_scope_search_schema(connection)
-                    await ensure_artifact_revision_metadata_schema(connection)
-                    await ensure_portable_timestamp_precision(connection, BUILTIN_TABLES)
-                    await _initialize_unmanaged_projections(
+                    await _bootstrap_unmanaged_runtime_storage(
                         connection,
+                        config,
                         atomic_index,
-                        topic_index,
                         experience_index,
                         experience_vectors,
+                        topic_index,
                         worker=_topic_memory_worker,
                         recovery=_archive_recovery,
                     )
@@ -1466,9 +1460,8 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
     experience_vectors = None if embedding_profile is None else OceanBaseExperienceVectorIndex(embedding_profile)
     topic_index = OceanBaseTopicMemoryIndex(embedding_profile)
     atomic_index = OceanBaseAtomicMemoryIndex(embedding_profile)
-    tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
-    if experience_vectors is not None:
-        tables += experience_vectors.tables
+    experience_tables = () if experience_vectors is None else experience_vectors.tables
+    tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables + experience_tables
     if isinstance(database, OceanBaseConfig):
         from powercontext.builtin.persistence.oceanbase.profile import OceanBaseProfile
 
@@ -1497,19 +1490,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     recovery=_archive_recovery,
                 )
             else:
-                await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
-                await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                await ensure_skill_distribution_schema(connection)
-                await ensure_topic_memory_tag_schema(connection)
-                await ensure_scope_search_schema(connection)
-                await ensure_artifact_revision_metadata_schema(connection)
-                await ensure_portable_timestamp_precision(connection, BUILTIN_TABLES)
-                await _initialize_unmanaged_projections(
+                await _bootstrap_unmanaged_runtime_storage(
                     connection,
+                    config,
                     atomic_index,
-                    topic_index,
                     experience_index,
                     experience_vectors,
+                    topic_index,
                     worker=_topic_memory_worker,
                     recovery=_archive_recovery,
                 )
@@ -1563,34 +1550,6 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             yield contexts
 
 
-async def _initialize_unmanaged_projections(
-    connection: AsyncConnection,
-    atomic: AtomicMemoryIndex,
-    topic: TopicMemoryIndex,
-    experience: ExperienceIndex,
-    experience_vectors: ExperienceVectorIndex | None,
-    *,
-    worker: bool,
-    recovery: bool,
-) -> None:
-    """Initialize standalone search indexes in the same order on every backend."""
-    # Topic children reuse the parent's Memory and Experience schema. Rebuilding FTS
-    # in every child would also take the shared SQLite write lock once per Window.
-    if not worker:
-        await _initialize_atomic_memory_authority(connection)
-        await atomic.initialize(connection)
-        await refresh_lexical_projections(connection, atomic.table if atomic.table in atomic.tables else None)
-        await ensure_artifact_head_searchable_text(connection)
-        await assert_atomic_memory_migration_ready(connection)
-        await experience.initialize(connection)
-        if experience_vectors is not None:
-            await experience_vectors.initialize(connection)
-    indexes = (
-        (atomic,) if experience_vectors is None or experience_vectors.profile is None else (atomic, experience_vectors)
-    )
-    await _validate_current_projections(connection, topic, *indexes, worker=worker, recovery=recovery, managed=False)
-
-
 async def _load_vector_readiness(contexts, *, managed):
     from powercontext.builtin.persistence.vector_backfill import (
         VECTOR_FAMILIES,
@@ -1627,6 +1586,47 @@ async def _contexts_lifecycle(contexts: RelationalContexts, /, *, recovery: bool
         await contexts.aclose_usage_recorder()
 
 
+async def _bootstrap_unmanaged_runtime_storage(
+    connection: AsyncConnection,
+    config: BuiltinConfig,
+    atomic_index: AtomicMemoryIndex,
+    experience_index: ExperienceIndex,
+    experience_vectors: ExperienceVectorIndex | None,
+    topic_index: TopicMemoryIndex,
+    *,
+    worker: bool,
+    recovery: bool,
+) -> None:
+    await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
+    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
+    await ensure_skill_distribution_schema(connection)
+    await ensure_topic_memory_tag_schema(connection)
+    await ensure_scope_search_schema(connection)
+    await ensure_artifact_revision_metadata_schema(connection)
+    await ensure_portable_timestamp_precision(connection, BUILTIN_TABLES)
+    pending = await _archive_restore_pending(connection, worker=worker, recovery=recovery)
+    # A Topic child reuses its parent's schema. It never reads or
+    # writes Memory/Experience projections; rebuilding their FTS
+    # indexes here would take the shared SQLite write lock once
+    # per Window. Normal runtime startup retains index recovery.
+    if not worker:
+        await _initialize_atomic_memory_authority(connection)
+        await atomic_index.initialize(connection)
+        if not pending:
+            await atomic_index.validate_current(connection)
+        await refresh_lexical_projections(
+            connection, atomic_index.table if atomic_index.table in atomic_index.tables else None
+        )
+        await ensure_artifact_head_searchable_text(connection)
+        await assert_atomic_memory_migration_ready(connection)
+        await experience_index.initialize(connection)
+        if experience_vectors is not None:
+            await experience_vectors.initialize(connection)
+            if not pending and experience_vectors.profile is not None:
+                await experience_vectors.validate_current(connection)
+    await _initialize_archive_aware_topics(connection, topic_index, worker=worker, pending=pending)
+
+
 async def _validate_managed_runtime_storage(
     connection: AsyncConnection,
     config: BuiltinConfig,
@@ -1656,23 +1656,13 @@ async def _validate_managed_runtime_storage(
     )
     with admit_pending_vectors(pending):
         await atomic_index.validate_current(connection)
-        await _validate_current_projections(
-            connection,
-            topic_index,
-            worker=worker,
-            recovery=recovery,
-            managed=True,
+        restore_pending = await _archive_restore_pending(connection, worker=worker, recovery=recovery)
+        await _initialize_archive_aware_topics(
+            connection, topic_index, worker=worker, pending=restore_pending, validate_only=True
         )
 
 
-async def _validate_current_projections(
-    connection: AsyncConnection,
-    topic: TopicMemoryIndex,
-    *indexes: AtomicMemoryIndex | ExperienceVectorIndex,
-    worker: bool,
-    recovery: bool,
-    managed: bool,
-) -> None:
+async def _archive_restore_pending(connection: AsyncConnection, *, worker: bool, recovery: bool) -> bool:
     """Only archive recovery may open an unfinished projection set to rebuild it."""
     pending = await connection.scalar(
         select(PORTABLE_RESTORE_RECEIPTS_TABLE.c.bundle_id)
@@ -1683,25 +1673,28 @@ async def _validate_current_projections(
         from powercontext.builtin.portability import BundleRecoveryRequiredError
 
         raise BundleRecoveryRequiredError()
+    return bool(pending)
+
+
+async def _initialize_archive_aware_topics(
+    connection: AsyncConnection, index: TopicMemoryIndex, *, worker: bool, pending: bool, validate_only: bool = False
+) -> None:
     if pending:
-        if managed:
+        if validate_only:
             from powercontext.builtin.persistence.migrations.models import MigrationError
             from powercontext.builtin.persistence.migrations.vector_profile import read_embedding_profile
 
             stored = await connection.run_sync(read_embedding_profile)
-            if stored != topic.capabilities.embedding_profile:
+            if stored != index.capabilities.embedding_profile:
                 raise MigrationError(
                     "embedding_profile_mismatch", "Archive recovery must use the managed vector profile."
                 )
         else:
-            await topic.initialize(connection)
-        return
-    if not worker:
-        for index in indexes:
-            await index.validate_current(connection)
-    await TopicMemoryRepository(index=topic).initialize(
-        connection, configure_retrieval_shape=not worker, validate_only=managed
-    )
+            await index.initialize(connection)
+    else:
+        await TopicMemoryRepository(index=index).initialize(
+            connection, configure_retrieval_shape=not worker, validate_only=validate_only
+        )
 
 
 _GENERATION_PROMPT_KEYS = (
