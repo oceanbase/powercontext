@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { Failure, isScopeId, loadSettings, profileTools, request, resolveScope, workspaceKeys } from '../shared/runtime.mjs'
+import { Failure, isScopeId, loadSettings, profileTools, request, resolveScope, bindingKeys } from '../shared/runtime.mjs'
 import { discoverTools } from '../shared/mcp.mjs'
 import { parseArgs } from 'node:util'
 import { queryObservations } from '../shared/observations.mjs'
@@ -44,7 +44,7 @@ if (settings) {
   try {
     scopeId = await resolveScope(settings, AbortSignal.timeout(1500), input)
     checks.scope = { status: 'ok', detail: 'Current Scope is accessible.',
-      checks: { scope_id: scopeId, selection: settings.scopeId ? 'explicit' : 'workspace_or_default' } }
+      checks: { scope_id: scopeId, selection: settings.scopeId ? 'explicit' : input.session_id === undefined ? 'workspace_or_default' : 'session_workspace_or_default' } }
   } catch (error) { checks.scope = result(error) }
   if (values.mcp) {
     try { checks.mcp_discovery = await discoverTools(settings, profileTools(settings.profile)) }
@@ -56,12 +56,14 @@ if (settings) {
     } else {
       const keySignal = AbortSignal.timeout(1500)
       let keyProbeFailed = false
-      for (const candidate of workspaceKeys(input.cwd)) {
+      for (const candidate of bindingKeys(input)) {
         try {
           const { status, value } = await request(settings, 'POST', '/v1/scope-bindings/resolve',
             { explicit_scope_id: null, binding_keys: [candidate], allow_default: false }, keySignal)
           if (status === 200 && isScopeId(value.scope_id)) {
-            checks.scope.checks.matched_key = `${candidate.integration}:${candidate.kind}:${candidate.external_id}`
+            if (value.scope_id !== scopeId) { keyProbeFailed = true; break }
+            checks.scope.checks.matched_key = candidate.kind === 'session' ? 'kimi-code:session' :
+              `${candidate.integration}:${candidate.kind}:${candidate.external_id}`
             break
           }
         } catch (error) {

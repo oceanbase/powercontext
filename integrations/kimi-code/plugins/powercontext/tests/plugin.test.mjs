@@ -139,17 +139,18 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
       { env: scriptEnvironment(environment), windowsHide: true }).catch(error => error)
     return { exit_code: result.code ?? 0, ...JSON.parse(result.stdout) }
   }
-  async function scope(action, scopeId, cwd = workspace) {
+  async function scope(action, scopeId, cwd = workspace, session) {
     const args = [join(installed, 'scripts/scope.mjs'), action]
     if (cwd !== null) args.push('--cwd', cwd)
+    if (session !== undefined) args.push('--session-id', session)
     if (scopeId !== undefined) args.push('--scope-id', scopeId)
     const result = await promisify(execFile)(process.execPath, args,
       { env: scriptEnvironment(), windowsHide: true }).catch(error => error)
     return { exit_code: result.code ?? 0, ...JSON.parse(result.stdout) }
   }
-  async function doctor(cwd = workspace, mcp = false, environment = {}, runtime = false) {
+  async function doctor(cwd = workspace, mcp = false, environment = {}, runtime = false, session) {
     const result = await promisify(execFile)(process.execPath, [join(installed, 'scripts/doctor.mjs'), '--cwd', cwd,
-      ...(mcp ? ['--mcp'] : []), ...(runtime ? ['--runtime'] : [])], { env: scriptEnvironment(environment), windowsHide: true })
+      ...(session ? ['--session-id', session] : []), ...(mcp ? ['--mcp'] : []), ...(runtime ? ['--runtime'] : [])], { env: scriptEnvironment(environment), windowsHide: true })
     return JSON.parse(result.stdout)
   }
   return { captures, requests, invoke, installed, home, workspace, status, scope, doctor }
@@ -600,7 +601,7 @@ test('workspace bindings route Hooks and doctor while explicit Scope still overr
       reply(res, { cleared: bindings.delete(body.key.external_id) })
     },
     '/v1/scope-bindings/resolve': (_req, res, body) => {
-      reply(res, { scope_id: body.explicit_scope_id ?? bindings.get(body.binding_keys[0]?.external_id) ?? 'scope-default' })
+      reply(res, { scope_id: body.explicit_scope_id ?? body.binding_keys.map(key => bindings.get(key.external_id)).find(Boolean) ?? 'scope-default' })
     },
   }, { scope_id: null })
   assert.equal((await f.scope('resolve')).scope_id, 'scope-default')
@@ -617,6 +618,25 @@ test('workspace bindings route Hooks and doctor while explicit Scope still overr
     assert.equal((await f.status('session-test', cwd)).scope_id, scopeId)
     assert.equal((await f.doctor(cwd)).checks.scope.checks.scope_id, scopeId)
   }
+  const session = 'private-kimi-session'
+  const invalid = await f.scope('unbind', undefined, f.workspace, ' ')
+  assert.equal(invalid.code, 'invalid_session')
+  assert.equal((await f.scope('bind', 'scope-session', f.workspace, session)).bound_scope_is_current, true)
+  assert.equal((await f.scope('resolve')).scope_id, 'scope-first')
+  const report = await f.doctor(f.workspace, false, {}, true, session)
+  assert.equal(report.checks.scope.checks.scope_id, 'scope-session')
+  assert.equal(report.checks.scope.checks.matched_key, 'kimi-code:session')
+  assert.ok(!JSON.stringify(report).includes(session))
+  const submit = session_id => f.invoke({ cwd: f.workspace, session_id, hook_event_name: 'UserPromptSubmit', prompt })
+  assert.match((await submit(session)).output.message, /scope-session/)
+  assert.equal(f.captures.at(-1).scope_id, 'scope-session')
+  await submit('independent')
+  assert.equal(f.captures.at(-1).scope_id, 'scope-first')
+  const count = f.captures.length
+  assert.equal((await submit(' ')).stdout, '')
+  assert.equal(f.captures.length, count)
+  assert.equal((await f.scope('unbind', undefined, f.workspace, session)).scope_id, 'scope-first')
+  assert.equal((await f.scope('resolve')).scope_id, 'scope-first')
   const aliasParent = join(f.workspace, '..', 'alias-parent')
   await mkdir(aliasParent)
   const alias = join(aliasParent, 'workspace-alias')
@@ -706,6 +726,7 @@ test('a linked Git worktree uses its checkout binding until it binds its own', a
   assert.equal(f.captures.at(-1).scope_id, 'scope-checkout')
   const resolved = f.requests.filter(item => item.path === '/v1/scope-bindings/resolve').at(-1)
   assert.deepEqual(resolved.body.binding_keys, [
+    { integration: 'kimi-code', kind: 'session', external_id: 'session-test' },
     { integration: 'shared', kind: 'workspace', external_id: hash(worktreeRoot) },
     { integration: 'kimi-code', kind: 'workspace', external_id: hash(worktree) },
     { integration: 'shared', kind: 'workspace', external_id: hash(checkoutRoot) },

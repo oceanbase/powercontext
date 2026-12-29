@@ -74,9 +74,17 @@ powercontext doctor kimi-code --cwd /绝对路径/项目 --json
 node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" unbind --cwd /绝对路径/项目
 ```
 
+工作区模式下，给脚本传入 `--session-id` 可单独绑定、解析或解绑一个会话。绑定键为 `kimi-code` / `session`，外部标识为宿主提供的精确会话 ID。此操作保留共享工作区绑定，省略该参数时操作工作区。MCP 调用只使用本轮的绑定元数据。修改绑定不会清除 Kimi 已保存的历史，切换隔离项目时请开启新会话。网关提供方的静态 Scope 请求头不会跟随会话绑定变化。
+
+```bash
+node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" bind --cwd "$PWD" --session-id "$SESSION_ID" --scope-id "$SCOPE_ID"
+powercontext doctor kimi-code --runtime --cwd "$PWD" --session-id "$SESSION_ID" --json
+node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" unbind --cwd "$PWD" --session-id "$SESSION_ID"
+```
+
 变更模式后请开启新 Kimi 会话。显式 `--scope-id` 与 `--workspace-scope` 互斥（首次安装须指定其一，更新时均省略则保留当前模式）。
 
-Hook、Scope 脚本与 `doctor` 共用 Server 解析顺序：`显式 Scope -> 工作区绑定 -> Server 默认 Scope`。目标缺失或不可用时直接报错，客户端不会自动新建或改用其他 Scope。
+Hook、Scope 脚本与 `doctor` 共用 Server 解析顺序：`显式 Scope -> Kimi 会话绑定 -> 工作区绑定 -> Server 默认 Scope`。目标缺失或不可用时直接报错，客户端不会自动新建或改用其他 Scope。
 
 ### 工作区标识与 Git Worktree 规则
 
@@ -85,7 +93,7 @@ Hook、Scope 脚本与 `doctor` 共用 Server 解析顺序：`显式 Scope -> �
 - `unbind` 同时删除 `shared` 键与 Kimi 的旧键，其他宿主在该 checkout 上也随之解绑；仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
 - 路径解析时，POSIX 先跟随符号链接再解释后续 `..` 分量；Windows 在真实路径解析后统一盘符大小写与扩展路径前缀；末尾子目录尚不存在时，先解析最深已存在祖先目录中的符号链接。请绑定已存在且可访问的目录，解析身份变化后需重新绑定。
 - `bind`/`unbind` 的 JSON 输出会将写入状态与当前解析结果分开呈现（若同时配置了显式 Scope，`bound_scope_is_current` 会显示 `false`）；写入状态为 `unknown` 时请先重新执行 `resolve` 确认当前生效 Scope。
-- `doctor` 会输出当前 `scope_id`、解析策略（`explicit` 或 `workspace_or_default`）与 `matched_key`（`explicit`、`shared:workspace:<id>`、`kimi-code:workspace:<id>` 或 `default`），据此可确认具体命中的绑定。
+- `doctor` 会输出当前 `scope_id`、解析策略（`explicit`、`session_workspace_or_default` 或 `workspace_or_default`）与 `matched_key`（`explicit`、`kimi-code:session`、`shared:workspace:<id>`、`kimi-code:workspace:<id>` 或 `default`），据此可确认具体命中的绑定。
 
 <details>
 <summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>

@@ -169,8 +169,21 @@ export function workspaceKeys(cwd) {
   return keys
 }
 
+export function sessionKey(id) {
+  if (typeof id !== 'string' || !id || id.trim() !== id || id.length > 256 || /[\r\n\0]/u.test(id)) {
+    throw new Failure('invalid_session')
+  }
+  return { integration: 'kimi-code', kind: 'session', external_id: id }
+}
+
+export function bindingKeys(input) {
+  const keys = workspaceKeys(input.cwd)
+  if (input.session_id !== undefined) keys.unshift(sessionKey(input.session_id))
+  return keys
+}
+
 export async function resolveScope(settings, signal, input = {}) {
-  const keys = settings.scopeId ? [] : workspaceKeys(input.cwd)
+  const keys = settings.scopeId ? [] : bindingKeys(input)
   const { status, value } = await request(settings, 'POST', '/v1/scope-bindings/resolve', {
     explicit_scope_id: settings.scopeId, binding_keys: keys,
   }, signal)

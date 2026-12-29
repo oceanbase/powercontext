@@ -25,7 +25,7 @@ const FILE = /^attempt-([a-f0-9-]{36})\.json$/u
 const STAGES = ['scope', 'prepare', 'capture', 'injection']
 const STATES = new Set(['not_observed', 'resolved', 'ready', 'empty', 'accepted', 'rejected', 'unknown', 'skipped', 'emitted', 'failed'])
 const CODES = new Set(['invalid_settings', 'authentication_failed', 'invalid_credentials', 'server_unavailable',
-  'invalid_response', 'forbidden', 'not_found', 'runtime_unavailable', 'workspace_required'])
+  'invalid_response', 'forbidden', 'not_found', 'runtime_unavailable', 'workspace_required', 'invalid_session'])
 const REASONS = new Set(['disabled', 'too_large', 'deadline_exceeded', 'sensitive', 'no_context', 'not_reached'])
 const STAGE_STATES = { scope: ['resolved', 'failed', 'skipped', 'not_observed'],
   prepare: ['ready', 'empty', 'failed', 'skipped', 'not_observed'],

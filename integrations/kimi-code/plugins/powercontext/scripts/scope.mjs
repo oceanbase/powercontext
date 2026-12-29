@@ -14,31 +14,35 @@
  * limitations under the License.
  */
 
+import { isAbsolute } from 'node:path'
 import { parseArgs } from 'node:util'
-import { Failure, isScopeId, legacyWorkspaceKey, loadSettings, request, resolveScope, workspaceKey } from '../shared/runtime.mjs'
+import { Failure, isScopeId, legacyWorkspaceKey, loadSettings, request, resolveScope, sessionKey, workspaceKey } from '../shared/runtime.mjs'
 
 const schema = 'powercontext.kimi-code.scope-result.v1'
 let binding
 try {
   let args
   try { args = parseArgs({ allowPositionals: true, options: {
-    cwd: { type: 'string' }, 'scope-id': { type: 'string' },
+    cwd: { type: 'string' }, 'session-id': { type: 'string' }, 'scope-id': { type: 'string' },
   } }) } catch { throw new Failure('invalid_arguments') }
   const [action] = args.positionals
   const target = args.values['scope-id']
   if (args.positionals.length !== 1 || !['resolve', 'bind', 'unbind'].includes(action) ||
       (action === 'bind' ? !isScopeId(target) : target !== undefined)) throw new Failure('invalid_arguments')
-  const input = { cwd: args.values.cwd }
+  const input = { cwd: args.values.cwd, session_id: args.values['session-id'] }
+  const session = input.session_id === undefined ? undefined : sessionKey(input.session_id)
   const settings = loadSettings()
   const signal = AbortSignal.timeout(4000)
   if (action !== 'resolve') {
-    const key = action === 'bind' ? workspaceKey(input.cwd) : (() => {
-      try { return workspaceKey(input.cwd) } catch { return undefined }
-    })()
-    const keys = action === 'bind' ? [key] : [
-      ...(key ? [key] : []),
-      legacyWorkspaceKey(input.cwd),
-    ]
+    let keys
+    if (session) {
+      if (!isAbsolute(input.cwd ?? '')) throw new Failure('workspace_required')
+      keys = [session]
+    } else if (action === 'bind') keys = [workspaceKey(input.cwd)]
+    else {
+      keys = [legacyWorkspaceKey(input.cwd)]
+      try { keys.unshift(workspaceKey(input.cwd)) } catch { /* A deleted workspace may still have a legacy key. */ }
+    }
     binding = { action, status: 'unknown' }
     let clearedAny = false
     let completed = 0
@@ -67,7 +71,7 @@ try {
   }
   const scopeId = await resolveScope(settings, signal, input)
   console.log(JSON.stringify({ schema, status: 'resolved', scope_id: scopeId,
-    selection: settings.scopeId ? 'explicit' : 'workspace_or_default',
+    selection: settings.scopeId ? 'explicit' : session ? 'session_workspace_or_default' : 'workspace_or_default',
     ...(binding ? { binding, ...(action === 'bind' ? { bound_scope_is_current: scopeId === target } : {}) } : {}) }))
 } catch (error) {
   console.log(JSON.stringify({ schema, status: 'failed',

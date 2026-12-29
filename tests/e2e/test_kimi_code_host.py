@@ -303,6 +303,12 @@ def model_gateway():
         gateway.server_close()
 
 
+def _source_contents(client: httpx.Client, scope_id: str) -> list[str]:
+    response = client.get(f"/v1/scopes/{scope_id}/sources")
+    response.raise_for_status()
+    return [item["content"] for item in response.json()["items"]]
+
+
 @pytest.mark.skipif(
     not os.environ.get("KIMI_CLI_BIN"), reason="Set KIMI_CLI_BIN to a real Kimi binary or built main.mjs"
 )
@@ -365,14 +371,14 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
         command = [node, str(cli)] if cli.suffix in {".mjs", ".js", ".cjs"} else [str(cli)]
         version = subprocess.run([*command, "--version"], capture_output=True, text=True, check=True, timeout=15)
 
-        def invoke(prompt, token: str | None = "kimi-synthetic-server-token", *, cwd: Path = workspace):  # noqa: S107 - disposable fixture credential.
+        def invoke(prompt, token: str | None = "kimi-synthetic-server-token", *, cwd: Path = workspace, resume=None):  # noqa: S107 - disposable fixture credential.
             environment = dict(os.environ)
             if token is None:
                 environment.pop("POWERCONTEXT_KIMI_TOKEN", None)
             else:
                 environment["POWERCONTEXT_KIMI_TOKEN"] = token
             result = subprocess.run(
-                [*command, "-p", prompt, "--output-format", "stream-json"],
+                [*command, "-p", prompt, "--output-format", "stream-json", *(["-S", resume] if resume else [])],
                 env=environment,
                 cwd=cwd,
                 capture_output=True,
@@ -581,6 +587,19 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
             assert shadowed["bound_scope_is_current"] is False
             assert shadowed["scope_id"] == gateway.scope_id
             install_plugin("kimi-code", source=str(REPOSITORY), workspace_scope=True)
+            assert scope_action("resolve", other_workspace)["scope_id"] == other_scope_id
+            session = next(
+                event["session_id"]
+                for line in recall.stdout.splitlines()
+                if line.startswith("{") and isinstance((event := json.loads(line)).get("session_id"), str)
+            )
+            key = {"integration": "kimi-code", "kind": "session", "external_id": session}
+            basic.put("/v1/scope-bindings", json={"key": key, "scope_id": gateway.scope_id}).raise_for_status()
+            marker = "Synthetic Kimi session-specific routing."
+            invoke(marker, token=None, cwd=other_workspace, resume=session)
+
+            assert marker in _source_contents(basic, gateway.scope_id)
+            assert marker not in _source_contents(basic, other_scope_id)
             assert scope_action("resolve", other_workspace)["scope_id"] == other_scope_id
             assert scope_action("unbind", other_workspace)["binding"]["status"] == "cleared"
             assert scope_action("resolve", other_workspace)["scope_id"] == gateway.scope_id
