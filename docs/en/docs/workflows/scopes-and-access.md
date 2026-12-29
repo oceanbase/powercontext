@@ -80,6 +80,23 @@ and SHA-256 token digest. Pass the saved token back through the `token` argument
 uses that token for subsequent Bearer requests. The Server stores the account and digest in the shared database.
 Use the returned `personal_scope_id` as the explicit Scope for the first session.
 
+### Rotate a member account token
+
+Keep the token you saved at registration in secure storage. You need the current token to rotate it.
+
+1. With the current token configured, call `await client.rotate_organization_account_token(save_token=save_token)`.
+   Have the callback save the new token separately. The client calls `PUT /v1/my/account-token` with the current
+   Bearer token and the SHA-256 digest of the new token in `token_digest`.
+2. On `204`, the client switches to the new token. The old token stops working on all Server replicas.
+   Update other clients that use this account. If the response is lost, call `GET /v1/access/me` with the new
+   token and verify the account ID before discarding the old token.
+
+If you lose the only valid token, PowerContext cannot recover it or reset it through an invitation. Inviting an
+active member again returns `409`. After removal, inviting the same account returns `invitation_code: null`.
+Accepting the invitation still requires the existing account token.
+
+### Manage organization Scopes
+
 Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can pass
 an existing account directory to `create_server_app` for authenticated accounts provisioned outside PowerContext.
 

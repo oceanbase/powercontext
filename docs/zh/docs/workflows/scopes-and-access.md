@@ -57,6 +57,23 @@ Python 客户端的 `register_organization_account` 生成随机 Bearer Token，
 参数传入已保存的 Token。客户端随后用该 Token 发起 Bearer 请求。Server 将账号和摘要存入共享数据库。
 首次会话显式选择返回的 `personal_scope_id`。
 
+### 轮换成员账号令牌
+
+请妥善保管注册时保存的令牌。轮换时需要使用当前令牌。
+
+1. 在已配置当前令牌的客户端上调用 `await client.rotate_organization_account_token(save_token=save_token)`。
+   让回调单独保存新令牌。客户端使用当前 Bearer 令牌调用 `PUT /v1/my/account-token`，
+   在 `token_digest` 字段中提交新令牌的 SHA-256 摘要。
+2. 收到 `204` 后，客户端切换到新令牌。旧令牌在所有 Server 副本上失效。
+   请同步更新使用该账号的其他客户端。如果响应丢失，用新令牌调用 `GET /v1/access/me`，
+   确认账号 ID 正确后再丢弃旧令牌。
+
+如果遗失唯一有效的令牌，PowerContext 无法找回令牌，也无法通过重新邀请来重置。
+再次邀请活跃成员会返回 `409`。移除成员后再邀请同一账号会返回 `invitation_code: null`，
+接受邀请仍需使用该账号原有的令牌。
+
+### 管理组织 Scope
+
 Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式部署可向 `create_server_app` 传入已有账号目录，
 接纳在 PowerContext 之外配置的认证账号。
 
