@@ -50,7 +50,7 @@ from powercontext.builtin.persistence.revision_meta import (
     meta_from_row,
     rollback_columns,
 )
-from powercontext.builtin.persistence.sharing import record_experiences
+from powercontext.builtin.persistence.sharing import delivery, record_experiences
 from powercontext.builtin.persistence.sources import _SourceReadSet
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
@@ -506,6 +506,8 @@ class ArtifactRepository:
         artifact_type = self._artifact_type(artifact.family)
         if type(artifact) is not artifact_type or draft.family != artifact.family:
             raise ArtifactFamilyMismatchError(artifact, draft)
+        if artifact.lineage.publication_source and await delivery(connection, scope_id, artifact.as_ref()):
+            raise InvalidArtifactLifecycleError("Shared copies cannot be revised locally.")  # noqa: TRY003
         self._require_content(draft.family, draft.content)
         target = ArtifactRef(
             family=artifact.family,
@@ -812,12 +814,24 @@ class ArtifactRepository:
         source: Artifact[Any],
         content_digest: str,
         /,
+        *,
+        previous_revision: int = 0,
     ) -> Artifact[Any]:
-        """Create an independent target lifecycle from one exact source revision."""
+        """Start a publication or advance an existing synchronized copy."""
 
         _require_scope(target_scope_id)
         artifact_type = self._artifact_type(source.family)
-        ref = ArtifactRef(family=source.family, artifact_id=target_artifact_id, revision=1)
+        if previous_revision:
+            previous = ArtifactRef(family=source.family, artifact_id=target_artifact_id, revision=previous_revision)
+            receipt = await delivery(connection, target_scope_id, previous)
+            if (
+                receipt is None
+                or receipt["source_scope_id"] != source_address.scope_id
+                or receipt["artifact_id"] != source.artifact_id
+                or receipt["revision"] >= source.revision
+            ):
+                raise InvalidPublicationLineageError("shared_copy_mismatch")
+        ref = ArtifactRef(family=source.family, artifact_id=target_artifact_id, revision=previous_revision + 1)
         copied = (
             await self._insert_revisions(
                 connection,
@@ -835,14 +849,17 @@ class ArtifactRepository:
                 ),
             )
         )[0]
-        await connection.execute(
-            insert(ARTIFACT_HEADS_TABLE).values(
-                scope_id=target_scope_id,
-                family=ref.family,
-                artifact_id=ref.artifact_id,
-                revision=ref.revision,
+        identity = {"scope_id": target_scope_id, "family": ref.family, "artifact_id": ref.artifact_id}
+        if previous_revision:
+            result = await connection.execute(
+                update(ARTIFACT_HEADS_TABLE)
+                .filter_by(**identity, revision=previous_revision, lifecycle_state="active")
+                .values(revision=ref.revision)
             )
-        )
+            if result.rowcount != 1:
+                raise StoredPayloadConflictError("artifact-head", (target_scope_id, ref.family, ref.artifact_id))
+        else:
+            await connection.execute(insert(ARTIFACT_HEADS_TABLE).values(**identity, revision=ref.revision))
         return copied
 
     async def _insert_revisions(

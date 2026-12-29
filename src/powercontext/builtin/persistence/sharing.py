@@ -24,16 +24,25 @@ from sqlalchemy import (
     Integer,
     MetaData,
     Table,
+    Text,
     UniqueConstraint,
+    and_,
+    delete,
     insert,
     inspect,
     select,
     update,
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef
-from powercontext.builtin.persistence.tables import ARTIFACTS_TABLE, SCOPES_TABLE, identity_string
+from powercontext.builtin.persistence.tables import (
+    ARTIFACT_PUBLICATIONS_TABLE,
+    ARTIFACTS_TABLE,
+    SCOPES_TABLE,
+    identity_string,
+)
 
 METADATA = MetaData()
 _SCOPE = SCOPES_TABLE.c.scope_id.type
@@ -49,16 +58,9 @@ SHARES = Table(
     Column("request_id", identity_string(128), nullable=False),
     Column("request_digest", _ID, nullable=False),
     Column("version", Integer, nullable=False),
+    # The bounded source selection is replaced atomically with the Share version.
+    Column("entries", Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False),
     UniqueConstraint("provider_id", "request_id", name="uq_pc_share_request"),
-)
-ENTRIES = Table(
-    "pc_share_entries",
-    METADATA,
-    Column("share_id", _ID, primary_key=True),
-    Column("source_scope_id", _SCOPE, primary_key=True),
-    Column("family", identity_string(32), primary_key=True),
-    Column("admin_binding", _ID, nullable=False),
-    Column("read_binding", _ID, nullable=False),
 )
 GRANTS = Table(
     "pc_share_grants",
@@ -69,8 +71,10 @@ GRANTS = Table(
     Column("read_binding", _ID, nullable=False),
     Column("subscription", identity_string(16), nullable=False),
     Column("version", Integer, nullable=False),
+    Column("stopped", Integer, nullable=False),
+    Column("family", identity_string(32), nullable=False),
     Index("ix_pc_grant_recipient", "target_scope_id", "share_id"),
-    Index("ix_pc_grant_share", "share_id"),
+    UniqueConstraint("share_id", "target_scope_id", "family", name="uq_pc_share_recipient"),
 )
 RULES = Table(
     "pc_share_rules",
@@ -90,45 +94,31 @@ STREAMS = Table(
     Column("position", BigInteger, nullable=False),
     Index("ix_pc_stream_source", "source_scope_id", "family", "position", "grant_id"),
 )
-READY = Table(
-    "pc_share_ready",
-    METADATA,
-    Column("source_scope_id", _SCOPE, primary_key=True),
-    Column("family", identity_string(32), primary_key=True),
-    Column("position", BigInteger, nullable=False),
-)
 CHANGES = Table(
     "pc_share_changes",
     METADATA,
     Column("source_scope_id", _SCOPE, primary_key=True),
     Column("family", identity_string(32), primary_key=True),
-    Column("position", BigInteger, primary_key=True, autoincrement=False),
-    Column("artifact_id", _ARTIFACT, nullable=False),
-    Column("revision", Integer, nullable=False),
+    Column("artifact_id", _ARTIFACT, primary_key=True),
+    Column("position", BigInteger, nullable=False),
+    Column("ready", Integer, nullable=False),
+    UniqueConstraint("source_scope_id", "family", "position", name="uq_pc_share_position"),
+    Index("ix_pc_share_ready", "ready", "source_scope_id", "family"),
 )
-DELIVERIES = Table(
-    "pc_share_deliveries",
+PUBLICATIONS = Table(
+    "pc_share_publications",
     METADATA,
-    Column("delivery_key", _ID, primary_key=True),
-    Column("target_scope_id", _SCOPE, nullable=False),
-    Column("copy_id", _ARTIFACT, nullable=False),
-    Column("copy_revision", Integer, nullable=False),
-    Column("source_scope_id", _SCOPE, nullable=False),
-    Column("family", identity_string(32), nullable=False),
-    Column("artifact_id", _ARTIFACT, nullable=False),
-    Column("revision", Integer, nullable=False),
-    Column("content_digest", _ID, nullable=False),
-    Column("retain", Integer, nullable=False),
-    Column("derive_skill", Integer, nullable=False),
-    UniqueConstraint("target_scope_id", "copy_id", "copy_revision", name="uq_pc_share_copy"),
-)
-DELIVERY_GRANTS = Table(
-    "pc_share_delivery_grants",
-    METADATA,
-    Column("delivery_key", _ID, primary_key=True),
+    Column("origin_key", _ID, primary_key=True),
+    Column("source_revision", Integer, primary_key=True, autoincrement=False),
     Column("grant_id", _ID, primary_key=True),
     Column("grant_version", Integer, nullable=False),
     Column("share_version", Integer, nullable=False),
+    Column("target_scope_id", _SCOPE, nullable=False),
+    Column("copy_id", _ARTIFACT, nullable=False),
+    Column("copy_revision", Integer, nullable=False),
+    Column("retain", Integer, nullable=False),
+    Column("derive_skill", Integer, nullable=False),
+    Index("ix_pc_share_copy", "target_scope_id", "copy_id", "copy_revision"),
 )
 
 
@@ -140,11 +130,19 @@ async def sharing_installed(connection: AsyncConnection) -> bool:
     return connection.info["sharing_installed"]
 
 
-async def watermark(connection: AsyncConnection, scope_id: str, family: str) -> int:
+async def lock_source(connection: AsyncConnection, scope_id: str) -> None:
     # Serialize subscription starts with writers, including the first change in an empty Scope.
     await connection.execute(
         select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id == scope_id).with_for_update()
     )
+
+
+async def watermark(connection: AsyncConnection, scope_id: str, family: str) -> int:
+    await lock_source(connection, scope_id)
+    return await _position(connection, scope_id, family)
+
+
+async def _position(connection: AsyncConnection, scope_id: str, family: str) -> int:
     c = CHANGES.c
     return (
         await connection.scalar(
@@ -161,48 +159,62 @@ async def watermark(connection: AsyncConnection, scope_id: str, family: str) -> 
 async def record_experiences(connection: AsyncConnection, scope_id: str, refs: Sequence[ArtifactRef]) -> None:
     if not refs or not await sharing_installed(connection):
         return
-    start = await watermark(connection, scope_id, "experience")
+    await lock_source(connection, scope_id)
+    s = STREAMS.c
+    interested = select(s.grant_id).where(s.source_scope_id == scope_id, s.family == "experience").limit(1)
+    if await connection.scalar(interested.with_for_update()) is None:
+        return
+
+    # Only the highest position wakes subscribers. Moving a head to the end
+    # coalesces edits without losing the watermark of an already active stream.
+    start = await _position(connection, scope_id, "experience")
+    c = CHANGES.c
+    source = (c.source_scope_id == scope_id, c.family == "experience")
+    if start:
+        await connection.execute(update(CHANGES).where(*source, c.position == start, c.ready == 1).values(ready=0))
+        await connection.execute(delete(CHANGES).where(*source, c.artifact_id.in_([ref.artifact_id for ref in refs])))
     await connection.execute(
         insert(CHANGES),
         [
             {
                 "source_scope_id": scope_id,
                 "family": ref.family,
-                "position": start + i,
                 "artifact_id": ref.artifact_id,
-                "revision": ref.revision,
+                "position": start + i,
+                "ready": int(i == len(refs)),
             }
             for i, ref in enumerate(refs, 1)
         ],
     )
 
-    # Subscription activation takes the same Scope lock as watermark(). A
-    # later subscriber starts after this write, so it needs no notification.
-    s = STREAMS.c
-    interested = select(s.grant_id).where(s.source_scope_id == scope_id, s.family == "experience").limit(1)
-    if await connection.scalar(interested.with_for_update()) is not None:
-        key = {"source_scope_id": scope_id, "family": "experience"}
-        position = start + len(refs)
-        changed = await connection.execute(update(READY).filter_by(**key).values(position=position))
-        if not changed.rowcount:
-            await connection.execute(insert(READY).values(**key, position=position))
-
 
 async def delivery(connection: AsyncConnection, scope_id: str, ref: ArtifactRef):
-    if not await sharing_installed(connection):
+    if ref.family != "experience" or not await sharing_installed(connection):
         return None
-    d = DELIVERIES.c
-    return (
-        (
-            await connection.execute(
-                select(DELIVERIES).where(
-                    d.target_scope_id == scope_id,
-                    d.family == ref.family,
-                    d.copy_id == ref.artifact_id,
-                    d.copy_revision == ref.revision,
-                )
+    p, d = ARTIFACT_PUBLICATIONS_TABLE.c, PUBLICATIONS.c
+    statement = (
+        select(
+            p.source_scope_id,
+            p.source_family.label("family"),
+            p.source_artifact_id.label("artifact_id"),
+            p.source_revision.label("revision"),
+            p.content_digest,
+            d.retain,
+            d.derive_skill,
+        )
+        .select_from(
+            PUBLICATIONS.join(
+                ARTIFACT_PUBLICATIONS_TABLE,
+                and_(
+                    p.target_scope_id == d.target_scope_id,
+                    p.target_family == ref.family,
+                    p.target_artifact_id == d.copy_id,
+                    p.target_revision == d.copy_revision,
+                    p.source_revision == d.source_revision,
+                ),
             )
         )
-        .mappings()
-        .one_or_none()
+        .where(d.target_scope_id == scope_id, d.copy_id == ref.artifact_id, d.copy_revision == ref.revision)
+        .limit(1)
     )
+    return (await connection.execute(statement)).mappings().first()

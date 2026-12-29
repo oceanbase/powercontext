@@ -41,7 +41,7 @@ Members group existing work Scopes they want to share together and specify the a
 Adding it to Load testing would make it available to all three. Before saving, list the affected recipients and require member confirmation.
 Creating a Scope or joining a project never expands a share automatically.
 
-Selecting a Scope allows all eligible new experience revisions in it to be copied, including work by other authors.
+Selecting a Scope allows the latest active revision of each changed experience in it to be copied, including work by other authors.
 If one Scope contains confidential material from two projects, leave it out and share individual items as needed.
 Unselected personal notes remain in their original Scope.
 
@@ -63,6 +63,8 @@ If skills (Skill) become available later, existing experience shares and subscri
 On Monday a member grants Load testing to three recipients. Orders subscribes on Monday and Search on Wednesday.
 Only targets already subscribed can pull Tuesday's experience. A Thursday edit lets both projects pull the full Thursday revision,
 including any text retained from Tuesday. A source added later starts when its inclusion takes effect, without historical backfill.
+
+Suppose v1 exists when Orders subscribes. The provider saves v2 and v3 before the next pull. Orders receives only v3 as local revision 1. Pulling v4 advances the same copy to local revision 2. Search returns the current revision. Existing Dream and Review evidence still pins the local revision used at the time. Members cannot edit a synchronized copy directly but can create independent artifacts from it. If the original is inactive at pull time, skip it without falling back to an older revision.
 
 Revoking the Search grant or unsubscribing Search stops future pulls for that project. Orders and Platform remain unaffected.
 **Initial grants permit independent retention and local skill derivation through Dream.** Display both uses to the provider before confirmation. The target governs access and retention for delivered copies.
@@ -107,11 +109,11 @@ a team or project by stable IDs. Server resolves the dedicated Scope. Callers ca
 
 ```text
 create_share(name, entries, request_id) -> Share
-replace_entries(share_id, entries, expected_version) -> Share
-grant(share_id, recipient, families, expected_version) -> Grant
+replace_entries(share_id, entries, expected_version, confirmed_grant_ids, renew_source_scope_ids=[]) -> Share
+grant(share_id, recipient, families, retain, derive_skill, expected_version) -> Grant
 revoke(grant_id, expected_version)
 subscribe(grant_id, families, expected_version) -> Subscription
-unsubscribe(subscription_id, expected_version)
+unsubscribe(grant_id, expected_version)
 set_auto_subscription(recipient, provider, family, enabled, expected_version)
 get_delivery(recipient, copy_ref) -> DeliveryReceipt
 ```
@@ -128,24 +130,26 @@ Granting and subscribing check the observed share and grant versions respectivel
 object being edited, with expected version zero for the first rule setting. A conflicting version or an unauthorized addition rejects the entire change.
 Every change to the scope of a share or its recipient list advances the share version so a provider cannot confirm an expansion against stale recipients. Providers may narrow or revoke grants and recipients can unsubscribe independently. Server lists shares and subscriptions visible to each side.
 
+A share, recipient and family retain a stable grant ID. Revocation and regrant advance the version so stale requests cannot change a new grant. A manual opt-out survives regrant and takes precedence over automatic rules until the recipient explicitly subscribes again.
+
+Providers can pause all sources with an empty selection. Only providers see affected IDs in `inactive_source_scope_ids`. Recipients see aggregate `source_status` values of `available`, `partial` or `paused` independently of subscription preference. After access returns, the provider keeps the affected sources in the full selection, names them in `renew_source_scope_ids` and confirms all non-revoked grants. An ordinary save cannot reactivate a lapsed source. Other sources retain their progress.
+
 ## From grant to target copy
 
 1. **Determine the effective set.** Intersect share entries, granted types and subscribed types. Each subscription tracks progress
    and uninterrupted periods per source and type. A new source or renewed subscription starts after the last revision committed
    at activation. Removing a source, leaving a project, changing teams or losing eligibility ends the affected period immediately.
    Other entries retain progress. Leaving and returning between scans cannot revive a grant.
-2. **Discover changes.** Commit each source write and revision index entry together. Maintain commit order per source and type
-   for both the activation boundary and subsequent pages. Keep intermediate revisions and exclude unedited copies.
-   Targets can share discovery results. Source writes require no enumeration of subscriptions.
+   Overlapping roles that preserve the required permission retain progress. Temporary loss of the service's target contribution role delays pulls without resetting the subscription.
+2. **Discover changes.** Within the source transaction, assign ordered positions per subscribed source and family. Keep only the latest position per artifact and exclude unedited published copies. Mark only the last row for the source as pending and clear the marker once every subscriber catches up. Pull the current active Artifact Head. Removed or renewed sources start at the next activation boundary without backfilling the gap.
 3. **Commit the copy.** [General publication](https://github.com/oceanbase/powercontext/blob/02eae4ac0e3fd50cc0830fb6582db78527fa4faf/src/powercontext/server/app.py#L7346-L7370)
    requires target administration. A new restricted Core operation accepts only a valid subscription and a matching exact revision.
    It rechecks both parties' eligibility, permissions and the current period. A revocation committed first invalidates stale work.
    The background service receives no general publication authority.
-4. **Record the result.** Deduplicate by source Scope, artifact type, artifact ID, revision and target Scope. Retain the authorization
-   paths when several grants select the same copy. Use [Publication's transaction callback](https://github.com/oceanbase/powercontext/blob/02eae4ac0e3fd50cc0830fb6582db78527fa4faf/src/powercontext/builtin/publication.py#L197-L212)
-   to record the authorization paths and permitted uses in the same transaction as the copy and publication receipt.
-   Advance contiguous progress after confirming the receipt. Replay returns the original receipt. Delivery creates no Dream request
-   or pending processing task. Pulls work even when Dream is unavailable.
+4. **Record the result.** Source Scope, family, artifact ID and target Scope identify one logical copy. Publish a source revision once and record each applicable grant separately. Synchronization never reactivates an inactive target copy. Commit the local revision, publication, permissions and progress in one transaction. Delivery creates no Dream request or processing task.
+
+`pc_shares` holds the bounded source selection, `pc_share_grants` records authorization and opt-out decisions, and `pc_share_rules` stores automatic rules.
+`pc_share_streams` tracks progress per source, `pc_share_changes` coalesces edits per artifact, and `pc_share_publications` links permissions to existing publication records. The incremental index records changes only for subscribed sources. It requires no additional columns on general artifact tables and works with Dream disabled.
 
 ## Using Dream in the target Scope
 
@@ -208,7 +212,7 @@ Only reviewer approval creates a formal Skill. Review evidence also stops at the
 
 ## Recovery, revocation and compatibility
 
-- **Independent recovery.** If progress fails to persist after publication, retry the pull using the original receipt.
+- **Independent recovery.** A failed commit rolls back the whole delivery. Retrying a committed pull cannot publish a duplicate.
   After a lost admission response, the same requester can replay the same key and content in the same target to recover the original
   run. Different content conflicts. Dream failure never rolls back subscription progress. Retrying a pull never initiates Dream.
 - **Revocation.** Revocation or cancellation prevents future copies. Copies authorized for independent retention and processing
@@ -233,7 +237,7 @@ Only reviewer approval creates a formal Skill. Review evidence also stops at the
 # Drawbacks
 
 Scope-wide sharing cannot separate material within a mixed Scope. Expanding a share with several recipients affects all of them.
-Independent copies increase storage costs and limit the provider's ability to recall content. Subscription progress only shows which revisions arrived. To identify evidence used in a particular review, consult the Dream and review records.
+Independent copies increase storage costs and limit the provider's ability to recall content. Subscription progress includes skipped inactive items. Receipts identify the revisions that arrived. To identify evidence used in a particular review, consult the Dream and review records.
 
 # Rationale and alternatives
 

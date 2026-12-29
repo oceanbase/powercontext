@@ -29,6 +29,7 @@ from tests.e2e.test_organization import (
     _join_organization,
     _personal_token,
     _replica,
+    _revoke,
     _seed_organization_admin,
 )
 
@@ -106,36 +107,65 @@ async def copies(client, actor, target, count):
     return results
 
 
-@pytest.mark.anyio
-async def test_delivery_starts_at_subscription_and_preserves_intermediate_versions(client):
-    admin, personal = await _bootstrap_admin(client, _headers("admin"))
-    orders = await _create_entity(client, admin)
-    target = orders["scope_id"]
-    artifact = await write(client, admin, personal, "Before subscription")
-    first = await offer(client, admin, await create_share(client, admin, personal), orders)
-    second = await offer(client, admin, await create_share(client, admin, personal, "Another"), orders)
-    for grant in (first, second):
-        result = await subscribe(client, admin, grant)
-        assert result.status_code == 200, result.text
-    path = f"/v1/scopes/{personal}/artifacts/experience/{artifact}"
-    for lesson in ("Second", "Third"):
-        head = await client.get(path, headers=admin)
-        changed = await client.put(
-            path, headers={**admin, "If-Match": head.headers["etag"]}, json={"content": {**CONTENT, "lesson": lesson}}
-        )
-        assert changed.status_code == 200, changed.text
-    rows = await copies(client, admin, target, 2)
-    receipts = []
-    for row in rows:
-        response = await client.get(f"{ROOT}/deliveries/{target}/{row['artifact_id']}/1", headers=admin)
-        assert response.status_code == 200, response.text
-        receipts.append(response.json())
-    assert sorted(item["source_revision"] for item in receipts) == [2, 3]
-    assert all(item["derive_skill"] and item["retain"] for item in receipts)
-    assert (await client.get(f"{ROOT}/deliveries/{target}/{rows[0]['artifact_id']}/0", headers=admin)).status_code in (
-        400,
-        422,
+async def revise(client, actor, path, lesson):
+    head = await client.get(path, headers=actor)
+    result = await client.put(
+        path, headers={**actor, "If-Match": head.headers["etag"]}, json={"content": {**CONTENT, "lesson": lesson}}
     )
+    assert result.status_code == 200, result.text
+
+
+@pytest.mark.anyio
+async def test_delivery_coalesces_offline_writes_and_updates_one_copy(tmp_path):
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'heads.sqlite'}"),
+        access=AccessControlConfig(mode="enforced", background_principal_id="processor"),
+    )
+    await _seed_organization_admin(settings)
+    accounts = Accounts()
+    async with _replica(settings, accounts) as client:
+        admin, personal = await _bootstrap_admin(client, _headers("admin"))
+        orders = await _create_entity(client, admin)
+        target = orders["scope_id"]
+        artifact = await write(client, admin, personal, "Before subscription")
+        await write(client, admin, personal, "Never changed")
+        for name in ("First", "Another"):
+            grant = await offer(client, admin, await create_share(client, admin, personal, name), orders)
+            assert (await subscribe(client, admin, grant)).status_code == 200
+    offline = settings.model_copy(update={"access": AccessControlConfig(mode="enforced")})
+    path = f"/v1/scopes/{personal}/artifacts/experience/{artifact}"
+    async with _replica(offline, accounts) as client:
+        await revise(client, admin, path, "Second")
+        await revise(client, admin, path, "Third")
+        forgotten = await write(client, admin, personal, "Withdrawn")
+        base = f"/v1/scopes/{personal}/artifacts/experience/{forgotten}"
+        governance = await client.get(base + "/governance", headers=admin)
+        assert governance.status_code == 200, governance.text
+        result = await client.post(
+            base + "/forget", headers=admin, json={"revision": 1, "state_version": governance.json()["state_version"]}
+        )
+        assert result.status_code == 200, result.text
+    async with _replica(settings, accounts) as client:
+        (item,) = await copies(client, admin, target, 1)
+        key = item["artifact_id"]
+        receipt = f"{ROOT}/deliveries/{target}/{key}"
+        copy = f"/v1/scopes/{target}/artifacts/experience/{key}"
+        first = (await client.get(receipt + "/1", headers=admin)).json()
+        assert first["source_revision"] == 3 and first["derive_skill"] and first["retain"]
+        head = await client.get(copy, headers=admin)
+        edited = await client.put(copy, headers={**admin, "If-Match": head.headers["etag"]}, json={"content": CONTENT})
+        assert edited.status_code in (403, 422), edited.text
+        await revise(client, admin, path, "Fourth")
+
+        async def latest():
+            return (await client.get(copy, headers=admin)).json()
+
+        current = await wait_for(latest, lambda row: row["revision"] == 2, seconds=10)
+        assert current["content"]["lesson"] == "Fourth"
+        assert (await client.get(receipt + "/1", headers=admin)).json() == first
+        assert (await client.get(receipt + "/2", headers=admin)).json()["source_revision"] == 4
+        assert (await client.get(receipt + "/0", headers=admin)).status_code in (400, 422)
+        await copies(client, admin, target, 1)
 
 
 @pytest.mark.anyio
@@ -230,7 +260,7 @@ async def test_explicit_dream_uses_retained_copy_without_source_access(tmp_path)
         grant = await offer(client, admin, await create_share(client, admin, personal), project)
         subscribed = await subscribe(client, admin, grant)
         assert subscribed.status_code == 200, subscribed.text
-        await write(client, admin, personal, "Reuse the original key")
+        original = await write(client, admin, personal, "Reuse the original key")
         (copy,) = await copies(client, author, scope, 1)
         key = copy["artifact_id"]
         receipt = await client.get(f"{ROOT}/deliveries/{scope}/{key}/1", headers=author)
@@ -241,6 +271,14 @@ async def test_explicit_dream_uses_retained_copy_without_source_access(tmp_path)
         )
         assert hits.status_code == 200 and hits.json()["results"], hits.text
         assert personal not in hits.text
+        await revise(client, admin, f"/v1/scopes/{personal}/artifacts/experience/{original}", "Updated instructions")
+
+        async def local_head():
+            return (await client.get(f"/v1/scopes/{scope}/artifacts/experience/{key}", headers=author)).json()
+
+        updated = await wait_for(local_head, lambda item: item["revision"] == 2, seconds=10)
+        assert updated["content"]["lesson"] == "Updated instructions"
+        # Review the original evidence after both synchronization and opt-out.
         assert (await subscribe(client, admin, subscribed.json(), False)).status_code == 200
         path = f"/v1/scopes/{scope}/dream"
         listed = await client.get(path, headers=author)
@@ -301,7 +339,8 @@ async def test_new_sources_need_read_admin_and_confirmation_and_start_at_current
         "confirmed_grant_ids": [grant["grant_id"]],
     }
     assert (await client.put(url, headers=admin, json=replacement)).status_code == 403
-    assert (await _grant(client, operator, scope, member["account_id"], "scope.contributor")).status_code == 201
+    contributor = await _grant(client, operator, scope, member["account_id"], "scope.contributor")
+    assert contributor.status_code == 201
     await write(client, admin, scope, "Not shared yet")
     assert (await client.put(url, headers=admin, json={**replacement, "confirmed_grant_ids": []})).status_code == 409
     saved = await client.put(url, headers=admin, json=replacement)
@@ -312,13 +351,21 @@ async def test_new_sources_need_read_admin_and_confirmation_and_start_at_current
     (copy,) = await copies(client, admin, target, 1)
     local = await client.get(f"/v1/scopes/{target}/artifacts/experience/{copy['artifact_id']}", headers=admin)
     assert local.json()["content"]["lesson"] == "Shared update"
+    assert (await _revoke(client, operator, contributor.json())).status_code == 200
+    inbox = await client.get(f"{ROOT}/share-inbox/project/{project['project_id']}", headers=admin)
+    assert inbox.json()["grants"][0]["source_status"] == "partial"
+    assert scope not in inbox.text and personal not in inbox.text
+    await write(client, admin, personal, "Uninterrupted source")
+    await copies(client, admin, target, 2)
+    restored = await _grant(client, operator, scope, member["account_id"], "scope.contributor", key="restored")
+    assert restored.status_code == 201
     result = await client.put(
         url, headers=admin, json={**replacement, "entries": share["entries"], "expected_version": 3}
     )
     assert result.status_code == 200
     await write(client, admin, scope, "No longer shared")
     await write(client, admin, personal, "Still shared")
-    await copies(client, admin, target, 2)
+    await copies(client, admin, target, 3)
     listing = (await client.get(f"{ROOT}/shares", headers=admin)).json()["items"]
     assert listing == [result.json()]
 
@@ -332,7 +379,7 @@ async def test_new_sources_need_read_admin_and_confirmation_and_start_at_current
     (lab_copy,) = await copies(client, admin, other["scope_id"], 1)
     lab_receipt = await client.get(f"{ROOT}/deliveries/{other['scope_id']}/{lab_copy['artifact_id']}/1", headers=admin)
     assert lab_receipt.json()["source_scope_id"] == scope
-    for row in await copies(client, admin, target, 3):
+    for row in await copies(client, admin, target, 4):
         receipt = await client.get(f"{ROOT}/deliveries/{target}/{row['artifact_id']}/1", headers=admin)
         assert receipt.json()["source_scope_id"] != scope or row["artifact_id"] == copy["artifact_id"]
 
@@ -381,7 +428,7 @@ async def test_leave_and_rejoin_team_does_not_restore_old_consent(client):
 
 @pytest.mark.anyio
 async def test_service_grant_loss_and_revocation_while_offline_survive_restart(tmp_path):
-    from tests.e2e.test_organization import _bindings, _revoke
+    from tests.e2e.test_organization import _bindings
 
     settings = ServerSettings(
         database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'resume.sqlite'}"),
@@ -473,7 +520,6 @@ async def test_ordinary_publication_does_not_confer_dream_use(tmp_path):
 
 @pytest.mark.anyio
 async def test_lapsed_source_role_cannot_activate_a_pending_invitation(client):
-    from tests.e2e.test_organization import _revoke
 
     operator = _headers("admin")
     admin, _ = await _bootstrap_admin(client, operator)
@@ -499,4 +545,131 @@ async def test_lapsed_source_role_cannot_activate_a_pending_invitation(client):
     }
     assert (await client.put(f"{ROOT}/auto-subscriptions", headers=admin, json=rule)).status_code == 200
     inbox = await client.get(f"{ROOT}/share-inbox/project/{target['project_id']}", headers=admin)
-    assert inbox.json()["grants"] == [grant]
+    assert inbox.json()["grants"] == [{**grant, "source_status": "paused"}]
+
+
+@pytest.mark.anyio
+async def test_continuous_project_access(client):
+    admin, _ = await _bootstrap_admin(client, _headers("admin"))
+    member, data = await _join_organization(client, admin)
+    personal = (await client.get("/v1/my/org-session", headers=member)).json()["personal_scope_id"]
+    dest = await _create_entity(client, admin)
+    target = dest["scope_id"]
+    viewer = await _grant(client, admin, target, data["account_id"])
+    assert viewer.status_code == 201
+    share = await create_share(client, member, personal)
+    grant = await offer(client, member, share, dest)
+    result = await subscribe(client, admin, grant)
+    assert result.status_code == 200
+    await write(client, member, personal, "first")
+    await copies(client, admin, target, 1)
+    contributor = await _grant(client, admin, target, data["account_id"], "scope.contributor")
+    assert contributor.status_code == 201
+    assert (await _revoke(client, admin, viewer.json())).status_code == 200
+    assert (await client.get(f"/v1/scopes/{target}", headers=member)).status_code == 200
+    await write(client, member, personal, "second")
+
+    async def state():
+        response = await client.get(f"{ROOT}/share-inbox/project/{dest['project_id']}", headers=admin)
+        assert response.status_code == 200, response.text
+        status = response.json()["grants"][0]["subscription"]
+        count = len((await client.get(f"/v1/scopes/{target}/artifacts/experience", headers=admin)).json()["items"])
+        return status, count
+
+    observed = await wait_for(state, lambda x: x[0] == "expired" or x[1] == 2, seconds=8)
+    assert observed == ("manual", 2)
+
+
+@pytest.mark.anyio
+async def test_manual_stop_on_same_share(client):
+    admin, personal = await _bootstrap_admin(client, _headers("admin"))
+    member = (await client.get("/v1/my/orgs", headers=admin)).json()[0]
+    dest = await _create_entity(client, admin)
+    rule = {
+        "recipient": {"kind": "project", "id": dest["project_id"]},
+        "provider_id": member["id"],
+        "family": "experience",
+        "enabled": True,
+        "expected_version": 0,
+    }
+    assert (await client.put(f"{ROOT}/auto-subscriptions", headers=admin, json=rule)).status_code == 200
+    share = await create_share(client, admin, personal)
+    grant = await offer(client, admin, share, dest)
+    stopped = await subscribe(client, admin, grant, False)
+    assert stopped.json()["subscription"] == "stopped"
+    assert (
+        await client.post(
+            f"{ROOT}/share-grants/{grant['grant_id']}/revoke",
+            headers=admin,
+            json={"expected_version": stopped.json()["version"]},
+        )
+    ).status_code == 204
+    again = await offer(client, admin, share, dest, version=3)
+    assert again["subscription"] == "stopped"
+    assert (await subscribe(client, admin, stopped.json())).status_code == 409
+    await write(client, admin, personal, "While stopped")
+    assert (await subscribe(client, admin, again)).status_code == 200
+    await write(client, admin, personal, "After manual restart")
+    (row,) = await copies(client, admin, dest["scope_id"], 1)
+    local = await client.get(f"/v1/scopes/{dest['scope_id']}/artifacts/experience/{row['artifact_id']}", headers=admin)
+    assert local.json()["content"]["lesson"] == "After manual restart"
+
+
+@pytest.mark.anyio
+async def test_reauthorize_only_source_without_backfill(client):
+    operator = _headers("admin")
+    admin, _ = await _bootstrap_admin(client, operator)
+    (member,) = (await client.get("/v1/my/orgs", headers=admin)).json()
+    scope = (
+        await client.post(
+            "/v1/scopes", headers=operator, json={"title": "Lab", "summary": "Benchmarks", "idempotency_key": "lab"}
+        )
+    ).json()["scope_id"]
+    assert (await _grant(client, operator, scope, member["account_id"], "scope.admin")).status_code == 201
+    read = await _grant(client, operator, scope, member["account_id"], "scope.contributor")
+    dest = await _create_entity(client, admin)
+    share = await create_share(client, admin, scope)
+    grant = await offer(client, admin, share, dest)
+    assert (await subscribe(client, admin, grant)).status_code == 200
+    await write(client, admin, scope, "first")
+    await copies(client, admin, dest["scope_id"], 1)
+    assert (await _revoke(client, operator, read.json())).status_code == 200
+    assert (
+        await _grant(client, operator, scope, member["account_id"], "scope.contributor", key="again")
+    ).status_code == 201
+    await write(client, admin, scope, "during lapse")
+    url = f"{ROOT}/shares/{share['share_id']}/entries"
+    current = (await client.get(f"{ROOT}/shares", headers=admin)).json()["items"][0]
+    assert current["inactive_source_scope_ids"] == [scope]
+    inbox = f"{ROOT}/share-inbox/project/{dest['project_id']}"
+    status = await client.get(inbox, headers=admin)
+    assert status.json()["grants"][0]["source_status"] == "paused" and scope not in status.text
+    unchanged = await client.put(
+        url, headers=admin, json={"entries": share["entries"], "expected_version": 2, "confirmed_grant_ids": []}
+    )
+    assert unchanged.json() == current
+    data = {
+        "entries": share["entries"],
+        "expected_version": 2,
+        "confirmed_grant_ids": [grant["grant_id"]],
+        "renew_source_scope_ids": [scope],
+    }
+    assert (await client.put(url, headers=admin, json={**data, "confirmed_grant_ids": []})).status_code == 409
+    saved = await client.put(url, headers=admin, json=data)
+    assert saved.status_code == 200 and saved.json()["version"] == 3
+    assert saved.json()["inactive_source_scope_ids"] == []
+    assert (await client.put(url, headers=admin, json={**data, "expected_version": 3})).status_code == 409
+    await write(client, admin, scope, "after")
+    rows = await copies(client, admin, dest["scope_id"], 2)
+    lessons = {
+        (
+            await client.get(f"/v1/scopes/{dest['scope_id']}/artifacts/experience/{row['artifact_id']}", headers=admin)
+        ).json()["content"]["lesson"]
+        for row in rows
+    }
+    assert lessons == {"first", "after"}
+    cleared = await client.put(
+        url, headers=admin, json={"entries": [], "expected_version": 3, "confirmed_grant_ids": []}
+    )
+    assert cleared.status_code == 200 and cleared.json()["entries"] == []
+    assert (await client.get(inbox, headers=admin)).json()["grants"][0]["source_status"] == "paused"

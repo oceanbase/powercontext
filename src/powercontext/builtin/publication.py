@@ -169,6 +169,7 @@ class ArtifactPublicationApplication:
         request: ArtifactPublicationRequest,
         projection: TopicMemoryProjection | None = None,
         *,
+        previous_copy: ArtifactRef | None = None,
         on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None = None,
     ) -> ArtifactPublication:
         source = await self._artifacts.get(connection, request.source.scope_id, request.source.artifact)
@@ -189,10 +190,11 @@ class ArtifactPublicationApplication:
             target = await self._artifacts.copy_exact(
                 connection,
                 request.target_scope_id,
-                self._id_factory(),
+                previous_copy.artifact_id if previous_copy else self._id_factory(),
                 request.source,
                 source,
                 content_digest,
+                previous_revision=previous_copy.revision if previous_copy else 0,
             )
         if isinstance(target, Experience):
             await self._experience_index.replace(connection, request.target_scope_id, target)

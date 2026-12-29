@@ -132,6 +132,10 @@ HTTP 请求时，仍遵循常规组织资格检查。
 3. 目标的直接 Scope 管理员通过 `GET /share-inbox/{kind}/{recipient_id}` 查看邀请。用 `PUT /share-grants/{grant_id}/subscription` 提交授权版本、类型列表和 `enabled: true`。也可用 `PUT /auto-subscriptions` 按接收方、提供者成员 ID 和类型启用自动订阅，首次设置时 `expected_version` 为 0。手动停订优先于自动规则。
 4. 将 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID` 指定的服务授予目标 `scope.contributor` 角色。Server 从订阅或新增来源生效后拉取新版本，无需为服务授予来源读权。用 `GET /deliveries/{scope_id}/{artifact_id}/{revision}` 查询目标副本的回执。只有能读取原件的人可以看到来源标识。
 
+同一经验在拉取前多次修改，只交付最新有效版本。来源已失效时不回退。后续更新沿用同一副本 ID，分别保留已交付版本的回执。同步副本内容只读。
+
+`GET /shares` 返回失效来源 `inactive_source_scope_ids`，收件箱仅显示来源状态 `available`、`partial` 或 `paused`。来源读权或管理权中断后，恢复权限并通过 `PUT /shares/{share_id}/entries` 提交完整清单、当前版本、全部未撤销的授权 ID 和需恢复的 `renew_source_scope_ids`。仅重新授权的来源从此刻开始，其他来源进度不变。提交空清单可暂停全部来源。手动停订在同一共享撤销再授权后仍然有效。
+
 停订或通过 `POST /share-grants/{grant_id}/revoke` 撤销授权会停止后续拉取。目标保留已交付的副本。交付不会触发 Dream。成员可在目标 Scope 内选取副本与本地经验，按现有流程发起 `derive_skill`，审核批准后才生成正式技能。
 
 ## 恢复外部所有权写入

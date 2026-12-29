@@ -35,17 +35,15 @@ from powercontext.builtin.authz.service import AccessAuditContext
 from powercontext.builtin.persistence.scope_ownership import MEMBERS
 from powercontext.builtin.persistence.sharing import (
     CHANGES,
-    DELIVERIES,
-    DELIVERY_GRANTS,
-    ENTRIES,
     GRANTS,
-    READY,
+    PUBLICATIONS,
     SHARES,
     STREAMS,
 )
+from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE
 from powercontext.builtin.publication import ArtifactPublicationRequest
 from powercontext.server.organization.application import _one, _required
-from powercontext.server.organization.sharing import ACTIVE, Authority, sharing_transaction, transition
+from powercontext.server.organization.sharing import ACTIVE, Authority, selection, sharing_transaction, transition
 
 logger = logging.getLogger(__name__)
 _CONTEXT = AccessAuditContext(transport="background", operation="pull_share")
@@ -56,12 +54,13 @@ _PAGE_SIZE = 32
 
 async def pending(database, after=None):
     """Drive the bounded lookup from changed sources, including stale notifications."""
-    r, s = READY.c, STREAMS.c
+    r, s = CHANGES.c, STREAMS.c
     key = (r.source_scope_id, r.family)
     match = and_(s.source_scope_id == r.source_scope_id, s.family == r.family, s.position < r.position)
     statement = (
         select(*key, r.position, s.grant_id)
-        .select_from(READY.outerjoin(STREAMS, match))
+        .select_from(CHANGES.outerjoin(STREAMS, match))
+        .where(r.ready == 1)
         .order_by(*key)
         .limit(_PAGE_SIZE + 1)
     )
@@ -91,51 +90,73 @@ async def acknowledge(database, source):
     # Another worker may be draining the same source. A concurrent write
     # advances the position and must survive acknowledgement of the old one.
     scope_id, family, position = source
-    s, r = STREAMS.c, READY.c
+    s, r = STREAMS.c, CHANGES.c
     lagging = select(s.grant_id).where(s.source_scope_id == scope_id, s.family == family, s.position < position)
     async with database.transaction() as conn:
         await conn.execute(
-            delete(READY).where(
-                r.source_scope_id == scope_id, r.family == family, r.position == position, ~lagging.exists()
-            )
+            update(CHANGES)
+            .values(ready=0)
+            .where(r.source_scope_id == scope_id, r.family == family, r.position == position, ~lagging.exists())
         )
+
+
+async def active_head(conn, scope, family, artifact_id):
+    h = ARTIFACT_HEADS_TABLE.c
+    return await conn.scalar(
+        select(h.revision)
+        .where(h.scope_id == scope, h.family == family, h.artifact_id == artifact_id, h.lifecycle_state == "active")
+        .with_for_update()
+    )
 
 
 async def copy_revision(conn, publications, share, grant, source):
     target = grant["target_scope_id"]
     ref = source.artifact
-    identity = [target, source.scope_id, ref.family, ref.artifact_id, ref.revision]
+    identity = [target, source.scope_id, ref.family, ref.artifact_id]
     key = sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
-    if not await _one(conn, DELIVERIES, DELIVERIES.c.delivery_key == key):
-
-        async def record(connection, publication):
-            ref = publication.target.artifact
-            await connection.execute(
-                insert(DELIVERIES).values(
-                    delivery_key=key,
-                    target_scope_id=target,
-                    copy_id=ref.artifact_id,
-                    copy_revision=ref.revision,
-                    source_scope_id=source.scope_id,
-                    family=source.artifact.family,
-                    artifact_id=source.artifact.artifact_id,
-                    revision=source.artifact.revision,
-                    content_digest=publication.content_digest,
-                    retain=1,
-                    derive_skill=1,
-                )
+    p = PUBLICATIONS.c
+    latest = (
+        (
+            await conn.execute(
+                select(PUBLICATIONS).where(p.origin_key == key).order_by(p.source_revision.desc()).limit(1)
             )
-
-        # The durable delivery key owns deduplication. Do not accept a user-
-        # supplied publication with a matching public idempotency key as consent.
-        await publications.publish_in_transaction(
+        )
+        .mappings()
+        .first()
+    )
+    previous = None
+    if latest:
+        if latest["source_revision"] > ref.revision:
+            return
+        previous = ArtifactRef(family=ref.family, artifact_id=latest["copy_id"], revision=latest["copy_revision"])
+    if latest and latest["source_revision"] == ref.revision:
+        if await _one(
+            conn, PUBLICATIONS, p.origin_key == key, p.source_revision == ref.revision, p.grant_id == grant["grant_id"]
+        ):
+            return
+        copy_id, local_revision = latest["copy_id"], latest["copy_revision"]
+    else:
+        if previous and await active_head(conn, target, ref.family, previous.artifact_id) != previous.revision:
+            return
+        # A caller-controlled public idempotency key cannot stand in for consent.
+        publication = await publications.publish_in_transaction(
             conn,
             ArtifactPublicationRequest(source=source, target_scope_id=target, idempotency_key=uuid4().hex),
-            on_commit=record,
+            previous_copy=previous,
         )
+        copy_id, local_revision = publication.target.artifact.artifact_id, publication.target.artifact.revision
     await conn.execute(
-        insert(DELIVERY_GRANTS).values(
-            delivery_key=key, grant_id=grant["grant_id"], grant_version=grant["version"], share_version=share["version"]
+        insert(PUBLICATIONS).values(
+            origin_key=key,
+            source_revision=ref.revision,
+            grant_id=grant["grant_id"],
+            grant_version=grant["version"],
+            share_version=share["version"],
+            target_scope_id=target,
+            copy_id=copy_id,
+            copy_revision=local_revision,
+            retain=1,
+            derive_skill=1,
         )
     )
 
@@ -163,15 +184,7 @@ async def pull(organization, publications, worker, grant_id, scope_id, family):
             return False
         grant = _required(await _one(conn, GRANTS, GRANTS.c.grant_id == grant_id, GRANTS.c.subscription.in_(ACTIVE)))
         share = _required(await _one(conn, SHARES, SHARES.c.share_id == grant["share_id"]))
-        entry = _required(
-            await _one(
-                conn,
-                ENTRIES,
-                ENTRIES.c.share_id == share["share_id"],
-                ENTRIES.c.source_scope_id == scope_id,
-                ENTRIES.c.family == family,
-            )
-        )
+        entry = selection(share)[scope_id]
         member = await _one(conn, MEMBERS, MEMBERS.c.member_id == share["provider_id"], MEMBERS.c.state == "active")
         access = organization.access.with_connection(conn)
         if member is None:
@@ -188,7 +201,11 @@ async def pull(organization, publications, worker, grant_id, scope_id, family):
         except AccessDeniedError:
             await conn.execute(delete(STREAMS).where(*stream_key))
             return False
-        ref = ArtifactRef(family=family, artifact_id=change["artifact_id"], revision=change["revision"])
+        revision = await active_head(conn, scope_id, family, change["artifact_id"])
+        if revision is None:
+            await conn.execute(update(STREAMS).where(*stream_key).values(position=change["position"]))
+            return True
+        ref = ArtifactRef(family=family, artifact_id=change["artifact_id"], revision=revision)
         resource = ResourceRef.artifact(scope_id, family=family, artifact_id=ref.artifact_id)
         await access.require(provider.actor, AccessAction.ARTIFACT_SHARE, resource, context=_CONTEXT)
         await access.for_background(worker).require(

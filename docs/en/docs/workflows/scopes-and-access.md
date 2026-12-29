@@ -160,6 +160,10 @@ All paths below use the `/v1/orgs/{slug}` prefix. Use an account session. Organi
 3. As a direct Scope administrator at the destination, inspect invitations with `GET /share-inbox/{kind}/{recipient_id}`. Send the expected grant version, family list and `enabled: true` to `PUT /share-grants/{grant_id}/subscription`. Alternatively, use `PUT /auto-subscriptions` to enable automatic subscription for a recipient, provider member ID and family. Use `expected_version` 0 for the first rule. A manual opt-out overrides the rule.
 4. Grant the service specified by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID` the `scope.contributor` role at the destination. Server pulls revisions written after subscription or source activation. The service needs no source read grant. Look up the receipt for a destination copy with `GET /deliveries/{scope_id}/{artifact_id}/{revision}`. Only readers of the original can see its identifiers.
 
+A pull takes only the latest active revision of each changed experience. Inactive originals do not fall back to earlier revisions. Later updates keep the same copy ID and each delivered revision retains its receipt. Synchronized content is read-only.
+
+`GET /shares` returns `inactive_source_scope_ids`. The inbox shows only aggregate source availability as `available`, `partial` or `paused`. After restoring interrupted read or administration access, send the full selection, current version, all non-revoked grant IDs and the affected `renew_source_scope_ids` to `PUT /shares/{share_id}/entries`. Renewed sources start at that point. Other sources keep their progress. An empty selection pauses all sources. A manual opt-out survives revocation and regrant of the same share.
+
 Unsubscribing or revoking a grant with `POST /share-grants/{grant_id}/revoke` stops future pulls. The recipient retains delivered copies. Delivery never starts Dream. Members can select copies alongside local experiences for `derive_skill` in the destination Scope. Approval publishes the resulting Skill.
 
 ## Recover external ownership writes

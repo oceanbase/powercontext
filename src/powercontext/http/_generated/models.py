@@ -156,6 +156,10 @@ class CreateShareRequest(BaseModel):
     entries: Annotated[list[ShareEntry], Field(max_length=100, min_length=1)]
 
 
+class RenewSourceScopeId(RootModel[StrictStr]):
+    root: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+
+
 class ConfirmedGrantId(RootModel[StrictStr]):
     root: Annotated[StrictStr, Field(max_length=64, min_length=1)]
 
@@ -164,7 +168,8 @@ class ReplaceShareEntriesRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    entries: Annotated[list[ShareEntry], Field(max_length=100, min_length=1)]
+    renew_source_scope_ids: Annotated[list[RenewSourceScopeId] | None, Field(max_length=100)] = None
+    entries: Annotated[list[ShareEntry], Field(max_length=100)]
     expected_version: Annotated[StrictInt, Field(ge=1)]
     confirmed_grant_ids: list[ConfirmedGrantId]
 
@@ -204,6 +209,12 @@ class Subscription(StrEnum):
     EXPIRED = "expired"
 
 
+class SourceStatus(StrEnum):
+    AVAILABLE = "available"
+    PARTIAL = "partial"
+    PAUSED = "paused"
+
+
 class ShareGrant(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -214,10 +225,15 @@ class ShareGrant(BaseModel):
     share_name: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern=".*\\S.*")]
     version: Annotated[StrictInt, Field(ge=1)]
     subscription: Subscription
+    source_status: SourceStatus
     recipient: ShareRecipient
     families: Annotated[list[ShareFamily], Field(max_length=1, min_length=1)]
     retain: StrictBool
     derive_skill: StrictBool
+
+
+class InactiveSourceScopeId(RootModel[StrictStr]):
+    root: Annotated[StrictStr, Field(max_length=256, min_length=1)]
 
 
 class ArtifactShare(BaseModel):
@@ -226,7 +242,8 @@ class ArtifactShare(BaseModel):
     )
     share_id: Annotated[StrictStr, Field(max_length=64, min_length=1)]
     name: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern=".*\\S.*")]
-    entries: Annotated[list[ShareEntry], Field(max_length=100, min_length=1)]
+    inactive_source_scope_ids: Annotated[list[InactiveSourceScopeId], Field(max_length=100)]
+    entries: Annotated[list[ShareEntry], Field(max_length=100)]
     version: Annotated[StrictInt, Field(ge=1)]
     grants: list[ShareGrant]
 

@@ -7472,7 +7472,8 @@ components:
       additionalProperties: false
       required: [entries, expected_version, confirmed_grant_ids]
       properties:
-        entries: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/ShareEntry'}}
+        renew_source_scope_ids: {type: array, maxItems: 100, items: {type: string, minLength: 1, maxLength: 256}}
+        entries: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ShareEntry'}}
         expected_version: {type: integer, minimum: 1}
         confirmed_grant_ids: {type: array, items: {type: string, minLength: 1, maxLength: 64}}
     GrantShareRequest:
@@ -7502,7 +7503,7 @@ components:
     ShareGrant:
       type: object
       additionalProperties: false
-      required: [grant_id, share_id, provider_id, share_name, version, subscription, recipient, families, retain, derive_skill]
+      required: [grant_id, share_id, provider_id, share_name, version, subscription, source_status, recipient, families, retain, derive_skill]
       properties:
         grant_id: {type: string, minLength: 1, maxLength: 64}
         share_id: {type: string, minLength: 1, maxLength: 64}
@@ -7510,6 +7511,7 @@ components:
         share_name: {type: string, minLength: 1, maxLength: 128, pattern: '.*\S.*'}
         version: {type: integer, minimum: 1}
         subscription: {type: string, enum: [pending, automatic, manual, stopped, expired]}
+        source_status: {type: string, enum: [available, partial, paused]}
         recipient: {$ref: '#/components/schemas/ShareRecipient'}
         families: {type: array, minItems: 1, maxItems: 1, items: {$ref: '#/components/schemas/ShareFamily'}}
         retain: {type: boolean}
@@ -7517,11 +7519,12 @@ components:
     ArtifactShare:
       type: object
       additionalProperties: false
-      required: [share_id, name, entries, version, grants]
+      required: [share_id, name, entries, version, grants, inactive_source_scope_ids]
       properties:
         share_id: {type: string, minLength: 1, maxLength: 64}
         name: {type: string, minLength: 1, maxLength: 128, pattern: '.*\S.*'}
-        entries: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/ShareEntry'}}
+        inactive_source_scope_ids: {type: array, maxItems: 100, items: {type: string, minLength: 1, maxLength: 256}}
+        entries: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ShareEntry'}}
         version: {type: integer, minimum: 1}
         grants: {type: array, items: {$ref: '#/components/schemas/ShareGrant'}}
     ArtifactShares:

@@ -49,7 +49,7 @@ def idle_load(path, count):
             INSERT INTO pc_scopes SELECT printf('sim_%026d',i),'Lab','',printf('sim_%026d',i),'lab','',NULL,1 FROM seq""",
             (count,),
         )
-        db.execute("""INSERT INTO pc_share_changes SELECT scope_id,'experience',1,'art_seed',1
+        db.execute("""INSERT INTO pc_share_changes SELECT scope_id,'experience','art_seed',1,0
                        FROM pc_scopes WHERE scope_id GLOB 'sim_*'""")
         db.execute("""INSERT INTO pc_share_streams
                 SELECT printf('%032d',rowid),scope_id,'experience',1 FROM pc_scopes WHERE scope_id GLOB 'sim_*'""")
@@ -105,7 +105,7 @@ async def run(path, idle, projects, revisions):
         online = perf_counter()
         with sqlite3.connect(path) as db:
             async with asyncio.timeout(180):
-                while db.execute("SELECT COUNT(*) FROM pc_share_deliveries").fetchone()[0] < expected:  # noqa: ASYNC110 - observe committed rows from another connection
+                while db.execute("SELECT COUNT(*) FROM pc_share_publications").fetchone()[0] < expected:  # noqa: ASYNC110 - observe committed rows from another connection
                     await asyncio.sleep(0.025)
             elapsed = perf_counter() - online
         for target in targets:

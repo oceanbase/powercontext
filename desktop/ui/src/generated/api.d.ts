@@ -3521,6 +3521,7 @@ export interface components {
             entries: components["schemas"]["ShareEntry"][];
         };
         ReplaceShareEntriesRequest: {
+            renew_source_scope_ids?: string[];
             entries: components["schemas"]["ShareEntry"][];
             expected_version: number;
             confirmed_grant_ids: string[];
@@ -3548,6 +3549,8 @@ export interface components {
             version: number;
             /** @enum {string} */
             subscription: "pending" | "automatic" | "manual" | "stopped" | "expired";
+            /** @enum {string} */
+            source_status: "available" | "partial" | "paused";
             recipient: components["schemas"]["ShareRecipient"];
             families: components["schemas"]["ShareFamily"][];
             retain: boolean;
@@ -3556,6 +3559,7 @@ export interface components {
         ArtifactShare: {
             share_id: string;
             name: string;
+            inactive_source_scope_ids: string[];
             entries: components["schemas"]["ShareEntry"][];
             version: number;
             grants: components["schemas"]["ShareGrant"][];

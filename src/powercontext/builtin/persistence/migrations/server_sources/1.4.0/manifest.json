@@ -78,7 +78,7 @@
   ],
   "gateway_state": {
     "revision": "000",
-    "sqlite_fingerprint": "97afcf74ccddeec3784fd9fc7e1b8955a257024ed64fc98cf1e0ec694691fd46"
+    "sqlite_fingerprint": "b65bef19dccc9a3c185ab7eeff578adafc9298a2fdaf2f4de6269e8ae1c2db92"
   },
   "sqlite_baselines": {
     "374ad3217e4dc286c3942708da52cc8262e30581e2b836bedd0c4e693f1b75bc": "r1400"
@@ -133,7 +133,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "cda5c7632bca8b839b2c9f7df266274c19cf3c60a48a6eadd35724b1fb750c2d"
+      "3c683df2f0d4f0d385680f58fc2443ec3267e61ce1c6f63b6e799ed872211dc5"
     ]
   },
   "affected_objects": [
@@ -281,17 +281,15 @@
     "pc_auth_tokens",
     "ix_pc_auth_rate_limits_updated",
     "pc_shares",
-    "pc_share_entries",
     "pc_share_grants",
     "ix_pc_grant_recipient",
-    "ix_pc_grant_share",
     "pc_share_rules",
     "pc_share_streams",
     "ix_pc_stream_source",
-    "pc_share_ready",
     "pc_share_changes",
-    "pc_share_deliveries",
-    "pc_share_delivery_grants"
+    "ix_pc_share_ready",
+    "pc_share_publications",
+    "ix_pc_share_copy"
   ],
   "readiness_scope": "server",
   "retained_objects": [

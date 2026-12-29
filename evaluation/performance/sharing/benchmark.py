@@ -91,7 +91,7 @@ async def benchmark(path, count, samples):
         db.commit()
         print(json.dumps({"sqlite": sqlite3.sqlite_version, "scopes": count, "samples": samples}), flush=True)
         await measure(database, "no_streams", samples, expected=0)
-        db.execute("""INSERT INTO pc_share_changes SELECT scope_id,'experience',1,'art_seed',1 FROM pc_scopes""")
+        db.execute("""INSERT INTO pc_share_changes SELECT scope_id,'experience','art_seed',1,0 FROM pc_scopes""")
         for size in sorted({min(1000, count), min(100000, count), count}):
             db.execute(
                 """INSERT OR IGNORE INTO pc_share_streams
@@ -105,11 +105,11 @@ async def benchmark(path, count, samples):
             await record_experiences(conn, last, [ArtifactRef(family="experience", artifact_id="art_seed", revision=2)])
         await measure(database, "last_source", samples, expected=1)
         db.execute("UPDATE pc_share_streams SET position=0")
-        db.execute("INSERT OR IGNORE INTO pc_share_ready SELECT scope_id,'experience',1 FROM pc_scopes")
+        db.execute("UPDATE pc_share_changes SET ready=1")
         db.commit()
         await measure(database, "all_ready_first_page", samples, expected=min(count, 32))
         db.execute("UPDATE pc_share_streams SET source_scope_id=?,position=1", (last,))
-        db.execute("DELETE FROM pc_share_ready WHERE source_scope_id<>?", (last,))
+        db.execute("UPDATE pc_share_changes SET ready=0 WHERE source_scope_id<>?", (last,))
         db.commit()
         await measure(database, "one_to_many_first_page", samples, expected=min(count, 32))
 
@@ -125,7 +125,9 @@ async def benchmark(path, count, samples):
                 await record_experiences(conn, last, [ref])
             if i:
                 times.append((perf_counter() - start) * 1000)
-        print(json.dumps({"workload": "append_change_at_max_fanout", **summarize(times)}))
+        print(json.dumps({"workload": "replace_head_at_max_fanout", **summarize(times)}))
+        if db.execute("SELECT COUNT(*) FROM pc_share_changes WHERE source_scope_id=?", (last,)).fetchone()[0] != 1:
+            raise RuntimeError("Repeated edits must coalesce")  # noqa: TRY003
         # A stale acknowledgement may race a newer change. Even if every
         # subscriber has caught up, only the latest notification may be retired.
         db.execute("UPDATE pc_share_streams SET position=?", (samples + 3,))

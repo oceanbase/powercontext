@@ -29,11 +29,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.authz.errors import AccessDeniedError
-from powercontext.builtin.authz.models import AccessAction, PrincipalRef, ResourceRef
-from powercontext.builtin.authz.repository import ACCESS_POLICY_HEADS_TABLE
+from powercontext.builtin.authz.models import ROLE_ACTIONS, AccessAction, PrincipalRef, ResourceRef
+from powercontext.builtin.authz.repository import ACCESS_BINDINGS_TABLE, ACCESS_POLICY_HEADS_TABLE
 from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
 from powercontext.builtin.persistence.scope_ownership import MEMBERS, SCOPE_OWNERS
-from powercontext.builtin.persistence.sharing import ENTRIES, GRANTS, RULES, SHARES, STREAMS, delivery, watermark
+from powercontext.builtin.persistence.sharing import GRANTS, RULES, SHARES, STREAMS, delivery, watermark
 from powercontext.server.organization.application import OrganizationError, Row, _one, _required
 
 ACTIVE = ("manual", "automatic")
@@ -52,16 +53,19 @@ def recipient(owner):
     return {"kind": owner["owner_kind"], "id": owner["owner_id"]}
 
 
-def grant_view(grant, target, name, provider_id):
+def grant_view(grant, target, share, inactive):
+    total = len(share["entries"])
+    source_status = "paused" if len(inactive) == total else "partial" if inactive else "available"
     return {
         "grant_id": grant["grant_id"],
         "share_id": grant["share_id"],
-        "share_name": name,
-        "provider_id": provider_id,
+        "share_name": share["name"],
+        "provider_id": share["provider_id"],
+        "source_status": source_status,
         "recipient": target,
         "version": grant["version"],
         "subscription": grant["subscription"],
-        "families": ["experience"],
+        "families": [grant["family"]],
         "retain": True,
         "derive_skill": True,
     }
@@ -69,6 +73,10 @@ def grant_view(grant, target, name, provider_id):
 
 async def rows(conn, table, *conditions):
     return (await conn.execute(select(table).where(*conditions))).mappings().all()
+
+
+def selection(share):
+    return {entry["source_scope_id"]: entry for entry in json.loads(share["entries"])}
 
 
 async def start_stream(conn, grant_id, entry):
@@ -87,9 +95,12 @@ async def transition(conn, grant, state):
     if current in ACTIVE and state not in ACTIVE:
         await conn.execute(delete(STREAMS).where(STREAMS.c.grant_id == gid))
     if current not in ACTIVE and state in ACTIVE:
-        for entry in await rows(conn, ENTRIES, ENTRIES.c.share_id == grant["share_id"]):
+        share = _required(await _one(conn, SHARES, SHARES.c.share_id == grant["share_id"]))
+        for entry in selection(share).values():
             await start_stream(conn, gid, entry)
     change = {"subscription": state, "version": grant["version"] + 1}
+    if state in ("manual", "stopped"):
+        change["stopped"] = int(state == "stopped")
     await conn.execute(update(GRANTS).where(GRANTS.c.grant_id == gid).values(**change))
     return dict(grant, **change)
 
@@ -123,9 +134,44 @@ class Authority:
         # additional role does not invalidate an existing, still-active grant.
         if previous and binding != previous:
             original = await self.access.relationships.get_binding(previous)
-            if original is None or not original.active_at(datetime.now(UTC)):
+            if original is None:
                 raise AccessDeniedError
+            if not original.active_at(datetime.now(UTC)):
+                await self.require_continuity(scope_id, action, original)
         return binding
+
+    async def require_continuity(self, scope_id, action, original):
+        # Follow overlapping assignments for this exact capability. Rejoining
+        # between two worker polls cannot bridge an interval without access.
+        if original.resource != ResourceRef.scope(scope_id) or original.subject != self.actor:
+            raise AccessDeniedError
+        end = min(t for t in (original.expires_at, original.revoked_at) if t is not None)
+        b = ACCESS_BINDINGS_TABLE.c
+        history = (
+            select(b.created_at, b.expires_at, b.revoked_at, b.policy_revision)
+            .where(
+                b.subject_type == self.actor.type,
+                b.subject_id == self.actor.id,
+                b.resource_type == "scope",
+                b.scope_id == scope_id,
+                b.role.in_([role.value for role, actions in ROLE_ACTIONS.items() if action in actions]),
+            )
+            .order_by(b.created_at)
+        )
+        now = datetime.now(UTC)
+        revision = original.policy_revision
+        for row in await self.conn.execute(history):
+            start = datetime.fromisoformat(row.created_at)
+            if start > end:
+                break
+            if start == end and row.policy_revision != revision:
+                continue
+            until = min((datetime.fromisoformat(t) for t in (row.expires_at, row.revoked_at) if t), default=None)
+            if until is None or until > now:
+                return
+            if until > end:
+                end, revision = until, row.policy_revision
+        raise AccessDeniedError
 
     async def source(self, source, entry=None):
         owner = await _one(self.conn, SCOPE_OWNERS, SCOPE_OWNERS.c.scope_id == source)
@@ -136,7 +182,8 @@ class Authority:
         return {"source_scope_id": source, "family": "experience", "admin_binding": admin, "read_binding": read}
 
     async def sources(self, share_id):
-        for entry in await rows(self.conn, ENTRIES, ENTRIES.c.share_id == share_id):
+        share = _required(await _one(self.conn, SHARES, SHARES.c.share_id == share_id))
+        for entry in selection(share).values():
             await self.source(entry["source_scope_id"], entry)
 
     async def grant(self, grant):
@@ -204,30 +251,68 @@ class Sharing:
     async def grants(self, share_id):
         return await rows(self.conn, GRANTS, GRANTS.c.share_id == share_id, GRANTS.c.subscription != "revoked")
 
+    async def inactive_sources(self, shares):
+        # Batch the common case across shares. Only changed bindings need a
+        # continuity check, even for invitations that have never been pulled.
+        ids = list({
+            entry[key]
+            for share in shares
+            for entry in share["entries"].values()
+            for key in ("admin_binding", "read_binding")
+        })
+        active = set()
+        b = ACCESS_BINDINGS_TABLE.c
+        now = datetime.now(UTC).isoformat(timespec="microseconds")
+        for start in range(0, len(ids), SELECTION_BATCH_SIZE):
+            active.update(
+                await self.conn.scalars(
+                    select(b.binding_id).where(
+                        b.binding_id.in_(ids[start : start + SELECTION_BATCH_SIZE]),
+                        b.state == "active",
+                        (b.expires_at.is_(None)) | (b.expires_at > now),
+                    )
+                )
+            )
+        inactive = {}
+        providers = {self.provider_id: self.authority}
+        for share in shares:
+            lost = inactive[share["share_id"]] = []
+            for scope, entry in share["entries"].items():
+                if entry["admin_binding"] in active and entry["read_binding"] in active:
+                    continue
+                provider = share["provider_id"]
+                try:
+                    if provider not in providers:
+                        providers[provider] = await self.provider(provider)
+                    await providers[provider].source(scope, entry)
+                except AccessDeniedError:
+                    lost.append(scope)
+        return inactive
+
     async def views(self, share_id=None):
         # Keep the number of reads independent of the number of recipients.
         own = select(SHARES).where(SHARES.c.provider_id == self.provider_id)
         if share_id is not None:
             own = own.where(SHARES.c.share_id == share_id)
-        items = {
-            row["share_id"]: {
+        items = {}
+        shares = {
+            row["share_id"]: dict(row, entries=selection(row))
+            for row in (await self.conn.execute(own.order_by(SHARES.c.share_id))).mappings()
+        }
+        inactive = await self.inactive_sources(shares.values())
+        for row in shares.values():
+            entries = row["entries"]
+            items[row["share_id"]] = {
                 "share_id": row["share_id"],
                 "name": row["name"],
                 "version": row["version"],
                 "grants": [],
-                "entries": [],
+                "entries": [{"source_scope_id": scope, "family": e["family"]} for scope, e in entries.items()],
+                "inactive_source_scope_ids": inactive[row["share_id"]],
             }
-            for row in (await self.conn.execute(own.order_by(SHARES.c.share_id))).mappings()
-        }
         if not items:
             return []
         ids = own.with_only_columns(SHARES.c.share_id)
-        entries = select(ENTRIES).where(ENTRIES.c.share_id.in_(ids)).order_by(ENTRIES.c.source_scope_id)
-        for entry in (await self.conn.execute(entries)).mappings():
-            items[entry["share_id"]]["entries"].append({
-                "source_scope_id": entry["source_scope_id"],
-                "family": entry["family"],
-            })
         grants = (
             select(GRANTS, SCOPE_OWNERS.c.owner_id, SCOPE_OWNERS.c.owner_kind)
             .join(SCOPE_OWNERS, SCOPE_OWNERS.c.scope_id == GRANTS.c.target_scope_id)
@@ -236,7 +321,9 @@ class Sharing:
         )
         for grant in (await self.conn.execute(grants)).mappings():
             item = items[grant["share_id"]]
-            item["grants"].append(grant_view(grant, recipient(grant), item["name"], self.provider_id))
+            item["grants"].append(
+                grant_view(grant, recipient(grant), shares[grant["share_id"]], item["inactive_source_scope_ids"])
+            )
         return list(items.values())
 
     async def view(self, share_id):
@@ -258,47 +345,55 @@ class Sharing:
             "request_digest": digest,
             "version": 1,
         }
-        entries = [
-            dict(share_id=share["share_id"], **await self.authority.source(source)) for source in sorted(sources)
-        ]
-        await self.conn.execute(insert(SHARES).values(**share))
-        await self.conn.execute(insert(ENTRIES), entries)
+        entries = [await self.authority.source(source) for source in sorted(sources)]
+        await self.conn.execute(insert(SHARES).values(**share, entries=json.dumps(entries)))
         return await self.view(share["share_id"])
 
-    async def advance(self, share):
+    async def advance(self, share, **changes):
         await self.conn.execute(
-            update(SHARES).where(SHARES.c.share_id == share["share_id"]).values(version=share["version"] + 1)
+            update(SHARES).where(SHARES.c.share_id == share["share_id"]).values(version=share["version"] + 1, **changes)
         )
 
-    async def replace(self, share_id, sources, expected, confirmed):
+    async def check_renewal(self, share, entries, sources, renew):
+        if not renew:
+            return
+        # Reconfirming a healthy source would silently discard its backlog.
+        inactive = await self.inactive_sources([dict(share, entries=entries)])
+        if not renew <= sources.intersection(inactive[share["share_id"]]):
+            raise conflict()
+
+    async def confirm_recipients(self, grants, confirmed):
+        if confirmed != {g["grant_id"] for g in grants}:
+            raise conflict()
+        for grant in grants:
+            if grant["subscription"] != "expired":
+                await self.authority.grant(grant)
+
+    async def replace(self, share_id, sources, expected, confirmed, renew):
         share = await self.owned(share_id)
         check_version(share, expected)
+        entries = selection(share)
+        await self.check_renewal(share, entries, sources, renew)
+        added = (sources - entries.keys()) | renew
+        removed = (entries.keys() - sources) | renew
+        if not added and not removed:
+            return await self.view(share_id)
         grants = await self.grants(share_id)
-        current = {e["source_scope_id"] for e in await rows(self.conn, ENTRIES, ENTRIES.c.share_id == share_id)}
-        if sources - current:
-            if confirmed != {g["grant_id"] for g in grants}:
-                raise conflict()
-            for g in grants:
-                if g["subscription"] != "expired":
-                    await self.authority.grant(g)
-        for source in sorted(sources - current):
-            entry = await self.authority.source(source)
-            await self.conn.execute(insert(ENTRIES).values(share_id=share_id, **entry))
-            for g in grants:
-                if g["subscription"] in ACTIVE:
-                    await start_stream(self.conn, g["grant_id"], entry)
-        if removed := current - sources:
+        if added:
+            await self.confirm_recipients(grants, confirmed)
+        if removed:
             await self.conn.execute(
                 delete(STREAMS).where(
                     STREAMS.c.grant_id.in_(select(GRANTS.c.grant_id).where(GRANTS.c.share_id == share_id)),
                     STREAMS.c.source_scope_id.in_(removed),
                 )
             )
-            await self.conn.execute(
-                delete(ENTRIES).where(ENTRIES.c.share_id == share_id, ENTRIES.c.source_scope_id.in_(removed))
-            )
-        if sources != current:
-            await self.advance(share)
+        for source in sorted(added):
+            entries[source] = await self.authority.source(source)
+            for grant in grants:
+                if grant["subscription"] in ACTIVE:
+                    await start_stream(self.conn, grant["grant_id"], entries[source])
+        await self.advance(share, entries=json.dumps([entries[source] for source in sorted(sources)]))
         return await self.view(share_id)
 
     async def offer(self, share_id, kind, identifier, expected, *, retain, derive_skill):
@@ -310,7 +405,14 @@ class Sharing:
         check_version(share, expected)
         owner = await self.target(kind, identifier)
         target = owner["scope_id"]
-        if any(g["target_scope_id"] == target for g in await self.grants(share_id)):
+        old = await _one(
+            self.conn,
+            GRANTS,
+            GRANTS.c.share_id == share_id,
+            GRANTS.c.target_scope_id == target,
+            GRANTS.c.family == "experience",
+        )
+        if old and old["subscription"] not in ("revoked", "expired"):
             raise conflict()
         binding = await self.authority.scope(target, AccessAction.SCOPE_READ)
         await self.authority.sources(share_id)
@@ -322,18 +424,23 @@ class Sharing:
             RULES.c.family == "experience",
         )
         grant = {
-            "grant_id": uuid4().hex,
+            "grant_id": old["grant_id"] if old else uuid4().hex,
+            "family": "experience",
+            "stopped": old["stopped"] if old else 0,
             "share_id": share_id,
             "target_scope_id": target,
             "read_binding": binding,
-            "subscription": "pending",
-            "version": 1,
+            "subscription": "stopped" if old and old["stopped"] else "pending",
+            "version": old["version"] + 1 if old else 1,
         }
-        await self.conn.execute(insert(GRANTS).values(**grant))
-        if rule and rule["enabled"]:
+        if old:
+            await self.conn.execute(update(GRANTS).where(GRANTS.c.grant_id == old["grant_id"]).values(**grant))
+        else:
+            await self.conn.execute(insert(GRANTS).values(**grant))
+        if not grant["stopped"] and rule and rule["enabled"]:
             grant = await transition(self.conn, grant, "automatic")
         await self.advance(share)
-        return grant_view(grant, recipient(owner), share["name"], share["provider_id"])
+        return grant_view(grant, recipient(owner), dict(share, entries=selection(share)), [])
 
     async def invitation(self, grant_id):
         return _required(
@@ -359,22 +466,23 @@ class Sharing:
             if grant["subscription"] not in ACTIVE:
                 await provider.sources(grant["share_id"])
         grant = await transition(self.conn, grant, "manual" if enabled else "stopped")
-        return grant_view(grant, recipient(owner), share["name"], share["provider_id"])
+        details = dict(share, entries=selection(share))
+        inactive = await self.inactive_sources([details])
+        return grant_view(grant, recipient(owner), details, inactive[share["share_id"]])
 
     async def inbox(self, kind, identifier):
         owner = await self.target(kind, identifier)
         scope = owner["scope_id"]
         await self.authority.scope(scope, AccessAction.SCOPE_ADMIN)
         invitations = (
-            select(GRANTS, SHARES.c.name, SHARES.c.provider_id)
+            select(GRANTS, SHARES.c.name, SHARES.c.provider_id, SHARES.c.entries)
             .join(SHARES, SHARES.c.share_id == GRANTS.c.share_id)
             .where(GRANTS.c.target_scope_id == scope, GRANTS.c.subscription != "revoked")
             .order_by(GRANTS.c.grant_id)
         )
-        grants = [
-            grant_view(row, recipient(owner), row["name"], row["provider_id"])
-            for row in (await self.conn.execute(invitations)).mappings()
-        ]
+        offers = [dict(row, entries=selection(row)) for row in (await self.conn.execute(invitations)).mappings()]
+        inactive = await self.inactive_sources(offers)
+        grants = [grant_view(row, recipient(owner), row, inactive[row["share_id"]]) for row in offers]
         rules = [
             {
                 "recipient": recipient(owner),

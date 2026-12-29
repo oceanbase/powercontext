@@ -25,15 +25,12 @@
         "CREATE TABLE pc_auth_token_scopes (\n\ttoken_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (token_id, scope_id), \n\tFOREIGN KEY(token_id) REFERENCES pc_auth_tokens (token_id)\n)",
         "CREATE TABLE pc_auth_recovery_codes (\n\trecovery_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsecret_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tpurpose VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tissued_by_type VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tissued_by_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tpassword_version INTEGER NOT NULL, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\texpires_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tused_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\trevoked_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tPRIMARY KEY (recovery_id), \n\tCONSTRAINT uq_pc_auth_recovery_secret UNIQUE (secret_digest), \n\tCONSTRAINT ck_pc_auth_recovery_purpose CHECK (purpose IN ('password_reset', 'legacy_password_enroll')), \n\tFOREIGN KEY(account_id) REFERENCES pc_organization_accounts (account_id),\n\tKEY ix_pc_auth_recovery_account (account_id, used_at, revoked_at)\n)",
         "CREATE TABLE pc_auth_rate_limits (\n\tbucket_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tgeneration VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\twindow_started_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tattempt_count INTEGER NOT NULL, \n\tblocked_until VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tupdated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (bucket_key),\n\tKEY ix_pc_auth_rate_limits_updated (updated_at)\n)",
-        "CREATE TABLE pc_shares (\n\tshare_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tprovider_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trequest_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trequest_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tversion INTEGER NOT NULL, \n\tPRIMARY KEY (share_id), \n\tCONSTRAINT uq_pc_share_request UNIQUE (provider_id, request_id)\n)",
-        "CREATE TABLE pc_share_entries (\n\tshare_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tadmin_binding VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tread_binding VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (share_id, source_scope_id, family)\n)",
-        "CREATE TABLE pc_share_grants (\n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tshare_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tread_binding VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsubscription VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tversion INTEGER NOT NULL, \n\tPRIMARY KEY (grant_id),\n\tKEY ix_pc_grant_recipient (target_scope_id, share_id),\n\tKEY ix_pc_grant_share (share_id)\n)",
+        "CREATE TABLE pc_shares (\n\tshare_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tprovider_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trequest_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trequest_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tversion INTEGER NOT NULL, \n\tentries MEDIUMTEXT NOT NULL, \n\tPRIMARY KEY (share_id), \n\tCONSTRAINT uq_pc_share_request UNIQUE (provider_id, request_id)\n)",
+        "CREATE TABLE pc_share_grants (\n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tshare_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tread_binding VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsubscription VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tversion INTEGER NOT NULL, \n\tstopped INTEGER NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (grant_id), \n\tCONSTRAINT uq_pc_share_recipient UNIQUE (share_id, target_scope_id, family),\n\tKEY ix_pc_grant_recipient (target_scope_id, share_id)\n)",
         "CREATE TABLE pc_share_rules (\n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tprovider_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tenabled INTEGER NOT NULL, \n\tversion INTEGER NOT NULL, \n\tPRIMARY KEY (target_scope_id, provider_id, family)\n)",
         "CREATE TABLE pc_share_streams (\n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tposition BIGINT NOT NULL, \n\tPRIMARY KEY (grant_id, source_scope_id, family),\n\tKEY ix_pc_stream_source (source_scope_id, family, position, grant_id)\n)",
-        "CREATE TABLE pc_share_ready (\n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tposition BIGINT NOT NULL, \n\tPRIMARY KEY (source_scope_id, family)\n)",
-        "CREATE TABLE pc_share_changes (\n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tposition BIGINT NOT NULL, \n\tartifact_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trevision INTEGER NOT NULL, \n\tPRIMARY KEY (source_scope_id, family, position)\n)",
-        "CREATE TABLE pc_share_deliveries (\n\tdelivery_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcopy_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcopy_revision INTEGER NOT NULL, \n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tartifact_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trevision INTEGER NOT NULL, \n\tcontent_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tretain INTEGER NOT NULL, \n\tderive_skill INTEGER NOT NULL, \n\tPRIMARY KEY (delivery_key), \n\tCONSTRAINT uq_pc_share_copy UNIQUE (target_scope_id, copy_id, copy_revision)\n)",
-        "CREATE TABLE pc_share_delivery_grants (\n\tdelivery_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tgrant_version INTEGER NOT NULL, \n\tshare_version INTEGER NOT NULL, \n\tPRIMARY KEY (delivery_key, grant_id)\n)"
+        "CREATE TABLE pc_share_changes (\n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tfamily VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tartifact_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tposition BIGINT NOT NULL, \n\tready INTEGER NOT NULL, \n\tPRIMARY KEY (source_scope_id, family, artifact_id), \n\tCONSTRAINT uq_pc_share_position UNIQUE (source_scope_id, family, position),\n\tKEY ix_pc_share_ready (ready, source_scope_id, family)\n)",
+        "CREATE TABLE pc_share_publications (\n\torigin_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsource_revision INTEGER NOT NULL, \n\tgrant_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tgrant_version INTEGER NOT NULL, \n\tshare_version INTEGER NOT NULL, \n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcopy_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcopy_revision INTEGER NOT NULL, \n\tretain INTEGER NOT NULL, \n\tderive_skill INTEGER NOT NULL, \n\tPRIMARY KEY (origin_key, source_revision, grant_id),\n\tKEY ix_pc_share_copy (target_scope_id, copy_id, copy_revision)\n)"
       ],
       "changes": [
         {
@@ -3217,6 +3214,17 @@
                 "charset": null,
                 "collation": null,
                 "extra": []
+              },
+              "entries": {
+                "type": [
+                  "mediumtext",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
               }
             },
             "primary_key": [
@@ -3245,97 +3253,6 @@
                 "unique": true
               }
             }
-          }
-        },
-        {
-          "pc_share_entries": {
-            "columns": {
-              "share_id": {
-                "type": [
-                  "varchar",
-                  [
-                    "64"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "source_scope_id": {
-                "type": [
-                  "varchar",
-                  [
-                    "256"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "family": {
-                "type": [
-                  "varchar",
-                  [
-                    "32"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "admin_binding": {
-                "type": [
-                  "varchar",
-                  [
-                    "64"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "read_binding": {
-                "type": [
-                  "varchar",
-                  [
-                    "64"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              }
-            },
-            "primary_key": [
-              [
-                "share_id",
-                null,
-                "asc"
-              ],
-              [
-                "source_scope_id",
-                null,
-                "asc"
-              ],
-              [
-                "family",
-                null,
-                "asc"
-              ]
-            ],
-            "foreign_keys": [],
-            "checks": {},
-            "indexes": {}
           }
         },
         {
@@ -3416,6 +3333,30 @@
                 "charset": null,
                 "collation": null,
                 "extra": []
+              },
+              "stopped": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "family": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
               }
             },
             "primary_key": [
@@ -3428,6 +3369,26 @@
             "foreign_keys": [],
             "checks": {},
             "indexes": {
+              "uq_pc_share_recipient": {
+                "columns": [
+                  [
+                    "share_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "target_scope_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "family",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
               "ix_pc_grant_recipient": {
                 "columns": [
                   [
@@ -3435,16 +3396,6 @@
                     null,
                     "asc"
                   ],
-                  [
-                    "share_id",
-                    null,
-                    "asc"
-                  ]
-                ],
-                "unique": false
-              },
-              "ix_pc_grant_share": {
-                "columns": [
                   [
                     "share_id",
                     null,
@@ -3646,64 +3597,6 @@
           }
         },
         {
-          "pc_share_ready": {
-            "columns": {
-              "source_scope_id": {
-                "type": [
-                  "varchar",
-                  [
-                    "256"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "family": {
-                "type": [
-                  "varchar",
-                  [
-                    "32"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "position": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              }
-            },
-            "primary_key": [
-              [
-                "source_scope_id",
-                null,
-                "asc"
-              ],
-              [
-                "family",
-                null,
-                "asc"
-              ]
-            ],
-            "foreign_keys": [],
-            "checks": {},
-            "indexes": {}
-          }
-        },
-        {
           "pc_share_changes": {
             "columns": {
               "source_scope_id": {
@@ -3732,17 +3625,6 @@
                 "collation": "utf8mb4_bin",
                 "extra": []
               },
-              "position": {
-                "type": [
-                  "bigint",
-                  []
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
               "artifact_id": {
                 "type": [
                   "varchar",
@@ -3756,7 +3638,18 @@
                 "collation": "utf8mb4_bin",
                 "extra": []
               },
-              "revision": {
+              "position": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "ready": {
                 "type": [
                   "int",
                   []
@@ -3780,20 +3673,61 @@
                 "asc"
               ],
               [
-                "position",
+                "artifact_id",
                 null,
                 "asc"
               ]
             ],
             "foreign_keys": [],
             "checks": {},
-            "indexes": {}
+            "indexes": {
+              "uq_pc_share_position": {
+                "columns": [
+                  [
+                    "source_scope_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "family",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "position",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_share_ready": {
+                "columns": [
+                  [
+                    "ready",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "source_scope_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "family",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
           }
         },
         {
-          "pc_share_deliveries": {
+          "pc_share_publications": {
             "columns": {
-              "delivery_key": {
+              "origin_key": {
                 "type": [
                   "varchar",
                   [
@@ -3804,6 +3738,52 @@
                 "default": null,
                 "charset": "utf8mb4",
                 "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "source_revision": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "grant_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "grant_version": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "share_version": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
                 "extra": []
               },
               "target_scope_id": {
@@ -3843,69 +3823,6 @@
                 "collation": null,
                 "extra": []
               },
-              "source_scope_id": {
-                "type": [
-                  "varchar",
-                  [
-                    "256"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "family": {
-                "type": [
-                  "varchar",
-                  [
-                    "32"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "artifact_id": {
-                "type": [
-                  "varchar",
-                  [
-                    "128"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "revision": {
-                "type": [
-                  "int",
-                  []
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "content_digest": {
-                "type": [
-                  "varchar",
-                  [
-                    "64"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
               "retain": {
                 "type": [
                   "int",
@@ -3931,7 +3848,17 @@
             },
             "primary_key": [
               [
-                "delivery_key",
+                "origin_key",
+                null,
+                "asc"
+              ],
+              [
+                "source_revision",
+                null,
+                "asc"
+              ],
+              [
+                "grant_id",
                 null,
                 "asc"
               ]
@@ -3939,7 +3866,7 @@
             "foreign_keys": [],
             "checks": {},
             "indexes": {
-              "uq_pc_share_copy": {
+              "ix_pc_share_copy": {
                 "columns": [
                   [
                     "target_scope_id",
@@ -3957,78 +3884,9 @@
                     "asc"
                   ]
                 ],
-                "unique": true
+                "unique": false
               }
             }
-          }
-        },
-        {
-          "pc_share_delivery_grants": {
-            "columns": {
-              "delivery_key": {
-                "type": [
-                  "varchar",
-                  [
-                    "64"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "grant_id": {
-                "type": [
-                  "varchar",
-                  [
-                    "64"
-                  ]
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": "utf8mb4",
-                "collation": "utf8mb4_bin",
-                "extra": []
-              },
-              "grant_version": {
-                "type": [
-                  "int",
-                  []
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              },
-              "share_version": {
-                "type": [
-                  "int",
-                  []
-                ],
-                "nullable": false,
-                "default": null,
-                "charset": null,
-                "collation": null,
-                "extra": []
-              }
-            },
-            "primary_key": [
-              [
-                "delivery_key",
-                null,
-                "asc"
-              ],
-              [
-                "grant_id",
-                null,
-                "asc"
-              ]
-            ],
-            "foreign_keys": [],
-            "checks": {},
-            "indexes": {}
           }
         }
       ]

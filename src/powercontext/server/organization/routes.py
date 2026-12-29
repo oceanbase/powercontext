@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import wraps
 from typing import Annotated
 
@@ -221,9 +221,12 @@ async def list_projects(slug: str, organization: Organization):
 
 
 @asynccontextmanager
-async def _sharing(organization, slug, operation):
+async def _sharing(organization, slug, operation, *, read=False):
     principal = require_principal()
-    async with sharing_transaction(organization) as conn:
+    transaction = (
+        organization.database.transaction(consistent_snapshot=True) if read else sharing_transaction(organization)
+    )
+    async with organization.access.defer_decision_audit() if read else nullcontext(), transaction as conn:
         _, member = await organization._require_membership(conn, slug, principal)
         yield Sharing(
             Authority(
@@ -238,7 +241,7 @@ async def create_share(slug: str, payload: models.CreateShareRequest, organizati
 
 
 async def list_shares(slug: str, organization: Organization):
-    async with _sharing(organization, slug, operations.LIST_SHARES) as service:
+    async with _sharing(organization, slug, operations.LIST_SHARES, read=True) as service:
         return {"items": await service.views()}
 
 
@@ -251,6 +254,7 @@ async def replace_share_entries(
             {e.source_scope_id for e in payload.entries},
             payload.expected_version,
             {v.root for v in payload.confirmed_grant_ids},
+            {v.root for v in payload.renew_source_scope_ids or ()},
         )
 
 
@@ -291,7 +295,7 @@ async def set_auto_subscription(slug: str, payload: models.AutoSubscriptionReque
 
 
 async def list_share_inbox(slug: str, kind: str, recipient_id: str, organization: Organization):
-    async with _sharing(organization, slug, operations.LIST_SHARE_INBOX) as service:
+    async with _sharing(organization, slug, operations.LIST_SHARE_INBOX, read=True) as service:
         return await service.inbox(kind, recipient_id)
 
 
@@ -302,7 +306,7 @@ async def get_share_delivery(
     revision: Annotated[int, Path(ge=1)],
     organization: Organization,
 ):
-    async with _sharing(organization, slug, operations.GET_SHARE_DELIVERY) as service:
+    async with _sharing(organization, slug, operations.GET_SHARE_DELIVERY, read=True) as service:
         return await service.receipt(scope_id, artifact_id, revision)
 
 

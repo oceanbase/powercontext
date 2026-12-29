@@ -8903,12 +8903,12 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "ReplaceShareEntriesRequest": {
                 "properties": {
-                    "entries": {
-                        "items": {"$ref": "#/components/schemas/ShareEntry"},
+                    "renew_source_scope_ids": {
+                        "items": {"type": "string", "maxLength": 256, "minLength": 1},
                         "type": "array",
                         "maxItems": 100,
-                        "minItems": 1,
                     },
+                    "entries": {"items": {"$ref": "#/components/schemas/ShareEntry"}, "type": "array", "maxItems": 100},
                     "expected_version": {"type": "integer", "minimum": 1.0},
                     "confirmed_grant_ids": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
@@ -8968,6 +8968,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "type": "string",
                         "enum": ["pending", "automatic", "manual", "stopped", "expired"],
                     },
+                    "source_status": {"type": "string", "enum": ["available", "partial", "paused"]},
                     "recipient": {"$ref": "#/components/schemas/ShareRecipient"},
                     "families": {
                         "items": {"$ref": "#/components/schemas/ShareFamily"},
@@ -8987,6 +8988,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "share_name",
                     "version",
                     "subscription",
+                    "source_status",
                     "recipient",
                     "families",
                     "retain",
@@ -8997,18 +8999,18 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "properties": {
                     "share_id": {"type": "string", "maxLength": 64, "minLength": 1},
                     "name": {"type": "string", "maxLength": 128, "minLength": 1, "pattern": ".*\\S.*"},
-                    "entries": {
-                        "items": {"$ref": "#/components/schemas/ShareEntry"},
+                    "inactive_source_scope_ids": {
+                        "items": {"type": "string", "maxLength": 256, "minLength": 1},
                         "type": "array",
                         "maxItems": 100,
-                        "minItems": 1,
                     },
+                    "entries": {"items": {"$ref": "#/components/schemas/ShareEntry"}, "type": "array", "maxItems": 100},
                     "version": {"type": "integer", "minimum": 1.0},
                     "grants": {"items": {"$ref": "#/components/schemas/ShareGrant"}, "type": "array"},
                 },
                 "additionalProperties": False,
                 "type": "object",
-                "required": ["share_id", "name", "entries", "version", "grants"],
+                "required": ["share_id", "name", "entries", "version", "grants", "inactive_source_scope_ids"],
             },
             "ArtifactShares": {
                 "properties": {"items": {"items": {"$ref": "#/components/schemas/ArtifactShare"}, "type": "array"}},
