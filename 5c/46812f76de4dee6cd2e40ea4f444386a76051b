@@ -1,0 +1,70 @@
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_9995bb9347819a 447-448
+  s_0775e71aa8f89c::t_ab7a324b747d68 43,1380
+  s_0775e71aa8f89c::t_02a8a95228e290 441-442,446,462-463,469
+  s_0775e71aa8f89c::t_54e84793253a39 443-445
+src/powercontext/server/database_migration.py
+  s_0775e71aa8f89c::t_b00063f1e36d98 44,108-111,169-172,192-195,519-520
+src/powercontext/service/startup_progress.py
+  s_0775e71aa8f89c::t_02a8a95228e290 144
+  s_0775e71aa8f89c::t_6bab0fb608c467 32-37
+  s_0775e71aa8f89c::t_ab7a324b747d68 38,132
+src/powercontext/server/cli.py
+  s_0775e71aa8f89c::t_b00063f1e36d98 877
+tests/test_database_migration_cli.py
+  s_0775e71aa8f89c::t_e5d91e5e9b6969 124-127,132-139,159-160
+  s_0775e71aa8f89c::t_8c7533e91bf63b 128-131,140-158
+tests/test_service.py
+  s_0775e71aa8f89c::t_02a8a95228e290 773
+  s_0775e71aa8f89c::t_dd863c97464ba6 756-772,774-780
+src/powercontext/server/configuration.py
+  s_0775e71aa8f89c::t_54e84793253a39 152-153
+  s_0775e71aa8f89c::t_b00063f1e36d98 56-67,148-151,154-166,168-173,213,236-237,281
+  s_0775e71aa8f89c::t_8c7533e91bf63b 167
+src/powercontext/service/environment.py
+  s_0775e71aa8f89c::t_b5bda932c0e6e5 46-47
+  s_0775e71aa8f89c::t_ab7a324b747d68 28,32-45,48-49
+src/powercontext/service/launcher.py
+  s_0775e71aa8f89c::t_ab7a324b747d68 29-34,99,130
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_52b80f45488e37 6-7
+src/powercontext/builtin/persistence/dream_schema.py
+  s_0775e71aa8f89c::t_02185ae75bde9d 67-68,71
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_0775e71aa8f89c::t_79b81e49028872 87,98,100,104-105,107,113-138
+src/powercontext/builtin/persistence/oceanbase/profile.py
+  s_0775e71aa8f89c::t_660aa125362191 216-218
+src/powercontext/builtin/persistence/seekdb/profile.py
+  s_0775e71aa8f89c::t_ff17e85076d7cf 199,201
+tests/e2e/test_server_startup_validation.py
+  s_0775e71aa8f89c::t_515fbf6e5f7708 178-179,183-187,200,202-203,274-275,279,298,302-303,320
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "5c46812f76de4dee6cd2e40ea4f444386a76051b",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_02a8a95228e290": 6,
+    "t_54e84793253a39": 6,
+    "t_5568284e2afebe": 1,
+    "t_6bab0fb608c467": 1,
+    "t_8c7533e91bf63b": 6,
+    "t_9995bb9347819a": 6,
+    "t_ab7a324b747d68": 1,
+    "t_b00063f1e36d98": 6,
+    "t_b5bda932c0e6e5": 1,
+    "t_dd863c97464ba6": 1,
+    "t_e5d91e5e9b6969": 1
+  }
+}
