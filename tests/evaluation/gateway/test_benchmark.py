@@ -698,6 +698,14 @@ def test_batch_throughput_window_excludes_monitor_shutdown(monkeypatch: pytest.M
     assert total - seconds >= 0.025
 
 
+def assert_missing_digest(invocation: list[str]) -> None:
+    failure = subprocess.run(invocation, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "missing shared fixture provenance" in failure.stderr
+    assert "environment.core_process_sha256" in failure.stderr
+    assert "rerun both targets with the same runner" in failure.stderr
+
+
 def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_path: Path) -> None:
     template: dict[str, Any] = {
         "schema": "powercontext.gateway-benchmark.v1",
@@ -830,9 +838,9 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     assert "different measurement environment: core_process_sha256" in failure.stderr
     del changed_script["environment"]["core_process_sha256"]
     after.write_text(json.dumps(changed_script), encoding="utf-8")
-    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    assert failure.returncode != 0
-    assert "missing shared fixture provenance" in failure.stderr
+
+    assert_missing_digest(cmd)
+    assert_missing_digest([*cmd[:2], str(after), str(before), *cmd[4:]])
     mismatched_target_binding = copy.deepcopy(candidate)
     mismatched_target_binding["environment"]["target_binding"] = "compatible"
     after.write_text(json.dumps(mismatched_target_binding), encoding="utf-8")

@@ -84,10 +84,13 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
     provenance_fields = ("runner_sha256", "fixture_contract_sha256", "process_fixture_sha256", "core_process_sha256")
     for result in (before, after):
         environment = result["environment"]
-        if environment.get("fixture") != "shared_2466_gateway_process_fixture" or not all(
-            environment.get(field) for field in provenance_fields
-        ):
+        if environment.get("fixture") != "shared_2466_gateway_process_fixture":
             raise ValueError("missing shared fixture provenance")  # noqa: TRY003
+        for field in provenance_fields:
+            if not environment.get(field):
+                raise ValueError(  # noqa: TRY003
+                    f"missing shared fixture provenance: environment.{field}; rerun both targets with the same runner"
+                )
         if environment.get("target_binding") != "required":
             raise ValueError("benchmark must use required Core target binding")  # noqa: TRY003
         debug_mode = environment.get("asyncio_debug")
