@@ -79,7 +79,7 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
 )
 from powercontext.builtin.persistence.bootstrap_receipts import BootstrapReceiptRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.experience_index import ensure_artifact_head_searchable_text
+from powercontext.builtin.persistence.experience_index import ExperienceIndex, ensure_artifact_head_searchable_text
 from powercontext.builtin.persistence.lexical_projection import refresh_lexical_projections
 from powercontext.builtin.persistence.processing_migration import (
     assert_processing_schema_ready,
@@ -1310,7 +1310,7 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
 
 
 @asynccontextmanager
-async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource lifetimes stay together.
+async def open_builtin_contexts(
     config: BuiltinConfig,
     *,
     candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
@@ -1383,29 +1383,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                         recovery=_archive_recovery,
                     )
                 else:
-                    await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
-                    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    await ensure_skill_distribution_schema(connection)
-                    await ensure_topic_memory_tag_schema(connection)
-                    await ensure_scope_search_schema(connection)
-                    await ensure_artifact_revision_metadata_schema(connection)
-                    await ensure_portable_timestamp_precision(connection, BUILTIN_TABLES)
-                    # A Topic child reuses its parent's schema. It never reads or
-                    # writes Memory/Experience projections; rebuilding their FTS
-                    # indexes here would take the shared SQLite write lock once
-                    # per Window. Normal runtime startup retains index recovery.
-                    if not _topic_memory_worker:
-                        await _initialize_atomic_memory_authority(connection)
-                        await atomic_index.initialize(connection)
-                        await atomic_index.validate_current(connection)
-                        await refresh_lexical_projections(
-                            connection, atomic_index.table if atomic_index.table in atomic_index.tables else None
-                        )
-                        await ensure_artifact_head_searchable_text(connection)
-                        await assert_atomic_memory_migration_ready(connection)
-                        await experience_index.initialize(connection)
-                    await _initialize_archive_aware_topics(
-                        connection, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery
+                    await _bootstrap_unmanaged_runtime_storage(
+                        connection,
+                        config,
+                        atomic_index,
+                        experience_index,
+                        topic_index,
+                        worker=_topic_memory_worker,
+                        recovery=_archive_recovery,
                     )
             contexts = RelationalContexts(
                 model_usage_observer=model_usage_observer,
@@ -1491,25 +1476,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     recovery=_archive_recovery,
                 )
             else:
-                await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
-                await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                await ensure_skill_distribution_schema(connection)
-                await ensure_topic_memory_tag_schema(connection)
-                await ensure_scope_search_schema(connection)
-                await ensure_artifact_revision_metadata_schema(connection)
-                await ensure_portable_timestamp_precision(connection, BUILTIN_TABLES)
-                if not _topic_memory_worker:
-                    await _initialize_atomic_memory_authority(connection)
-                    await atomic_index.initialize(connection)
-                    await atomic_index.validate_current(connection)
-                    await refresh_lexical_projections(
-                        connection, atomic_index.table if atomic_index.table in atomic_index.tables else None
-                    )
-                    await ensure_artifact_head_searchable_text(connection)
-                    await assert_atomic_memory_migration_ready(connection)
-                    await experience_index.initialize(connection)
-                await _initialize_archive_aware_topics(
-                    connection, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery
+                await _bootstrap_unmanaged_runtime_storage(
+                    connection,
+                    config,
+                    atomic_index,
+                    experience_index,
+                    topic_index,
+                    worker=_topic_memory_worker,
+                    recovery=_archive_recovery,
                 )
         contexts = RelationalContexts(
             model_usage_observer=model_usage_observer,
@@ -1596,6 +1570,40 @@ async def _contexts_lifecycle(contexts: RelationalContexts, /, *, recovery: bool
         yield
     finally:
         await contexts.aclose_usage_recorder()
+
+
+async def _bootstrap_unmanaged_runtime_storage(
+    connection: AsyncConnection,
+    config: BuiltinConfig,
+    atomic_index: AtomicMemoryIndex,
+    experience_index: ExperienceIndex,
+    topic_index: TopicMemoryIndex,
+    *,
+    worker: bool,
+    recovery: bool,
+) -> None:
+    await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
+    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
+    await ensure_skill_distribution_schema(connection)
+    await ensure_topic_memory_tag_schema(connection)
+    await ensure_scope_search_schema(connection)
+    await ensure_artifact_revision_metadata_schema(connection)
+    await ensure_portable_timestamp_precision(connection, BUILTIN_TABLES)
+    # A Topic child reuses its parent's schema. It never reads or
+    # writes Memory/Experience projections; rebuilding their FTS
+    # indexes here would take the shared SQLite write lock once
+    # per Window. Normal runtime startup retains index recovery.
+    if not worker:
+        await _initialize_atomic_memory_authority(connection)
+        await atomic_index.initialize(connection)
+        await atomic_index.validate_current(connection)
+        await refresh_lexical_projections(
+            connection, atomic_index.table if atomic_index.table in atomic_index.tables else None
+        )
+        await ensure_artifact_head_searchable_text(connection)
+        await assert_atomic_memory_migration_ready(connection)
+        await experience_index.initialize(connection)
+    await _initialize_archive_aware_topics(connection, topic_index, worker=worker, recovery=recovery)
 
 
 async def _validate_managed_runtime_storage(
