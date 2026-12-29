@@ -114,11 +114,19 @@ class ArtifactProcessingPendingRepository:
     ) -> None:
         """Advance source pending state when the caller does not need a readback."""
 
+        await self.note_source_many(connection, scope_id, (binding_name,), source_position)
+
+    async def note_source_many(
+        self, connection: AsyncConnection, scope_id: str, binding_names: Collection[str], source_position: int, /
+    ) -> None:
+        """Advance all configured pending watermarks without altering their flush generations."""
+        if not binding_names:
+            return
         _require_position("source_position", source_position)
         await _upsert_pending(
             connection,
             scope_id=scope_id,
-            binding_name=binding_name,
+            binding_names=binding_names,
             source_through=source_position,
             increment_flush=False,
         )
@@ -212,7 +220,7 @@ class ArtifactProcessingPendingRepository:
         await _upsert_pending(
             connection,
             scope_id=scope_id,
-            binding_name=binding_name,
+            binding_names=(binding_name,),
             source_through=source_head,
             increment_flush=True,
         )
@@ -471,20 +479,23 @@ async def _upsert_pending(
     connection: AsyncConnection,
     *,
     scope_id: str,
-    binding_name: str,
+    binding_names: Collection[str],
     source_through: int,
     increment_flush: bool,
 ) -> None:
-    values = {
-        "binding_name": binding_name,
-        "scope_id": scope_id,
-        "source_through": source_through,
-        "flush_generation": int(increment_flush),
-        "handled_flush_generation": 0,
-    }
+    values = [
+        {
+            "binding_name": binding_name,
+            "scope_id": scope_id,
+            "source_through": source_through,
+            "flush_generation": int(increment_flush),
+            "handled_flush_generation": 0,
+        }
+        for binding_name in binding_names
+    ]
     dialect = connection.dialect.name
     if dialect == "sqlite":
-        statement = sqlite_insert(ARTIFACT_PROCESSING_PENDING_TABLE).values(**values)
+        statement = sqlite_insert(ARTIFACT_PROCESSING_PENDING_TABLE).values(values)
         incoming = statement.excluded
         changes = {
             "source_through": case(
@@ -502,7 +513,7 @@ async def _upsert_pending(
             set_=changes,
         )
     elif dialect == "mysql":
-        statement = mysql_insert(ARTIFACT_PROCESSING_PENDING_TABLE).values(**values)
+        statement = mysql_insert(ARTIFACT_PROCESSING_PENDING_TABLE).values(values)
         incoming = statement.inserted
         changes = {
             "source_through": case(
