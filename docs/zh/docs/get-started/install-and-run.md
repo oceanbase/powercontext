@@ -189,7 +189,7 @@ uv tool install --upgrade --force "powercontext[cli,server]"
 uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.4"
 ```
 
-- **角色按需选择**：仅连接远程 Server 时安装 `cli` extra 即可使用 `setup`、`doctor` 和远程内容命令；运行本地 Server 或使用 `service` 命令还需 `server` extra。缺少依赖时，CLI 会提示缺失模块。
+- **角色按需选择**：仅连接远程 Server 时安装 `cli` extra 即可使用 `setup`、`doctor` 和远程内容命令；运行本地 Server 或使用 `service` 命令还需 `server` extra。仅安装内置命令提供方时，远程内容命令无需加载无关的命令提供方。运行 `powercontext --help` 可加载所有可用的命令提供方。CLI 会在加载时提示缺失的模块。安装了第三方命令提供方时，CLI 仍会在启动时加载所有命令提供方以检查命令名冲突。
 - **Git 安装细节**：该命令不保留本地仓库副本，沿用本机 Git 凭据与 SSH 设置（需要 SSH 时替换为 SSH URL）。传入 `--force` 可刷新目标 ref 的最新 commit；替换 `@` 后的 ref 可安装其他分支或 tag（`master` 可能含未发布改动）。
 
 ## 运行本地 Server

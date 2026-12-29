@@ -32,7 +32,7 @@ import powercontext.client.cli as client_cli
 from powercontext.builtin.persistence.bootstrap import DatabaseAccessError, DatabaseCreationError, creation_statement
 from powercontext.builtin.persistence.seekdb import LegacySeekDBDatabaseError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.cli.app import create_cli
+from powercontext.cli.app import create_cli, main
 from powercontext.cli.code import app as code_app
 from powercontext.client import ServerResponseError, receiver_service
 from powercontext.client.settings import ClientSettings
@@ -630,6 +630,47 @@ def test_cli_version_reports_the_installed_distribution() -> None:
 
     assert installed_version.exit_code == 0
     assert installed_version.output == f"{version('powercontext')}\n"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (["--help"], ["capabilities", "server", "service", "doctor"]),
+        (["--server-url", "http://localhost:8000", "--json", "server", "--help"], ["run"]),
+        (["--timeout=2", "live", "--help"], ["live"]),
+    ],
+)
+def test_cli_entry_point_resolves_client_and_installed_commands(monkeypatch, capsys, arguments, expected) -> None:
+    monkeypatch.setattr("sys.argv", ["powercontext", *arguments])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 0
+    output = unstyle(capsys.readouterr().out)
+    assert all(name in output for name in expected)
+
+
+def test_cli_entry_point_diagnoses_broken_providers_when_needed(monkeypatch) -> None:
+    provider = SimpleNamespace(
+        name="setup",
+        value="powercontext.cli.system:setup_app",
+        dist=SimpleNamespace(name="powercontext"),
+        load=Mock(side_effect=ModuleNotFoundError(name="missing_dependency")),
+    )
+    monkeypatch.setattr("powercontext.cli.app.entry_points", lambda **_kwargs: [provider])
+    monkeypatch.setattr("sys.argv", ["powercontext", "live", "--help"])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 0
+
+    for arguments in (["--help"], ["setup", "--help"]):
+        monkeypatch.setattr("sys.argv", ["powercontext", *arguments])
+        with pytest.raises(RuntimeError, match="provider 'setup': missing module 'missing_dependency'"):
+            main()
+
+    provider.dist.name = "external-plugin"
+    monkeypatch.setattr("sys.argv", ["powercontext", "live", "--help"])
+    with pytest.raises(RuntimeError, match="provider 'setup': missing module 'missing_dependency'"):
+        main()
 
 
 def test_cli_exposes_installed_role_commands() -> None:
