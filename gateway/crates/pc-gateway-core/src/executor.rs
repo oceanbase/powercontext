@@ -719,11 +719,8 @@ where
             }
         }
         let mut call = call;
-        // Preserve the uninjected request for replay, capture and explicitly permitted
-        // compatible-mode degradation. Prepared memory must never enter that fallback.
-        let pristine_request = call.request.clone();
         // 回合类型只由原始请求尾部决定；在重放与准备之前判定一次，供证据、计数与召回决策共用。
-        let kind = turn_kind(&pristine_request, renderer.message_list_key());
+        let kind = turn_kind(&call.request, renderer.message_list_key());
         let (replay_identity, guidance_anchor, max_attempts) = match purpose {
             CallPurpose::Turn {
                 replay_identity,
@@ -741,7 +738,7 @@ where
         let turn = identity.and_then(|id| {
             let anchor = match guidance_anchor {
                 Some(anchor) => anchor,
-                None if call.inject_context => message_anchor(&pristine_request)?,
+                None if call.inject_context => message_anchor(&call.request)?,
                 None => return None,
             };
             Some(TurnKey::new(
@@ -770,7 +767,7 @@ where
                     original = Some(rendered);
                     Some(ManagedKey::initial(user, budget))
                 } else {
-                    parent_tool = crate::transcript::parent_tool(&pristine_request);
+                    parent_tool = crate::transcript::parent_tool(&call.request);
                     self.replays
                         .continuation_key(&turn, user, parent_tool)
                         .await
@@ -804,13 +801,16 @@ where
         let mut branch = turn.as_ref().filter(|_| independent).map(|key| {
             self.replays.branch(
                 key,
-                (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
+                (kind == TurnKind::ToolContinuation).then_some(&call.request),
                 call.live
                     .as_ref()
                     .map(|live| (live.progress(), execution.lifecycle().observation())),
             )
         });
         let list_key = renderer.message_list_key();
+        // Only enrichment can rewrite the request. Without it, the call itself
+        // retains the original input for fallback, replay and capture.
+        let original_request = call.inject_context.then(|| call.request.clone());
         let (payload, mut managed, sent_block) = loop {
             if let Err(stop) = execution.checkpoint() {
                 return stop;
@@ -821,7 +821,9 @@ where
             if without_recall {
                 // A new candidate always starts with the complete client request,
                 // including steering. It still needs its own before_send allow.
-                call.request = pristine_request.clone();
+                if let Some(original) = &original_request {
+                    call.request.clone_from(original);
+                }
                 call.prepared_contexts.clear();
             } else if call.inject_context {
                 let _preparing = match &branch {
@@ -873,7 +875,9 @@ where
                 && !call.prepared_contexts.is_empty()
             {
                 // Never truncate an image, user text or tool output to fit optional recall.
-                call.request = pristine_request.clone();
+                if let Some(original) = &original_request {
+                    call.request.clone_from(original);
+                }
                 call.prepared_contexts.clear();
                 if let Some(key) = replay {
                     self.replays.omit(key);
@@ -948,7 +952,9 @@ where
                         && !call.target_url.is_empty()
                         && call.degrade_policy == DegradePolicy::PassthroughWithoutMemory =>
                 {
-                    call.request = pristine_request.clone();
+                    if let Some(original) = &original_request {
+                        call.request.clone_from(original);
+                    }
                     call.prepared_contexts.clear();
                     return self
                         .degraded_send(&call, renderer, evidence, execution, recording)
@@ -1009,7 +1015,9 @@ where
                         {
                             self.replays.forget(key, Some(&context.binding));
                         }
-                        call.request = pristine_request.clone();
+                        if let Some(original) = &original_request {
+                            call.request.clone_from(original);
+                        }
                         call.prepared_contexts.clear();
                         continue;
                     }
@@ -1266,7 +1274,9 @@ where
                         self.captures.skip();
                     } else if let Some(order) = capture {
                         let call_id = execution.lifecycle().observation().call_id().to_owned();
-                        call.request = pristine_request;
+                        if let Some(original) = original_request {
+                            call.request = original;
+                        }
                         // No credentials or model delivery handles in the background queue.
                         call.headers.retain(|(key, _)| {
                             key.eq_ignore_ascii_case(crate::UPSTREAM_SESSION_HEADER)
@@ -1415,10 +1425,11 @@ where
                         }
                         // 同一回合的不同终止记录各自沉淀；工具循环的中间响应不沉淀。
                         // 记录取自注入前的请求，不含准备结果（防止旧记忆被当成新用户证据）。
+                        let pristine_request = original_request.as_ref().unwrap_or(&call.request);
                         let transcript = (call.sediment && (200..300).contains(&raw.status))
                             .then(|| {
                                 turn_transcript(
-                                    &pristine_request,
+                                    pristine_request,
                                     &release_body,
                                     &raw.content_type,
                                     renderer.message_list_key(),
@@ -1441,7 +1452,7 @@ where
                         };
                         if let Some(transcript) = batch {
                             let digest =
-                                turn_digest(&call, &pristine_request).unwrap_or_else(|| {
+                                turn_digest(&call, pristine_request).unwrap_or_else(|| {
                                     result
                                         .binding
                                         .as_deref()
@@ -1451,7 +1462,7 @@ where
                             let prefix = crate::capture::keep_prefix(
                                 &self.prefixes,
                                 &call,
-                                &pristine_request,
+                                pristine_request,
                                 &payload.bytes,
                                 &release_body,
                                 renderer.message_list_key(),
