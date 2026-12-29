@@ -46,6 +46,13 @@ def install(**options):
     return install_plugin("kimi-code", source=str(REPOSITORY), scope_id="scope-中文", **options)
 
 
+@pytest.mark.parametrize("helper", ["prompt-privacy.mjs", "recall-query.mjs"])
+def test_doctor_flags_an_incomplete_prompt_hook(kimi_home, server_checks, helper):
+    plugin = Path(install()["plugin_path"])
+    (plugin / "shared" / helper).unlink()
+    assert not kimi_code.KimiInstaller().verify()["hook"].ok
+
+
 def test_runtime_history_survives_setup_and_doctor_reports_missing_history(kimi_home, server_checks):
     install()
     history = kimi_home / "powercontext/runtime"
