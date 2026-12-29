@@ -375,7 +375,7 @@ def _account_page(path: str, *, dashboard: bool, accounts: bool) -> bool:
 def _requires_session(request: Request) -> bool:
     path = request.scope["path"]
     if not path.startswith(_SESSION_PREFIXES):
-        return path in {"/dashboard/account", "/dashboard/logout"}
+        return path in {"/dashboard/account", "/dashboard/logout", "/dashboard/sharing", "/dashboard/sharing/options"}
     target = credential_target(request.scope)
     return isinstance(target, Operation) and target.session_cookie == "required"
 

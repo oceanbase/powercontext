@@ -430,3 +430,78 @@ async def test_external_member_responds_to_invitation_without_local_session(tmp_
         assert session.status == 200 and (await session.json())["org_slug"] == "team"
         assert (await admin.post("/v1/admin/accounts/external/password-reset", json={})).status_code == 404
     assert token not in (tmp_path / "server.log").read_text()
+
+
+@pytest.mark.anyio
+async def test_member_shares_and_manages_project_subscriptions(tmp_path: Path, chromium):
+    browser, expect = chromium
+    env = {
+        "POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true",
+        "POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID": "processor",
+    }
+    async with running_server(tmp_path, public_cli=True, extra_env=env) as admin, browser_client(admin) as owner:
+        password = token_urlsafe(32)
+        await register_owner(admin, owner, password)
+        project = (await owner.post("/v1/orgs/example/projects", json={"name": "Orders"})).json()
+        scope = (await owner.get("/v1/my/org-session")).json()["personal_scope_id"]
+        page = await browser.new_page(base_url=str(admin.base_url))
+        page.set_default_timeout(7000)
+        await _login(page, EMAIL, password, personal_scope=scope)
+        assert (await admin.get("/dashboard/sharing/options?slug=example&mode=source")).status_code in (401, 403)
+        await page.get_by_role("link", name="Memory sharing").click()
+        member_id = await page.locator("#my-id").inner_text()
+        await page.get_by_role("button", name="New share").click()
+        await page.get_by_label("Share name").fill("Load testing")
+        await page.locator("#sources + .ts-wrapper .ts-control").click()
+        await expect(page.locator("#sources-ts-dropdown")).to_contain_text("Personal workspace")
+        await expect(page.locator("#sources-ts-dropdown")).not_to_contain_text("Orders")
+        await page.locator("#sources-ts-dropdown .option").first.click()
+        await page.get_by_role("button", name="Create share").click()
+        await page.get_by_role("button", name="Add recipient").click()
+        await page.get_by_role("combobox", name="Recipient").fill("Orders")
+        await page.locator("#recipient-ts-dropdown .option").filter(has_text="Orders").click()
+        await expect(page.get_by_role("button", name="Grant access")).to_be_enabled()
+        await page.get_by_role("button", name="Grant access").click()
+        await expect(page.locator("#editor")).to_be_visible()
+        await page.check("#consent")
+        await page.get_by_role("button", name="Grant access").click()
+        await expect(page.locator("#outgoing")).to_contain_text("Pending")
+        await page.get_by_role("button", name="Subscriptions", exact=True).click()
+        await page.locator("#target + .ts-wrapper .ts-control").click()
+        await page.locator("#target-ts-dropdown .option").filter(has_text="Orders").click()
+        await page.get_by_role("button", name="Subscribe", exact=True).click()
+        await expect(page.locator("#inbox")).to_contain_text("Subscribed")
+        link = page.get_by_role("link", name="Choose experiences for Dream")
+        await expect(link).to_have_attribute(
+            "href",
+            f"/dashboard/methods?scope={project['scope_id']}&kind=skill&generate=1&generation_mode=dream&evidence_type=experience",
+        )
+        response = await page.request.get(await link.get_attribute("href"))
+        assert response.status == 200 and 'id="generation-evidence-type"' in await response.text()
+        await page.set_viewport_size({"width": 390, "height": 800})
+        await page.get_by_role("button", name="Unsubscribe", exact=True).click()
+        await page.locator("#confirm-action").click()
+        await expect(page.locator("#inbox")).to_contain_text("Stopped")
+        await page.get_by_role("button", name="Auto-subscribe to this member").click()
+        await page.locator("#confirm-action").click()
+        await expect(page.get_by_role("button", name="Disable rule")).to_be_visible()
+        await expect(page.locator("#inbox")).to_contain_text("Stopped")
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await page.get_by_role("button", name="My shares", exact=True).click()
+        await page.get_by_role("button", name="Revoke", exact=True).click()
+        await page.locator("#confirm-action").click()
+        await expect(page.locator("#notice")).to_have_text("Saved")
+        await page.reload()
+        await expect(page.locator("#outgoing")).to_contain_text("Load testing")
+        await expect(page.locator("#outgoing")).not_to_contain_text("Orders")
+        await page.get_by_role("button", name="Subscriptions", exact=True).click()
+        await page.locator("#target + .ts-wrapper .ts-control").click()
+        await page.locator("#target-ts-dropdown .option").filter(has_text="Orders").click()
+        await page.get_by_role("button", name="Disable rule").click()
+        await page.locator("#confirm-action").click()
+        await expect(page.locator("#inbox")).to_contain_text("Auto-subscribe to this member")
+        await page.get_by_role("button", name="Add rule by member ID").click()
+        await page.get_by_label("Provider member ID").fill(member_id)
+        await page.locator("#confirm-action").click()
+        await expect(page.get_by_role("button", name="Disable rule")).to_be_visible()
+        await page.close()

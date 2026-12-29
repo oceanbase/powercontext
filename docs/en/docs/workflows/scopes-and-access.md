@@ -143,6 +143,16 @@ For the membership, team, and project interfaces, see [RFC 2857](https://github.
 
 Suppose you work on both Orders and Search. Share the Orders troubleshooting Scope with Orders alone. Put the load testing Scope in a separate share and grant it to both projects. All recipients of a share can receive eligible new Experience revisions written by anyone in its selected Scopes. Joining a project or creating a Scope never expands a share.
 
+### Manage shares in the Dashboard
+
+Sign in to the Dashboard with an account and open **Memory sharing** (`/dashboard/sharing`).
+
+- **Members** create a share in **My shares**, search for source Scopes by name and save the selection. Add readable teams or projects one at a time. Check the sources and recipient before consenting to retained copies and skill derivation with Dream. Adding sources to an existing share lists every affected recipient. Create a separate share to add a source for just one project.
+- **Direct administrators of the receiving Scope** select a team or project in **Subscriptions**. Subscribe to an invitation or enable automatic subscription for that member. The rule covers only shares that the member explicitly grants to this Scope. Before the first invitation, choose **Add rule by member ID** and use the ID the provider copied from **My shares**. Manual opt-outs stay in effect.
+- **Check delivery** separately from subscription status. A pending invitation still needs acceptance. A subscription authorizes pulls of future revisions and does not guarantee a copy exists yet. Earlier revisions are skipped. With read access, open **View experiences** to check copies or **Choose experiences for Dream** to start a separate workflow. If permissions or versions change, reload and verify the selection before resubmitting.
+
+### Manage shares through the API
+
 All paths below use the `/v1/orgs/{slug}` prefix. Use an account session. Organization origin and CSRF checks apply to writes.
 
 1. As the provider, send a name, a unique `request_id` and `entries` to `POST /shares`. Each entry specifies a `source_scope_id` and `family: experience`. Choose your personal Scope or a standalone Scope where you have both `scope.admin` and `scope.read`.

@@ -16,15 +16,15 @@ limitations under the License.
 
 'use strict';
 
-function scopePickerOptions(component, signal, current, prepare) {
+function scopePickerOptions(component, signal, current, prepare, endpoint = '/dashboard/scope-options') {
   function showFailure(failed) {
-    const failure = component.closest('form')?.querySelector('[data-scope-error]');
+    const failure = (component.closest('form') || component.closest('section'))?.querySelector('[data-scope-error]');
     if (failure) failure.hidden = !failed;
   }
   function url(query, cursor) {
     const params = new URLSearchParams({query, current});
     if (cursor) params.set('cursor', cursor);
-    return '/dashboard/scope-options?' + params;
+    return endpoint + (endpoint.includes('?') ? '&' : '?') + params;
   }
   return {
     plugins: ['dropdown_input', 'virtual_scroll'],
