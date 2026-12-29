@@ -110,16 +110,24 @@ def test_aligned_native_lines_preserve_a_narrow_column_gutter(right_x, rotation)
 
 
 @pytest.mark.parametrize("offset", [556, 834, 835, 1000, 1500])
-@pytest.mark.parametrize("right", ["Right item ", "R"])
-def test_native_columns_keep_tj_offsets_after_trailing_spaces(offset, right):
+@pytest.mark.parametrize(("left", "right"), [("Left item ", "Right item "), ("Left item ", "R"), ("L", "R")])
+def test_native_columns_keep_tj_offsets_after_trailing_spaces(offset, left, right):
     commands = (
-        f"BT /F1 12 Tf 20 TL 30 370 Td [(Left item 1 ) -{offset} ({right}1)] TJ "
-        f"T* [(Left item 2 ) -{offset} ({right}2)] TJ ET"
+        f"BT /F1 12 Tf 20 TL 30 370 Td [({left}1 ) -{offset} ({right}1)] TJ T* [({left}2 ) -{offset} ({right}2)] TJ ET"
     )
     document = parse_pdf(pdf_bytes([commands]))
 
-    assert [block.text for block in document.blocks] == ["Left item 1\nLeft item 2", f"{right}1\n{right}2"]
+    assert [block.text for block in document.blocks] == [f"{left}1\n{left}2", f"{right}1\n{right}2"]
     assert document.pages[0].method == "native" and document.coverage.covered == 1
+
+
+@pytest.mark.parametrize(("left", "indent", "offset"), [("L2", 0, 1001), ("L2", 0.1, 1000), ("LL2", 0, 444)])
+def test_short_native_columns_tolerate_position_and_width_changes(left, indent, offset):
+    # The extra Helvetica L advances by 556 units, so -444 keeps the right column aligned.
+    commands = f"BT /F1 12 Tf 30 370 Td [(L1 ) -1000 (R1)] TJ {indent} -20 Td [({left} ) -{offset} (R2)] TJ ET"
+    document = parse_pdf(pdf_bytes([commands]))
+
+    assert [block.text for block in document.blocks] == [f"L1\n{left}", "R1\nR2"]
 
 
 @pytest.mark.parametrize("padding", ["   ", "    ", "     "])
@@ -136,6 +144,8 @@ def test_aligned_spaces_within_native_lines_keep_labels_with_their_values(paddin
         ("Backup status", "Ready", "Complete"),
         ("Restore status", "Ready", "Complete"),
         ("Backup status", "In progress", "All done"),
+        ("Restore status", "In progress", "All done"),
+        ("System status", "In progress", "All done"),
     ],
 )
 def test_multi_word_labels_keep_their_aligned_values(second_label, first_value, second_value):
