@@ -27,10 +27,11 @@ from fastapi.testclient import TestClient
 from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
 
+playwright = pytest.importorskip("playwright.sync_api")
+
 
 @pytest.mark.parametrize("selection", ["mouse", "keyboard"])
 def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: str) -> None:
-    playwright = pytest.importorskip("playwright.sync_api")
     first = create_scope(dashboard, "Browser scope Alpha")["scope_id"]
     second = create_scope(dashboard, "Browser scope Beta")["scope_id"]
 
@@ -83,7 +84,6 @@ def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: 
 
 @pytest.mark.parametrize("language", ["zh", "en"])
 def test_prompt_groups_search_and_source_filter(dashboard: TestClient, language: str) -> None:
-    playwright = pytest.importorskip("playwright.sync_api")
     scope = create_scope(dashboard, "Grouped prompts")["scope_id"]
     with playwright.sync_playwright() as runtime:
         try:
