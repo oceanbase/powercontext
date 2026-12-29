@@ -1,0 +1,157 @@
+docs/en/docs/integrations/index.md
+  s_0775e71aa8f89c::t_a24ce4e4406a46 92
+docs/en/docs/integrations/opencode.md
+  s_0775e71aa8f89c::t_ce1eb49ef0a603 99-101
+docs/en/docs/operate/configuration.md
+  s_0775e71aa8f89c::t_9d54a93a079b95 226
+docs/en/docs/workflows/atomic-memory.md
+  s_0775e71aa8f89c::t_77aa69c2b05d1f 94-95
+docs/en/rfcs/2857-organization-team-and-project.md
+  s_0775e71aa8f89c::t_16beb6e93df49c 1-431
+docs/zh/docs/integrations/index.md
+  s_0775e71aa8f89c::t_1ae8ba0d6f0c6e 83
+docs/zh/docs/integrations/opencode.md
+  s_0775e71aa8f89c::t_6daf41ce0a1103 77
+docs/zh/docs/operate/configuration.md
+  s_0775e71aa8f89c::t_0a32db4e67da59 160
+docs/zh/docs/workflows/atomic-memory.md
+  s_0775e71aa8f89c::t_8767d543edf718 107
+docs/zh/rfcs/2857-organization-team-and-project.md
+  s_0775e71aa8f89c::t_33199904f6e580 1-376
+gateway/crates/pc-gateway-core/src/executor.rs
+  s_0775e71aa8f89c::t_19c4d76ee7d45a 691,709,737,744-746,792-794,859-861,905-907,1149-1151,1300,1304,1327,1337
+integrations/antigravity/plugins/powercontext/hooks/hook.py
+  s_0775e71aa8f89c::t_185be82cfadef5 27-28,39,47-52,60-80,156-158,162,166-167,170-171,173,175-181,187,190-500,616-666,680-681,688,690,708-717,721-722
+integrations/dsh/plugins/powercontext/lib/index.js
+  s_0775e71aa8f89c::t_63473b736a6b49 4202-4236,4293
+integrations/dsh/plugins/powercontext/src/config.ts
+  s_0775e71aa8f89c::t_70243073278a3d 18,138-140
+integrations/dsh/plugins/powercontext/src/host-config.ts
+  s_0775e71aa8f89c::t_c130658b48c55e 1-65
+integrations/lifecycle/host-config.ts
+  s_0775e71aa8f89c::t_e13299bad9db61 1-62
+integrations/opencode/plugins/powercontext/lib/index.js
+  s_0775e71aa8f89c::t_ca89c20daa8f82 6057,6085-6114
+integrations/opencode/plugins/powercontext/lib/tui.js
+  s_0775e71aa8f89c::t_9b8813beac8b14 2553,2581-2610,3045,3056,3089-3099,3123,3131,3161,3169,3174,3180,3207,3214
+integrations/opencode/plugins/powercontext/src/config.ts
+  s_0775e71aa8f89c::t_8eba85c40cbe41 17
+integrations/opencode/plugins/powercontext/src/host-config.ts
+  s_0775e71aa8f89c::t_63f91c85da0633 1-65
+integrations/opencode/plugins/powercontext/src/tui.tsx
+  s_0775e71aa8f89c::t_47e618466b19f7 49-53,289,298,300,347-354,373,381,413,422,429,437,459,466
+integrations/opencode/plugins/powercontext/tests/tui.spec.tsx
+  s_0775e71aa8f89c::t_0eeb20a151b50e 541-603
+integrations/pi/plugins/powercontext/src/config.ts
+  s_0775e71aa8f89c::t_fb4bb2ec2f16a4 19
+integrations/pi/plugins/powercontext/src/host-config.ts
+  s_0775e71aa8f89c::t_51059caa24dc41 1-65
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_66a05bfb04f8b6 6-7
+scripts/generate_integration_lifecycle.py
+  s_0775e71aa8f89c::t_3a1463c1c24eaa 99-103
+src/powercontext/builtin/artifacts/profile/service.py
+  s_0775e71aa8f89c::t_2d1e9f7e821023 22,25,29,47,50,55,227-250
+src/powercontext/builtin/authz/service.py
+  s_0775e71aa8f89c::t_54806a2bd295d3 166-171,678,1584,1594-1595,1600-1617,1619-1621,1625-1632,1642,1658
+src/powercontext/builtin/persistence/atomic_memory_index.py
+  s_0775e71aa8f89c::t_11b2b2de114a08 22-24,336-338,370,375,380,383-412
+src/powercontext/builtin/persistence/bootstrap_receipts.py
+  s_0775e71aa8f89c::t_ff9e7bda0b9b83 153-155,168
+src/powercontext/builtin/persistence/database.py
+  s_0775e71aa8f89c::t_1aac75307c269b 128-131,141-142
+src/powercontext/builtin/persistence/processing.py
+  s_0775e71aa8f89c::t_d885d0fdf6c760 117-124,129,223,482,486-495,498,516
+src/powercontext/builtin/persistence/records.py
+  s_0775e71aa8f89c::t_fcd517ba1bc7b6 276-278
+src/powercontext/builtin/persistence/sources.py
+  s_0775e71aa8f89c::t_9c5921924f78cd 276,770-811,814,823
+src/powercontext/builtin/review/generation.py
+  s_0775e71aa8f89c::t_14e6fc3129f429 19,81-84,121,131-139,152,161-169
+src/powercontext/builtin/runtime/application.py
+  s_0775e71aa8f89c::t_0ecdd3c62d4b6b 535,562-589,1192-1194,1563,1585,1613-1621,1798,1802-1840,1913-1917,2300-2316,2318,2320-2337,2339-2344,2348,2355-2404,2583-2589,2597-2598,3556-3558,3565,3690-3692,3700,4263-4264,4268-4273,4279,5234,5238-5242,5247-5248,5251-5252
+src/powercontext/builtin/runtime/atomic_memory.py
+  s_0775e71aa8f89c::t_8b86789e385c34 33,45,416-475,1182,1236-1237
+src/powercontext/builtin/runtime/atomic_memory_processing.py
+  s_0775e71aa8f89c::t_a4e17d2a790e7d 126,148,163,177,301-304,602,624-628,706-712,822-824,828-829,853-891,905-906,909,1051,1058,1061-1062,1071,1073-1075,1078,1137,1143-1145,1147-1150
+src/powercontext/builtin/runtime/composition.py
+  s_0775e71aa8f89c::t_a4576c8c3c24f3 82,1306,1379-1386,1472-1479,1568-1601
+src/powercontext/builtin/runtime/config.py
+  s_0775e71aa8f89c::t_f059961af772ac 329
+src/powercontext/builtin/runtime/family_processing.py
+  s_0775e71aa8f89c::t_8cd0e6f2b4ff18 220,234,238-243,254,275-280,294,309
+src/powercontext/builtin/runtime/processing_execution.py
+  s_0775e71aa8f89c::t_ba78bf6f2bbff9 23-25,36-59
+src/powercontext/builtin/runtime/receipt_builder.py
+  s_0775e71aa8f89c::t_2136e4781d25f5 167-189
+src/powercontext/builtin/runtime/relational.py
+  s_0775e71aa8f89c::t_358cf09101eeda 1533,1539,1545,1577
+src/powercontext/builtin/runtime/topic_memory_processing.py
+  s_0775e71aa8f89c::t_9aa8f6cd025119 132,514-515,551-557,566-583,837,843-855,1049-1051,1060-1061,1164-1168,1183-1188,1209-1272,1302-1305,1307-1311,1360,1371,1385,1405-1411,1414,1422-1428,1430,2308-2309
+src/powercontext/builtin/scope/application.py
+  s_0775e71aa8f89c::t_ad8c7840c51f3c 144-145,301-302
+src/powercontext/builtin/scope/repository.py
+  s_0775e71aa8f89c::t_5ff7c9eb72c33b 156-166
+src/powercontext/server/app.py
+  s_0775e71aa8f89c::t_1f17581b49f540 28,43,1936,1954,2280,2306-2307,2518,2559,2590-2591,2624,2974,3287,3495,4810-4815,4898-4904,5236,5314,5784,6338-6342,6349-6350,6356-6357,6363-6364,6434,6593-6623,6632-6647,6659,6710-6711,7291-7293
+src/powercontext/server/authentication.py
+  s_0775e71aa8f89c::t_b76376e4066034 20-23,27,137-142,156-158,161-163,165,167-182,187-188,190,194-195,197-207,210,220,224-227,229-230,240
+tests/antigravity_plugin/fixtures/recorded_antigravity_payloads.json
+  s_0775e71aa8f89c::t_99ea2e684534e5 2,4,112-151
+tests/antigravity_plugin/test_antigravity_hooks.py
+  s_0775e71aa8f89c::t_a539aba38a3365 2005-2359
+tests/builtin/persistence/test_processing.py
+  s_0775e71aa8f89c::t_975395f082dad1 163-171
+tests/builtin/runtime/test_artifact_processing_config.py
+  s_0775e71aa8f89c::t_ed36252f582ddb 46,110-113
+tests/builtin/runtime/test_context_diagnostic_text.py
+  s_0775e71aa8f89c::t_8c6ed5fd853a77 24,28,124,166-211
+tests/builtin/runtime/test_family_processing.py
+  s_0775e71aa8f89c::t_f8b1656f212a2c 531-533
+tests/builtin/runtime/test_startup_schema_sequence.py
+  s_0775e71aa8f89c::t_eb9eea1816616c 17-19,22-50,54-70,72-75,78-81,83-87,89,91-100,103-107,109-114,117-121,123,125,128-138,140,142-145,148-149,151-152,154
+tests/builtin/runtime/test_topic_memory_processing.py
+  s_0775e71aa8f89c::t_07e7648f68100a 23,136,310,312,354,357-358,374,382-383,394-398,470,475-476,1761-1825,4019-4194
+tests/builtin/test_scope_application.py
+  s_0775e71aa8f89c::t_216815d07969a6 20,29-30,550-609
+tests/e2e/test_atomic_artifact_search_http.py
+  s_0775e71aa8f89c::t_3442b6b8779199 244-279
+tests/e2e/test_atomic_memory_one_pass.py
+  s_0775e71aa8f89c::t_aabbc6941698e8 35,84,101-103,105,126-174
+tests/e2e/test_atomic_memory_unrelated_reconciliation.py
+  s_0775e71aa8f89c::t_3df48936347b77 18,32-33,39,182-183,192-204,221,242,244,254,260-265
+tests/e2e/test_bootstrap_context.py
+  s_0775e71aa8f89c::t_be5f5ea766db60 635-638,642,648-659,668-671,673-675
+tests/e2e/test_context_check_authorization.py
+  s_0775e71aa8f89c::t_c3e3e136b312e8 31,33,253-292,296,323-324,328-333,339-343,347-349,355-357,385,406,468
+tests/e2e/test_recall_sufficiency_gate.py
+  s_0775e71aa8f89c::t_8ae8b6f22a0297 56,194-307
+tests/e2e/test_source_capture_concurrency.py
+  s_0775e71aa8f89c::t_eafa84e11aa308 22-23,28-39,41,236-327
+tests/test_dashboard.py
+  s_0775e71aa8f89c::t_87d02e2bda5ebb 17,19-21,52-154,156-169
+tests/test_dashboard_profile_handoff.py
+  s_0775e71aa8f89c::t_512c806c1356f9 680,693-694,724,737-738
+tests/test_dashboard_scope_browser.py
+  s_0775e71aa8f89c::t_4b60e8b234160c 30-31
+tests/test_oceanbase_ci.py
+  s_0775e71aa8f89c::t_de2a309a80645c 221,226,246-251,256-257
+tests/test_server_authentication.py
+  s_0775e71aa8f89c::t_ef692c122fd309 17,19,24-29,75-167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "6b99b89e51367c9c3bd7e61249e80bfba22b300d",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
