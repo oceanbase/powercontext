@@ -17,6 +17,7 @@
 import { useState, type ReactNode } from "react";
 import {
   Clipboard,
+  ChevronRight,
   Clock,
   CircleAlert,
   Info,
@@ -159,6 +160,10 @@ export function AgentConnections({
       : status === "ready"
         ? "unknown"
         : status;
+  const manual = status === "unavailable";
+  const shortcuts = (
+    ["claude-code", "openclaw", "opencode", "kimi-code"] as const
+  ).filter((id) => !hosts.includes(id));
   const stale =
     (status === "checking" || status === "failed") &&
     hosts.some((id) => cards?.[id]);
@@ -197,91 +202,146 @@ export function AgentConnections({
           {t[fallback]} · {zh ? "显示上次检测结果" : "Showing previous results"}
         </p>
       )}
-      <div className="agent-card-grid">
-        {hosts.map((id) => {
-          const host = agentCatalog[id];
-          const card = status === "ready" || stale ? cards?.[id] : undefined;
-          const state = card ? cardSummary(card) : fallback;
-          const missing = state === "not_installed";
-          const Icon = missing
-            ? ScanSearch
-            : state === "failed" ||
-                state === "needs_repair" ||
-                state === "unreadable_config"
-              ? CircleAlert
-              : state === "enabled" || state === "checking"
-                ? Clock
-                : Info;
-          const action =
-            status === "ready" &&
-            card &&
-            (id === "codex" || id === "minimax") &&
-            ![
-              "unknown",
-              "failed",
-              "not_installed",
-              "unsupported_on_platform",
-            ].includes(card.status);
-          return (
-            <article
-              key={id}
-              className="agent-card"
-              aria-labelledby={`agent-${id}`}
-            >
-              <header className="flex items-center gap-3">
-                <img src={host.icon} width={40} height={40} alt="" />
-                <div>
-                  <h3 id={`agent-${id}`}>{host.name}</h3>
-                  <p>
-                    {zh ? "默认配置" : "Default configuration"}
-                    {card?.serviceName && ` · ${card.serviceName}`}
-                  </p>
-                </div>
-              </header>
-              <div className="grow">
-                <div
-                  role="status"
-                  className="flex items-center gap-2 font-medium"
+      {status === "unavailable" && (
+        <p className="agent-manual-note">
+          {zh
+            ? "当前仅支持手动接入。选择 Agent，复制提示词并粘贴到对应的会话中。"
+            : "Automatic management is unavailable. Choose an Agent and paste its setup prompt into a session."}
+        </p>
+      )}
+      {manual ? (
+        <div className="agent-launcher">
+          {[...hosts, ...shortcuts].map((id) => {
+            const host = agentCatalog[id];
+            const primary = hosts.includes(id);
+            const label = primary
+              ? zh
+                ? `获取接入提示词 · ${host.name}`
+                : `Get setup prompt for ${host.name}`
+              : zh
+                ? `接入 ${host.name}`
+                : `Connect ${host.name}`;
+            const button = (
+              <Button
+                key={id}
+                variant="outline"
+                className="h-auto w-full justify-start gap-3 px-4 py-4"
+                onClick={() => setDialog(id)}
+                aria-label={label}
+              >
+                <img alt="" width={32} height={32} src={host.icon} />
+                <span className="grow text-left whitespace-normal">
+                  {host.name}
+                </span>
+                <ChevronRight aria-hidden="true" />
+              </Button>
+            );
+            return primary ? (
+              <article key={id} aria-labelledby={`agent-${id}`}>
+                <h3 className="sr-only" id={`agent-${id}`}>
+                  {host.name}
+                </h3>
+                <span className="sr-only" role="status">
+                  {host.name} {t.unavailable}
+                </span>
+                {button}
+              </article>
+            ) : (
+              button
+            );
+          })}
+        </div>
+      ) : (
+        <>
+          {" "}
+          <div className="agent-card-grid">
+            {hosts.map((id) => {
+              const host = agentCatalog[id];
+              const card =
+                status === "ready" || stale ? cards?.[id] : undefined;
+              const state = card ? cardSummary(card) : fallback;
+              const missing = state === "not_installed";
+              const Icon = missing
+                ? ScanSearch
+                : state === "failed" ||
+                    state === "needs_repair" ||
+                    state === "unreadable_config"
+                  ? CircleAlert
+                  : state === "enabled" || state === "checking"
+                    ? Clock
+                    : Info;
+              const action =
+                status === "ready" &&
+                card &&
+                (id === "codex" || id === "minimax") &&
+                ![
+                  "unknown",
+                  "failed",
+                  "not_installed",
+                  "unsupported_on_platform",
+                ].includes(card.status);
+              return (
+                <article
+                  key={id}
+                  className="agent-card"
+                  aria-labelledby={`agent-${id}`}
                 >
-                  <Icon size={18} className="shrink-0" aria-hidden="true" />
-                  <span>
-                    <span className="sr-only">{host.name} </span>
-                    {t[state]}
-                  </span>
-                </div>
-                <p>{cardHint(state, host.name, language)}</p>
-                {card?.detail}
-              </div>
-              <footer className="flex flex-wrap items-center gap-4">
-                {action && renderCardAction?.(id)}
-                <Button
-                  variant="outline"
-                  aria-label={
-                    zh
-                      ? `获取接入提示词 · ${host.name}`
-                      : `Get setup prompt for ${host.name}`
-                  }
-                  onClick={() => setDialog(id)}
-                >
-                  <Clipboard aria-hidden="true" />
-                  {zh ? "获取接入提示词" : "Get setup prompt"}
-                </Button>
-                {missing && "install" in host && (
-                  <AgentLink href={host.install} language={language}>
-                    {zh ? "前往官方安装" : `Get ${host.name}`}
-                  </AgentLink>
-                )}
-              </footer>
-            </article>
-          );
-        })}
-      </div>
-      <p className="agent-picker-hint">
-        <Info size={16} aria-hidden="true" />
-        {zh
-          ? "使用其他客户端？选择「接入其他 Agent」获取专属提示词。"
-          : "For other clients, choose “Connect another Agent” to get a tailored prompt."}
-      </p>
+                  <header className="flex items-center gap-3">
+                    <img src={host.icon} width={40} height={40} alt="" />
+                    <div>
+                      <h3 id={`agent-${id}`}>{host.name}</h3>
+                      <p>
+                        {zh ? "默认配置" : "Default configuration"}
+                        {card?.serviceName && ` · ${card.serviceName}`}
+                      </p>
+                    </div>
+                  </header>
+                  <div className="grow">
+                    <div
+                      role="status"
+                      className="flex items-center gap-2 font-medium"
+                    >
+                      <Icon size={18} className="shrink-0" aria-hidden="true" />
+                      <span>
+                        <span className="sr-only">{host.name} </span>
+                        {t[state]}
+                      </span>
+                    </div>
+                    <p>{cardHint(state, host.name, language)}</p>
+                    {card?.detail}
+                  </div>
+                  <footer className="flex flex-wrap items-center gap-4">
+                    {action && renderCardAction?.(id)}
+                    <Button
+                      variant="outline"
+                      aria-label={
+                        zh
+                          ? `获取接入提示词 · ${host.name}`
+                          : `Get setup prompt for ${host.name}`
+                      }
+                      onClick={() => setDialog(id)}
+                    >
+                      <Clipboard aria-hidden="true" />
+                      {zh ? "获取接入提示词" : "Get setup prompt"}
+                    </Button>
+                    {missing && "install" in host && (
+                      <AgentLink href={host.install} language={language}>
+                        {zh ? "前往官方安装" : `Get ${host.name}`}
+                      </AgentLink>
+                    )}
+                  </footer>
+                </article>
+              );
+            })}
+          </div>
+          <p className="agent-picker-hint">
+            <Info size={16} aria-hidden="true" />
+            {zh
+              ? "使用其他客户端？选择「接入其他 Agent」获取专属提示词。"
+              : "For other clients, choose “Connect another Agent” to get a tailored prompt."}
+          </p>
+        </>
+      )}
       {dialog && (
         <AgentSetupDialog
           language={language}

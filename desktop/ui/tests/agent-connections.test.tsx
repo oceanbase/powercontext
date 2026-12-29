@@ -253,7 +253,7 @@ test.each(["zh", "en"] as const)(
     const button = (name: string) => screen.getByRole("button", { name });
     const trigger = button(zh ? "接入其他 Agent" : "Connect another Agent");
     trigger.focus();
-    await user.keyboard("{Enter}{Tab}");
+    await user.keyboard("{Enter}{Tab}{Tab}");
     expect(document.activeElement).toBe(button("Claude Code"));
     await user.keyboard("{Enter}");
     const guide = screen.getByRole("link").getAttribute("href")!;
@@ -393,4 +393,27 @@ test("copying from a real workspace entry point uses only the opted-in active ad
   expect(await navigator.clipboard.readText()).toBe(preview());
   expect(invoke).not.toHaveBeenCalled();
   expect(onState).not.toHaveBeenCalled();
+});
+
+test("filters other Agents and recovers from an empty search", async () => {
+  const user = userEvent.setup();
+  render(<AgentConnections language="zh" />);
+  await user.click(screen.getByRole("button", { name: "接入其他 Agent" }));
+  const input = screen.getByRole("searchbox");
+  await user.type(input, " CLAUDE ");
+  expect(screen.getByRole("button", { name: "Claude Code" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "OpenCode" })).toBeNull();
+  await user.type(input, "xyz");
+  await user.click(screen.getByRole("button", { name: "清空搜索" }));
+  expect(document.activeElement).toBe(input);
+  expect(screen.getByRole("button", { name: "OpenCode" })).toBeTruthy();
+});
+
+test("opens a host-specific prompt directly from the manual shortcuts", async () => {
+  render(<AgentConnections language="zh" endpoint="https://private.example" />);
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "接入 Claude Code" }));
+  expect(preview()).toContain("Claude Code");
+  expect(preview()).not.toContain("private.example");
 });

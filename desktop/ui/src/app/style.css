@@ -1140,7 +1140,67 @@ main {
 }
 .service-agent-heading h1 {
   margin: 0;
-  font-size: var(--pc-text-2xl);
+  font-size: var(--pc-text-page-title);
+}
+.service-row-title {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: var(--pc-space-2);
+}
+.agent-launcher {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--pc-space-3);
+}
+.agent-launcher img {
+  object-fit: contain;
+  width: var(--pc-space-8);
+  height: var(--pc-space-8);
+}
+.agent-launcher svg {
+  color: var(--muted);
+}
+@container (max-width: 700px) {
+  .agent-launcher {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 430px) {
+  .agent-launcher {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.remote-service-item[data-current="true"] > .service-strip {
+  background: linear-gradient(110deg, var(--info-bg), var(--surface));
+  border-color: color-mix(in srgb, var(--info) 24%, var(--border));
+  padding-block: var(--pc-space-5);
+}
+.remote-service-item[data-current="true"] .service-mark {
+  background: var(--surface);
+  color: var(--info);
+}
+.service-scope {
+  font-size: var(--pc-text-md);
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.agent-manual-note {
+  color: var(--muted);
+  font-size: var(--pc-text-md);
+  margin: 0;
+}
+.service-label {
+  font-size: var(--pc-text-caption);
+  padding: var(--pc-space-1) var(--pc-space-2);
+  background: var(--sidebar);
+  color: var(--muted);
+  border-radius: var(--pc-radius-sm);
+}
+.service-label.current {
+  background: var(--surface);
+  color: var(--info);
+  font-weight: var(--pc-weight-component-title);
 }
 .service-accordion {
   display: grid;
@@ -1162,7 +1222,7 @@ main {
   gap: var(--pc-space-4);
   border: 1px solid var(--border);
   border-radius: var(--pc-radius-lg);
-  padding: var(--pc-space-4) var(--pc-space-5);
+  padding: var(--pc-space-3) var(--pc-space-4);
   background: var(--surface);
 }
 .service-strip h2 {
@@ -1497,6 +1557,13 @@ main {
   }
 }
 @media (max-width: 720px) {
+  .service-accordion-header {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .service-accordion-header > :nth-child(3) {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
   .service-agent-heading {
     align-items: stretch;
     flex-direction: column;

@@ -25,6 +25,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpRight, ChevronRight, Copy, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -111,6 +112,14 @@ export function AgentSetupDialog({
   onClose,
 }: Props) {
   const [host, setHost] = useState<AgentId | undefined>(initialHost);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const keyword = query.trim().toLowerCase();
+  const choices = (Object.keys(agentCatalog) as AgentId[]).filter(
+    (id) =>
+      (id === "generic" || !exclude.includes(id)) &&
+      agentName(id, language).toLowerCase().includes(keyword),
+  );
   const title = useRef<HTMLHeadingElement>(null);
   const lastChoice = useRef<AgentId>(undefined);
   const previousButton = useRef<HTMLButtonElement>(null);
@@ -159,35 +168,53 @@ export function AgentSetupDialog({
                   ? "选择你正在使用的 Agent，生成对应的接入提示词。"
                   : "Choose the Agent you use to get its setup prompt."}
               </DialogDescription>
+              <Input
+                ref={searchInput}
+                type="search"
+                aria-label={zh ? "搜索 Agent" : "Search Agents"}
+                placeholder={zh ? "搜索 Agent 名称" : "Search by Agent name"}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {!choices.length && (
+                <p role="status">
+                  {zh ? "没有匹配的 Agent。" : "No matching Agents."}
+                  <Button
+                    variant="text"
+                    onClick={() => {
+                      setQuery("");
+                      searchInput.current?.focus();
+                    }}
+                  >
+                    {zh ? "清空搜索" : "Clear search"}
+                  </Button>
+                </p>
+              )}
               <div className="agent-picker">
-                {(Object.keys(agentCatalog) as AgentId[])
-                  .filter((id) => id === "generic" || !exclude.includes(id))
-                  .map((id) => (
-                    <Button
-                      variant="outline"
-                      key={id}
-                      ref={
-                        id === lastChoice.current ? previousButton : undefined
-                      }
-                      className="h-auto justify-start gap-3 px-3 py-3.5 text-left whitespace-normal"
-                      onClick={() => {
-                        lastChoice.current = id;
-                        setHost(id);
-                      }}
-                    >
-                      <img
-                        src={agentCatalog[id].icon}
-                        alt=""
-                        width={28}
-                        height={28}
-                      />
-                      <span className="grow">{agentName(id, language)}</span>
-                      <ChevronRight
-                        className="text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    </Button>
-                  ))}
+                {choices.map((id) => (
+                  <Button
+                    variant="outline"
+                    key={id}
+                    ref={id === lastChoice.current ? previousButton : undefined}
+                    className="h-auto justify-start gap-3 px-3 py-3.5 text-left whitespace-normal"
+                    onClick={() => {
+                      lastChoice.current = id;
+                      setHost(id);
+                    }}
+                  >
+                    <img
+                      src={agentCatalog[id].icon}
+                      alt=""
+                      width={28}
+                      height={28}
+                    />
+                    <span className="grow">{agentName(id, language)}</span>
+                    <ChevronRight
+                      className="text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  </Button>
+                ))}
               </div>
               <p className="m-0 flex items-start gap-2 text-muted-foreground">
                 <Info size={16} className="shrink-0" aria-hidden="true" />
