@@ -6,11 +6,74 @@ description: Understand migration commands, backup choices, service lifecycle, a
 # Database migrations
 
 Unified migration uses Alembic and adds only `pc_schema_revision(version_num)` as its control table. Installing software
-and migrating a database are separate operations. Managed schema changes ship as immutable revisions executed explicitly.
-The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/1771) and
+does not change the database. The main Server checks storage at startup and applies supported revisions when needed.
+**OceanBase startup also requires a separate lock table, `pc_maintenance_state`, outside Alembic.** The lock table
+coordinates concurrent starts. The revision table records the last committed migration.
+The original migration design is described in [RFC #1771](https://github.com/oceanbase/powercontext/pull/1771) and
 [issue #1756](https://github.com/oceanbase/powercontext/issues/1756).
 
-## Current availability
+## Starting a Server against a shared OceanBase database
+
+Stop old writers and prevent automatic restarts. Take a backup first if you need a rollback point. Startup does not
+create one. Start one upgraded main Server with `powercontext service start` or
+`powercontext server run --env-file deployment.env`. It inspects the database first. If initialization or migration
+is necessary, it acquires the database lock and checks the target again before making changes. A separate migration
+Job is not required for this path. Start the remaining upgraded instances and background workers after the first
+Server is ready. The lock coordinates migrations only. It cannot stop clients already writing to the database.
+
+### Before the first revision
+
+The MySQL-mode user tenant and target database must already exist. When startup needs the lock, it creates or
+validates the permanent table `pc_maintenance_state` and commits its singleton row `1` **before** locking that row.
+This happens outside Alembic, including revision `000`. Seeing row `1` before the first schema revision is normal.
+Its presence says nothing about whether an upgrade is running or complete.
+
+The startup account needs the following access in the selected database.
+
+- Read database and tenant identity, including `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS` and
+  `oceanbase.DBA_OB_TENANTS`. Allow inspection of tables, definitions, [triggers](https://en.oceanbase.com/docs/common-oceanbase-database-10000000003451203)
+  and indexes with `SHOW FULL TABLES`, `SHOW CREATE TABLE`, `SHOW TRIGGERS` and `SHOW INDEX`. Check trigger visibility
+  with the startup account. OceanBase filters the results by the `TRIGGER` privilege.
+- Allow `CREATE TABLE` if the lock table is absent. Even if a DBA pre-creates it, the Server needs `SELECT`,
+  `SELECT ... FOR UPDATE` and `INSERT` on that table. It uses two independent transactional sessions. The lock session
+  inserts a temporary row `0` inside the transaction and rolls it back on release. The other session executes revisions.
+- Grant the DDL and data privileges needed by the pending revisions, such as creating and altering tables, managing
+  indexes and reading or modifying data. Pre-creating the lock table alone does not make a read-only account sufficient.
+
+### Provisioning and recovery
+
+Normally, let startup provision the table. For manual provisioning, a DBA can run the following in the target database
+while all migrators are stopped. Create the table only if absent. Insert the row only if the exact table is empty
+and has no triggers.
+
+```sql
+CREATE TABLE pc_maintenance_state (singleton INT NOT NULL, PRIMARY KEY (singleton));
+INSERT INTO pc_maintenance_state (singleton) VALUES (1);
+COMMIT;
+```
+
+If startup is interrupted, inspect the same database from a separate session.
+
+```sql
+SHOW CREATE TABLE pc_maintenance_state;
+SELECT singleton FROM pc_maintenance_state;
+```
+
+- If the table is missing or empty, correct any privilege issue and retry startup, or have the DBA finish provisioning.
+  An existing valid row `1` needs no repair. Do not delete it to release a lock.
+- On `maintenance_busy`, wait for the active upgrader. After a connection loss, check for outstanding DDL before
+  intervening. A released lock does not prove the other session stopped. If another session sees a **committed** row
+  `0`, unexpected rows, a trigger or an incompatible definition, stop retries. Have the DBA isolate writers, check
+  outstanding work and restore the expected definition and committed data before retrying. Never drop the table
+  or change `pc_schema_revision` to force progress.
+- Retry the same start command. Use `powercontext server db-migrate status --env-file deployment.env` to inspect the
+  committed revision and `powercontext server db-migrate verify --env-file deployment.env` for full verification.
+  Use the same database configuration as the Server.
+
+## Reference for releases with explicit migration commands
+
+The following command examples, backup flags, file locks and migration Jobs apply only to releases or dedicated
+maintenance tools that provide them. For normal startup migrations use the procedure above.
 
 `powercontext server db-migrate status/plan/apply/verify` default to `--bundle server` and use the configured persistent SQLite, embedded seekDB, or OceanBase MySQL database. Explicit environment files are authoritative; arbitrary bundle paths are not accepted.
 
@@ -125,7 +188,7 @@ are complete. Retry `powercontext archive restore <bundle> --yes` with the same 
 recovery path can open an incomplete projection set, after validating the registered layout and the configured vector
 profile; it does not start workers. Recovery without a pending restore receipt still performs full readiness checks.
 
-Ordinary Server startup checks readiness without repairing an existing database. Empty local persistent SQLite/seekDB storage initializes through the same revision chain; OceanBase requires an explicit maintenance job first. In-memory SQLite remains transient runtime storage. A changed schema or inconsistent projection requires maintenance, not restart-based repair.
+Only older releases with explicit migrations require a separate OceanBase maintenance job before startup. For startup migrations follow the procedure at the top of this guide. In-memory SQLite remains transient runtime storage.
 
 Server identity initialization checks registered tables without issuing DDL on managed storage. Creating the initial
 identity value and explicitly rotating a stopped clone's identity retain their existing transactional behavior.
@@ -194,8 +257,8 @@ The migration creates an empty `pc_artifact_processing_queue` table and the `ix_
 The Leader queues pending work from the intent rows. No queue backfill is needed.
 
 Existing managed databases require the full Server migration even if you keep the default in-memory queue or use Redis.
-Stop all writers, [back up the database and its maintenance evidence](#backup-choices), then run
-`powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
+Stop all writers, take any required backup and start the updated main Server. The sequence of `plan`, `apply` and
+`verify` is for older releases that provide those commands.
 
 Both registered source paths reach `000` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.
 
@@ -327,11 +390,10 @@ The following inventory identifies the owners of schema changes and projection r
 database contains `pc_schema_revision`, including an unknown revision. Passing a partial domain check does not admit
 that database for Server use. Full profile admission checks the registered Server layout and domain state first.
 
-When reopening initialized storage, Server startup performs one full business-data validation and shares its success
-with the built-in Access and runtime initializers in that startup. Each opener still checks the live schema, maintenance
-and recovery state; runtime configuration must match the validated configuration. The result is bound to that database
-and process and expires after initialization, including failed initialization. A restart or an independent SDK open validates storage again.
-Spawned workers retain the lightweight checks described above. Explicit migration and repair verification retain their full checks.
+At the target revision, main Server startup checks the live schema, required declarations, search indexes and
+configuration. Migration performs full validation. The same process can reuse successful checks for the same database
+and configuration during that startup only. Reuse ends when initialization finishes or fails. An independent
+`verify` still performs full checks.
 
 | Entry point or helper | Managed storage | Unmanaged storage |
 | --- | --- | --- |
@@ -798,7 +860,7 @@ activation suppressed until an explicit `service start`; an unverified migration
 They manage only the current user's PC-owned local service, not a cluster or other clients. `stop` suppresses automatic
 restart during maintenance; `start` restores startup. One `restart` cannot replace stopped-write migration.
 
-For `--bundle server`, `--manage-service` binds the owned local registration and target executable to the reviewed plan.
+In older releases with `--bundle server`, `--manage-service` binds the owned local registration and target executable to the reviewed plan.
 Use the registered environment file and data directory; a different effective Server configuration is rejected before
 stopping the service. Stop incoming traffic and drain work first. Apply suppresses automatic restarts, stops the local
 service, takes the migration lock, reinspects, applies the backup policy, migrates and verifies, then switches the launch
@@ -841,12 +903,9 @@ powercontext server run --env-file deployment.env --role all
 
 ## Shared databases, APIs, and legacy tasks
 
-For multiple Servers sharing one database, run one migration Job per database. Deployment tooling stops traffic and task
-production, drains requests and tasks requiring old handlers, stops all writers, and suspends scaling and automatic
-restarts. OceanBase replacement migration Jobs stay on the fixed maintenance host and use the same persistent
-`--evidence-dir` and `--lock-coordination single-host`; the original recovery reference and active-run evidence must
-survive Job replacement. Coordinate subsequent node upgrades; each node passes its schema, task, and capability checks
-before traffic returns. A migration lock excludes other migrators, not unknown external clients.
+Deployment tooling must stop writers, drain requests and legacy tasks, and suspend automatic restarts. Follow the
+startup procedure above to bring up one upgraded main Server before starting the remaining upgraded instances.
+Only legacy standalone migration Jobs need the fixed maintenance host and original external evidence directory.
 
 Release authors provide affected objects, execution mode, binary/schema compatibility, API changes, and task formats.
 Breaking public API replacements require deprecation, alternatives, and removal plans. Same-package internal entry points
@@ -864,7 +923,7 @@ For 1.4.0, it validates current task identities and formats and preserves compat
 
 Maintenance reuses configuration and uses a dedicated connection for Alembic. Frozen historical SQL does not depend on
 current Repositories or application metadata. seekdb holds its canonical engine-directory lock before startup until
-engine shutdown. OceanBase verifies the OS lock, host binding, durable run receipt, and maintenance connection before
+engine shutdown. Legacy explicit OceanBase maintenance verifies the OS lock, host binding, durable run receipt, and maintenance connection before
 and after each DDL. On normal completion it closes the primary maintenance connection before clearing its receipt and
 releasing the file lock; the engine closes afterward. Execution interruption or connection-close failure retains the receipt, including a connection-close
 failure. Later execution requires the exact previous-run token and a DBA's declaration that remote work has ended.
