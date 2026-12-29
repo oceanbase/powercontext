@@ -178,6 +178,34 @@ def test_mismatched_or_unavailable_observations_cannot_advance_startup(tmp_path,
         report_startup("verified")
 
 
+@pytest.mark.parametrize(
+    ("phase", "code", "hint"),
+    [
+        ("waiting_for_lock", "maintenance_busy", "readiness"),
+        ("applying", "storage_connection_unavailable", "SQL may still be running"),
+        ("checking", "storage_connection_unavailable", "db-migrate status"),
+    ],
+)
+def test_managed_startup_failure_guidance(tmp_path, monkeypatch, phase, code, hint):
+    definition, adapter = _definition(tmp_path), FakeAdapter(tmp_path)
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    output = []
+    observer = StartupProgress.observe(adapter, definition, launch=True, emit=output.append)
+    assert observer is not None
+    with (
+        server_settings_context(data_dir=Path(definition.data_dir)) as settings,
+        managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
+    ):
+        report_startup(phase)
+        report_startup("failed", error_code=code)
+    assert observer.poll() == "failed"
+    assert code in output[-1] and hint in output[-1]
+    if phase == "applying":
+        assert "db-migrate status" in output[-1]
+    if phase == "checking":
+        assert "SQL may still be running" not in output[-1]
+
+
 @pytest.mark.parametrize("outcome", ["failed", "replacement", "unreachable"])
 def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path, monkeypatch, outcome):
     _, adapter = _installed(tmp_path, running=False, current=True)

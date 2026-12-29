@@ -24,7 +24,7 @@ from sqlalchemy import Connection, event
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from powercontext.builtin.persistence.bootstrap import mysql_error_code
-from powercontext.builtin.persistence.database import is_transaction_contention
+from powercontext.builtin.persistence.database import is_transaction_contention, storage_error_code
 
 from .models import MigrationError, migration_storage_error
 from .mysql_schema import MAINTENANCE_DDL, MAINTENANCE_TABLE, _parse_table, validate_maintenance_table
@@ -67,6 +67,22 @@ def _prepare(connection: Connection) -> None:
     connection.commit()
 
 
+def _guard_marker_present(guard: Connection) -> bool:
+    try:
+        marker = guard.exec_driver_sql("SELECT singleton FROM pc_maintenance_state WHERE singleton = 0").first()
+    except DBAPIError as error:
+        code = storage_error_code(error)
+        if code != "storage_connection_unavailable":
+            raise
+        raise MigrationError(
+            code,
+            "Lost the connection used to check the upgrade lock. Lock ownership is unknown. "
+            "Previously submitted SQL may still be running. Keep writers stopped and check database activity "
+            "and other instances before retrying startup.",
+        ) from error
+    return marker is not None
+
+
 def _acquire(guard: Connection, work: Connection) -> Callable[[], None]:
     if guard is work or any(
         session.exec_driver_sql("SELECT @@autocommit").scalar_one() != 0 for session in (guard, work)
@@ -87,7 +103,8 @@ def _acquire(guard: Connection, work: Connection) -> Callable[[], None]:
             raise
         raise MigrationError(
             "maintenance_busy",
-            "Cannot acquire the database startup lock. Check powercontext server db-migrate status before retrying.",
+            "Could not acquire the database startup lock. Another instance may be initializing or upgrading the "
+            "database. Check its logs and readiness. Retry startup after it finishes.",
         ) from error
     if rows != [1]:
         raise MigrationError("migration_lock_unsupported", "Cannot lock the startup control row.")
@@ -106,7 +123,7 @@ def _acquire(guard: Connection, work: Connection) -> Callable[[], None]:
             or guard.get_transaction() is not transaction
             or work.invalidated
             or work.connection is not session
-            or guard.exec_driver_sql("SELECT singleton FROM pc_maintenance_state WHERE singleton = 0").first() is None
+            or not _guard_marker_present(guard)
             or monotonic() >= deadline
         ):
             raise MigrationError(

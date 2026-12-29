@@ -215,7 +215,18 @@ class StartupProgress:
         if event.phase == "applying" and event.applying:
             details += f" applying={event.applying}"
         if event.phase == "failed":
-            details += f" error={event.error_code or 'startup_failed'}. {STARTUP_GUIDANCE}"
+            guidance = STARTUP_GUIDANCE
+            if event.error_code == "maintenance_busy":
+                guidance = (
+                    "Another instance may be initializing or upgrading the database. "
+                    "Check its logs and readiness. Retry startup after it finishes."
+                )
+            elif event.error_code == "storage_connection_unavailable" and event.changes_required:
+                guidance = (
+                    "Previously submitted SQL may still be running. Keep writers stopped and check database activity "
+                    f"before retrying startup. {STARTUP_GUIDANCE}"
+                )
+            details += f" error={event.error_code or 'startup_failed'}. {guidance}"
         self._show(event, details)
         return event.phase
 

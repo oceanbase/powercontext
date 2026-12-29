@@ -96,9 +96,11 @@ def test_committing_revisions_preserves_guard_and_rejects_a_stale_predecessor(se
         ("SELECT singleton FROM pc_maintenance_state WHERE singleton = 1", 1205, "maintenance_busy"),
         ("SELECT version_num FROM pc_schema_revision", 1205, "storage_lock_contention"),
         ("UPDATE pc_schema_revision", 1213, "storage_lock_contention"),
+        ("SELECT singleton FROM pc_maintenance_state WHERE singleton = 0", 2013, "storage_connection_unavailable"),
+        ("UPDATE pc_schema_revision", 2013, "storage_connection_unavailable"),
     ],
 )
-def test_only_startup_mutex_contention_reports_maintenance_busy(sessions, blocked, code, expected):
+def test_startup_storage_errors_preserve_context_without_driver_details(sessions, blocked, code, expected):
     guard, work = sessions
 
     @event.listens_for(guard.engine, "before_cursor_execute")
@@ -111,7 +113,14 @@ def test_only_startup_mutex_contention_reports_maintenance_busy(sessions, blocke
             guard, work, lambda _verify: work.exec_driver_sql("UPDATE pc_schema_revision SET version_num='next'")
         )
     assert caught.value.code == expected
-    assert "private lock details" not in str(caught.value)
+    message = str(caught.value)
+    assert "private lock details" not in message
+    if expected == "maintenance_busy":
+        assert "another instance" in message.lower() and "readiness" in message
+    if code == 2013:
+        checking_guard = blocked.startswith("SELECT singleton")
+        assert ("Lock ownership is unknown" in message) == checking_guard
+        assert ("SQL may still be running" in message) == checking_guard
     assert not guard.in_transaction() and not work.in_transaction()
 
 
