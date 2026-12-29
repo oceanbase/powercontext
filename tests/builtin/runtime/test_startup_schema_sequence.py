@@ -36,6 +36,7 @@ _SCHEMA = [
     "ensure_topic_memory_tag_schema",
     "ensure_scope_search_schema",
     "ensure_artifact_revision_metadata_schema",
+    "ensure_profile_attribute_config",
     "ensure_portable_timestamp_precision",
 ]
 _PROJECTIONS = [

@@ -16,6 +16,7 @@
 
 import asyncio
 
+import httpx
 import pytest
 
 from powercontext.builtin.artifacts.profile.models import ProfileAttributePatch, ProfileWriteContent
@@ -35,6 +36,8 @@ from powercontext.builtin.runtime import (
 )
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.tags import ArtifactTagTarget
+from powercontext.server.app import create_app
+from powercontext.sources import SourceLineRangeLocator, SourceSequenceLocator
 from tests.e2e.dream_support import open_dream_runtime, process_pending
 from tests.e2e.test_artifact_dreaming import database as database
 
@@ -135,4 +138,103 @@ def test_dream_profile_uses_post_unlock_evidence_and_never_projects_external_val
             assert result.outcome == "no_change", result
 
     latest = None
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("database", ["oceanbase"], indirect=True)
+def test_dream_profile_preserves_exact_citations_through_review(database):
+    class Generator:
+        config_id = "profile-citations"
+
+        async def generate(self, value):
+            context = value.profile_context
+            keys = tuple(context.eligible_evidence["budget"])
+            return GenerationResult(
+                output=DreamPlan(
+                    outcome="proposed",
+                    intent="correct",
+                    reason="Conflicting amounts.",
+                    evidence_ids=keys,
+                    proposal=ProfileWriteContent(
+                        attribute_updates={"budget": None},
+                        evidence={"budget": tuple(context.source_refs[key] for key in keys)},
+                    ),
+                )
+            )
+
+    async def scenario():
+        settings = ProfileDefaultPolicy.model_validate({
+            "enabled": True,
+            "attributes": {"budget": {"description": "Budget", "type": "integer"}},
+        })
+        config = BuiltinConfig(database=database, runtime=RuntimeConfig(profile_default_policy=settings))
+        async with open_dream_runtime(config, dream_generator=Generator()) as runtime:
+            scope = (
+                await runtime.scopes.create(ScopeDraft(title="Profile", summary="Review", idempotency_key="p"))
+            ).scope_id
+            await runtime.profiles.put_policy(scope, generation_enabled=False, attributes=True, expected_version=0)
+            initial = await runtime.profiles.patch_attributes(
+                scope, ProfileAttributePatch(set={"budget": 400000}, unlock=("budget",)), caller="publisher"
+            )
+            receipt = await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="budget", content="Budget 450000\nCorrection: 500000\nThanks", metadata={})
+            )
+            spans = tuple(
+                receipt.source_ref.model_copy(
+                    update={"locator": SourceLineRangeLocator(start_line=n, end_line=n, heading_path="Budget")}
+                )
+                for n in (1, 2)
+            )
+            sequence = receipt.source_ref.model_copy(
+                update={"locator": SourceSequenceLocator(sequence=receipt.sequence)}
+            )
+            dream = runtime.dream.for_scope(scope)
+            accepted = await dream.create(
+                CreateDreamRunRequest(
+                    operation="revise_profile",
+                    target=initial.as_ref(),
+                    artifacts=(initial.as_ref(),),
+                    sources=(sequence, *spans),
+                    idempotency_key="citations",
+                )
+            )
+            await process_pending(runtime)
+            result = await dream.get(GetDreamRunRequest(run_id=accepted.run_id))
+            assert result.outcome == "proposed" and result.candidate is not None, result
+            candidate = await runtime.review.for_scope(scope).get(
+                GetCandidateRequest(candidate_id=result.candidate.candidate_id)
+            )
+            citations = candidate.proposal.attribute_details["budget"].sources
+            assert {ref.locator for ref in citations} == {sequence.locator, *(ref.locator for ref in spans)}
+            assert len({ref.content_digest for ref in citations}) == 1
+            decision = {
+                "scope_id": scope,
+                "candidate_id": candidate.candidate_id,
+                "expected_version": candidate.version,
+            }
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(application=runtime)), base_url="http://test/v1/"
+            ) as client:
+
+                async def correct(refs):
+                    proposal = {"attribute_updates": {"budget": 500000}, "evidence": {"budget": refs}}
+                    return await client.post(
+                        "candidates/revise",
+                        json={**decision, "proposal": proposal, "target": initial.as_ref().model_dump()},
+                    )
+
+                plain = receipt.source_ref.model_dump()
+                assert (await correct([plain])).status_code == 422
+                other = {**plain, "locator": {"kind": "line_range", "start_line": 3, "end_line": 3}}
+                assert (await correct([other])).status_code == 422
+                revised = await correct([ref.model_dump() for ref in spans])
+                assert revised.status_code == 200, revised.text
+                detail = revised.json()["proposal"]["attribute_details"]["budget"]
+                assert [item["locator"] for item in detail["sources"]] == [ref.locator.model_dump() for ref in spans]
+                decision["expected_version"] = revised.json()["version"]
+                approved = await client.post("candidates/approve", json=decision)
+                assert approved.status_code == 200, approved.text
+                current = await client.get(f"scopes/{scope}/artifacts/profile/profile")
+                assert current.json()["content"]["attribute_details"]["budget"] == detail
+
     asyncio.run(scenario())

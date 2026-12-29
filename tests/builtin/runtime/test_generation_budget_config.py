@@ -56,6 +56,22 @@ def test_operation_allowance_narrows_the_deployment_budget() -> None:
     assert budget.provenance.output_limit == "generation_request_budget"
 
 
+def test_structured_profile_requires_one_complete_response_and_honors_its_own_timeout() -> None:
+    config = _config(
+        generation_max_requests=3,
+        generation_operation_budgets={"profile.generate_structured": {"max_requests": 2, "timeout_seconds": 5}},
+    )
+
+    structured = config.generation_limits("profile.generate_structured")
+    assert structured.max_requests == 1
+    assert not structured.allow_continuations
+    assert structured.timeout_seconds == 5
+    ordinary = config.generation_limits("profile.generate")
+    assert ordinary.max_requests == 3
+    assert ordinary.allow_continuations
+    assert ordinary.timeout_seconds == config.generation_timeout_seconds
+
+
 def test_unknown_operation_key_is_a_configuration_error() -> None:
     message = _rejected(generation_operation_budgets={"atomic_memory.summarize": {"input_tokens_limit": 10}})
 

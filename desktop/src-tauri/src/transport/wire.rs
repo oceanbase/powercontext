@@ -1439,6 +1439,29 @@ impl std::fmt::Display for DreamOperation {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct DreamSourceReference {
+    #[serde(rename = "source_type")]
+    pub source_type: String,
+    #[serde(rename = "source_id")]
+    pub source_id: String,
+    #[ts(optional)]
+    #[serde(rename = "locator", skip_serializing_if = "Option::is_none")]
+    pub locator: Option<SourceLocator>,
+}
+
+impl DreamSourceReference {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(source_type: String, source_id: String) -> DreamSourceReference {
+        DreamSourceReference {
+            source_type,
+            source_id,
+            locator: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct ErrorDetail {
     #[serde(rename = "code")]
     pub code: String,
@@ -2822,25 +2845,6 @@ impl Default for ProfileAttributeValue {
     }
 }
 
-#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct ProfileSourceKey {
-    #[serde(rename = "source_type")]
-    pub source_type: String,
-    #[serde(rename = "source_id")]
-    pub source_id: String,
-}
-
-impl ProfileSourceKey {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(source_type: String, source_id: String) -> ProfileSourceKey {
-        ProfileSourceKey {
-            source_type,
-            source_id,
-        }
-    }
-}
-
 /// ProfileWriteContent : Text Profiles require nonblank content. For a structured Profile, supply attribute_updates or remove with original evidence per changed key. Omit content to keep the summary. Use schema powercontext.profile.v2 for a summary-only edit. Locks and server-maintained provenance cannot be edited here.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -2858,9 +2862,10 @@ pub struct ProfileWriteContent {
     #[ts(optional)]
     #[serde(rename = "remove", skip_serializing_if = "Option::is_none")]
     pub remove: Option<Vec<String>>,
+    /// Cite the exact original Source references for each field, including any locator.
     #[ts(optional)]
     #[serde(rename = "evidence", skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<std::collections::HashMap<String, Vec<ProfileSourceKey>>>,
+    pub evidence: Option<std::collections::HashMap<String, Vec<DreamSourceReference>>>,
     #[ts(optional)]
     #[ts(type = "number | null")]
     #[serde(
@@ -4588,6 +4593,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ContractVersion as ts_rs::TS>::decl(config),
         <CreateScopeRequest as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),
+        <DreamSourceReference as ts_rs::TS>::decl(config),
         <EditStatus as ts_rs::TS>::decl(config),
         <Effect as ts_rs::TS>::decl(config),
         <ErrorDetail as ts_rs::TS>::decl(config),
@@ -4642,7 +4648,6 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ProcessingState as ts_rs::TS>::decl(config),
         <Product as ts_rs::TS>::decl(config),
         <ProfileAttributeValue as ts_rs::TS>::decl(config),
-        <ProfileSourceKey as ts_rs::TS>::decl(config),
         <ProfileWriteContent as ts_rs::TS>::decl(config),
         <ProfileWriteSchema as ts_rs::TS>::decl(config),
         <PromptCapability as ts_rs::TS>::decl(config),

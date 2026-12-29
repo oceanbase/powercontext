@@ -22,7 +22,9 @@ limitations under the License.
 {% if not request_revision and not profile_history_view %}<form action="{{ link('profile/generate',revision=none,view=none,return_to=none,profile_generation_result=none) }}" method="post" hx-boost="false" onsubmit="this.querySelector('button').disabled=true; this.querySelector('button').textContent=this.dataset.pending" data-pending="{{ t.method_generation_pending }}"><input type="hidden" name="scope" value="{{ scope }}"><button class="btn btn-primary" type="submit">{{ t.profile_generate }}</button></form>{% endif %}
 {% endmacro %}
 {% macro prompt_button() %}
-<a class="btn" href="{{ link('prompts',prompt_key='profile.generate_structured' if data.profile and data.profile.get('attributes') is not none else 'profile.generate',revision=none,view=none,return_to=none,profile_cursor=none,profile_history=none,profile_generation_result=none,lang=request.query_params.get('lang')) }}">{{ t.profile_generation_prompt }}</a>
+{% for key in profile_prompt_keys %}
+<a class="btn" href="{{ link('prompts',prompt_key=key,revision=none,view=none,return_to=none,profile_cursor=none,profile_history=none,profile_generation_result=none,lang=request.query_params.get('lang')) }}">{{ t.profile_generation_prompt }}{% if profile_prompt_keys|length > 1 %} · <code>{{ key }}</code>{% endif %}</a>
+{% endfor %}
 {% endmacro %}
 <div class="profile-view">
 {% set generation_result = request.query_params.get('profile_generation_result') %}

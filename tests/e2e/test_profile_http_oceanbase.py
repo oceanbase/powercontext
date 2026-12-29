@@ -18,6 +18,7 @@ import asyncio
 import html
 import os
 import re
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -54,9 +55,9 @@ class _Generator:
         }
 
 
-def test_profile_evidence_uses_the_opened_revision_and_survives_an_unrelated_patch(caplog):
+def _app():
     assert _URL
-    app = create_server_app(
+    return create_server_app(
         settings=ServerSettings(
             database=OceanBaseConfig(url=SecretStr(_URL)),
             runtime=RuntimeConfig(
@@ -70,6 +71,57 @@ def test_profile_evidence_uses_the_opened_revision_and_survives_an_unrelated_pat
         ),
         profile_generator=_Generator(),
     )
+
+
+def test_profile_prompt_link_follows_policy_before_publication_and_with_a_v1_head():
+    app = _app()
+
+    async def run():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http,
+        ):
+
+            async def prompt_link(scope: str, key: str):
+                page = await http.get("/dashboard/profile", params={"scope": scope})
+                assert page.status_code == 200
+                links = [
+                    html.unescape(url)
+                    for url in re.findall(r'href="([^"]+)"', page.text)
+                    if "/dashboard/prompts?" in url and "prompt_key=" in url
+                ]
+                assert [parse_qs(urlsplit(url).query)["prompt_key"] for url in links] == [[key]]
+                return links[0]
+
+            sdk = PowerContextClient("http://127.0.0.1", http_client=http)
+            group = await sdk.create_scope(
+                CreateScopeRequest(title="Profile", summary="Dashboard", idempotency_key=uuid4().hex)
+            )
+            await prompt_link(group.scope_id, "profile.generate")
+            saved = await sdk.create_subject_source(
+                group.scope_id, CreateSubjectSourceRequest(subject_key=uuid4().hex, content="Use sms")
+            )
+            scope = saved.subject_scope_id
+            link = await prompt_link(scope, "profile.generate_structured")
+            assert (await http.get(link)).status_code == 200
+            v1 = await http.post(
+                f"/v1/scopes/{scope}/artifacts", json={"family": "profile", "content": {"content": "Previous profile"}}
+            )
+            assert v1.status_code == 201, v1.text
+            await prompt_link(scope, "profile.generate_structured")
+            path = f"/v1/scopes/{scope}/profile-policy"
+            version = (await http.get(path)).json()["version"]
+            updated = await http.put(
+                path, json={"generation_enabled": True, "expected_version": version, "attributes": False}
+            )
+            assert updated.status_code == 200, updated.text
+            await prompt_link(scope, "profile.generate")
+
+    asyncio.run(run())
+
+
+def test_profile_evidence_uses_the_opened_revision_and_survives_an_unrelated_patch(caplog):
+    app = _app()
 
     async def run():
         base = "http://127.0.0.1"

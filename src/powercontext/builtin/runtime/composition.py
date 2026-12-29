@@ -1950,9 +1950,7 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                 StructuredProfileInput,
             )
 
-            structured_limits = settings.generation_limits(STRUCTURED_PROFILE_OPERATION).model_copy(
-                update={"max_requests": 1, "allow_continuations": False}
-            )
+            structured_limits = settings.generation_limits(STRUCTURED_PROFILE_OPERATION)
             generated_profile = LLMProfileGenerator(
                 UsageReportingStructuredGenerator(
                     PydanticAIStructuredGenerator(

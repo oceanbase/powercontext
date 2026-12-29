@@ -162,17 +162,14 @@ async def patch_attributes(  # noqa: C901
             else:
                 if (
                     not isinstance(previous, ContentSource)
-                    or previous.internal is None
-                    or previous.internal.operation != "profile_patch"
+                    or (target := previous.profile_patch_target) is None
                     or previous.metadata.get("request") != request
                 ):
                     raise BaseValueConflictError("profile_receipt", (scope_id,)) from None
                 return await service.artifacts.get(
                     connection,
                     scope_id,
-                    ArtifactRef(
-                        family="profile", artifact_id=PROFILE_ARTIFACT_ID, revision=previous.internal.target.revision
-                    ),
+                    ArtifactRef(family="profile", artifact_id=PROFILE_ARTIFACT_ID, revision=target.revision),
                 )
         if policy is None or not (fields := service.default_policy.fields_for(policy.attributes)):
             raise BaseValueConflictError("profile_policy", (scope_id,))
@@ -203,10 +200,10 @@ async def patch_attributes(  # noqa: C901
                     name=name,
                     materialization=SourceMaterialization.CAPTURED,
                     content=payload,
-                    metadata={"caller": caller, "request": request},
+                    metadata={"operation": "profile_patch", "caller": caller, "request": request},
                     internal=ContentSourceInternal(
                         role="lineage_only",
-                        operation="profile_patch",
+                        operation="artifact_create" if current is None else "artifact_replace",
                         target=ContentSourceTarget(
                             scope_id=scope_id,
                             family="profile",

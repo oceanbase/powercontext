@@ -289,11 +289,7 @@ class SourceRepository:
         scheduled = sum(
             1
             for item in new_sources
-            if not (
-                isinstance(item.source, ContentSource)
-                and item.source.internal is not None
-                and item.source.internal.operation == "profile_patch"
-            )
+            if not (isinstance(item.source, ContentSource) and item.source.profile_patch_target is not None)
         )
         if scheduled:
             intents = ArtifactProcessingIntentRepository()

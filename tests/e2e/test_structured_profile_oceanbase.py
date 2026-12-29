@@ -118,6 +118,27 @@ async def _review_policy(client, scope):
     )
 
 
+def test_concurrent_patches_replay_existing_revisions_and_merge_disjoint_edits():
+    async def run():
+        async with _client(_Generator()) as client:
+            scope = (await _subject(client, uuid4().hex))["subject_scope_id"]
+            path = f"scopes/{scope}/profile/attributes"
+            await _request(client, "PATCH", path, {"set": {"budget": 120000}})
+            edit = {"set": {"budget": 150000}, "idempotency_key": "same-edit"}
+            left, right = await asyncio.gather(*(_request(client, "PATCH", path, edit) for _ in range(2)))
+            assert left == right and left["revision"] == 2
+            edits = await asyncio.gather(
+                _request(client, "PATCH", path, {"set": {"channel": "sms"}}),
+                _request(client, "PATCH", path, {"set": {"tier": "gold"}}),
+            )
+            assert sorted(item["revision"] for item in edits) == [3, 4]
+            latest = await _request(client, "GET", f"scopes/{scope}/artifacts/profile/profile")
+            assert latest["content"]["attributes"] == {"budget": 150000, "channel": "sms", "tier": "gold"}
+            assert await _request(client, "PATCH", path, edit) == left
+
+    asyncio.run(run())
+
+
 def test_assignment_commit_replay_and_evidence_boundary():
     async def run():
         model = _Generator()

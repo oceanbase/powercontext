@@ -3171,8 +3171,9 @@ export interface components {
                 [key: string]: components["schemas"]["ProfileAttributeValue"];
             };
             remove?: string[];
+            /** @description Cite the exact original Source references for each field, including any locator. */
             evidence?: {
-                [key: string]: components["schemas"]["ProfileSourceKey"][];
+                [key: string]: components["schemas"]["DreamSourceReference"][];
             };
             restored_from_revision?: number | null;
         };

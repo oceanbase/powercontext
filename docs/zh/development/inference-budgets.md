@@ -66,6 +66,7 @@ Atomic Memory 缓存前缀抽取通过 Gateway 的 `/gateway/v1/extract` 调用 
 | --- | --- | --- |
 | Atomic extraction / reconciliation | 保留连续窗口、比较批次；选材同时检查旧业务上限和新增 request allowance；最终 SDK 请求另行检查 | 只有尚未调用模型的可缩减输入拒绝接入既有窗口缩减；单条或最小比较输入不能放下时明确拒绝；不推进未处理 cursor |
 | Profile 普通生成 | 保留已有 Profile，按 Source 连续前缀缩小 | 所有本地选材共用一个截止时间；已发生调用或重试上下文超限后不重开生成；成功只提交已处理前缀 |
+| Profile 结构化生成 | 计入字段定义和可用证据。仅自动选材时可在发送前缩小 Source 窗口。 | 选材与一次模型请求共用一个截止时间。响应截断时不续写。 |
 | Experience 自动 incubation | 保留完整 Task Outcome，按 Source 连续前缀缩小；超长单条不再切片；完整请求检查 | 只有尚未发出任何请求的拒绝才缩小窗口；成功只提交已处理前缀；失败不发布不完整案例，不推进未处理输入 |
 | Experience / Skill 显式生成 | 调用者选择的证据必需；单条字符边界及完整请求均检查 | 放不下就拒绝，不删证据凑预算，不创建降级 Candidate |
 | Handoff | objective、rollover reasons、必要证据和输出说明均计量 | 不为通过准入省略必要交接信息 |
@@ -124,6 +125,7 @@ HTTP/MCP 的 `inference.budget.rejected` 日志通过 allowlist 输出到 JSON�
 | `memory.rerank` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
 | `memory.write-gate` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
 | `profile.generate` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
+| `profile.generate_structured` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 1 | 30 |
 | `prompt_demonstrations` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
 | `skill.generate` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
 | `topic_memory.evolve` | `context_tokens` | 110460 | 100000 | 8290 | 6250 | 2 | 30 |

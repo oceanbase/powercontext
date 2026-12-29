@@ -115,7 +115,7 @@ class ProfileWriteContent(_ProfileValue):
         default=None, exclude_if=lambda v: v is None
     )
     remove: tuple[AttributeKey, ...] = Field(default=(), exclude_if=lambda v: not v)
-    evidence: dict[AttributeKey, tuple[ProfileSourceKey, ...]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    evidence: dict[AttributeKey, tuple[SourceRef, ...]] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     @property
     def structured(self) -> bool:

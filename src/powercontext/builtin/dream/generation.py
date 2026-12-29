@@ -16,12 +16,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, Field, field_serializer
 
-from powercontext.builtin.artifacts.profile.models import ProfileDreamPolicy, ProfileSnapshot, ProfileSourceKey
+from powercontext.builtin.artifacts.profile.models import ProfileDreamPolicy, ProfileSnapshot
 from powercontext.builtin.artifacts.profile.structured import (
     ProfileFieldContext,
     generation_base,
@@ -41,6 +41,7 @@ from powercontext.builtin.inference.models import GenerationResult
 from powercontext.builtin.inference.protocols import StructuredGenerator
 from powercontext.builtin.profile_config import AttributeMap
 from powercontext.builtin.source_eligibility import is_generation_eligible
+from powercontext.sources import SourceRef
 
 if TYPE_CHECKING:
     from powercontext.builtin.persistence.sources import StoredSource
@@ -153,7 +154,7 @@ Distinguish temporary plans from durable facts. Use correct and leave restored_f
 If profile_context is absent, propose only content. When present, set proposal.schema to powercontext.profile.v2.
 Keep unchanged content by omitting it. Supply only changed attribute_updates or explicit withdrawals in remove.
 Use only profile_context.fields with their exact JSON types. Use null for unresolved conflicts only.
-Cite the exact {source_type, source_id} objects from profile_context.source_refs in proposal.evidence for every
+Cite the exact objects from profile_context.source_refs, including any locator, in proposal.evidence for every
 changed or removed key. Choose only IDs in that key's eligible_evidence and include them in the plan evidence_ids.
 Only use statements attributable to the subject. Never use the summary or previous attributes as a base for
 arithmetic. Omit relative changes whose base cannot be independently established from eligible Sources.
@@ -201,22 +202,21 @@ def dream_instructions(operation: DreamOperation) -> str:
 class DreamProfileContext(ProfileFieldContext):
     """Use Dream's projected IDs without copying any evidence text or business metadata."""
 
-    source_refs: dict[str, ProfileSourceKey]
+    source_refs: dict[str, SourceRef]
 
 
 def dream_profile_context(
-    current: ProfileSnapshot, fields: AttributeMap, sources: Sequence[StoredSource], *, subject_key: str | None = None
+    current: ProfileSnapshot,
+    fields: AttributeMap,
+    sources: Mapping[str, StoredSource],
+    *,
+    subject_key: str | None = None,
 ) -> DreamProfileContext:
-    from powercontext.builtin.evidence.resolver import evidence_id
-
-    available = {evidence_id(item.ref): item for item in sources if is_generation_eligible(item.value)}
+    available = {key: item for key, item in sources.items() if is_generation_eligible(item.value)}
     context = profile_field_context(generation_base(current, fields), fields, available, subject_key)
     return DreamProfileContext(
         **context.model_dump(),
-        source_refs={
-            key: ProfileSourceKey(source_type=item.ref.source_type, source_id=item.ref.source_id)
-            for key, item in available.items()
-        },
+        source_refs={key: item.ref for key, item in available.items()},
     )
 
 

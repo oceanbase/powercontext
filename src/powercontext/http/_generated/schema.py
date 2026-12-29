@@ -8251,11 +8251,23 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "remove": {"items": {"type": "string"}, "type": "array", "uniqueItems": True},
                     "evidence": {
                         "additionalProperties": {
-                            "items": {"$ref": "#/components/schemas/ProfileSourceKey"},
+                            "items": {"$ref": "#/components/schemas/DreamSourceReference"},
                             "type": "array",
                             "minItems": 1,
                         },
                         "type": "object",
+                        "description": "Cite "
+                        "the "
+                        "exact "
+                        "original "
+                        "Source "
+                        "references "
+                        "for "
+                        "each "
+                        "field, "
+                        "including "
+                        "any "
+                        "locator.",
                     },
                     "restored_from_revision": {"type": "integer", "minimum": 1.0, "nullable": True},
                 },

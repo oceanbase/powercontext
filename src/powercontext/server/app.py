@@ -198,6 +198,7 @@ from powercontext.builtin.authz.owner_recovery import (
     owner_recovery_available,
     owner_recovery_session,
     owner_write_access,
+    recover_owner_before_write,
 )
 from powercontext.builtin.authz.profiles import (
     ARTIFACT_FAMILY_PROFILES,
@@ -3158,6 +3159,7 @@ async def patch_profile_attributes(
         access, current_principal(), scope_id, _access_audit_context(PATCH_PROFILE_ATTRIBUTES.operation_id)
     )
     patch = ProfileAttributePatch.model_validate(request.model_dump(mode="python", by_alias=True, exclude_unset=True))
+    await recover_owner_before_write(hooks.resource, hooks.principal)
     result = await application.profiles.patch_attributes(
         scope_id,
         patch,
@@ -3190,6 +3192,7 @@ async def flush_profile(
         if access is not None:
             await access.require(_require_principal(), AccessAction.SCOPE_READ, hooks.scope, context=context)
         initial_sources = tuple(ProfileSourceKey.model_validate(item.model_dump()) for item in request.initial_sources)
+    await recover_owner_before_write(hooks.resource, hooks.principal)
     result = await application.profiles.flush(
         request.scope_id,
         initial_sources=initial_sources,

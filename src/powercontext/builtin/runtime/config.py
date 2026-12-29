@@ -620,7 +620,11 @@ class InferenceConfig(BaseModel):
         allowance = self.generation_operation_budgets.get(operation)
         requests = self.generation_max_requests
         timeout = self.generation_timeout_seconds
-        if operation == "memory.rerank":
+        # Structured Profile validates references on a single complete response.
+        structured_profile = operation == "profile.generate_structured"
+        if structured_profile:
+            requests = 1
+        elif operation == "memory.rerank":
             requests = self.rerank_max_requests or requests
             timeout = self.rerank_timeout_seconds or timeout
         elif operation == "memory.write-gate":
@@ -629,6 +633,7 @@ class InferenceConfig(BaseModel):
         return InferenceLimits(
             max_requests=min(requests, allowance.max_requests or requests) if allowance is not None else requests,
             timeout_seconds=(min(timeout, allowance.timeout_seconds or timeout) if allowance is not None else timeout),
+            allow_continuations=not structured_profile,
         )
 
     def rerank_demonstration_limits(self) -> InferenceLimits:

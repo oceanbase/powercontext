@@ -194,6 +194,7 @@ async def load_content(api: DashboardAPI, request: Request, ctx: dict[str, Any])
     elif page == "topics":
         await load_topics(api, request, ctx)
     elif page == "profile":
+        ctx["profile_prompt_keys"] = await api.profile_prompt_keys(ctx["scope"])
         await load_profile(api, request, ctx)
     elif page == "prompts":
         await load_prompts(api, request, ctx)

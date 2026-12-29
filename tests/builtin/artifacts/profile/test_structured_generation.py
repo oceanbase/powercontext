@@ -99,7 +99,7 @@ def test_both_model_paths_hide_external_values_and_gate_each_unlocked_key():
     previous = _external_profile()
     sources = (_source(3, "Before unlock"), _source(4, "Call me."))
     regular = structured_input(previous, _FIELDS, sources)
-    dream = dream_profile_context(previous, _FIELDS, sources)
+    dream = dream_profile_context(previous, _FIELDS, {evidence_id(item.ref): item for item in sources})
     for context in (regular, dream):
         assert context.fields.keys() == {"budget", "phone"}
         assert context.previous_attributes == {"phone": False}

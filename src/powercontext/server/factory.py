@@ -52,6 +52,7 @@ from powercontext.builtin.authz.owner_recovery import (
     OwnerRecovery,
     flush_owner_writes,
     owner_recovery_session,
+    recover_owner_before_write,
 )
 from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.authz.worker import WorkerSecurity
@@ -678,6 +679,7 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
             else OwnerRecovery(profiles.database, access)
         )
         async with owner_recovery_session(recovery):
+            await recover_owner_before_write(hooks.resource, hooks.principal)
             result = await profiles.flush(
                 scope_id,
                 high_watermark=high,

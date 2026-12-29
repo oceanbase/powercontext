@@ -280,6 +280,7 @@ capture_batch_sources?: number, };
 export type ContractVersion = { major: number, minor: number, };
 export type CreateScopeRequest = { title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, idempotency_key: string, };
 export type DreamOperation = "refine_experience" | "derive_skill" | "revise_skill" | "revise_profile" | "revise_memory" | "revise_topic_memory" | "refresh_handoff" | "revise_prompt" | "revise_tags";
+export type DreamSourceReference = { source_type: string, source_id: string, locator?: SourceLocator, };
 export type EditStatus = "unchanged" | "edited";
 export type Effect = "review_then_publish" | "review_then_publish_configuration" | "review_then_replace_tags";
 export type ErrorDetail = { code: string, message: string, details: Record<string, unknown> | null, };
@@ -414,8 +415,11 @@ export type ProcessingReason = "unobserved" | "waiting_schedule" | "waiting_disp
 export type ProcessingState = "idle" | "dirty" | "pending" | "acknowledged" | "queued" | "running" | "retry_wait" | "blocked";
 export type Product = "powercontext";
 export type ProfileAttributeValue = string | null | number | number | boolean;
-export type ProfileSourceKey = { source_type: string, source_id: string, };
-export type ProfileWriteContent = { schema?: ProfileWriteSchema, content?: string, attribute_updates?: Record<string, unknown>, remove?: Array<string>, evidence?: { [key in string]: Array<ProfileSourceKey> }, restored_from_revision?: number | null, };
+export type ProfileWriteContent = { schema?: ProfileWriteSchema, content?: string, attribute_updates?: Record<string, unknown>, remove?: Array<string>,
+/**
+ * Cite the exact original Source references for each field, including any locator.
+ */
+evidence?: { [key in string]: Array<DreamSourceReference> }, restored_from_revision?: number | null, };
 export type ProfileWriteSchema = "powercontext.profile.v2";
 export type PromptCapability = { status: PromptCapabilityStatus, reason: Reason | null, definition_version: string, builtin_version: string, builtin_profile: BuiltinProfile | null, };
 export type PromptCapabilityStatus = "supported" | "disabled" | "unsupported";

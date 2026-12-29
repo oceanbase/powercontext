@@ -32,7 +32,7 @@ from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.experience import ExperienceContent
 from powercontext.builtin.artifacts.handoff.models import HandoffContent
-from powercontext.builtin.artifacts.profile.edits import correct
+from powercontext.builtin.artifacts.profile.edits import correct, load_profile_evidence
 from powercontext.builtin.artifacts.profile.models import (
     ProfileDreamPolicy,
     ProfileWriteContent,
@@ -586,15 +586,15 @@ class DreamService:
                     raise DreamError("policy_changed")
                 return None
             projected = {item.evidence_id for item in resolved.projection.evidence}
-            refs = tuple(
-                node.source
+            refs = {
+                node.evidence_id: node.source
                 for node in resolved.manifest.nodes
                 if node.source is not None
                 and node.role == "root"
                 and node.evidence_id in projected
                 and not node.historical
-            )
-            sources = await self.profiles.sources.get_many(connection, scope_id, refs)
+            }
+            sources = await load_profile_evidence(self.profiles.sources, connection, scope_id, refs)
             return dream_profile_context(current.content, fields, sources, subject_key=policy.subject_key)
 
     async def _check_profile_policy(self, connection: AsyncConnection, record: DreamRecord):

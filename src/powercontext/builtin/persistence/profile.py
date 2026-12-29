@@ -64,7 +64,15 @@ class ProfilePolicyRepository:
         self, connection: AsyncConnection, scope_id: str, *, for_update: bool = False
     ) -> ProfilePolicy | None:
         query = select(PROFILE_POLICIES_TABLE).where(PROFILE_POLICIES_TABLE.c.scope_id == scope_id)
-        if for_update:
+        if for_update and connection.dialect.name == "sqlite":
+            # SQLite ignores FOR UPDATE. Reserve the writer before reading the
+            # policy, Profile head or idempotency receipt, even on first publish.
+            await connection.execute(
+                update(PROFILE_POLICIES_TABLE)
+                .where(PROFILE_POLICIES_TABLE.c.scope_id == scope_id)
+                .values(version=PROFILE_POLICIES_TABLE.c.version)
+            )
+        elif for_update:
             query = query.with_for_update()
         row = (await connection.execute(query)).mappings().one_or_none()
         if row is None:

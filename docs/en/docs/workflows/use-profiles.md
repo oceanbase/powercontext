@@ -133,9 +133,11 @@ automatic windows for that Scope. Use existing Candidate Get/List/Revise/Approve
 - Reject requires a reason and consumes the window without automatic retry.
 - Manual Replace remains available. Text-only proposals with stale heads can still be rejected. A new structured revision invalidates pending proposals. If effective fields or structured mode change, handling the stale proposal clears its pointer without consuming the window. Review requests return 409.
 
-To initialize from previously consumed evidence when no Profile or pending proposal exists, include `"initial_sources":[{{"source_type":"content","source_id":"S1"}}]` in `flush`. Choose original Sources in the same Scope. Approval and rejection both preserve the regular cursor.
+To initialize from previously consumed evidence when no Profile or pending proposal exists, include `"initial_sources":[{"source_type":"content","source_id":"S1"}]` in `flush`. Choose original Sources in the same Scope. Approval and rejection both preserve the regular cursor.
 
-For v2 PUT, send the current `If-Match`. An example `content` object is `{{"attribute_updates":{{"budget":300000}},"evidence":{{"budget":[{{"source_type":"content","source_id":"S1"}}]}}}}`. For a summary-only edit, provide `"schema":"powercontext.profile.v2"` and `content`. Legacy text requests cannot replace v2. Manual edits and Dream respect locks and evidence cutoffs. Restoration cannot roll back business receipts.
+For a structured field correction, copy the exact original `source_type` and `source_id` into the field's `evidence`, including the `locator` when present. Dream proposals use the references in `profile_context.source_refs`. The `initial_sources` selector takes only `source_type` and `source_id`.
+
+For v2 PUT, send the current `If-Match`. An example `content` object is `{"attribute_updates":{"budget":300000},"evidence":{"budget":[{"source_type":"content","source_id":"S1"}]}}`. For a summary-only edit, provide `"schema":"powercontext.profile.v2"` and `content`. Legacy text requests cannot replace v2. Manual edits and Dream respect locks and evidence cutoffs. Restoration cannot roll back business receipts.
 
 Use the existing Artifact API to create a Profile:
 

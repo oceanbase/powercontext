@@ -302,8 +302,9 @@ def test_prompt_http_history_generation_and_scoped_inference(
                 for label in ("Alpha", "Beta")
             ]
             capabilities = (await transport.get("/v1/capabilities")).json()
-            assert len(capabilities["prompts"]) == 16
+            assert len(capabilities["prompts"]) == 17
             assert capabilities["prompts"]["profile.generate"]["status"] == "supported"
+            assert capabilities["prompts"]["profile.generate_structured"]["status"] == "supported"
             assert capabilities["prompts"]["atomic_memory.extract"]["status"] == "supported"
             scope = scopes[0]
             response = await transport.get(f"/v1/scopes/{scope}/prompts/atomic_memory.extract")

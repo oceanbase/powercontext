@@ -371,30 +371,6 @@ class Status(StrEnum):
     CONFLICT = "conflict"
 
 
-class ProfileWriteContent(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    schema_: Annotated[ProfileWriteSchema | None, Field(alias="schema")] = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    content: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
-    attribute_updates: dict[str, ProfileAttributeValue] | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    remove: list[StrictStr] | None = Field(default=None, exclude_if=lambda value: value is None)
-    evidence: dict[str, list[ProfileSourceKey]] | None = Field(default=None, exclude_if=lambda value: value is None)
-    restored_from_revision: Annotated[StrictInt | None, Field(ge=1)] = None
-
-    @model_validator(mode="after")
-    def _validate_optional_fields(self):
-        for key in ("schema_", "content", "attribute_updates", "remove", "evidence"):
-            if key in self.model_fields_set and getattr(self, key) is None:
-                message = f"{key} may be omitted but cannot be null"
-                raise ValueError(message)
-        return self
-
-
 class ProfileSourceWindow(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -432,37 +408,6 @@ class TopicMemoryDreamProposal(BaseModel):
 
 class Family1(StrEnum):
     PROFILE = "profile"
-
-
-class CreateProfileArtifactRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    family: Literal["profile"]
-    content: ProfileWriteContent
-
-
-class ReplaceProfileArtifactRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    content: ProfileWriteContent
-    restored_from_revision: Annotated[
-        StrictInt | None,
-        Field(
-            description="Historical Profile revision restored by this replacement. Must match content.restored_from_revision when both are set.",
-            ge=1,
-        ),
-    ] = None
-    reason: Annotated[
-        StrictStr | None,
-        Field(
-            description="Required when restored_from_revision or content.restored_from_revision is set.",
-            max_length=1024,
-            min_length=1,
-            pattern=".*\\S.*",
-        ),
-    ] = None
 
 
 class ArtifactReference(BaseModel):
@@ -6578,6 +6523,64 @@ class CreateSubjectSourceResponse(BaseModel):
     subject_type: SubjectType
     subject_scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     sources: Annotated[list[SourceRecord], Field(max_length=2, min_length=2)]
+
+
+class ProfileWriteContent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    schema_: Annotated[ProfileWriteSchema | None, Field(alias="schema")] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    content: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
+    attribute_updates: dict[str, ProfileAttributeValue] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    remove: list[StrictStr] | None = Field(default=None, exclude_if=lambda value: value is None)
+    evidence: Annotated[
+        dict[str, list[DreamSourceReference]] | None,
+        Field(description="Cite the exact original Source references for each field, including any locator."),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
+    restored_from_revision: Annotated[StrictInt | None, Field(ge=1)] = None
+
+    @model_validator(mode="after")
+    def _validate_optional_fields(self):
+        for key in ("schema_", "content", "attribute_updates", "remove", "evidence"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                message = f"{key} may be omitted but cannot be null"
+                raise ValueError(message)
+        return self
+
+
+class CreateProfileArtifactRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    family: Literal["profile"]
+    content: ProfileWriteContent
+
+
+class ReplaceProfileArtifactRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    content: ProfileWriteContent
+    restored_from_revision: Annotated[
+        StrictInt | None,
+        Field(
+            description="Historical Profile revision restored by this replacement. Must match content.restored_from_revision when both are set.",
+            ge=1,
+        ),
+    ] = None
+    reason: Annotated[
+        StrictStr | None,
+        Field(
+            description="Required when restored_from_revision or content.restored_from_revision is set.",
+            max_length=1024,
+            min_length=1,
+            pattern=".*\\S.*",
+        ),
+    ] = None
 
 
 class DreamInputManifest(BaseModel):

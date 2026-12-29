@@ -17,10 +17,35 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, TypeVar
+
 from powercontext.builtin.artifacts.profile.models import ProfileSnapshot, ProfileWriteContent
 from powercontext.builtin.artifacts.profile.structured import merge_profile
 from powercontext.builtin.profile_config import field_fingerprints
 from powercontext.builtin.records import BaseValueConflictError, InvalidBaseAccessRequestError
+from powercontext.sources import SourceRef
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
+
+_Key = TypeVar("_Key")
+
+
+async def load_profile_evidence(
+    repository: SourceRepository, connection: AsyncConnection, scope_id: str, refs: Mapping[_Key, SourceRef]
+) -> dict[_Key, StoredSource]:
+    """Bind each citation to its stored Source, including multiple spans of the same Source."""
+    # get_many validates each locator but returns one unlocated record per Source.
+    stored = await repository.get_many(connection, scope_id, tuple(refs.values()))
+    records = {(item.ref.source_type, item.ref.source_id): item for item in stored}
+    return {key: records[(ref.source_type, ref.source_id)].model_copy(update={"ref": ref}) for key, ref in refs.items()}
+
+
+def _citation_key(ref: SourceRef):
+    return ref.source_type, ref.source_id, ref.locator
 
 
 async def correct(
@@ -35,15 +60,12 @@ async def correct(
     fields = profiles.default_policy.fields_for(policy.attributes)
     if not fields or (origin == "manual" and current.field_fingerprints != field_fingerprints(fields)):
         raise BaseValueConflictError("profile_policy", (policy.scope_id,))
-    permitted = {(ref.source_type, ref.source_id) for ref in allowed}
-    requested = {(ref.source_type, ref.source_id): ref.as_ref() for refs in command.evidence.values() for ref in refs}
+    permitted = {_citation_key(ref) for ref in allowed}
+    requested = {_citation_key(ref): ref for refs in command.evidence.values() for ref in refs}
     if not requested.keys() <= permitted:
         raise InvalidBaseAccessRequestError("evidence", "outside authorized Profile evidence")
-    stored = await profiles.sources.get_many(connection, policy.scope_id, tuple(requested.values()))
-    records = {(item.ref.source_type, item.ref.source_id): item for item in stored}
-    evidence = {
-        key: tuple(records[(ref.source_type, ref.source_id)] for ref in refs) for key, refs in command.evidence.items()
-    }
+    records = await load_profile_evidence(profiles.sources, connection, policy.scope_id, requested)
+    evidence = {key: tuple(records[_citation_key(ref)] for ref in refs) for key, refs in command.evidence.items()}
     try:
         return merge_profile(
             current,

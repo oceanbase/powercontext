@@ -112,9 +112,11 @@ export POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_SOURCES_PER_WINDOW=32
 - **Reject**：须提供 `reason`，标记该窗口已处理，不再自动提案。
 - **并发人工替换**：待审期间允许人工 Replace；纯文本模式下 Head 已变化的候选仍可驳回。结构化画像收到新版本时旧候选失效。字段定义或结构化启用状态变化后，处理过期候选会清除待审指针并保留原游标，审核请求返回 409。
 
-若历史材料已消费且从未发布过画像，也没有待审候选，可在 `flush` 请求中附加 `"initial_sources":[{{"source_type":"content","source_id":"S1"}}]`，一次性指定同一 Scope 内的原始证据。批准和驳回均保留常规游标。
+若历史材料已消费且从未发布过画像，也没有待审候选，可在 `flush` 请求中附加 `"initial_sources":[{"source_type":"content","source_id":"S1"}]`，一次性指定同一 Scope 内的原始证据。批准和驳回均保留常规游标。
 
-v2 的 PUT 需携带当前 `If-Match`。例如在 `content` 对象中提交 `{{"attribute_updates":{{"budget":300000}},"evidence":{{"budget":[{{"source_type":"content","source_id":"S1"}}]}}}}`。只改摘要时显式传入 `"schema":"powercontext.profile.v2"` 与 `content`。旧版文本请求不能覆盖 v2，人工编辑和 Dream 不能绕过锁定或取证起点，恢复也不能回退业务回执。
+修正结构化属性时，在该字段的 `evidence` 中原样填写原始引用的 `source_type` 和 `source_id`，若有 `locator` 也须一并保留。Dream 提案使用 `profile_context.source_refs` 中的引用。`initial_sources` 只接受 `source_type` 和 `source_id`。
+
+v2 的 PUT 需携带当前 `If-Match`。例如在 `content` 对象中提交 `{"attribute_updates":{"budget":300000},"evidence":{"budget":[{"source_type":"content","source_id":"S1"}]}}`。只改摘要时显式传入 `"schema":"powercontext.profile.v2"` 与 `content`。旧版文本请求不能覆盖 v2，人工编辑和 Dream 不能绕过锁定或取证起点，恢复也不能回退业务回执。
 
 ### 人工读写与恢复历史版本
 

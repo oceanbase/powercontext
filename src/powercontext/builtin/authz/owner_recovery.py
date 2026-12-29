@@ -254,8 +254,8 @@ class OwnerRecovery:
         next_after = (str(rows[limit - 1][0]), str(rows[limit - 1][1])) if len(rows) > limit else None
         return OwnerGapPage(tuple(items), next_after)
 
-    async def replay(self, operation_id: str) -> None:
-        """Complete an accepted intent without accepting a caller-supplied owner."""
+    async def replay(self, operation_id: str, *, only_owner: PrincipalRef | None = None) -> None:
+        """Complete a stored intent. An owner filter can only narrow which intent is delivered."""
         async with self.database.transaction() as connection:
             row = (
                 (
@@ -272,6 +272,10 @@ class OwnerRecovery:
         if row is None or row["completed"]:
             return
         intent = self._decode_row(row)
+        if only_owner is not None and (
+            not isinstance(intent, _ArtifactIntent) or intent.relation.owner != _identity(only_owner)
+        ):
+            return
         # No primary transaction is held across external relationship/audit I/O.
         if isinstance(intent, _ArtifactIntent):
             await self._deliver_artifact(operation_id, intent)
@@ -435,6 +439,18 @@ async def owner_recovery_session(recovery: OwnerRecovery | None) -> AsyncIterato
         await flush_owner_writes()
     finally:
         _SESSION.reset(token)
+
+
+async def recover_owner_before_write(artifact: ResourceRef, principal: PrincipalRef | None) -> None:
+    """Restore a retrying owner's access before checking a previously committed head.
+
+    A different authorized writer can still commit while delivery is unavailable.
+    The post-commit flush remains responsible for delivering the original intent.
+    """
+    session = _SESSION.get()
+    if session is not None and principal is not None:
+        operation_id = _key(session.recovery.access.deployment_id, "artifact", artifact.key)
+        await session.recovery.replay(operation_id, only_owner=principal)
 
 
 async def flush_owner_writes(*, artifact: ResourceRef | None = None, candidate: tuple[str, str] | None = None) -> None:

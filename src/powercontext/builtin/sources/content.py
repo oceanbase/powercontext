@@ -88,9 +88,7 @@ class ContentSourceInternal(BaseModel):
     """Server-owned Source purpose data never exposed by the base REST API."""
 
     role: Literal["lineage_only"]
-    operation: Literal[
-        "artifact_create", "artifact_replace", "artifact_restore", "artifact_undo_merge", "profile_patch"
-    ]
+    operation: Literal["artifact_create", "artifact_replace", "artifact_restore", "artifact_undo_merge"]
     target: ContentSourceTarget
     restoration_outcome: ArtifactRestorationOutcome | None = None
 
@@ -106,6 +104,19 @@ class ContentSource(Source):
     internal: ContentSourceInternal | None = None
     # Set only by the Work acknowledgement writer, never from capture metadata.
     handoff_receipt: bool = False
+
+    @property
+    def profile_patch_target(self) -> ContentSourceTarget | None:
+        """Identify server-owned Profile receipts without changing the content v1 manifest."""
+
+        if (
+            self.internal is not None
+            and self.internal.operation in {"artifact_create", "artifact_replace"}
+            and self.internal.target.family == "profile"
+            and self.metadata.get("operation") == "profile_patch"
+        ):
+            return self.internal.target
+        return None
 
     @property
     def is_working_note(self) -> bool:
