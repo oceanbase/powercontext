@@ -69,7 +69,7 @@ def _file_inode(path: Path) -> tuple[int, int] | None:
     return stat.st_dev, stat.st_ino
 
 
-def _connection_target(connection) -> tuple[object, ...] | None:
+def _connection_target(connection, identity=None) -> tuple[object, ...] | None:
     if connection.dialect.name == "sqlite":
         filename = _sqlite_main_file(connection)
         inode = _file_inode(Path(filename)) if filename else None
@@ -89,13 +89,12 @@ def _connection_target(connection) -> tuple[object, ...] | None:
         _, options = connection.dialect.create_connect_args(url)
         if options.get("read_default_file") or options.get("unix_socket"):
             return None
-        return (
-            "oceanbase",
-            options["host"],
-            options["port"],
-            options["user"],
-            connection.exec_driver_sql("SELECT DATABASE()").scalar_one(),
-        )
+        # A single endpoint can reach another tenant or standalone seekDB instance.
+        if identity is None:
+            from .connections import _oceanbase_identity
+
+            identity = _oceanbase_identity(connection)
+        return ("oceanbase", options["host"], options["port"], options["user"], identity)
     return None
 
 
@@ -407,16 +406,9 @@ def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa:
             plan.target_revision,
         )
         runner.upgrade_at_startup()
-        return None
-    # Use the identity recorded during the audit. The path may already point elsewhere.
-    if isinstance(runner, SQLiteMigrationRunner) and runner.inspected_inode is not None:
-        return _record_validated_startup(("sqlite", runner.inspected_inode), plan.target_revision, profile)
-    if isinstance(runner, MySQLMigrationRunner) and runner.inspected_target is not None:
-        return _record_validated_startup(runner.inspected_target, plan.target_revision, profile)
-    if isinstance(runner, MySQLMigrationRunner) and runner.connections.seekdb_inode is not None:
-        target = ("seekdb", runner.connections.seekdb_inode, database.database)
-        return _record_validated_startup(target, plan.target_revision, profile)
-    return None
+    # Bind reuse to the actual admission, including a locked recheck after another
+    # instance finished. Never reconstruct the target from a path after closing.
+    return _record_validated_startup(runner.inspected_target, runner.bundle.head, profile)
 
 
 def _admit_remote_worker(database, profile):
@@ -431,7 +423,7 @@ def _admit_remote_worker(database, profile):
         stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
         require_matching_embedding_profile(stored, profile)
         check_server_schema(connection, _bundle=bundle)
-        return _record_validated_startup(_connection_target(connection), bundle.head, profile)
+        return _record_validated_startup(_connection_target(connection, identity), bundle.head, profile)
 
     return MaintenanceConnections(database).run(verify, preflight=True)
 

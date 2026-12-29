@@ -19,6 +19,7 @@ import json
 import multiprocessing
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,8 +30,8 @@ from powercontext.server.configuration import server_settings_context
 from powercontext.service import cli, launcher
 from powercontext.service.controller import ServiceController
 from powercontext.service.environment import write_protected_file
-from powercontext.service.model import ManagerState, ProbeResult, ProbeState
-from powercontext.service.startup_progress import StartupProgress, managed_startup, report_startup
+from powercontext.service.model import ManagerState, ProbeResult, ProbeState, ServiceError
+from powercontext.service.startup_progress import StartupProgress, managed_startup, ready_notification, report_startup
 from tests.test_service import FakeAdapter, _definition
 from tests.test_service_maintenance import _installed
 
@@ -156,6 +157,7 @@ def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path,
             server_settings_context(data_dir=Path(definition.data_dir)) as settings,
             managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
         ):
+            report_startup("waiting_for_lock")
             report_startup("committed", revision="000")
             if failure:
                 report_startup("failed", error_code="migration_lock_lost")
@@ -186,6 +188,8 @@ def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path,
     monkeypatch.setattr(cli, "ServiceController", lambda: controller)
     result = CliRunner().invoke(cli.app, ["start"])
     assert "committed=000" in result.output
+    assert result.stderr.count("No automatic backup or restore") == 1
+    assert "backup" not in result.stdout
     if failure:
         assert "migration_lock_lost" in result.output and "manager logs" in result.output
         assert "stop" not in adapter.events and result.exit_code == 0
@@ -261,3 +265,130 @@ def test_target_distinguishes_oceanbase_host_overrides_but_excludes_passwords():
 
     assert target("a", "first") == target("a", "second")
     assert target("a", "first") != target("b", "first")
+
+
+@pytest.mark.parametrize("changes", [True, False])
+def test_status_json_reports_committed_progress_and_warns_only_for_changes(tmp_path, monkeypatch, changes):
+    controller, adapter = _installed(tmp_path, current=True)
+    definition = adapter.definition
+    assert definition is not None
+    monkeypatch.setattr(cli, "ServiceController", lambda: controller)
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    messages = []
+    progress = StartupProgress.observe(adapter, definition, launch=True, emit=messages.append)
+    assert progress is not None
+
+    def status():
+        result = CliRunner().invoke(cli.app, ["status", "--json"])
+        assert result.exit_code == 0, result.stdout
+        assert not result.stderr and str(tmp_path) not in result.stdout
+        return json.loads(result.stdout)["startup"]
+
+    with (
+        server_settings_context(data_dir=Path(definition.data_dir)) as settings,
+        managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
+    ):
+        if changes:
+            report_startup("waiting_for_lock")
+            report_startup("applying", revision="v1_6_4", applying="000")
+            snapshot = status()
+            assert snapshot["phase"] == "applying"
+            assert snapshot["committed_revision"] == "v1_6_4" and snapshot["applying"] == "000"
+            assert snapshot["pid"] == os.getpid() and snapshot["attempt"] == progress.event.attempt[:8]
+            assert snapshot["updated"] > 0
+            assert progress.poll() == "applying"
+            report_startup("committed", revision="000")
+        report_startup("verified", revision="000")
+        assert progress.poll() == "verified"
+        verified = status()
+        assert verified["phase"] == "verified" and verified["committed_revision"] == "000"
+        assert verified["applying"] is None
+        assert sum("No automatic backup" in text for text in messages) == int(changes)
+        adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=os.getpid() + 1)
+        assert status() == {"phase": "unknown"}
+        adapter.manager_registration_override = None
+        stale = json.loads(progress.path.read_text())
+        stale["updated"] -= 300
+        write_protected_file(progress.path, json.dumps(stale).encode())
+        assert status()["phase"] == "unknown" and status()["committed_revision"] == "000"
+        progress.path.unlink()
+        assert status() == {"phase": "unknown"}
+
+
+@pytest.mark.parametrize("case", ["matching", "no_pid", "wrong_pid", "wrong_listener", "unmanaged", "new_attempt"])
+def test_managed_readiness_matches_the_current_listener_even_after_another_probe(tmp_path, monkeypatch, case):
+    from fastapi.testclient import TestClient
+
+    from powercontext.http import ReadinessResponse, ReadinessStatus
+    from powercontext.server.app import create_app
+
+    async def ready():
+        return ReadinessResponse(status=ReadinessStatus.READY, checks={"application": "ready"})
+
+    controller, adapter = _installed(tmp_path, current=True)
+    definition = adapter.definition
+    assert definition is not None
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    progress = StartupProgress.observe(adapter, definition, launch=True, emit=None)
+    assert progress is not None
+    with (
+        server_settings_context(data_dir=Path(definition.data_dir)) as settings,
+        managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
+    ):
+        app = create_app(readiness_probe=ready)
+        app.state.on_startup_ready = ready_notification()
+        with TestClient(app) as client:
+            first = client.get("/health/ready")
+            with patch("powercontext.service.startup_progress.write_protected_file") as write:
+                second = client.get("/health/ready")
+                write.assert_not_called()
+        assert first.status_code == second.status_code == 200
+        instance = second.headers["X-PowerContext-Service-Instance"]
+        assert instance == first.headers["X-PowerContext-Service-Instance"]
+        assert progress.event.attempt not in instance
+        assert progress.poll() == "ready"
+        if case == "new_attempt":
+            StartupProgress.observe(adapter, definition, launch=True, emit=None)
+        if case in {"wrong_listener", "unmanaged"}:
+            instance = "0" * 16 if case == "wrong_listener" else ""
+        if case != "no_pid":
+            pid = os.getpid() + int(case == "wrong_pid")
+            adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=pid)
+        monkeypatch.setattr(controller, "_readiness_probe", lambda _: ProbeResult(ProbeState.LIVE, "ready", instance))
+        if case in {"matching", "no_pid"}:
+            assert controller.start().ok
+            assert controller.verify_running().ok
+        else:
+            with pytest.raises(ServiceError, match="ready listener"):
+                controller._wait_until_ready(definition, progress)
+            with pytest.raises(ServiceError, match="ready listener"):
+                controller.start()
+
+
+@pytest.mark.parametrize("phase", ["failed", "ready"])
+def test_manager_activation_replaces_an_unrelated_request_and_preserves_terminal_status(tmp_path, monkeypatch, phase):
+    controller, adapter = _installed(tmp_path, current=True)
+    definition = adapter.definition
+    assert definition is not None
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    old = StartupProgress.observe(adapter, replace(definition, data_dir=str(tmp_path / "old")), launch=True, emit=None)
+    assert old is not None
+    with (
+        server_settings_context(data_dir=Path(definition.data_dir)) as settings,
+        managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
+    ):
+        report_startup("applying", revision="v1_6_4", applying="000")
+        assert old.poll() is None
+        if phase == "failed":
+            report_startup("failed", error_code="maintenance_busy")
+            adapter.manager = ManagerState.FAILED
+        else:
+            report_startup("ready", revision="000")
+    # No new events after a terminal report. Its timestamp does not imply a stale migration.
+    event = json.loads(old.path.read_text())
+    assert old.event.attempt != event["attempt"] and event["changes_required"]
+    event["updated"] -= 300
+    write_protected_file(old.path, json.dumps(event).encode())
+    result = controller.status().startup
+    assert result is not None and result["phase"] == phase
+    assert result["error_code"] == ("maintenance_busy" if phase == "failed" else None)

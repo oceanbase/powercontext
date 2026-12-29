@@ -111,6 +111,57 @@ def test_managed_start_upgrades_in_place_after_stop(managed_upgrade):
     assert not runner.database.with_name(runner.database.name + ".pc-migration-backups").exists()
 
 
+@pytest.mark.parametrize("running", [True, False])
+def test_status_recommends_start_for_version_only_upgrade(managed_upgrade, monkeypatch, running):
+    controller, adapter, _, _ = managed_upgrade
+    if not running:
+        controller.stop()
+    before = adapter.definition
+    adapter.events.clear()
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
+    result = CliRunner().invoke(service_cli.app, ["status", "--json"])
+    assert result.exit_code == 1
+    status = json.loads(result.stdout)
+    assert status["definition"] == "stale"
+    action = status["recovery_action"]
+    assert "powercontext service start" in action and "service install" not in action
+    assert ("powercontext service stop" in action) is running
+    assert adapter.definition == before and not adapter.events
+
+
+@pytest.mark.parametrize("change", ["downgrade", "interpreter", "configuration", "manager"])
+def test_status_does_not_offer_version_refresh_for_other_drift(managed_upgrade, tmp_path, change):
+    controller, adapter, _, environment = managed_upgrade
+    controller.stop()
+    if change == "downgrade":
+        adapter.definition = replace(adapter.definition, package_version="999.0")
+    elif change == "interpreter":
+        other = tmp_path / "another-python"
+        other.touch()
+        adapter.definition = replace(adapter.definition, python_executable=str(other))
+    elif change == "configuration":
+        environment.write_text(environment.read_text().replace("server.db", "another.db"))
+    else:
+        adapter.manager_registration_override = ManagerRegistration(ManagerOwnershipState.FOREIGN)
+    adapter.content = adapter.render(adapter.definition)
+    assert "service start" not in (controller.status().recovery_action or "")
+
+
+def test_status_recommends_start_for_interrupted_version_refresh(managed_upgrade, monkeypatch):
+    controller, adapter, _, _ = managed_upgrade
+    controller.stop()
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as fault:
+        fault.setattr(adapter, "update_suspended", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            controller.start()
+    assert "powercontext service start" in (controller.status().recovery_action or "")
+    assert controller.start().ok
+
+
 @pytest.mark.parametrize("phase", ["start_failed", "database_ready"])
 def test_recovery_start_refreshes_only_the_version_before_launch(managed_upgrade, phase):
     controller, adapter, runner, environment = managed_upgrade
@@ -918,12 +969,17 @@ def test_service_readiness_uses_business_readiness_beyond_liveness(
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("X-PowerContext-Request-ID", "0123456789abcdef")
+            if status == "ready":
+                self.send_header("X-PowerContext-Service-Instance", "abcdef0123456789")
             self.end_headers()
             self.wfile.write(json.dumps({"status": status, "checks": {"application": status}}).encode())
 
     server, thread, endpoint = _serve(Handler)
     try:
-        assert probe_readiness(endpoint).state is expected
+        result = probe_readiness(endpoint)
+        assert result.state is expected
+        if code == 200:
+            assert result.instance == ("abcdef0123456789" if status == "ready" else "")
     finally:
         server.shutdown()
         server.server_close()

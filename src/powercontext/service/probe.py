@@ -92,6 +92,7 @@ def probe_readiness(endpoint: str, *, timeout: float = 2.0) -> ProbeResult:
                 return ProbeResult(ProbeState.CONFLICT, "listener returned an invalid readiness response")
             if _REQUEST_ID.fullmatch(response.headers.get("X-PowerContext-Request-ID", "")) is None:
                 return ProbeResult(ProbeState.CONFLICT, "listener returned an invalid readiness request ID")
+            instance = response.headers.get("X-PowerContext-Service-Instance", "")
             readiness = ReadinessResponse.model_validate(json.load(response))
     except HTTPError as error:
         error.close()
@@ -103,7 +104,7 @@ def probe_readiness(endpoint: str, *, timeout: float = 2.0) -> ProbeResult:
         return ProbeResult(ProbeState.CONFLICT, "listener returned invalid readiness JSON")
     if readiness.status is ReadinessStatus.NOT_READY:
         return ProbeResult(ProbeState.UNREACHABLE, "required Server bindings are not ready")
-    return ProbeResult(ProbeState.LIVE, f"{endpoint} readiness={readiness.status.value}")
+    return ProbeResult(ProbeState.LIVE, f"{endpoint} readiness={readiness.status.value}", instance)
 
 
 __all__ = ["probe_readiness", "probe_server"]

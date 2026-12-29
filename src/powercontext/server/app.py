@@ -1848,10 +1848,11 @@ async def get_readiness(request: Request) -> JSONResponse:
         status.HTTP_503_SERVICE_UNAVAILABLE if response.status is ReadinessStatus.NOT_READY else status.HTTP_200_OK
     )
     # A lifespan check alone can pass before the listener has bound.
+    result = JSONResponse(content=response.model_dump(mode="json"), status_code=response_status)
     if response_status == status.HTTP_200_OK and (notify := state.on_startup_ready) is not None:
-        state.on_startup_ready = None
-        notify()
-    return JSONResponse(content=response.model_dump(mode="json"), status_code=response_status)
+        # A different client can be first to probe. Keep the same opaque identity on subsequent probes.
+        result.headers["X-PowerContext-Service-Instance"] = notify()
+    return result
 
 
 async def server_readiness(runtime: ReadinessResponse, state: State) -> ReadinessResponse:

@@ -405,10 +405,10 @@ class MySQLMigrationRunner:
                 admission_only=admission_only,
             )
             self._inspected_identity = identity
-            if self.startup and identity.product == "oceanbase" and plan.state == "ready" and connection is not None:
+            if self.startup and plan.state == "ready" and connection is not None:
                 from .server_readiness import _connection_target
 
-                self.inspected_target = _connection_target(connection)
+                self.inspected_target = _connection_target(connection, identity)
             return plan
 
         if isinstance(self.connections.config, SeekDBConfig) and not require_existing_database:
@@ -441,8 +441,14 @@ class MySQLMigrationRunner:
             raise MigrationError("unsupported_option", "Inspect the full Server target before startup migration.")
         from powercontext.service.startup_progress import report_startup
 
+        from .server_readiness import _connection_target
+
+        def upgrade(connection, identity, guard):
+            self._startup_locked(connection, identity, guard)
+            return _connection_target(connection, identity)
+
         report_startup("waiting_for_lock")
-        self.connections.run_startup(self._startup_locked, expected_identity=self._inspected_identity)
+        self.inspected_target = self.connections.run_startup(upgrade, expected_identity=self._inspected_identity)
 
     def prepare_vectors(self) -> None:
         """Enable a configured profile explicitly on a current full-text Server database."""
@@ -546,11 +552,7 @@ class MySQLMigrationRunner:
         connection.commit()
         guard()
         connection.exec_driver_sql("START TRANSACTION")
-        if self.connections.config.kind == "oceanbase":
-            from .startup_guard import lock_revision
-
-            lock_revision(connection, self.bundle.head)
-            guard()
+        self._lock_write(connection, self.bundle.head, guard)
         if (
             target is not None
             and not connection.exec_driver_sql("SELECT 1 FROM pc_server_storage_profile LIMIT 1").first()
@@ -807,6 +809,13 @@ class MySQLMigrationRunner:
         if self.startup:
             self.schema.verify_indexes(connection, revision, previous=previous, guard=guard)
 
+    def _lock_write(self, connection, source, guard) -> None:
+        if self.startup and self.connections.config.kind == "oceanbase":
+            from .startup_guard import lock_revision
+
+            lock_revision(connection, source)
+            guard()
+
     def _upgrade(
         self,
         connection: Connection,
@@ -817,12 +826,7 @@ class MySQLMigrationRunner:
         *,
         advanced_here: bool = False,
     ) -> None:
-        def lock_write() -> None:
-            if self.startup and self.connections.config.kind == "oceanbase":
-                from .startup_guard import lock_revision
-
-                lock_revision(connection, source)
-                guard()
+        lock_write = partial(self._lock_write, connection, source, guard)
 
         def upgrade(revision: str) -> None:
             if revision != target:
@@ -880,7 +884,10 @@ class MySQLMigrationRunner:
             guard()
         connection.commit()
         guard()
-        self.schema.verify(mysql_inventory(connection), target)
+        # Startup reads the committed head and verifies its layout together
+        # in _startup_locked. Avoid a second SHOW CREATE for every table.
+        if not self.startup or target != self.bundle.head:
+            self.schema.verify(mysql_inventory(connection), target)
 
     def _execute_statements(
         self,

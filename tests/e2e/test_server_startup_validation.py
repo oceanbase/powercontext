@@ -29,8 +29,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from typer.testing import CliRunner
 
-from powercontext.builtin.persistence.migrations import server_readiness
+from powercontext.builtin.persistence.migrations import connections, server_readiness
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
+from powercontext.builtin.persistence.migrations.domains import DomainRegistry
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
@@ -160,6 +161,7 @@ def test_startup_discards_an_empty_plan_when_another_instance_finished(tmp_path)
     prepare_server_storage(settings)
     before = path.read_bytes()
     waiter.upgrade_at_startup()
+    assert waiter.inspected_target == ("sqlite", (path.stat().st_dev, path.stat().st_ino))
     assert path.read_bytes() == before
     assert not path.with_name(path.name + ".pc-migration-state").exists()
     assert waiter.verify().state == "ready"
@@ -217,7 +219,34 @@ def test_oceanbase_startup_validation_distinguishes_host_overrides():
     first, second = connection("server-a"), connection("server-b")
     assert first.dialect.create_connect_args(first.engine.url)[1]["host"] == "server-a"
     assert second.dialect.create_connect_args(second.engine.url)[1]["host"] == "server-b"
-    assert server_readiness._connection_target(first) != server_readiness._connection_target(second)
+    target = connections.BackendIdentity("oceanbase", "tenant", "powercontext")
+    assert server_readiness._connection_target(first, target) != server_readiness._connection_target(second, target)
+
+
+@pytest.mark.parametrize("needs_upgrade", [False, True])
+def test_standalone_seekdb_reuses_only_the_admitted_instance(monkeypatch, needs_upgrade):
+    oceanbase_profile._register_official_dialect()
+    url = make_url("mysql+aoceanbase://user@standalone:2881/powercontext?charset=utf8mb4")
+    work = SimpleNamespace(dialect=url.get_dialect()(), engine=SimpleNamespace(url=url))
+    target = connections.BackendIdentity("seekdb", "instance-a", "powercontext")
+    settings = ServerSettings(database=OceanBaseConfig(url=SecretStr(str(url))))
+    runner = deployment_runner(settings, startup=True)
+    assert isinstance(runner, MySQLMigrationRunner)
+    # A concurrent upgrader can finish before we acquire the guard.
+    states = iter(["migration_required", "ready"] if needs_upgrade else ["ready"])
+    monkeypatch.setattr(runner, "_inspect", lambda *args, **opts: SimpleNamespace(state=next(states)))
+
+    def inspect(operation, **opts):
+        return operation(work, target, lambda: None)
+
+    monkeypatch.setattr(runner.connections, "run", inspect)
+    monkeypatch.setattr(runner.connections, "run_startup", inspect)
+    if runner.plan(admission_only=True).state != "ready":
+        runner.upgrade_at_startup()
+    monkeypatch.setattr(connections, "_oceanbase_identity", lambda _: target)
+    assert runner.inspected_target == server_readiness._connection_target(work)
+    target = connections.BackendIdentity("seekdb", "instance-b", "powercontext")
+    assert runner.inspected_target != server_readiness._connection_target(work)
 
 
 @pytest.mark.parametrize("change", ["failed_startup", "spawned_task_during_scope", "replaced_database"])
@@ -262,7 +291,7 @@ def test_startup_scope_cannot_authorize_another_open(tmp_path, change):
         asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("change", ["schema", "maintenance", "lock", "restore"])
+@pytest.mark.parametrize("change", ["schema", "revision", "maintenance", "lock", "restore"])
 def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
     path = tmp_path / "managed.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
@@ -270,7 +299,7 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
         # A legacy journal must still block startup. New startup creates none.
         runner = deployment_runner(settings)
         runner.apply(plan_id=runner.plan().plan_id, accepted=True, maintenance_confirmed=True)
-    else:
+    elif change != "revision":
         prepare_server_storage(settings)
 
     async def reopen():
@@ -281,10 +310,12 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
                 evidence = json.loads(journal.read_text())
                 evidence["state"] = "active"
                 journal.write_text(json.dumps(evidence))
-            elif change in {"schema", "restore"}:
+            elif change in {"schema", "revision", "restore"}:
                 with closing(sqlite3.connect(path)) as connection, connection:
                     if change == "schema":
                         connection.execute("DROP INDEX ix_pc_dream_runs_proposal_fingerprint")
+                    elif change == "revision":
+                        connection.execute("UPDATE pc_schema_revision SET version_num='future_unknown'")
                     else:
                         connection.execute(
                             "INSERT INTO pc_portable_restore_receipts "
@@ -298,6 +329,7 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
 
     expected = {
         "schema": "incompatible_schema",
+        "revision": "migration_required",
         "maintenance": "recovery_required",
         "lock": "migration_locked",
         "restore": None,
@@ -367,6 +399,38 @@ def test_seekdb_startup_validation_binds_to_current_connection_instance(tmp_path
             await external_engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_first_server_start_audits_the_head_once_without_weakening_verify(tmp_path, monkeypatch):
+    path = tmp_path / "first.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
+    head = server_bundle().head
+    audited = []
+    validate = DomainRegistry.validate
+
+    def audit(registry, connection, revision, **options):
+        audited.append(revision)
+        return validate(registry, connection, revision, **options)
+
+    monkeypatch.setattr(DomainRegistry, "validate", audit)
+    with TestClient(create_server_app(settings=settings)):
+        assert audited.count(head) == 1
+    assert deployment_runner(settings, startup=True).verify().state == "ready"
+    assert audited.count(head) == 2
+
+
+def test_sqlite_rechecks_external_writes_after_final_commit(tmp_path, monkeypatch):
+    path = tmp_path / "interrupted.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    upgrade = SQLiteMigrationRunner._upgrade
+
+    def external_write(runner, connection):
+        upgrade(runner, connection)
+        _damage_artifact_fts(path)
+
+    monkeypatch.setattr(SQLiteMigrationRunner, "_upgrade", external_write)
+    with pytest.raises(MigrationError, match="verification_failed"):
+        prepare_server_storage(settings)
 
 
 def test_current_server_skips_store_wide_audits_but_verify_still_runs_them(tmp_path):

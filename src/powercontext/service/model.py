@@ -268,12 +268,15 @@ class ManagerRegistration:
     state: ManagerOwnershipState
     definition: ServiceDefinition | None = None
     detail: str | None = None
+    # Task Scheduler does not report the PID of the registered action.
+    pid: int | None = None
 
 
 @dataclass(frozen=True)
 class ProbeResult:
     state: ProbeState
     detail: str
+    instance: str | None = None
 
 
 @dataclass(frozen=True)
@@ -288,6 +291,7 @@ class ServiceStatus:
     recovery_action: str | None = None
     detail: str | None = None
     manager_ownership: ManagerOwnershipState = ManagerOwnershipState.UNKNOWN
+    startup: dict[str, object] | None = None
 
     @property
     def ok(self) -> bool:
@@ -300,12 +304,13 @@ class ServiceStatus:
             and self.server_liveness is LivenessState.LIVE
         )
 
-    def as_json(self) -> dict[str, str | None]:
+    def as_json(self) -> dict[str, object]:
         return {
             "support": self.support.value,
             "registration": self.registration.value,
             "definition": self.definition.value,
             "manager_ownership": self.manager_ownership.value,
+            "startup": self.startup or {"phase": "unknown"},
             "manager": self.manager.value,
             "server_liveness": self.server_liveness.value,
             "endpoint": self.endpoint,

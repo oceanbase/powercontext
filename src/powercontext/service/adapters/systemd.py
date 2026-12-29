@@ -103,6 +103,7 @@ class SystemdUserAdapter:
         result = self._run(
             "show",
             "--property=LoadState",
+            "--property=MainPID",
             "--property=FragmentPath",
             "--property=ExecStart",
             "--property=Environment",
@@ -152,7 +153,10 @@ class SystemdUserAdapter:
                 definition=definition,
                 detail=f"loaded systemd unit {self.identifier} does not match the PowerContext definition",
             )
-        return ManagerRegistration(ManagerOwnershipState.OWNED, definition=definition)
+        pid = properties.get("MainPID", "")
+        return ManagerRegistration(
+            ManagerOwnershipState.OWNED, definition=definition, pid=int(pid) if pid.isdecimal() else 0
+        )
 
     def render(self, definition: ServiceDefinition) -> bytes:
         metadata = encode_metadata(definition)

@@ -425,7 +425,18 @@ def test_startup_publishes_native_tasks_and_revision_together(managed, monkeypat
     with _seed(managed.database) as connection:
         assert connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == predecessor
         assert not connection.exec_driver_sql("SELECT 1 FROM pc_vector_backfill_state").first()
+    assert runner.inspected_target is None
+    reflected = []
+    inventory = migration.mysql_inventory
+
+    def reflect(connection):
+        reflected.append(connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one())
+        return inventory(connection)
+
+    monkeypatch.setattr(migration, "mysql_inventory", reflect)
     runner.upgrade_at_startup()
+    assert runner.inspected_target is not None
+    assert reflected.count(runner.bundle.head) == 1
     assert runner.verify().state == "ready"
 
 

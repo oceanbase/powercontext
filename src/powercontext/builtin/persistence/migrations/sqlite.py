@@ -171,7 +171,7 @@ class SQLiteMigrationRunner:
         self.evidence_path = directory.expanduser().resolve() / "maintenance.json"
         self._compatibility_steps: tuple[str, ...] = ()
         self.embedding_factory = embedding_factory
-        self.inspected_inode: tuple[int, int] | None = None
+        self.inspected_target: tuple[object, ...] | None = None
         self._vector_target: MigrationBundle | None = None
 
     @property
@@ -200,7 +200,7 @@ class SQLiteMigrationRunner:
         admission_only: bool = False,
     ) -> MigrationPlan:
         """Inspect read-only. Only Server admission may let SQLite roll back a hot journal."""
-        self.inspected_inode = None
+        self.inspected_target = None
         self.bundle.assert_unchanged()
         self._check_domain_maintenance()
         if self.startup:
@@ -231,7 +231,7 @@ class SQLiteMigrationRunner:
                     admission_only=admission_only,
                 )
                 if plan.state == "ready" and inode == opened == self._check_file():
-                    self.inspected_inode = inode
+                    self.inspected_target = ("sqlite", inode)
                 return plan
 
         try:
@@ -333,6 +333,7 @@ class SQLiteMigrationRunner:
             raise MigrationError("unsupported_option", "Startup requires the Server migration runner.")
         from powercontext.service.startup_progress import report_startup
 
+        self.inspected_target = None
         report_startup("waiting_for_lock")
         with local_migration_lock(self.database):
             report_startup("checking")
@@ -355,7 +356,10 @@ class SQLiteMigrationRunner:
                     preparing_vectors=prepare_vectors,
                 )
                 if plan.state == "ready":
+                    if self._check_file() == opened:
+                        self.inspected_target = ("sqlite", opened)
                     return
+                data_version = connection.exec_driver_sql("PRAGMA data_version").scalar_one()
                 if prepare_vectors:
                     self._enable_vectors(connection, plan)
                 else:
@@ -368,9 +372,10 @@ class SQLiteMigrationRunner:
                     connection.commit()
                     self._upgrade(connection)
                     self._begin(connection)
-                self._finish_startup(connection, opened, plan, evidence)
+                self._finish_startup(connection, opened, plan, evidence, data_version)
+                self.inspected_target = ("sqlite", opened)
 
-    def _finish_startup(self, connection, opened, plan, evidence) -> None:
+    def _finish_startup(self, connection, opened, plan, evidence, data_version) -> None:
         if self._check_file() != opened:
             raise MigrationError("migration_lock_lost", "The SQLite database changed during migration.")
         if connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all() != [
@@ -379,7 +384,10 @@ class SQLiteMigrationRunner:
             raise MigrationError("verification_failed", "The committed Server revision is not the target.")
         if not plan.revisions and self.bundle.vector_profile is not None:
             ensure_vector_backfill(connection, self.bundle.vector_profile.profile)
-        self._verify_schema(connection, self.bundle.head)
+        # The final revision was audited before commit. On the same connection
+        # data_version changes only for commits from another writer.
+        if not plan.revisions or connection.exec_driver_sql("PRAGMA data_version").scalar_one() != data_version:
+            self._verify_schema(connection, self.bundle.head)
         if "embedding_enablement" in plan.domain_steps and evidence:
             evidence = self._record_enablement(evidence)
         connection.commit()

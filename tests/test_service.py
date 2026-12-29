@@ -1248,6 +1248,7 @@ def test_launchd_loaded_registration_requires_matching_path_arguments_and_metada
             f"    POWERCONTEXT_SERVICE_METADATA => {encode_metadata(definition)}\n"
             "}\n"
             "state = running\n"
+            "pid = 421\n"
         )
 
     monkeypatch.setattr(
@@ -1257,6 +1258,7 @@ def test_launchd_loaded_registration_requires_matching_path_arguments_and_metada
     )
     assert adapter.loaded_registration().state is ManagerOwnershipState.OWNED
 
+    assert adapter.loaded_registration().pid == 421
     foreign = output(adapter.artifact_path, arguments)
     replacements = {
         "path": (str(adapter.artifact_path), str(tmp_path / "foreign.plist")),
@@ -1405,6 +1407,7 @@ def _systemd_registration(adapter: SystemdUserAdapter, definition: ServiceDefini
     arguments = definition.launcher_arguments()
     return (
         "LoadState=loaded\n"
+        "MainPID=421\n"
         f"FragmentPath={adapter.artifact_path}\n"
         f"ExecStart={{ path={arguments[0]} ; argv[]={' '.join(arguments)} ; ignore_errors=no ; }}\n"
         "Environment=POWERCONTEXT_SERVICE_OWNED=true "
@@ -1425,6 +1428,7 @@ def test_systemd_loaded_registration_requires_matching_fragment_command_and_meta
     result = subprocess.CompletedProcess(["systemctl"], 0, registration, "")
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: result)
     assert adapter.loaded_registration().state is ManagerOwnershipState.OWNED
+    assert adapter.loaded_registration().pid == 421
 
     replacements = {
         "fragment": (str(adapter.artifact_path), str(tmp_path / "foreign.service")),
@@ -1626,6 +1630,7 @@ def test_service_install_and_status_report_the_registered_endpoint(service_manag
         "endpoint": "http://127.0.0.1:8000",
         "log_location": "fake logs",
         "manager_ownership": "owned",
+        "startup": {"phase": "unknown"},
         "recovery_action": None,
         "detail": "http://127.0.0.1:8000 status=ok",
     }

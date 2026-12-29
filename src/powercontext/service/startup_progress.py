@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Best-effort local startup observations. Never used as migration or readiness evidence."""
+"""Local startup observations and listener correlation. Never used as migration evidence."""
 
 from __future__ import annotations
 
@@ -50,6 +50,11 @@ class _Event(BaseModel):
     revision: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_]{1,32}$")
     applying: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_]{1,32}$")
     error_code: str | None = Field(default=None, pattern=r"^[a-z0-9_]{1,64}$")
+    changes_required: bool = False
+
+    @property
+    def instance(self) -> str:
+        return _digest(self.attempt, self.pid, self.service, self.target)
 
 
 def _path(adapter: NativeServiceAdapter) -> Path:
@@ -92,6 +97,7 @@ class StartupProgress:
         self.emit = emit
         self.started = time.monotonic()
         self._displayed = None
+        self._warned = False
 
     @classmethod
     def observe(
@@ -124,13 +130,13 @@ class StartupProgress:
                 write_protected_file(path, event.model_dump_json().encode())
             else:
                 event = _read(path)
-                if event is None or event.phase == "failed" or (event.service, event.target) != (service, target):
+                if event is None or (event.service, event.target) != (service, target):
                     return None
             return cls(path, event, emit)
         except (ImportError, OSError, ValueError):
             return None
 
-    def poll(self) -> str | None:
+    def _latest(self) -> _Event | None:
         event = _read(self.path)
         previous = self.event
         if (
@@ -140,15 +146,56 @@ class StartupProgress:
             or not event.pid
             or event.phase == "requested"
             or event.updated < previous.updated
-            or not 0 <= time.time() - event.updated <= _STALE_SECONDS
+            or event.updated > time.time()
             or (event.phase != "failed" and native_process_exited(event.pid))
         ):
+            return None
+        return event
+
+    def owns_listener(self, instance: str, manager_pid: int | None) -> bool:
+        # The HTTP response is fresh even for a service started days ago.
+        event = self._latest()
+        return (
+            event is not None
+            and event.phase == "ready"
+            and manager_pid in (None, event.pid)
+            and instance == event.instance
+        )
+
+    def snapshot(self, manager_pid: int | None, *, running: bool) -> dict[str, object] | None:
+        event = self._latest()
+        if event is None:
+            return None
+        if running and (manager_pid not in (None, event.pid) or event.phase == "failed"):
+            return None
+        if not running and event.phase != "failed":
+            return None
+        # Terminal observations are not heartbeat records. They are never refreshed.
+        stale = event.phase not in {"ready", "failed"} and time.time() - event.updated > _STALE_SECONDS
+        return {
+            "phase": "unknown" if stale else event.phase,
+            "attempt": event.attempt[:8],
+            "pid": event.pid,
+            "target": event.target,
+            "updated": event.updated,
+            "committed_revision": event.revision,
+            "applying": None if stale else event.applying,
+            "error_code": event.error_code if event.phase == "failed" else None,
+        }
+
+    def poll(self) -> str | None:
+        event = self._latest()
+        previous = self.event
+        if event is None or time.time() - event.updated > _STALE_SECONDS:
             if previous.pid and self._displayed != "unknown":
                 self._show(
                     "unknown", f"Startup progress unknown. Last confirmed at {previous.updated:.0f}. {_GUIDANCE}"
                 )
             return None
         self.event = event
+        if event.changes_required and not self._warned:
+            self._warned = True
+            self._show("warning", "Database changes required. No automatic backup or restore.")
         elapsed = time.monotonic() - self.started
         details = (
             f"Startup {event.attempt[:8]} pid={event.pid} target={event.target} phase={event.phase} "
@@ -179,16 +226,24 @@ def managed_startup(endpoint: str, data_dir: Path, database) -> Iterator[None]:
     adapter = native_service_adapter()
     path = _path(adapter)
     event = _read(path)
-    if (
-        event is None
-        or event.pid
-        or event.phase != "requested"
-        or event.service != _digest(adapter.identifier, endpoint, str(data_dir))
-        or event.target != _target(database)
-        or not 0 <= time.time() - event.updated <= _STALE_SECONDS
-    ):
+    service = _digest(adapter.identifier, endpoint, str(data_dir))
+    target = _target(database)
+    if event and event.pid and event.phase != "failed" and not native_process_exited(event.pid):
+        # A second launcher must not replace an in-flight owner's observation.
         yield
         return
+    if (
+        event is None
+        or event.phase != "requested"
+        or (event.service, event.target) != (service, target)
+        or not 0 <= time.time() - event.updated <= _STALE_SECONDS
+    ):
+        # Login activation and manager restarts have no waiting controller.
+        event = _Event(
+            attempt=uuid4().hex, service=service, target=target, pid=0, phase="requested", updated=time.time()
+        )
+        with suppress(OSError, ValueError):
+            write_protected_file(path, event.model_dump_json().encode())
     event.pid = os.getpid()
     token = _current.set((path, event))
     try:
@@ -202,11 +257,18 @@ def managed_startup(endpoint: str, data_dir: Path, database) -> Iterator[None]:
         _current.reset(token)
 
 
-def ready_notification() -> Callable[[], None] | None:
-    """Only the managed launcher needs a first-success notification."""
-    if _current.get() is None:
+def ready_notification() -> Callable[[], str] | None:
+    """Bind the ready response to this managed launch without exposing the PID or attempt."""
+    current = _current.get()
+    if current is None:
         return None
-    return lambda: report_startup("ready")
+    instance = current[1].instance
+
+    def notify() -> str:
+        report_startup("ready")
+        return instance
+
+    return notify
 
 
 def report_startup(
@@ -236,8 +298,11 @@ def report_startup(
             revision=revision or event.revision,
             applying=applying if phase == "applying" else None,
             error_code=error_code,
+            # A fast upgrade can finish between two controller polls.
+            changes_required=event.changes_required or phase in {"waiting_for_lock", "applying", "committed"},
             updated=time.time(),
         )
         write_protected_file(path, update.model_dump_json().encode())
         # asyncio.to_thread copies the context but shares this attempt's state.
         event.phase, event.revision = phase, update.revision
+        event.changes_required = update.changes_required
