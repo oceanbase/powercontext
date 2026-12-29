@@ -21,13 +21,16 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from powercontext.builtin.persistence.migrations import MigrationBundle, SQLiteMigrationRunner
 from powercontext.builtin.persistence.migrations.revision_names import describe_revision
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app
+from powercontext.server.factory import create_server_app
 from tests.builtin.persistence.test_release140_server_migrations import _source
+from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding
 from tests.test_registered_source_maintenance_cli import _environment
 
 
@@ -101,9 +104,15 @@ def test_release_names_preserve_source_upgrade_plan_and_evidence(tmp_path, monke
     assert recorded["source_revision"] == expected_source["revision"]
     assert set(recorded["release_checksums"]) == {expected_source["revision"], *expected_revisions}
     assert runner.verify().state == "ready"
+
+    # A completed legacy apply must also pass the main Server's startup admission.
+    model = ControlledEmbedding(embedding) if vectors else None
+    with TestClient(create_server_app(settings=settings, embedding_model=model)):
+        pass
     assert invoke("verify")["migration"] == target
     repeated = runner.apply()
     assert repeated.changed is False and describe_revision(repeated.revision) == target
+    assert invoke("verify")["migration"] == target
     assert runner.evidence_path.read_bytes() == evidence
 
 
