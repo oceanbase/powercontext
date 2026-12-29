@@ -56,6 +56,11 @@ SERVER = "POWERCONTEXT_SERVER_"
 RUNTIME = f"{SERVER}RUNTIME_"
 INFERENCE = f"{SERVER}INFERENCE_"
 CLIENT = "POWERCONTEXT_CLIENT_"
+_OPENCLAW_ENDPOINT_ENV_NAMES = (
+    "POWERCONTEXT_OPENCLAW_BASE_URL",
+    "POWERCONTEXT_OPENCLAW_SERVER_URL",
+    "POWERCONTEXT_OPENCLAW_ENDPOINT",
+)
 SUGGESTED_SERVER_PORT = 17429
 FEATURES = (
     ("memory", "Automatic Memory extraction", "后台 Memory 提取"),
@@ -913,7 +918,6 @@ def _agents(state: Wizard) -> None:
         state.agents = (*state.agents, selected)
     if not state.agents:
         return
-    _sync_openclaw_endpoint(state)
     state.note(
         "Each Agent can use a different Scope. A new Scope must be created by Server before its returned ID can be bound.",
         "每个 Agent 可以使用不同 Scope；新 Scope 必须由 Server 创建后，才能绑定其返回的 ID。",
@@ -1043,26 +1047,28 @@ def _context_assembly(state: Wizard) -> dict[str, object]:
     return {"sections": sections}
 
 
-def _sync_openclaw_endpoint(state: Wizard) -> None:
+def _openclaw_endpoint_updates(state: Wizard) -> dict[str, str]:
     if "openclaw" not in state.agents:
-        return
+        return {}
     address = state.agent_addresses["openclaw"]
+    updates: dict[str, str] = {}
     if state.client.get(f"{CLIENT}SERVER_URL", address) != address:
-        state.client["POWERCONTEXT_OPENCLAW_BASE_URL"] = address
-    else:
-        state.client.pop("POWERCONTEXT_OPENCLAW_BASE_URL", None)
+        updates["POWERCONTEXT_OPENCLAW_BASE_URL"] = address
+    for name in _OPENCLAW_ENDPOINT_ENV_NAMES:
+        if state.original.get(name) or os.environ.get(name):
+            updates[name] = address
+    return updates
 
 
 def _client_updates(state: Wizard) -> dict[str, str | None]:
     updates: dict[str, str | None] = {f"{CLIENT}API_TOKEN": None}
     for agent in state.agents:
         spec = AGENT_SPEC_BY_ID[agent]
-        if agent == "openclaw":
-            updates["POWERCONTEXT_OPENCLAW_BASE_URL"] = None
         for setting in (spec.scope_setting, spec.authorization_setting, spec.context_assembly_setting):
             if name := spec.environment_name(setting):
                 updates[name] = None
     updates.update(state.client)
+    updates.update(_openclaw_endpoint_updates(state))
     return updates
 
 

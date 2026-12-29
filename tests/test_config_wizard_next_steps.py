@@ -108,6 +108,86 @@ def test_mixed_ssh_openclaw_keeps_selected_endpoint_for_setup_and_diagnostics(
     assert resolve_host_transport("openclaw")[0] == "http://127.0.0.1:17429"
 
 
+@pytest.mark.parametrize(
+    "override_key",
+    [
+        "POWERCONTEXT_OPENCLAW_BASE_URL",
+        "POWERCONTEXT_OPENCLAW_SERVER_URL",
+        "POWERCONTEXT_OPENCLAW_ENDPOINT",
+    ],
+)
+def test_rerun_converging_openclaw_endpoint_updates_existing_override(
+    tmp_path, override_key, monkeypatch, installed_agent_checks
+) -> None:
+    output = tmp_path / "server.env"
+    first = CliRunner().invoke(
+        app,
+        ["init", "--language", "en", "--output", str(output)],
+        input=(
+            f"sqlite\n{tmp_path / 'context.db'}\nremote\nbase\ny\nssh\n\nt1\n18000\n"
+            "codex\nother\n\ndefault\nopenclaw\nserver\n\ndefault\nnone\ny\n"
+        ),
+    )
+    assert first.exit_code == 0, first.output
+    if override_key != "POWERCONTEXT_OPENCLAW_BASE_URL":
+        output.write_text(
+            output.read_text().replace("POWERCONTEXT_OPENCLAW_BASE_URL=", f"{override_key}="),
+            encoding="utf-8",
+        )
+    sourced_before_rerun = parse_environment(output.read_text())
+    assert sourced_before_rerun[override_key] == "http://127.0.0.1:17429"
+
+    rerun = CliRunner().invoke(
+        app,
+        ["init", "--language", "en", "--output", str(output)],
+        input=(
+            "sqlite\n\nconfigure\nremote\nbase\ny\nssh\n\nt1\n18000\n"
+            "codex\nother\n\ndefault\nopenclaw\nother\n\ndefault\nnone\ny\n"
+        ),
+    )
+    assert rerun.exit_code == 0, rerun.output
+    client = parse_environment(output.read_text())
+    assert client["POWERCONTEXT_CLIENT_SERVER_URL"] == "http://127.0.0.1:18000"
+    assert client[override_key] == "http://127.0.0.1:18000"
+
+    reloaded_env = sourced_before_rerun | client
+    steps = output.with_name("server.env.next-steps.md").read_text()
+    setup = next(line for line in steps.splitlines() if "powercontext setup openclaw --source " in line)
+    prefix, _, args = setup.partition("powercontext ")
+    stub_installer(monkeypatch, "openclaw", lambda request: {})
+    setup_result = CliRunner().invoke(
+        create_cli([setup_app]), shlex.split(args), env=reloaded_env | parse_environment(prefix)
+    )
+    assert setup_result.exit_code == 0, setup_result.output
+
+    for key, value in reloaded_env.items():
+        monkeypatch.setenv(key, value)
+    assert resolve_host_transport("openclaw")[0] == "http://127.0.0.1:18000"
+
+
+def test_openclaw_endpoint_updates_inherited_process_override_and_edit_network_order(
+    tmp_path, monkeypatch, installed_agent_checks
+) -> None:
+    monkeypatch.setenv("POWERCONTEXT_OPENCLAW_BASE_URL", "http://127.0.0.1:19999")
+    output = tmp_path / "server.env"
+    result = CliRunner().invoke(
+        app,
+        ["init", "--language", "en", "--output", str(output)],
+        input=f"sqlite\n{tmp_path / 'context.db'}\nlocal\nbase\ny\n\ny\nopenclaw\ndefault\nnone\ny\n",
+    )
+    assert result.exit_code == 0, result.output
+    client = parse_environment(output.read_text())
+    assert client["POWERCONTEXT_CLIENT_SERVER_URL"] == "http://127.0.0.1:17429"
+    assert client["POWERCONTEXT_OPENCLAW_BASE_URL"] == "http://127.0.0.1:17429"
+
+    monkeypatch.delenv("POWERCONTEXT_OPENCLAW_BASE_URL")
+    state = wizard.Wizard(WizardUI("en", interactive=False), {}, {})
+    state.agents = ("openclaw",)
+    state.agent_addresses = {"openclaw": "http://127.0.0.1:17429"}
+    state.client = {"POWERCONTEXT_CLIENT_SERVER_URL": "http://127.0.0.1:18000"}
+    assert wizard._client_updates(state)["POWERCONTEXT_OPENCLAW_BASE_URL"] == "http://127.0.0.1:17429"
+
+
 def _state() -> wizard.Wizard:
     state = wizard.Wizard(WizardUI("en", interactive=False), {}, {})
     state.client = {"POWERCONTEXT_CLIENT_SERVER_URL": "http://127.0.0.1:8000"}
