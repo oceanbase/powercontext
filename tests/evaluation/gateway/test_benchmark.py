@@ -525,6 +525,8 @@ def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> N
         and result["environment"]["gateway_build_profile"] == "release"
     )
     assert result["environment"]["fixture"] == "shared_2466_gateway_process_fixture"
+    core_script = Path(__file__).resolve().parents[2] / "e2e" / "gateway_core_process.py"
+    assert result["environment"]["core_process_sha256"] == hashlib.sha256(core_script.read_bytes()).hexdigest()
     assert result["environment"]["target_binding"] == "required"
     for group in result["groups"]:
         assert group["negative_checks"] == {"before_send_zero_send": True, "before_release_zero_content": True}
@@ -696,6 +698,14 @@ def test_batch_throughput_window_excludes_monitor_shutdown(monkeypatch: pytest.M
     assert total - seconds >= 0.025
 
 
+def assert_missing_digest(invocation: list[str]) -> None:
+    failure = subprocess.run(invocation, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "missing shared fixture provenance" in failure.stderr
+    assert "environment.core_process_sha256" in failure.stderr
+    assert "rerun both targets with the same runner" in failure.stderr
+
+
 def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_path: Path) -> None:
     template: dict[str, Any] = {
         "schema": "powercontext.gateway-benchmark.v1",
@@ -713,6 +723,7 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
             "runner_sha256": "runner-hash",
             "fixture_contract_sha256": "fixture-contract-hash",
             "process_fixture_sha256": "process-fixture-hash",
+            "core_process_sha256": "core-process-hash",
             "gateway": {"commit": "before", "dirty": False},
             "core": {"commit": "before", "dirty": False},
             "gateway_build_profile": "release",
@@ -819,6 +830,17 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     assert result["g8a_acceptance"] == "pending"
     assert result["basic_coverage"] == "incomplete"
     assert result["groups"][0]["change_in_delta_p99_ms"] == 3.0
+    changed_script = copy.deepcopy(candidate)
+    changed_script["environment"]["core_process_sha256"] = "different-core-process-hash"
+    after.write_text(json.dumps(changed_script), encoding="utf-8")
+    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "different measurement environment: core_process_sha256" in failure.stderr
+    del changed_script["environment"]["core_process_sha256"]
+    after.write_text(json.dumps(changed_script), encoding="utf-8")
+
+    assert_missing_digest(cmd)
+    assert_missing_digest([*cmd[:2], str(after), str(before), *cmd[4:]])
     mismatched_target_binding = copy.deepcopy(candidate)
     mismatched_target_binding["environment"]["target_binding"] = "compatible"
     after.write_text(json.dumps(mismatched_target_binding), encoding="utf-8")
@@ -1032,3 +1054,64 @@ def test_comparison_refuses_invalid_sample_timing_without_traceback(tmp_path: Pa
     assert failed.returncode == 2
     assert "sample archive mismatch: invalid" in failed.stderr
     assert "Traceback" not in failed.stderr
+
+
+def test_audit_timing_requires_two_complete_checks_per_success(tmp_path: Path) -> None:
+    log = tmp_path / "core.log"
+    warmup = b'{"event":"core_context_check","status":403}\n'
+    sample = benchmark.Sample("S", 1, 0, "direct", False, 1, "ok")
+
+    def record(stamps: list[int]) -> bytes:
+        return json.dumps({"event": "core_context_check", "status": 200, "audit_batches_ns": [stamps]}).encode() + b"\n"
+
+    first = record([0, 10_000_000, 11_000_000, 13_000_000])
+    second = record([1, 12_000_001, 13_000_001, 15_000_001])
+    log.write_bytes(warmup + first + second)
+    stats = benchmark.audit_timings(log, len(warmup), [sample])
+    assert stats["execute_ms"]["p50"] == 11
+    assert stats["precommit_ms"]["p99"] == 1
+    assert stats["commit_to_checkin_ms"]["p95"] == 2
+    assert stats["over_10ms"] == 1
+    assert benchmark.audit_timings(log, 0, [sample]) == {"status": "incomplete"}
+    for extra in (b"", record([1, 3, 2, 4]), record([1, 2, 3]), second + second):
+        log.write_bytes(first + extra)
+        assert benchmark.audit_timings(log, 0, [sample]) == {"status": "incomplete"}
+
+
+def test_gateway_audit_diagnostic_excludes_warmup_and_formal_acceptance(tmp_path: Path) -> None:
+    binary = os.environ.get("PC_GATEWAY_BINARY")
+    if not binary:
+        pytest.skip("Set PC_GATEWAY_BINARY for the local smoke test")
+    output = tmp_path / "diagnostic"
+    run_smoke_process(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("benchmark.py")),
+            "--gateway-binary",
+            binary,
+            "--output",
+            str(output),
+            "--audit-timing",
+            "--samples",
+            "3",
+            "--warmup",
+            "1",
+            "--rounds",
+            "1",
+            "--sizes",
+            "S",
+        ],
+        timeout=90,
+    )
+    path = output / "result.json"
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert result["environment"]["formal_eligible"] is False
+    assert result["basic_budget_pass"] is None
+    for group in result["groups"]:
+        for arm in ("direct", "gateway"):
+            stats = group["rounds"][0]["arms"][arm]["audit_timing"]
+            assert stats["status"] == "complete"
+            assert stats["batches"] == 6
+    assert "not evaluated (audit diagnostic)" in (output / "report.md").read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="audit timing diagnostics"):
+        load_result(path)
