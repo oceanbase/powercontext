@@ -40,7 +40,7 @@ from powercontext.service.environment import (
     ProtectedEnvironmentFileError,
     load_protected_environment_file,
     read_protected_file,
-    require_absolute_sqlite_path,
+    require_absolute_database_path,
     write_protected_file,
 )
 from powercontext.service.model import (
@@ -63,7 +63,7 @@ from powercontext.service.model import (
 )
 from powercontext.service.native_command import native_command_boundary, native_command_evidence
 from powercontext.service.probe import probe_server
-from powercontext.service.startup_progress import StartupProgress
+from powercontext.service.startup_progress import STARTUP_GUIDANCE, StartupProgress
 from powercontext.transport import is_loopback_host
 
 _PERSISTED_ENVIRONMENT_PREFIX = "POWERCONTEXT_SERVER_"
@@ -1296,10 +1296,7 @@ class ServiceController:
             and record is not None
             and record.get("phase") == "manual_stopped"
         ):
-            recovery = (
-                "the registered process may still be starting; inspect its logs and "
-                "run `powercontext server db-migrate status` with the same configuration"
-            )
+            recovery = f"The registered process may still be starting. {STARTUP_GUIDANCE}"
         if (
             loaded.state in {ManagerOwnershipState.OWNED, ManagerOwnershipState.NOT_LOADED}
             and manager in {ManagerState.INACTIVE, ManagerState.FAILED}
@@ -1393,7 +1390,7 @@ class ServiceController:
                     environment=loaded_env.values if loaded_env is not None else None, observability=observability
                 ) as settings,
             ):
-                require_absolute_sqlite_path(settings.database)
+                require_absolute_database_path(settings.database)
                 if settings.http.uds is not None:
                     raise ServiceError(  # noqa: TRY003
                         "personal services require a TCP Server listener; use 'powercontext server run' for UDS",

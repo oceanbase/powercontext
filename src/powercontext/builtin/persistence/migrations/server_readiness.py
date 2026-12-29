@@ -429,10 +429,12 @@ def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa:
                 "and run powercontext server prepare-vectors with the new embedding configuration.",
             )
         logging.getLogger(__name__).warning(
-            "Preparing Server storage (%s -> %s). No automatic backup or restore. "
-            "Check progress with powercontext server db-migrate status.",
+            "Preparing Server storage (%s -> %s). No automatic backup or restore. %s",
             plan.source_revision or "empty",
             plan.target_revision,
+            "Check Server logs or powercontext service status while embedded seekDB is running."
+            if database.kind == "seekdb"
+            else "Check progress with powercontext server db-migrate status.",
         )
         runner.upgrade_at_startup()
     # Bind reuse to the actual admission, including a locked recheck after another

@@ -468,6 +468,7 @@ def test_start_waits_for_the_original_job_before_readiness(
     adapter.events.clear()
     result = CliRunner().invoke(service_cli.app, ["start"])
     assert result.output.count("powercontext server db-migrate status") == 1
+    assert "For embedded seekDB, run it only after the engine stops" in result.output
     assert clock >= 210
     assert adapter.events.count("start:False") == 1
     if outcome == "ready":

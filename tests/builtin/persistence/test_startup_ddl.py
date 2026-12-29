@@ -114,8 +114,9 @@ def test_transient_additions_cannot_be_reissued_by_a_new_owner(runner, monkeypat
     assert dispatch.call_args.args[1] == runner.schema.statements(target)[0]
     # B sees the same committed predecessor, but cannot tell if A's request is in flight.
     plan.source_revision, plan.revisions = source, (target,)
-    with pytest.raises(MigrationError, match=f"recovery_required.*{object_name}"):
+    with pytest.raises(MigrationError, match=f"recovery_required.*{object_name}") as blocked:
         runner._startup_locked(Mock(), identity, lambda: None)
+    assert "retrying startup will not resolve it" in str(blocked.value)
     dispatch.assert_called_once()
     complete = runner.schema.required(target)
     assert runner._startup_recovery(complete, source, locked=True).completed_revision == target

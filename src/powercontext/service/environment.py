@@ -35,18 +35,26 @@ if TYPE_CHECKING:
     from powercontext.builtin.runtime.config import DatabaseConfig
 
 
-def require_absolute_sqlite_path(database: DatabaseConfig) -> None:
+def require_absolute_database_path(database: DatabaseConfig) -> None:
     """The native manager and the terminal can start in different directories."""
     if database.kind == "sqlite" and database.is_persistent:
         from sqlalchemy.engine import make_url
 
-        if not Path(make_url(database.url).database or "").is_absolute():
-            raise ServiceError(  # noqa: TRY003
-                "Personal services require an absolute SQLite database path. "
-                "Update POWERCONTEXT_SERVER_DATABASE_URL to point to the original database, "
-                "then run `powercontext service install --env-file <path>`.",
-                exit_code=2,
-            )
+        path = Path(make_url(database.url).database or "")
+        label, setting = "SQLite database path", "POWERCONTEXT_SERVER_DATABASE_URL"
+    elif database.kind == "seekdb":
+        path = database.path
+        label, setting = "seekDB data directory", "POWERCONTEXT_SERVER_DATABASE_PATH"
+    else:
+        return
+
+    if not path.is_absolute():
+        raise ServiceError(  # noqa: TRY003
+            f"Personal services require an absolute {label}. "
+            f"Update {setting} to point to the original database, "
+            "then run `powercontext service install --env-file <path>`.",
+            exit_code=2,
+        )
 
 
 class ProtectedEnvironmentFileError(EnvironmentFileError):

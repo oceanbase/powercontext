@@ -32,7 +32,7 @@ from .adapters.base import NativeServiceAdapter
 from .environment import (
     load_protected_environment_file,
     read_protected_file,
-    require_absolute_sqlite_path,
+    require_absolute_database_path,
     write_protected_file,
 )
 from .model import ServiceDefinition, ServiceError
@@ -40,7 +40,10 @@ from .native_command import native_process_exited
 
 _STALE_SECONDS = 120
 _Phase = Literal["requested", "checking", "waiting_for_lock", "applying", "committed", "verified", "failed", "ready"]
-_GUIDANCE = "Check the manager logs and run powercontext server db-migrate status with the same database configuration."
+STARTUP_GUIDANCE = (
+    "Check the manager logs. Run powercontext server db-migrate status with the same database configuration. "
+    "For embedded seekDB, run it only after the engine stops."
+)
 
 
 class _Event(BaseModel):
@@ -129,7 +132,7 @@ class StartupProgress:
                 data_dir=data_dir,
                 observability=definition.observability_home is not None,
             ) as settings:
-                require_absolute_sqlite_path(settings.database)
+                require_absolute_database_path(settings.database)
                 target = _target(settings.database)
             if launch:
                 event = _Event(
@@ -197,7 +200,7 @@ class StartupProgress:
         if event is None or time.time() - event.updated > _STALE_SECONDS:
             if previous.pid and self._displayed != "unknown":
                 self._show(
-                    "unknown", f"Startup progress unknown. Last confirmed at {previous.updated:.0f}. {_GUIDANCE}"
+                    "unknown", f"Startup progress unknown. Last confirmed at {previous.updated:.0f}. {STARTUP_GUIDANCE}"
                 )
             return None
         self.event = event
@@ -212,7 +215,7 @@ class StartupProgress:
         if event.phase == "applying" and event.applying:
             details += f" applying={event.applying}"
         if event.phase == "failed":
-            details += f" error={event.error_code or 'startup_failed'}. {_GUIDANCE}"
+            details += f" error={event.error_code or 'startup_failed'}. {STARTUP_GUIDANCE}"
         self._show(event, details)
         return event.phase
 

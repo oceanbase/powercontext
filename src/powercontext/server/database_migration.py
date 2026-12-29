@@ -89,7 +89,8 @@ class _MigrationCommands(TyperGroup):
                 f"No such command '{cmd_name}'. Stop all writers before upgrading.\n"
                 "For a managed service, run powercontext service start\n"
                 "For foreground use, run powercontext server run --env-file PATH\n"
-                "Check progress with powercontext server db-migrate status"
+                "Check progress with powercontext server db-migrate status\n"
+                "While embedded seekDB is running, check Server logs or powercontext service status instead."
             )
         return super().get_command(ctx, cmd_name)
 

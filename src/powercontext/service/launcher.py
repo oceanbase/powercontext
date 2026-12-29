@@ -29,7 +29,7 @@ from powercontext.env_file import environment_context
 from powercontext.service.environment import (
     ProtectedEnvironmentFileError,
     load_protected_environment_file,
-    require_absolute_sqlite_path,
+    require_absolute_database_path,
 )
 from powercontext.service.model import EnvironmentFileIdentity, ProbeState, ServiceError
 from powercontext.transport import is_loopback_host
@@ -96,7 +96,7 @@ def main(arguments: list[str] | None = None) -> int:
                     observability=options.observability_home is not None,
                 ) as settings,
             ):
-                require_absolute_sqlite_path(settings.database)
+                require_absolute_database_path(settings.database)
                 if settings.http.uds is not None:
                     raise ServerConfigurationError(  # noqa: TRY301
                         ValueError(

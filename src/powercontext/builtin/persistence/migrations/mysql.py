@@ -1397,7 +1397,9 @@ class MySQLMigrationRunner:
                 raise MigrationError(
                     "recovery_required",
                     f"An earlier {recovery.revision} request may still create {name} after removal. "
-                    "Isolate the earlier writer and verify the in-flight DDL before completing the original operation.",
+                    "Keep writers stopped, isolate the previous writer and check for in-flight DDL. "
+                    "If the revision remains incomplete, retrying startup will not resolve it. "
+                    "Preserve the database and logs for DBA review. Do not replay DDL or edit the revision.",
                 )
             if _reviewed_additions(self.schema, recovery.revision):
                 # Extension tolerance must not hide conflicting or out-of-order

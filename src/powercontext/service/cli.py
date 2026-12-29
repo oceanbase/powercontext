@@ -28,6 +28,7 @@ from powercontext.server.configuration import ServerConfigurationError, server_s
 from powercontext.server.inference_notice import write_inference_capability_notice
 from powercontext.service.controller import ServiceController
 from powercontext.service.model import ManagerState, ServiceError, ServiceStatus
+from powercontext.service.startup_progress import STARTUP_GUIDANCE
 
 del _server_role_dependency
 
@@ -160,10 +161,8 @@ def restart() -> None:
 
 def _report_startup_wait() -> None:
     typer.echo(
-        "Waiting for managed service startup. "
-        "If progress is unknown, inspect the manager logs. "
-        "Check powercontext service status or run powercontext server db-migrate status "
-        "with the same database configuration in another terminal.",
+        "Waiting for managed service startup. Check powercontext service status in another terminal. "
+        f"{STARTUP_GUIDANCE}",
         err=True,
     )
 

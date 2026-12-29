@@ -753,29 +753,42 @@ def test_service_install_rejects_uds_before_registering_or_starting(tmp_path: Pa
     assert environment.read_text(encoding="utf-8") == content
 
 
-def test_service_rejects_relative_sqlite_paths_in_new_and_existing_registrations(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    ("backend", "configuration", "relative_path"),
+    [
+        ("SQLite", "POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///relative.db", "relative.db"),
+        (
+            "seekDB",
+            "POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\nPOWERCONTEXT_SERVER_DATABASE_PATH=relative-dir",
+            "relative-dir",
+        ),
+    ],
+)
+def test_service_rejects_relative_database_paths_in_new_and_existing_registrations(
+    tmp_path, monkeypatch, caplog, backend, configuration, relative_path
+):
     environment = tmp_path / "server.env"
-    environment.write_text("POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///relative.db\n", encoding="utf-8")
+    environment.write_text(configuration + "\n", encoding="utf-8")
     environment.chmod(0o600)
     _secure_windows_file(environment)
     adapter = FakeAdapter(tmp_path)
     controller = ServiceController(adapter, probe=_manager_probe(adapter))
-    with pytest.raises(ServiceError, match="absolute SQLite"):
+    with pytest.raises(ServiceError, match=f"absolute {backend}"):
         controller.install(env_file=environment)
     assert adapter.definition is None
 
     # An existing registration can also be activated directly by the native manager.
     legacy = replace(controller.preview_definition(), env_file=load_protected_environment_file(environment).identity)
     adapter.write(adapter.render(legacy))
-    with pytest.raises(ServiceError, match="absolute SQLite"):
+    with pytest.raises(ServiceError, match=f"absolute {backend}"):
         controller.start()
     assert adapter.manager is ManagerState.INACTIVE
     assert not controller.maintenance_path.exists()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(service_probe, "probe_server", lambda _: ProbeResult(ProbeState.LIVE, "already live"))
     assert service_launcher.main(legacy.launcher_arguments()[3:]) == 1
-    assert "absolute SQLite" in caplog.text
-    assert not (tmp_path / "relative.db").exists()
+    assert f"absolute {backend}" in caplog.text
+    assert not (tmp_path / relative_path).exists()
 
 
 def test_service_install_does_not_inherit_an_unrecorded_shell_data_directory(
