@@ -745,6 +745,228 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/shares:
+    post:
+      operationId: create_share
+      summary: Create a named set of sources for future sharing
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateShareRequest'}}
+      responses:
+        '201':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ArtifactShare'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    get:
+      operationId: list_shares
+      summary: List own shares and recipients
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ArtifactShares'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/shares/{share_id}/entries:
+    put:
+      operationId: replace_share_entries
+      summary: Replace sources after confirming all current grants
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: share_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/ReplaceShareEntriesRequest'}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ArtifactShare'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/shares/{share_id}/grants:
+    post:
+      operationId: grant_share
+      summary: Allow a recipient to retain copies and derive skills locally
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: share_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/GrantShareRequest'}}
+      responses:
+        '201':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ShareGrant'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/share-grants/{grant_id}/revoke:
+    post:
+      operationId: revoke_share
+      summary: Stop delivery without recalling existing copies
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: grant_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/RevokeShareRequest'}}
+      responses:
+        '204':
+          description: Operation completed.
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/share-grants/{grant_id}/subscription:
+    put:
+      operationId: set_share_subscription
+      summary: Subscribe or explicitly opt out of future deliveries
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: grant_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/ShareSubscriptionRequest'}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ShareGrant'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/auto-subscriptions:
+    put:
+      operationId: set_auto_subscription
+      summary: Set automatic subscription for one provider and family
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AutoSubscriptionRequest'}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AutoSubscription'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/share-inbox/{kind}/{recipient_id}:
+    get:
+      operationId: list_share_inbox
+      summary: List invitations and rules for a team or project administrator
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: kind, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: recipient_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ShareInbox'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/deliveries/{scope_id}/{artifact_id}/{revision}:
+    get:
+      operationId: get_share_delivery
+      summary: Inspect local delivery permissions and authorized provenance
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{SessionCookie: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: scope_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: artifact_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: revision, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ShareDelivery'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/orgs/{slug}/projects:
     post:
       operationId: create_organization_project
@@ -7217,6 +7439,139 @@ components:
         project_id: {type: string}
         name: {type: string}
         scope_id: {type: string}
+    ShareFamily:
+      type: string
+      enum: [experience]
+    ShareRecipientKind:
+      type: string
+      enum: [team, project]
+    ShareRecipient:
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind: {$ref: '#/components/schemas/ShareRecipientKind'}
+        id: {type: string, minLength: 1, maxLength: 64}
+    ShareEntry:
+      type: object
+      additionalProperties: false
+      required: [source_scope_id, family]
+      properties:
+        source_scope_id: {type: string, minLength: 1, maxLength: 256}
+        family: {$ref: '#/components/schemas/ShareFamily'}
+    CreateShareRequest:
+      type: object
+      additionalProperties: false
+      required: [name, request_id, entries]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 128, pattern: '.*\S.*'}
+        request_id: {type: string, minLength: 1, maxLength: 128, pattern: '.*\S.*'}
+        entries: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/ShareEntry'}}
+    ReplaceShareEntriesRequest:
+      type: object
+      additionalProperties: false
+      required: [entries, expected_version, confirmed_grant_ids]
+      properties:
+        entries: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/ShareEntry'}}
+        expected_version: {type: integer, minimum: 1}
+        confirmed_grant_ids: {type: array, items: {type: string, minLength: 1, maxLength: 64}}
+    GrantShareRequest:
+      type: object
+      additionalProperties: false
+      required: [recipient, families, retain, derive_skill, expected_version]
+      properties:
+        recipient: {$ref: '#/components/schemas/ShareRecipient'}
+        families: {type: array, minItems: 1, maxItems: 1, items: {$ref: '#/components/schemas/ShareFamily'}}
+        retain: {type: boolean}
+        derive_skill: {type: boolean}
+        expected_version: {type: integer, minimum: 1}
+    RevokeShareRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_version]
+      properties:
+        expected_version: {type: integer, minimum: 1}
+    ShareSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_version, enabled, families]
+      properties:
+        expected_version: {type: integer, minimum: 1}
+        enabled: {type: boolean}
+        families: {type: array, minItems: 1, maxItems: 1, items: {$ref: '#/components/schemas/ShareFamily'}}
+    ShareGrant:
+      type: object
+      additionalProperties: false
+      required: [grant_id, share_id, provider_id, share_name, version, subscription, recipient, families, retain, derive_skill]
+      properties:
+        grant_id: {type: string, minLength: 1, maxLength: 64}
+        share_id: {type: string, minLength: 1, maxLength: 64}
+        provider_id: {type: string, minLength: 1, maxLength: 64}
+        share_name: {type: string, minLength: 1, maxLength: 128, pattern: '.*\S.*'}
+        version: {type: integer, minimum: 1}
+        subscription: {type: string, enum: [pending, automatic, manual, stopped, expired]}
+        recipient: {$ref: '#/components/schemas/ShareRecipient'}
+        families: {type: array, minItems: 1, maxItems: 1, items: {$ref: '#/components/schemas/ShareFamily'}}
+        retain: {type: boolean}
+        derive_skill: {type: boolean}
+    ArtifactShare:
+      type: object
+      additionalProperties: false
+      required: [share_id, name, entries, version, grants]
+      properties:
+        share_id: {type: string, minLength: 1, maxLength: 64}
+        name: {type: string, minLength: 1, maxLength: 128, pattern: '.*\S.*'}
+        entries: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/ShareEntry'}}
+        version: {type: integer, minimum: 1}
+        grants: {type: array, items: {$ref: '#/components/schemas/ShareGrant'}}
+    ArtifactShares:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ArtifactShare'}}
+    AutoSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [recipient, provider_id, family, enabled, expected_version]
+      properties:
+        recipient: {$ref: '#/components/schemas/ShareRecipient'}
+        provider_id: {type: string, minLength: 1, maxLength: 64}
+        family: {$ref: '#/components/schemas/ShareFamily'}
+        enabled: {type: boolean}
+        expected_version: {type: integer, minimum: 0}
+    AutoSubscription:
+      type: object
+      additionalProperties: false
+      required: [recipient, provider_id, family, enabled, version]
+      properties:
+        recipient: {$ref: '#/components/schemas/ShareRecipient'}
+        provider_id: {type: string, minLength: 1, maxLength: 64}
+        family: {$ref: '#/components/schemas/ShareFamily'}
+        enabled: {type: boolean}
+        version: {type: integer, minimum: 1}
+    ShareInbox:
+      type: object
+      additionalProperties: false
+      required: [grants, rules]
+      properties:
+        grants: {type: array, items: {$ref: '#/components/schemas/ShareGrant'}}
+        rules: {type: array, items: {$ref: '#/components/schemas/AutoSubscription'}}
+    ShareDelivery:
+      type: object
+      additionalProperties: false
+      required: [scope_id, artifact_id, revision, family, content_digest, retain, derive_skill]
+      properties:
+        scope_id: {type: string, minLength: 1, maxLength: 256}
+        artifact_id: {type: string, minLength: 1, maxLength: 256}
+        revision: {type: integer, minimum: 1}
+        family: {$ref: '#/components/schemas/ShareFamily'}
+        content_digest: {type: string, minLength: 1, maxLength: 64}
+        retain: {type: boolean}
+        derive_skill: {type: boolean}
+        source_scope_id: {type: string, minLength: 1, maxLength: 256}
+        source_artifact_id: {type: string, minLength: 1, maxLength: 256}
+        source_revision: {type: integer, minimum: 1}
     OrganizationSession:
       type: object
       additionalProperties: false

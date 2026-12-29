@@ -32,13 +32,31 @@ DREAM_HEADERS = {"X-PowerContext-Dream-Contract": "2"}
 
 class DreamModel:
     def __init__(self):
+        self.skill_inputs = []
         self.started = Event()
         self.resume = Event()
         self.resume.set()
 
     def respond(self, body: dict[str, Any]):
         plan = {"outcome": "no_change", "reason": "The preference is already current.", "evidence_ids": []}
-        if "revise_memory" in json.dumps(body["input"]):
+        if "derive_skill" in json.dumps(body["input"]):
+            evidence = json.loads(body["input"][-1]["content"])["evidence"]["evidence"]
+            self.skill_inputs.append(evidence)
+            usable = [item for item in evidence if item["kind"] == "experience"]
+            if usable:
+                plan = {
+                    "outcome": "proposed",
+                    "reason": "The replay supports a bounded rule.",
+                    "intent": "derive",
+                    "proposal": {
+                        "name": "retry-writes",
+                        "description": "Retry writes without duplicates.",
+                        "instructions": "Reuse the original request key.",
+                        "validation": ["Verify the write committed once."],
+                    },
+                    "evidence_ids": [item["evidence_id"] for item in usable],
+                }
+        elif "revise_memory" in json.dumps(body["input"]):
             self.started.set()
             assert self.resume.wait(timeout=60)
             evidence = json.loads(body["input"][-1]["content"])["evidence"]["evidence"]
@@ -75,7 +93,15 @@ def structured_response(model: str, output: dict[str, Any]) -> dict[str, Any]:
 
 @asynccontextmanager
 async def dream_server(
-    directory, *, identities=None, worker=None, personal=False, schedule=False, busy_timeout_ms=None, public_cli=False
+    directory,
+    *,
+    identities=None,
+    worker=None,
+    personal=False,
+    schedule=False,
+    busy_timeout_ms=None,
+    public_cli=False,
+    family="memory",
 ):
     model = DreamModel()
     app = FastAPI()
@@ -83,7 +109,7 @@ async def dream_server(
     with serve(app) as url:
         env = {
             "POWERCONTEXT_SERVER_RUNTIME": json.dumps({
-                "artifact_processing_families": ["memory"],
+                "artifact_processing_families": [family],
                 "memory_schedule_seconds": 1 if schedule else None,
                 "worker_reuse": schedule,
             }),

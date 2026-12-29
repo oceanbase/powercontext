@@ -155,7 +155,7 @@ class ArtifactPublicationApplication:
             projection = await writer.prepare(source.topic.content, usage_scope_id=request.target_scope_id)
         try:
             async with self._database.transaction() as connection:
-                return await self._publish(connection, request, projection, on_commit=on_commit)
+                return await self.publish_in_transaction(connection, request, projection, on_commit=on_commit)
         except IntegrityError:
             async with self._database.transaction() as connection:
                 existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
@@ -163,7 +163,7 @@ class ArtifactPublicationApplication:
                 raise
             return _resolve_request(existing, request)
 
-    async def _publish(
+    async def publish_in_transaction(
         self,
         connection: AsyncConnection,
         request: ArtifactPublicationRequest,

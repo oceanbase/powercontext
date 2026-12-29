@@ -965,6 +965,353 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
             }
         },
+        "/v1/orgs/{slug}/shares": {
+            "post": {
+                "operationId": "create_share",
+                "summary": "Create a named set of sources for future sharing",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateShareRequest"}}},
+                },
+                "responses": {
+                    "201": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactShare"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+            "get": {
+                "operationId": "list_shares",
+                "summary": "List own shares and recipients",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactShares"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+        },
+        "/v1/orgs/{slug}/shares/{share_id}/entries": {
+            "put": {
+                "operationId": "replace_share_entries",
+                "summary": "Replace sources after confirming all current grants",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {
+                        "name": "share_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/ReplaceShareEntriesRequest"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactShare"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/shares/{share_id}/grants": {
+            "post": {
+                "operationId": "grant_share",
+                "summary": "Allow a recipient to retain copies and derive skills locally",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {
+                        "name": "share_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GrantShareRequest"}}},
+                },
+                "responses": {
+                    "201": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ShareGrant"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/share-grants/{grant_id}/revoke": {
+            "post": {
+                "operationId": "revoke_share",
+                "summary": "Stop delivery without recalling existing copies",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {
+                        "name": "grant_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevokeShareRequest"}}},
+                },
+                "responses": {
+                    "204": {"description": "Operation completed."},
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/share-grants/{grant_id}/subscription": {
+            "put": {
+                "operationId": "set_share_subscription",
+                "summary": "Subscribe or explicitly opt out of future deliveries",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {
+                        "name": "grant_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/ShareSubscriptionRequest"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ShareGrant"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/auto-subscriptions": {
+            "put": {
+                "operationId": "set_auto_subscription",
+                "summary": "Set automatic subscription for one provider and family",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/AutoSubscriptionRequest"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AutoSubscription"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/share-inbox/{kind}/{recipient_id}": {
+            "get": {
+                "operationId": "list_share_inbox",
+                "summary": "List invitations and rules for a team or project administrator",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {
+                        "name": "kind",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {
+                        "name": "recipient_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ShareInbox"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/deliveries/{scope_id}/{artifact_id}/{revision}": {
+            "get": {
+                "operationId": "get_share_delivery",
+                "summary": "Inspect local delivery permissions and authorized provenance",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {
+                        "name": "artifact_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                    {"name": "revision", "in": "path", "required": True, "schema": {"type": "integer", "minimum": 1}},
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ShareDelivery"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
         "/v1/orgs/{slug}/projects": {
             "post": {
                 "operationId": "create_organization_project",
@@ -8518,6 +8865,214 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["project_id", "name", "scope_id"],
+            },
+            "ShareFamily": {"type": "string", "enum": ["experience"]},
+            "ShareRecipientKind": {"type": "string", "enum": ["team", "project"]},
+            "ShareRecipient": {
+                "properties": {
+                    "kind": {"$ref": "#/components/schemas/ShareRecipientKind"},
+                    "id": {"type": "string", "maxLength": 64, "minLength": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["kind", "id"],
+            },
+            "ShareEntry": {
+                "properties": {
+                    "source_scope_id": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "family": {"$ref": "#/components/schemas/ShareFamily"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["source_scope_id", "family"],
+            },
+            "CreateShareRequest": {
+                "properties": {
+                    "name": {"type": "string", "maxLength": 128, "minLength": 1, "pattern": ".*\\S.*"},
+                    "request_id": {"type": "string", "maxLength": 128, "minLength": 1, "pattern": ".*\\S.*"},
+                    "entries": {
+                        "items": {"$ref": "#/components/schemas/ShareEntry"},
+                        "type": "array",
+                        "maxItems": 100,
+                        "minItems": 1,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["name", "request_id", "entries"],
+            },
+            "ReplaceShareEntriesRequest": {
+                "properties": {
+                    "entries": {
+                        "items": {"$ref": "#/components/schemas/ShareEntry"},
+                        "type": "array",
+                        "maxItems": 100,
+                        "minItems": 1,
+                    },
+                    "expected_version": {"type": "integer", "minimum": 1.0},
+                    "confirmed_grant_ids": {
+                        "items": {"type": "string", "maxLength": 64, "minLength": 1},
+                        "type": "array",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["entries", "expected_version", "confirmed_grant_ids"],
+            },
+            "GrantShareRequest": {
+                "properties": {
+                    "recipient": {"$ref": "#/components/schemas/ShareRecipient"},
+                    "families": {
+                        "items": {"$ref": "#/components/schemas/ShareFamily"},
+                        "type": "array",
+                        "maxItems": 1,
+                        "minItems": 1,
+                    },
+                    "retain": {"type": "boolean"},
+                    "derive_skill": {"type": "boolean"},
+                    "expected_version": {"type": "integer", "minimum": 1.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["recipient", "families", "retain", "derive_skill", "expected_version"],
+            },
+            "RevokeShareRequest": {
+                "properties": {"expected_version": {"type": "integer", "minimum": 1.0}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["expected_version"],
+            },
+            "ShareSubscriptionRequest": {
+                "properties": {
+                    "expected_version": {"type": "integer", "minimum": 1.0},
+                    "enabled": {"type": "boolean"},
+                    "families": {
+                        "items": {"$ref": "#/components/schemas/ShareFamily"},
+                        "type": "array",
+                        "maxItems": 1,
+                        "minItems": 1,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["expected_version", "enabled", "families"],
+            },
+            "ShareGrant": {
+                "properties": {
+                    "grant_id": {"type": "string", "maxLength": 64, "minLength": 1},
+                    "share_id": {"type": "string", "maxLength": 64, "minLength": 1},
+                    "provider_id": {"type": "string", "maxLength": 64, "minLength": 1},
+                    "share_name": {"type": "string", "maxLength": 128, "minLength": 1, "pattern": ".*\\S.*"},
+                    "version": {"type": "integer", "minimum": 1.0},
+                    "subscription": {
+                        "type": "string",
+                        "enum": ["pending", "automatic", "manual", "stopped", "expired"],
+                    },
+                    "recipient": {"$ref": "#/components/schemas/ShareRecipient"},
+                    "families": {
+                        "items": {"$ref": "#/components/schemas/ShareFamily"},
+                        "type": "array",
+                        "maxItems": 1,
+                        "minItems": 1,
+                    },
+                    "retain": {"type": "boolean"},
+                    "derive_skill": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "grant_id",
+                    "share_id",
+                    "provider_id",
+                    "share_name",
+                    "version",
+                    "subscription",
+                    "recipient",
+                    "families",
+                    "retain",
+                    "derive_skill",
+                ],
+            },
+            "ArtifactShare": {
+                "properties": {
+                    "share_id": {"type": "string", "maxLength": 64, "minLength": 1},
+                    "name": {"type": "string", "maxLength": 128, "minLength": 1, "pattern": ".*\\S.*"},
+                    "entries": {
+                        "items": {"$ref": "#/components/schemas/ShareEntry"},
+                        "type": "array",
+                        "maxItems": 100,
+                        "minItems": 1,
+                    },
+                    "version": {"type": "integer", "minimum": 1.0},
+                    "grants": {"items": {"$ref": "#/components/schemas/ShareGrant"}, "type": "array"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["share_id", "name", "entries", "version", "grants"],
+            },
+            "ArtifactShares": {
+                "properties": {"items": {"items": {"$ref": "#/components/schemas/ArtifactShare"}, "type": "array"}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["items"],
+            },
+            "AutoSubscriptionRequest": {
+                "properties": {
+                    "recipient": {"$ref": "#/components/schemas/ShareRecipient"},
+                    "provider_id": {"type": "string", "maxLength": 64, "minLength": 1},
+                    "family": {"$ref": "#/components/schemas/ShareFamily"},
+                    "enabled": {"type": "boolean"},
+                    "expected_version": {"type": "integer", "minimum": 0.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["recipient", "provider_id", "family", "enabled", "expected_version"],
+            },
+            "AutoSubscription": {
+                "properties": {
+                    "recipient": {"$ref": "#/components/schemas/ShareRecipient"},
+                    "provider_id": {"type": "string", "maxLength": 64, "minLength": 1},
+                    "family": {"$ref": "#/components/schemas/ShareFamily"},
+                    "enabled": {"type": "boolean"},
+                    "version": {"type": "integer", "minimum": 1.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["recipient", "provider_id", "family", "enabled", "version"],
+            },
+            "ShareInbox": {
+                "properties": {
+                    "grants": {"items": {"$ref": "#/components/schemas/ShareGrant"}, "type": "array"},
+                    "rules": {"items": {"$ref": "#/components/schemas/AutoSubscription"}, "type": "array"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["grants", "rules"],
+            },
+            "ShareDelivery": {
+                "properties": {
+                    "scope_id": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "artifact_id": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "revision": {"type": "integer", "minimum": 1.0},
+                    "family": {"$ref": "#/components/schemas/ShareFamily"},
+                    "content_digest": {"type": "string", "maxLength": 64, "minLength": 1},
+                    "retain": {"type": "boolean"},
+                    "derive_skill": {"type": "boolean"},
+                    "source_scope_id": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "source_artifact_id": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "source_revision": {"type": "integer", "minimum": 1.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "scope_id",
+                    "artifact_id",
+                    "revision",
+                    "family",
+                    "content_digest",
+                    "retain",
+                    "derive_skill",
+                ],
             },
             "OrganizationSession": {
                 "properties": {"org_slug": {"type": "string"}, "personal_scope_id": {"type": "string"}},

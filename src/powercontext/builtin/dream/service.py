@@ -232,6 +232,7 @@ class DreamService:
                 project=False,
                 lock_memory=True,
                 expose_catalog_target=request.operation == "revise_tags",
+                derive_skill=request.operation == "derive_skill",
             )
             if await self.repository.pending_count(connection, scope_id) >= self.max_pending_per_scope:
                 raise DreamError("capacity_exceeded")
@@ -556,6 +557,7 @@ class DreamService:
                 lock_memory=connection is not None,
                 expose_prompt_target=request.operation == "revise_prompt",
                 expose_catalog_target=request.operation == "revise_tags",
+                derive_skill=request.operation == "derive_skill",
             )
 
     async def _commit(self, record: DreamRecord, plan: DreamPlan) -> None:

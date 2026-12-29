@@ -139,6 +139,19 @@ blocks automatic processing and leaves the requester's Dream authorization intac
 
 For the membership, team, and project interfaces, see [RFC 2857](https://github.com/oceanbase/powercontext/pull/2857).
 
+## Share experiences with a team or project
+
+Suppose you work on both Orders and Search. Share the Orders troubleshooting Scope with Orders alone. Put the load testing Scope in a separate share and grant it to both projects. All recipients of a share can receive eligible new Experience revisions written by anyone in its selected Scopes. Joining a project or creating a Scope never expands a share.
+
+All paths below use the `/v1/orgs/{slug}` prefix. Use an account session. Organization origin and CSRF checks apply to writes.
+
+1. As the provider, send a name, a unique `request_id` and `entries` to `POST /shares`. Each entry specifies a `source_scope_id` and `family: experience`. Choose your personal Scope or a standalone Scope where you have both `scope.admin` and `scope.read`.
+2. Read the share version from `GET /shares`. Send `expected_version`, a `recipient` (team or project `kind` and `id`) and `families: [experience]` to `POST /shares/{share_id}/grants`. You must have read access to the destination and explicitly confirm `retain: true` and `derive_skill: true`. To expand the share, submit the full entry list to `PUT /shares/{share_id}/entries` and confirm all affected grants in `confirmed_grant_ids`.
+3. As a direct Scope administrator at the destination, inspect invitations with `GET /share-inbox/{kind}/{recipient_id}`. Send the expected grant version, family list and `enabled: true` to `PUT /share-grants/{grant_id}/subscription`. Alternatively, use `PUT /auto-subscriptions` to enable automatic subscription for a recipient, provider member ID and family. Use `expected_version` 0 for the first rule. A manual opt-out overrides the rule.
+4. Grant the service specified by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID` the `scope.contributor` role at the destination. Server pulls revisions written after subscription or source activation. The service needs no source read grant. Look up the receipt for a destination copy with `GET /deliveries/{scope_id}/{artifact_id}/{revision}`. Only readers of the original can see its identifiers.
+
+Unsubscribing or revoking a grant with `POST /share-grants/{grant_id}/revoke` stops future pulls. The recipient retains delivered copies. Delivery never starts Dream. Members can select copies alongside local experiences for `derive_skill` in the destination Scope. Approval publishes the resulting Skill.
+
 ## Recover external ownership writes
 
 When `create_server_app` composes the built-in Runtime with relationship/audit stores outside its business transaction,

@@ -24,6 +24,7 @@ from powercontext.artifacts.search import (
     ArtifactSearchUnsupported,
 )
 from powercontext.builtin.artifacts.experience import Experience, ExperienceSearchOutcome, ExperienceSearchRequest
+from powercontext.builtin.authz.models import AccessAction, ResourceRef
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
@@ -81,7 +82,34 @@ class ExperienceArtifactSearcher:
                 ArtifactSearchMatch(hit.artifact_ref, cast(float, hit.retrieval_score), hit.channel_scores)
                 for hit in outcome.hits
             )
-            return replace(outcome, matches=matches, artifacts=cast(tuple[Experience, ...], artifacts))
+        visible = await _visible_lineage(cast(tuple[Experience, ...], artifacts), execution_context)
+        return replace(outcome, matches=matches, artifacts=visible)
+
+
+async def _visible_lineage(
+    artifacts: tuple[Experience, ...], context: ArtifactSearchExecutionContext | None
+) -> tuple[Experience, ...]:
+    """Reading a retained copy does not grant discovery of the original."""
+    if context is None or context.access is None:
+        return artifacts
+    published = {
+        index: ResourceRef.artifact(
+            source.scope_id, family=source.artifact.family, artifact_id=source.artifact.artifact_id
+        )
+        for index, artifact in enumerate(artifacts)
+        if (source := artifact.lineage.publication_source) is not None
+    }
+    if not published:
+        return artifacts
+    checks = tuple((AccessAction.ARTIFACT_READ, resource) for resource in published.values())
+    decisions = await context.access.check_batch(context.principal, checks, context=context.audit)
+    visible = list(artifacts)
+    for index, decision in zip(published, decisions, strict=True):
+        if not decision.allowed:
+            artifact = artifacts[index]
+            lineage = artifact.lineage.model_copy(update={"publication_source": None, "publication_digest": None})
+            visible[index] = artifact.model_copy(update={"lineage": lineage})
+    return tuple(visible)
 
 
 __all__ = ["ExperienceArtifactSearcher"]

@@ -17,10 +17,11 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from functools import wraps
 from typing import Annotated
 
-from fastapi import Depends, Request, Response
+from fastapi import Depends, Path, Request, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from powercontext.builtin.authz.errors import AccessUnavailableError
@@ -31,6 +32,7 @@ from powercontext.server.account_routes import Auth
 from powercontext.server.context import access_audit_context, require_principal
 from powercontext.server.dashboard.interactive import browser_transport, set_session_cookie
 from powercontext.server.organization.application import OrganizationApplication, OrganizationError
+from powercontext.server.organization.sharing import Authority, Sharing, sharing_transaction
 
 
 def _application(request: Request) -> OrganizationApplication:
@@ -218,6 +220,92 @@ async def list_projects(slug: str, organization: Organization):
     )
 
 
+@asynccontextmanager
+async def _sharing(organization, slug, operation):
+    principal = require_principal()
+    async with sharing_transaction(organization) as conn:
+        _, member = await organization._require_membership(conn, slug, principal)
+        yield Sharing(
+            Authority(
+                conn, organization.access.with_connection(conn), member, access_audit_context(operation.operation_id)
+            )
+        )
+
+
+async def create_share(slug: str, payload: models.CreateShareRequest, organization: Organization):
+    async with _sharing(organization, slug, operations.CREATE_SHARE) as service:
+        return await service.create(payload.name, payload.request_id, {e.source_scope_id for e in payload.entries})
+
+
+async def list_shares(slug: str, organization: Organization):
+    async with _sharing(organization, slug, operations.LIST_SHARES) as service:
+        return {"items": await service.views()}
+
+
+async def replace_share_entries(
+    slug: str, share_id: str, payload: models.ReplaceShareEntriesRequest, organization: Organization
+):
+    async with _sharing(organization, slug, operations.REPLACE_SHARE_ENTRIES) as service:
+        return await service.replace(
+            share_id,
+            {e.source_scope_id for e in payload.entries},
+            payload.expected_version,
+            {v.root for v in payload.confirmed_grant_ids},
+        )
+
+
+async def grant_share(slug: str, share_id: str, payload: models.GrantShareRequest, organization: Organization):
+    async with _sharing(organization, slug, operations.GRANT_SHARE) as service:
+        return await service.offer(
+            share_id,
+            payload.recipient.kind,
+            payload.recipient.id,
+            payload.expected_version,
+            retain=payload.retain,
+            derive_skill=payload.derive_skill,
+        )
+
+
+async def revoke_share(slug: str, grant_id: str, payload: models.RevokeShareRequest, organization: Organization):
+    async with _sharing(organization, slug, operations.REVOKE_SHARE) as service:
+        await service.revoke(grant_id, payload.expected_version)
+    return _no_content()
+
+
+async def set_share_subscription(
+    slug: str, grant_id: str, payload: models.ShareSubscriptionRequest, organization: Organization
+):
+    async with _sharing(organization, slug, operations.SET_SHARE_SUBSCRIPTION) as service:
+        return await service.subscribe(grant_id, payload.expected_version, enabled=payload.enabled)
+
+
+async def set_auto_subscription(slug: str, payload: models.AutoSubscriptionRequest, organization: Organization):
+    async with _sharing(organization, slug, operations.SET_AUTO_SUBSCRIPTION) as service:
+        return await service.rule(
+            payload.recipient.kind,
+            payload.recipient.id,
+            payload.provider_id,
+            payload.expected_version,
+            enabled=payload.enabled,
+        )
+
+
+async def list_share_inbox(slug: str, kind: str, recipient_id: str, organization: Organization):
+    async with _sharing(organization, slug, operations.LIST_SHARE_INBOX) as service:
+        return await service.inbox(kind, recipient_id)
+
+
+async def get_share_delivery(
+    slug: str,
+    scope_id: Annotated[str, Path(min_length=1, max_length=256, pattern=r".*\S.*")],
+    artifact_id: Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[\x21-\x7E]+$")],
+    revision: Annotated[int, Path(ge=1)],
+    organization: Organization,
+):
+    async with _sharing(organization, slug, operations.GET_SHARE_DELIVERY) as service:
+        return await service.receipt(scope_id, artifact_id, revision)
+
+
 def _storage_boundary(handler):
     # SQL exceptions may contain bound credential material. Translate before
     # the operation observer can attach the exception to a log or span.
@@ -233,6 +321,15 @@ def _storage_boundary(handler):
 
 _ENDPOINTS = (
     *ACCOUNT_ROUTES,
+    (operations.CREATE_SHARE, create_share),
+    (operations.LIST_SHARES, list_shares),
+    (operations.REPLACE_SHARE_ENTRIES, replace_share_entries),
+    (operations.GRANT_SHARE, grant_share),
+    (operations.REVOKE_SHARE, revoke_share),
+    (operations.SET_SHARE_SUBSCRIPTION, set_share_subscription),
+    (operations.SET_AUTO_SUBSCRIPTION, set_auto_subscription),
+    (operations.LIST_SHARE_INBOX, list_share_inbox),
+    (operations.GET_SHARE_DELIVERY, get_share_delivery),
     (operations.BOOTSTRAP_ORGANIZATION, bootstrap_organization),
     (operations.REGISTER_ORGANIZATION_ACCOUNT, register_account),
     (operations.GET_ORGANIZATION, get_organization),

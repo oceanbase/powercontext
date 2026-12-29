@@ -111,6 +111,19 @@ HTTP 请求时，仍遵循常规组织资格检查。
 
 成员、团队和项目接口见 [RFC 2857](https://github.com/oceanbase/powercontext/pull/2857)。
 
+## 向团队或项目共享经验
+
+假设你同时参与订单和搜索项目。把订单排障 Scope 放进一份共享，只授权给订单项目。把通用压测 Scope 放进另一份共享，分别授权给两个项目。每份共享内的所有接收方都能取得所选 Scope 中由任何人写入的合格新经验版本。加入项目或创建 Scope 不会扩大共享范围。
+
+下列路径均以 `/v1/orgs/{slug}` 为前缀。使用账号会话，写请求沿用组织接口的来源和 CSRF 校验。
+
+1. 提供者用 `POST /shares` 提交名称、唯一的 `request_id` 和 `entries`。每项指定 `source_scope_id` 和 `family: experience`。来源限于自己的个人 Scope 或独立 Scope，须同时具有 `scope.admin` 和 `scope.read`。
+2. 从 `GET /shares` 取得共享版本。向 `POST /shares/{share_id}/grants` 提交 `expected_version`、接收方 `recipient`（团队或项目的 `kind` 和 `id`）及 `families: [experience]`。提供者须能读取目标，并明确确认 `retain: true` 和 `derive_skill: true`。扩大来源范围时，通过 `PUT /shares/{share_id}/entries` 提交完整清单，并在 `confirmed_grant_ids` 中确认全部受影响的授权。
+3. 目标的直接 Scope 管理员通过 `GET /share-inbox/{kind}/{recipient_id}` 查看邀请。用 `PUT /share-grants/{grant_id}/subscription` 提交授权版本、类型列表和 `enabled: true`。也可用 `PUT /auto-subscriptions` 按接收方、提供者成员 ID 和类型启用自动订阅，首次设置时 `expected_version` 为 0。手动停订优先于自动规则。
+4. 将 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID` 指定的服务授予目标 `scope.contributor` 角色。Server 从订阅或新增来源生效后拉取新版本，无需为服务授予来源读权。用 `GET /deliveries/{scope_id}/{artifact_id}/{revision}` 查询目标副本的回执。只有能读取原件的人可以看到来源标识。
+
+停订或通过 `POST /share-grants/{grant_id}/revoke` 撤销授权会停止后续拉取。目标保留已交付的副本。交付不会触发 Dream。成员可在目标 Scope 内选取副本与本地经验，按现有流程发起 `derive_skill`，审核批准后才生成正式技能。
+
 ## 恢复外部所有权写入
 
 > [!NOTE]

@@ -527,6 +527,7 @@ class ReviewService:
                     connection,
                     sources=candidate.sources,
                     artifacts=candidate.artifacts,
+                    derive_skill=candidate.audit is not None and candidate.audit.operation == "derive_skill",
                 )
             except EvidenceResolutionError as error:
                 return CandidateEvidenceView(
@@ -860,6 +861,16 @@ class ReviewService:
             or audit.proposal_digest != proposal_digest(candidate.proposal)
         ):
             raise InvalidCandidateError("audit", "Dream Candidate content or operation contract changed")
+        if audit.operation == "derive_skill":
+            from powercontext.builtin.evidence.resolver import permits_derivation
+
+            for item in await self._artifacts.get_many(connection, self._scope_id, candidate.artifacts):
+                if (
+                    isinstance(item, Experience)
+                    and item.lineage.publication_source is not None
+                    and not await permits_derivation(connection, self._scope_id, item)
+                ):
+                    raise InvalidCandidateError("evidence", "The local copy is not licensed for derivation")
         record = await DreamRepository().get(connection, self._scope_id, audit.dream_run_id)
         if (
             record.run.operation != audit.operation

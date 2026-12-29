@@ -50,6 +50,7 @@ from powercontext.builtin.persistence.revision_meta import (
     meta_from_row,
     rollback_columns,
 )
+from powercontext.builtin.persistence.sharing import record_experiences
 from powercontext.builtin.persistence.sources import _SourceReadSet
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
@@ -899,6 +900,15 @@ class ArtifactRepository:
                 raise IdentityMismatchError("artifact", ref, artifact.as_ref())
             artifacts.append(artifact)
         await connection.execute(insert(ARTIFACTS_TABLE), bodies)
+        await record_experiences(
+            connection,
+            scope_id,
+            [
+                ref
+                for _, ref, _, lineage in revisions
+                if ref.family == "experience" and lineage.publication_source is None
+            ],
+        )
         if sources:
             await connection.execute(insert(ARTIFACT_LINEAGE_SOURCES_TABLE), sources)
         if source_locators:
