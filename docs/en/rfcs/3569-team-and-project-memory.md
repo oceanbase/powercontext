@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Artifact sharing, subscriptions and Dream processing for team and project memory"
+title: "RFC 3569: Artifact sharing, subscriptions and Dream processing for team and project memory"
 description: "Members share artifacts from selected work Scopes with specific teams and projects. Recipients pull experience copies and can use background Dream processing to propose skills for review."
 ---
 
 - Proposal Name: `team_and_project_memory`
 - Start Date: 2026-12-29
-- RFC PR: Pending
+- RFC PR: [oceanbase/powercontext#3569](https://github.com/oceanbase/powercontext/pull/3569)
 
 # Summary
 

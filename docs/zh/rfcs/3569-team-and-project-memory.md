@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：团队与项目记忆的制品共享、订阅与 Dream 加工"
+title: "RFC 3569：团队与项目记忆的制品共享、订阅与 Dream 加工"
 description: "成员把一组工作 Scope 中的制品共享给指定团队或项目。接收方拉取经验副本，按需通过后台 Dream 提炼技能候选，审核后形成团队或项目技能。"
 ---
 
 - Proposal Name: `team_and_project_memory`
 - Start Date: 2026-12-29
-- RFC PR: Pending
+- RFC PR: [oceanbase/powercontext#3569](https://github.com/oceanbase/powercontext/pull/3569)
 
 # Summary
 
