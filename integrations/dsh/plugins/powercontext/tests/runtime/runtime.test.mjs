@@ -17,8 +17,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { test } from 'node:test'
 import { environment, injected, CANARY, CANARY_DESCRIPTION, NATIVE_ERROR_CANARY } from './fixture.mjs'
@@ -57,7 +57,8 @@ test('documented setup installs the matched plugin, diagnoses the running host a
     const routing = request.messages.find(message => JSON.stringify(message).includes('PowerContext host Scope routing'))
     assert.ok(routing, 'host-resolved Scope routing must reach the model')
     assert.ok(JSON.stringify(routing).includes(env.scopeId))
-    const bindingId = createHash('sha256').update(resolve(workspace)).digest('hex')
+    // The shared workspace key uses the physical directory, including across macOS /var aliases.
+    const bindingId = createHash('sha256').update(realpathSync.native(workspace)).digest('hex')
     assert.ok(JSON.stringify(routing).includes(bindingId), 'host workspace binding key must reach the model')
     const references = JSON.stringify(system).match(/\bmcp__powercontext__[a-z0-9_]+\b/g) ?? []
     assert.ok(references.length > 0, 'PowerContext guidance must reach the model before any Skill load')

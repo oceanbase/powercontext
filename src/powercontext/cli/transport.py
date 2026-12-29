@@ -315,13 +315,19 @@ def configure_connection(
 
     ``action`` runs once they are saved; if it fails, the previous connection is restored.
     """
+    from filelock import FileLock
+
     from powercontext.cli.authorization import authorization_updates
     from powercontext.cli.installation import publish
 
-    credentials, state = authorization_updates(settings)
-    updates = {**(writes or {}), **setup_transport_updates(settings, dsh_target=dsh_target), **credentials}
-    publish(writes=updates, action=action)
-    return state
+    path = client_config_file()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # publish replaces clients.json, so lock a stable sibling across the read, write and any rollback.
+    with FileLock(str(path) + ".lock", timeout=30):
+        credentials, state = authorization_updates(settings)
+        updates = {**(writes or {}), **setup_transport_updates(settings, dsh_target=dsh_target), **credentials}
+        publish(writes=updates, action=action)
+        return state
 
 
 def setup_transport_updates(settings: SetupTransport, *, dsh_target: DshTarget | None = None) -> dict[Path, bytes]:

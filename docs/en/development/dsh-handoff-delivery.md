@@ -67,11 +67,23 @@ are blocked while that reader holds the path. Call `close` on Host shutdown.
 
 The default capacity is 100 carrier slots or 50 MiB, with space reserved for in-flight preparations. The
 service never evicts pending or pinned packages to make room. Owners can pin, export or explicitly delete
-a delivery. Deletion leaves an idempotency tombstone for 30 days. Automatic package expiry requires the
-future exact ACK verifier to supply confirmation for that receipt attempt. An unpinned confirmed package can
-expire after seven days; its metadata is kept for 30 days after confirmation. Cleanup does not touch Server
-records or write an acceptance state. Unsupported record versions are rejected and left on disk.
+a delivery. Deletion leaves an idempotency tombstone for 30 days. Exact ACK verification supplies the confirmation
+time. An unpinned confirmed package can expire after seven days. Metadata is kept for 30 days after confirmation.
+Cleanup does not touch Server records or write an acceptance state. Unsupported record versions are rejected and left on disk.
 
-Host integration still needs to wire real authenticated boundary reads and connection resolution, map the
-safe delivery errors into Host responses, and coordinate path consumption with launch and deletion. Native
-target launch and receipt verification require separate acceptance tests.
+## Versions and delivery modes
+
+Launch qualification records each build separately, including the embedded CLI for Codex Desktop. Each entry
+requires actual prefill and receipt evidence for that build. DSH 0.3 routes use the authenticated owner supplied
+by the Host. Legacy routes use the original request checks. Requests without authentication are denied.
+
+Preflight returns `version_not_verified` for an unqualified build and `manual_only` for a manual-only target.
+Both require a detected installation. On explicit confirmation, `POST /powercontext/preflights/{id}/manual`
+checks the session and preflight revision, verifies the source and returns `manual_ready`. Preparation rechecks
+the version, directory, Server, connection generation and Scope. The record and package retain
+`binding.deliveryMode = "manual"`. Native deliveries omit this field. The launch endpoint rejects manual
+packages even after a restart or target upgrade.
+
+`GET /powercontext/deliveries/{id}/prompt` accepts `sessionId` and `locale`, verifies ownership, session and package
+integrity, then returns a short prompt referencing the original path. The receiving hook still checks the
+directory, package digest and Scope. The receiver checks the Server identity and writes the exact receipt.

@@ -17,9 +17,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ResolvedConfig } from './config.ts'
 import { DASHBOARD_ROUTE, DASHBOARD_SCHEMA, type DashboardPayload } from './dashboard-contract.ts'
+import { ownerRejection, type HostConnection, type HostPeer } from './host-admission.ts'
 import { deploymentRejection, type DeploymentFacts, type StatusBridge } from './status-bridge.ts'
 
-type Connection = { requestRejection(request: { headers: IncomingMessage['headers'] }): 401 | 403 | undefined }
 type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>
 
 function send(response: ServerResponse, status: number, body: unknown): void {
@@ -75,12 +75,12 @@ export async function dashboardAvailability(
 export function createDashboardRouteHandler(
   bridge: Pick<StatusBridge, 'status'>,
   config: ResolvedConfig,
-  connection: Connection,
+  connection: HostConnection,
   facts: DeploymentFacts,
   fetcher: Fetcher = fetch,
-): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
-  return async (request, response) => {
-    const rejection = connection.requestRejection(request)
+): (request: IncomingMessage, response: ServerResponse, peer?: HostPeer) => Promise<void> {
+  return async (request, response, peer) => {
+    const rejection = ownerRejection(connection, request, peer)
     if (rejection !== undefined) {
       send(response, rejection, { code: rejection === 401 ? 'dsh_authentication_required' : 'dsh_forbidden' })
       return

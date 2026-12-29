@@ -131,10 +131,10 @@ def test_topic_matching_rules_survive_guidance_overrides(
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "d5710373a98de39210622d8885a33aff7da823239c5ca6da4ec4ce2f1ae9e205"),
-        ("coding", "custom", "2847c4a9850e0781b261a563b2004a6c9ab0a30a99d92289b68b1e80420b4b37"),
-        ("conversation", "auto", "998de756954c6ef8f0a4d0e41925a40a4b30802221b1f10893e90d37112f5cd5"),
-        ("conversation", "custom", "77e27ae58317b011116a7310b8639d7bda2691154460a56df32e1a307d430353"),
+        ("coding", "auto", "b6198e7d6348a08dc9c9a308fe619b8e825dbf4f9785440cf0d99fa1fb2caf2d"),
+        ("coding", "custom", "b8728cf30841c589bb88f3103a9f924d056904bb127e4e761739d0f09e8a7df6"),
+        ("conversation", "auto", "88ae82500d2a61c233ca90f1abe34b8ccecd124963ff0c9a30b0ea70ac216338"),
+        ("conversation", "custom", "332cb73a13fe41628b6db18beb1c71c7b2ef548a6bb13874de384b0bb19062a4"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
@@ -159,6 +159,62 @@ def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["aut
         )
     fingerprints = {key: sha256(value.encode("utf-8")).hexdigest() for key, value in instructions.items()}
     assert sha256(json.dumps(fingerprints, sort_keys=True).encode("utf-8")).hexdigest() == expected
+
+
+@pytest.mark.parametrize("profile", ["coding", "conversation"])
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+def test_unassigned_prompt_uses_builtin_or_scope_content_without_assignment(
+    profile: str, mode: Literal["auto", "custom"]
+) -> None:
+    """Keep the no-assignment path deterministic while allowing intentional prompt evolution."""
+    content = PromptContent(
+        schema_version="powercontext.prompt.v1",
+        mode=mode,
+        instructions="Scope-only test guidance." if mode == "custom" else "",
+        demonstrations=(),
+    )
+    for definition in builtin_prompt_definitions(MemoryExtractionProfile(profile)):
+        resolved = definition.resolve("audit", Prompt(artifact_id=definition.key, revision=1, content=content))
+        assert resolved.system_prompt_id is None
+        assert resolved.system_prompt_version is None
+        if mode == "auto":
+            assert resolved.selection == "built_in"
+            assert resolved.compiled_instructions == definition.default_instructions
+        else:
+            assert resolved.selection == "artifact"
+            assert resolved.instructions == content.instructions
+            assert resolved.compiled_instructions.startswith(definition.invariant_instructions + "\n\n")
+
+    extracted = next(
+        definition.resolve("audit", Prompt(artifact_id=definition.key, revision=1, content=content))
+        for definition in builtin_prompt_definitions(MemoryExtractionProfile(profile))
+        if definition.key == "atomic_memory.extract"
+    )
+    reconciled = next(
+        definition.resolve("audit", Prompt(artifact_id=definition.key, revision=1, content=content))
+        for definition in builtin_prompt_definitions(MemoryExtractionProfile(profile))
+        if definition.key == "atomic_memory.reconcile"
+    )
+    for prefixed in (False, True):
+        one_pass = one_pass_instructions(
+            extracted.compiled_instructions,
+            reconciled.instructions if mode == "custom" else None,
+            evidence_in_prefix=prefixed,
+        )
+        assert extracted.compiled_instructions in one_pass
+        assert ("The Source records are at the end of this message." in one_pass) is prefixed
+
+
+def test_handoff_prompt_keeps_output_language_contract() -> None:
+    definition = next(item for item in builtin_prompt_definitions() if item.key == "handoff.generate")
+    for mode in ("auto", "custom"):
+        prompt = _prompt(mode, "handoff.generate")
+        resolved = definition.resolve("audit", prompt)
+        assert "output_language" in resolved.compiled_instructions
+        assert (
+            "preserving exact identifiers, commands, paths, and quotations" in resolved.compiled_instructions
+            or "Keep identifiers, commands, paths, and quotes exact." in resolved.compiled_instructions
+        )
 
 
 def test_omitted_key_keeps_builtin_but_missing_assignment_fails() -> None:

@@ -81,6 +81,8 @@ def bound_hook(bind_tools_module, monkeypatch):
 @pytest.mark.parametrize("tool_input", [{}, {"scope_id": "agent-selected"}], ids=["omitted", "supplied"])
 @pytest.mark.parametrize("operation", sorted(CURRENT_OPERATIONS))
 def test_pre_tool_hook_binds_every_current_scope_operation(bound_hook, operation, tool_input):
+    if tool_input and operation in {"continue_handoff", "acknowledge_handoff"}:
+        tool_input = {"scope_id": "bound-scope"}
     result = _decision(bound_hook, operation, tool_input)
     assert result["permissionDecision"] == "allow"
     assert result["updatedInput"]["scope_id"] == "bound-scope"
@@ -118,11 +120,35 @@ def test_pre_tool_hook_binds_every_mcp_tool_that_takes_a_scope(bound_hook):
             payload = {"selection": {"mode": "all"}}
         else:
             continue
-        updated = _decision(bound_hook, tool.name, payload)["updatedInput"]
+        result = _decision(bound_hook, tool.name, payload)
+        if tool.name in {"continue_handoff", "acknowledge_handoff"}:
+            assert result["permissionDecision"] == "deny"
+            assert "updatedInput" not in result
+            continue
+        updated = result["updatedInput"]
         assert updated.get("scope_id") == "bound-scope" or updated.get("selection") == {
             "mode": "exact",
             "scope_ids": ["bound-scope"],
         }, tool.name
+
+
+@pytest.mark.parametrize("operation", ["continue_handoff", "acknowledge_handoff"])
+def test_pre_tool_hook_does_not_move_handoff_to_a_different_scope(bound_hook, operation):
+    result = _decision(bound_hook, operation, {"scope_id": "package-scope", "selection": "prepared"})
+    assert result["permissionDecision"] == "deny"
+    assert "updatedInput" not in result
+
+
+@pytest.mark.parametrize("operation", ["continue_handoff", "acknowledge_handoff"])
+def test_handoff_preserves_the_exact_resolved_scope(codex_server, bind_tools_module, operation):
+    scope_id = " 项目 space "
+    codex_server.routes[RESOLVE] = Reply(200, {"scope_id": scope_id})
+    payload = {"scope_id": scope_id, "selection": "prepared"}
+    result = _decision(bind_tools_module, operation, payload)
+    assert result["permissionDecision"] == "allow"
+    assert result["updatedInput"] == payload
+    changed = _decision(bind_tools_module, operation, dict(payload, scope_id=scope_id.strip()))
+    assert changed["permissionDecision"] == "deny"
 
 
 def test_pre_tool_hook_uses_current_session_for_control_and_resolution(bind_tools_module, tmp_path):
@@ -223,6 +249,8 @@ def test_failed_scope_lookup_denies_without_disclosing_server_content(
     [
         (Reply(200, b"not JSON"), "invalid response"),
         (Reply(200, {"scope_id": ""}), "invalid response"),
+        (Reply(200, {"scope_id": "　 "}), "invalid response"),
+        (Reply(200, {"scope_id": "😀" * 257}), "invalid response"),
         (Reply(403, b'{"error":', truncated="content-length"), "unavailable"),
     ],
 )

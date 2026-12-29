@@ -21,6 +21,7 @@ import type { CallContext, DeliveryErrorCode, DeliveryService, DeliveryView, Lau
   PreflightGate, PrepareDeliveryInput, VerifiedPreflight } from './contracts.ts'
 import { deliveryIdPattern, receiptIdentity, verifiedBinding } from './identity.ts'
 import { boundary, inspectedWork, sameBoundary } from './materials.ts'
+import { isHandoffLocale } from './locale.ts'
 import type { BoundaryReader } from './materials.ts'
 import { knownPreparationFailure, prepareCarrier, validateCarrier } from './prepare.ts'
 import type { Carrier, PreparationConnectionResolver } from './prepare.ts'
@@ -48,8 +49,9 @@ export interface DeliveryOptions {
 }
 
 function normalize(input: PrepareDeliveryInput) {
-  const fields = ['requestId', 'preflightId', 'expectedRevision', 'source', 'workInput', 'revision', 'supersedesDeliveryId']
+  const fields = ['requestId', 'preflightId', 'expectedRevision', 'source', 'workInput', 'revision', 'supersedesDeliveryId', 'locale']
   if (!object(input) || Object.keys(input).some(field => !fields.includes(field)) || !trimmed(input.requestId, 128) || !trimmed(input.preflightId, 256)
+    || (input.locale !== undefined && !isHandoffLocale(input.locale))
     || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1
     || (input.supersedesDeliveryId !== undefined && !deliveryIdPattern.test(input.supersedesDeliveryId))) invalid()
   const revision = input.revision === undefined ? undefined : wire('ArtifactReference', input.revision)
@@ -59,6 +61,7 @@ function normalize(input: PrepareDeliveryInput) {
     preflightId: input.preflightId,
     expectedRevision: input.expectedRevision,
     source: boundary(input.source),
+    ...(input.locale === undefined ? {} : { locale: input.locale }),
     workInput: input.workInput === undefined ? undefined : inspectedWork(input.workInput),
     revision,
     supersedesDeliveryId: input.supersedesDeliveryId,
@@ -97,10 +100,12 @@ function safeError(error: unknown): DeliveryError {
 export class LocalDeliveryService implements DeliveryService {
   private readonly store: DeliveryStore
   private readonly active = new Map<string, Operation>()
+  private readonly preflightReaders = new Map<string, number>()
   private readonly launchReaders = new Map<string, number>()
   private readonly requestIndex = new Map<string, { deliveryId: string; fingerprint: string }>()
   private readonly limits: typeof defaultLimits
   private readonly options: DeliveryOptions
+  private readersDrained?: () => void
   private closing?: Promise<void>
 
   constructor(options: DeliveryOptions) {
@@ -286,13 +291,35 @@ export class LocalDeliveryService implements DeliveryService {
   async prepare(context: CallContext, input: PrepareDeliveryInput): Promise<DeliveryView> {
     this.caller(context)
     const normalized = normalize(input)
-    const { requestId, preflightId, expectedRevision, source } = normalized
+    const { requestId, preflightId } = normalized
     const fingerprint = sha256(JSON.stringify({ ...normalized, requestId: undefined }))
     const owner = context.ownerId
     const replay = this.replay(owner, requestId, fingerprint)
     if (replay) return this.view(replay)
     const gate = this.options.preflightGate
     if (!gate) throw new DeliveryError('integration_unavailable')
+    this.preflightReaders.set(preflightId, (this.preflightReaders.get(preflightId) ?? 0) + 1)
+    try {
+      return await this.prepareVerified(context, gate, normalized, fingerprint)
+    } finally {
+      const count = this.preflightReaders.get(preflightId)!
+      if (count === 1) this.preflightReaders.delete(preflightId)
+      else this.preflightReaders.set(preflightId, count - 1)
+    }
+  }
+
+  /** Includes callers between gate admission and the publication of a delivery record. */
+  referencedPreflightIds(): ReadonlySet<string> {
+    const ids = new Set(this.preflightReaders.keys())
+    for (const record of this.store.records.values()) {
+      if (!record.deletedAt) ids.add(record.binding.preflightId)
+    }
+    return ids
+  }
+
+  private async prepareVerified(context: CallContext, gate: PreflightGate, normalized: NormalizedInput, fingerprint: string) {
+    const { preflightId, expectedRevision, source, requestId } = normalized
+    const owner = context.ownerId
     let binding: VerifiedPreflight
     try {
       binding = verifiedBinding(await gate.validateForPrepare(context, { preflightId, expectedRevision, source: { ...source } }))
@@ -424,6 +451,7 @@ export class LocalDeliveryService implements DeliveryService {
       const remaining = this.launchReaders.get(deliveryId)! - 1
       if (remaining) this.launchReaders.set(deliveryId, remaining)
       else this.launchReaders.delete(deliveryId)
+      if (!this.launchReaders.size) this.readersDrained?.()
     }
   }
 
@@ -484,6 +512,19 @@ export class LocalDeliveryService implements DeliveryService {
     }
   }
 
+  private metadataRetentionElapsed(record: DeliveryRecord): boolean {
+    const endedAt = record.deletedAt ?? record.expiredAt
+      ?? (['failed', 'cancelled', 'needs_input'].includes(record.preparationState) ? record.updatedAt : undefined)
+    return endedAt !== undefined && this.now - Date.parse(endedAt) >= THIRTY_DAYS
+  }
+
+  canForgetLaunchHistory(ownerId: string, deliveryId: string): boolean {
+    const record = this.store.records.get(deliveryId)
+    // A forgotten delivery has already passed metadata retention in prune().
+    return !record || (record.ownerId === ownerId && (!record.pinned || !!record.deletedAt)
+      && !this.active.has(deliveryId) && !this.launchReaders.has(deliveryId) && this.metadataRetentionElapsed(record))
+  }
+
   /** Only the future exact ACK verifier may supply confirmedAt. No ACK state is written here. */
   async prune(
     context: CallContext,
@@ -495,9 +536,7 @@ export class LocalDeliveryService implements DeliveryService {
       if (original.ownerId !== context.ownerId || original.pinned && !original.deletedAt
         || this.active.has(original.deliveryId) || this.launchReaders.has(original.deliveryId)) continue
       const id = original.deliveryId
-      const age = this.now - Date.parse(original.deletedAt ?? original.expiredAt ?? original.updatedAt)
-      if ((original.deletedAt || original.expiredAt || ['failed', 'cancelled', 'needs_input'].includes(original.preparationState))
-        && age >= THIRTY_DAYS) {
+      if (this.metadataRetentionElapsed(original)) {
         try {
           this.store.forget(id)
           for (const request of original.requests) this.requestIndex.delete(key(original.ownerId, request.id))
@@ -527,11 +566,12 @@ export class LocalDeliveryService implements DeliveryService {
   }
 
   /** Dispose on Host shutdown. Requests that may have run recover as unknown. */
-  close(): Promise<void> {
-    if (this.launchReaders.size) return Promise.reject(new DeliveryError('not_ready'))
+  close({ waitForReaders = false } = {}): Promise<void> {
+    if (!waitForReaders && this.launchReaders.size) return Promise.reject(new DeliveryError('not_ready'))
     return this.closing ??= (async () => {
       for (const operation of this.active.values()) operation.controller.abort()
       await Promise.allSettled([...this.active.values()].map(operation => operation.done))
+      if (this.launchReaders.size) await new Promise<void>(resolve => { this.readersDrained = resolve })
       this.store.close()
     })()
   }

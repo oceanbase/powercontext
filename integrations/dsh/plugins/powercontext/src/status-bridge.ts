@@ -21,6 +21,7 @@ import { combineSignals, type PowerContextClient } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
 import { operationFailure } from './doctor.ts'
 import { PLUGIN_VERSION } from './errors.ts'
+import { ownerRejection, type HostConnection, type HostPeer } from './host-admission.ts'
 import { PREPARED_CONTEXT_SCHEMA } from './prepared-context.ts'
 import type { PluginRuntime } from './invoke.ts'
 import { RuntimeStatus } from './status.ts'
@@ -177,7 +178,7 @@ export function resolveDeployment(facts: DeploymentFacts): DeploymentMode | null
  * Reject a request unless it reaches a verified local owner surface. Loopback
  * alone is not proof: an SSH-forwarded host or loopback reverse proxy shares
  * the address. Desktop is automatic; plain Web requires an explicit owner
- * assertion. DSH requestRejection still runs first and is never weakened.
+ * assertion. DSH admission runs before these deployment checks.
  */
 export function deploymentRejection(
   request: Pick<IncomingMessage, 'socket'>,
@@ -622,21 +623,18 @@ export interface UiHostContext extends Context {
   webServer: { register(route: {
     kind: 'exact'
     path: string
-    handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>
+    handler: (request: IncomingMessage, response: ServerResponse, peer?: HostPeer) => void | Promise<void>
   }): () => void }
-  connection: {
-    requestRejection(request: { headers: IncomingMessage['headers'] }): 401 | 403 | undefined
-    admit?(request: { headers: IncomingMessage['headers'] }): { peer?: { principal?: { kind?: string } } }
-  }
+  connection: HostConnection
 }
 
 export function createStatusRouteHandler(
   bridge: StatusBridge,
   connection: UiHostContext['connection'],
   facts: DeploymentFacts = { ssh: false, desktop: true, ownerLocal: undefined },
-): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
-  return async (request, response) => {
-    const rejection = connection.requestRejection(request)
+): (request: IncomingMessage, response: ServerResponse, peer?: HostPeer) => Promise<void> {
+  return async (request, response, peer) => {
+    const rejection = ownerRejection(connection, request, peer)
     if (rejection !== undefined) {
       sendJson(response, rejection, {
         code: rejection === 401 ? 'dsh_authentication_required' : 'dsh_forbidden',

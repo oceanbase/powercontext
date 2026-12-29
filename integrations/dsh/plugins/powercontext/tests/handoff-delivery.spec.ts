@@ -21,8 +21,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PowerContextClient } from '../src/client.ts'
+import { resolveConfig } from '../src/config.ts'
+import { resolveScopeId } from '../src/scope.ts'
+import { createHostConnectionResolvers } from '../src/handoff/host.ts'
 import type { CallContext, PrepareDeliveryInput, SourceBoundary, VerifiedPreflight } from '../src/handoff/contracts.ts'
 import { LocalDeliveryService } from '../src/handoff/delivery.ts'
+import { createBoundaryReader } from '../src/handoff/boundary-reader.ts'
+import { createHandoffServices } from '../src/handoff/assembly.ts'
+import { TargetCatalog, type TargetAdapter } from '../src/handoff/targets.ts'
+import { createCodexDesktopAdapter } from '../src/handoff/adapters/codex-desktop.ts'
+import { LaunchService, launchRecords } from '../src/handoff/launch.ts'
+import { HandoffError } from '../src/handoff/errors.ts'
 import type { DeliveryOptions } from '../src/handoff/delivery.ts'
 import type { BoundaryReader, WorkEvent } from '../src/handoff/materials.ts'
 import { preparedDigest, sha256, wire } from '../src/handoff/wire.ts'
@@ -129,6 +138,43 @@ describe('local DSH handoff deliveries', () => {
       expect(readdirSync(directory).filter(name => !name.startsWith('.'))).toEqual([])
     },
   )
+
+  it('protects preflight references while admitting a delivery and after recovering it', async () => {
+    open()
+    const admission = deferred<VerifiedPreflight>()
+    gate.validateForPrepare.mockImplementationOnce(() => admission.promise)
+    const preparing = service.prepare(caller(), input())
+    expect(service.referencedPreflightIds()).toEqual(new Set(['preflight-a']))
+    admission.resolve(bindingFor(source))
+    const delivery = await preparing
+    expect(delivery.preparationState).toBe('prepared')
+
+    await service.close()
+    open()
+    expect(service.referencedPreflightIds()).toEqual(new Set(['preflight-a']))
+    await service.delete(caller(), delivery.deliveryId)
+    expect(service.referencedPreflightIds().size).toBe(0)
+
+    gate.validateForPrepare.mockRejectedValueOnce({ code: 'stale_preflight' })
+    await expect(service.prepare(caller(), input({ requestId: 'rejected', preflightId: 'preflight-b' })))
+      .rejects.toMatchObject({ code: 'stale_preflight' })
+    expect(service.referencedPreflightIds().size).toBe(0)
+  })
+
+  it('does not dispatch or mark a work write as sent if the connection guard closes after resolution', async () => {
+    let installerPending = false
+    open({
+      resolveConnection: async () => {
+        queueMicrotask(() => { installerPending = true })
+        return { client, assertDispatch() {
+          if (installerPending) throw Object.assign(new Error('installer pending'), { code: 'not_ready' })
+        } }
+      },
+    })
+    const result = await service.prepare(caller(), input())
+    expect(result).toMatchObject({ preparationState: 'failed', error: { code: 'not_ready' } })
+    expect(fetch).not.toHaveBeenCalled()
+  })
 
   it('fails closed without a gate and rejects a substituted reply or revision', async () => {
     open({ preflightGate: undefined })
@@ -395,6 +441,137 @@ describe('local DSH handoff deliveries', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('prepares from the selected completed Host reply without generation and persists the exact returned carrier', async () => {
+    const rows = [
+      { seq: 0, time: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Fix the regression' }] } },
+      { seq: 1, time: 2, type: 'tool/call', data: { turn: 1, step: 1, callId: 'a', name: 'bash', arguments: JSON.stringify({ command: 'pnpm test' }) } },
+      { seq: 2, time: 3, type: 'tool/result', data: { turn: 1, step: 1, message: { toolCallId: 'a', content: [{ type: 'text', text: 'One test failed' }] } } },
+      { seq: 3, time: 4, type: 'assistant/message', data: { turn: 1, message: { id: 'reply-1', content: [{ type: 'text', text: 'Please inspect the failure.' }] } } },
+      { seq: 4, time: 5, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    const selected = { ...source, throughSeq: 4, workspaceObservedAt: new Date(5).toISOString() }
+    const session = { header: { id: source.sessionId }, seq: rows.length, snapshotEvents: (from: number, to: number) => rows.slice(from, to) }
+    const readBoundary = createBoundaryReader({ get: (name: string) => name === 'sessions'
+      ? { get: () => session } : { get: () => source.cwd } } as never)
+    let sent: any
+    fetch.mockImplementationOnce(async (url, init) => {
+      expect(url.endsWith('/v1/work/handoffs/prepare-current')).toBe(true)
+      sent = JSON.parse(init.body as string)
+      return response(responseForCurrent(sent))
+    })
+    open({ readBoundary })
+    const view = await service.prepare(caller(), input({ source: selected, workInput: undefined }))
+    expect(view).toMatchObject({ preparationState: 'prepared', preview: { objective: 'Fix the regression', disposition: 'continuable' } })
+    expect(sent.scope_id).toBe('scope-a')
+    expect(sent.source_id).toBe('dsh-delivery:' + view.deliveryId)
+    expect(sent.handoff.state.every((claim: any) => claim.basis === 'declared' && claim.evidence.length === 0)).toBe(true)
+    expect(JSON.stringify(sent.handoff)).toContain('Please inspect the failure.')
+    expect(JSON.stringify(sent.handoff)).toContain('pnpm test')
+    expect(JSON.stringify(sent.handoff)).toContain('unknown')
+    expect(sent.handoff.next_action).toMatchObject({ basis: 'declared', text: expect.stringContaining('Review the selected reply') })
+    expect(sent.handoff.omissions.join(' ')).toContain('task disposition')
+    const stored = JSON.parse(Buffer.from((await service.exportPackage(caller(), view.deliveryId)).bytes).toString())
+    expect(stored.binding.source).toEqual(selected)
+    expect(stored.carrier.sourceReceipts[0].source.source_id).toBe(sent.source_id)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('localizes default work statements while leaving original evidence in its own language', async () => {
+    const readBoundary: BoundaryReader = async (_context, selected) => ({ source: selected, objective: work.objective,
+      selectedReply: { messageId: selected.messageId, seq: 999, text: 'Keep the original English reply.' },
+      events: [], workspace: null })
+    fetch.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(init.body as string)
+      expect(body.handoff.objective).toBe(work.objective)
+      expect(body.handoff.state).toEqual(expect.arrayContaining([
+        expect.objectContaining({ text: expect.stringContaining('所选回复（内容未经核实）："Keep the original English reply."') }),
+      ]))
+      expect(body.handoff.next_action.text).toContain('再判断当前任务状态和下一步')
+      expect(body.handoff.omissions.join(' ')).toContain('未取得所选时点的工作区记录')
+      return response(responseForCurrent(body))
+    })
+    open({ readBoundary })
+    expect((await service.prepare(caller(), input({ workInput: undefined, locale: 'zh-CN' }))).preparationState).toBe('prepared')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([null, '', 'Bearer abcdefghijklmnop', 'x'.repeat(9000)])(
+    'requires input before dispatch for unavailable or unsafe required evidence (%#)', async reply => {
+      const readBoundary: BoundaryReader = async (_context, selected) => ({ source: selected, objective: work.objective,
+        selectedReply: { messageId: selected.messageId, seq: 999, text: reply as string }, events: [], workspace: null })
+      open({ readBoundary })
+      const view = await service.prepare(caller(), input({ workInput: undefined }))
+      expect(view.preparationState).toBe('needs_input')
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it('preserves omitted failures and rejects mismatched boundaries before dispatch', async () => {
+    const readBoundary: BoundaryReader = async (_context, selected) => ({ source: selected, objective: work.objective,
+      selectedReply: { messageId: selected.messageId, seq: 999, text: 'Review available evidence' }, workspace: null,
+      events: [
+        { kind: 'check', sessionId: selected.sessionId, seq: 1, command: 'check --api_key fixture-value', status: 'failed' },
+        { kind: 'check', sessionId: selected.sessionId, seq: 2, command: 'check safe', status: 'interrupted' },
+      ] })
+    let sent: any
+    fetch.mockImplementationOnce(async (_url, init) => { sent = JSON.parse(init.body as string); return response(responseForCurrent(sent)) })
+    open({ readBoundary })
+    expect((await service.prepare(caller(), input({ workInput: undefined }))).preparationState).toBe('prepared')
+    expect(JSON.stringify(sent)).not.toContain('fixture-value')
+    expect(JSON.stringify(sent.handoff)).toContain('interrupted')
+    expect(sent.handoff.omissions.join(' ')).toContain('observed check failed')
+    await service.close()
+    open({ readBoundary: async (ctx, selected, limits) => ({ ...(await readBoundary(ctx, selected, limits)), source: { ...selected, messageId: 'other' } }) })
+    expect(await service.prepare(caller(), input({ requestId: 'mismatch', source: { ...source, sessionId: 'other' }, workInput: undefined })))
+      .toMatchObject({ preparationState: 'failed', error: { code: 'binding_mismatch' } })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds deterministic input and discloses a failure that cannot fit', async () => {
+    const readBoundary: BoundaryReader = async (_context, selected) => ({ source: selected, objective: work.objective,
+      selectedReply: { messageId: selected.messageId, seq: 999, text: 'Review evidence' }, workspace: null,
+      events: [
+        ...Array.from({ length: 8 }, (_, seq) => ({ kind: 'observation' as const, sessionId: selected.sessionId,
+          seq, text: 'observation '.repeat(300) })),
+        { kind: 'check', sessionId: selected.sessionId, seq: 9, command: 'check ' + 'x'.repeat(7000), status: 'failed' },
+      ] })
+    let sent: any
+    fetch.mockImplementationOnce(async (_url, init) => { sent = JSON.parse(init.body as string); return response(responseForCurrent(sent)) })
+    open({ readBoundary })
+    expect((await service.prepare(caller(), input({ workInput: undefined }))).preparationState).toBe('prepared')
+    expect(Buffer.byteLength(JSON.stringify(sent.handoff))).toBeLessThanOrEqual(32 * 1024)
+    expect(sent.handoff.omissions.join(' ')).toMatch(/observed.*fail/i)
+  })
+
+  it.each([null, 'password: abcdefgh'])('requires a safe original objective (%#)', async objective => {
+    const readBoundary: BoundaryReader = async (_context, selected) => ({ source: selected, objective,
+      selectedReply: { messageId: selected.messageId, seq: 999, text: 'Selected reply' }, events: [], workspace: null })
+    open({ readBoundary })
+    expect((await service.prepare(caller(), input({ workInput: undefined }))).preparationState).toBe('needs_input')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not fall back after an automatic generation error or an uncertain deterministic dispatch', async () => {
+    const readBoundary: BoundaryReader = async (_context, selected) => ({ source: selected, objective: work.objective,
+      selectedReply: { messageId: selected.messageId, seq: 999, text: 'Review evidence' }, events: [], workspace: null })
+    open({ readBoundary, resolveConnection: async () => ({ client, generation: { maxInputBytes: 6000 } }) })
+    fetch.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(init.body as string)
+      return response({ status: 'accepted', source: { name: 'content', source_id: body.source_id, locator: null }, position: 8 }, 202)
+    }).mockResolvedValueOnce(response({}, 503))
+    const generated = await service.prepare(caller(), input({ workInput: undefined }))
+    expect(generated.preparationState).toBe('unknown')
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await service.close()
+    fetch.mockClear()
+    fetch.mockRejectedValueOnce(new Error('connection lost'))
+    open({ readBoundary })
+    const unknown = await service.prepare(caller(), input({ requestId: 'deterministic', source: { ...source, sessionId: 'second' }, workInput: undefined }))
+    expect(unknown.preparationState).toBe('unknown')
+    expect((await service.prepare(caller(), input({ requestId: 'retry', source: { ...source, sessionId: 'second' }, workInput: undefined }))).preparationState).toBe('unknown')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('captures bounded evidence and stores the actual generated receipt and final payload', async () => {
     const calls: string[] = []
     const checks: WorkEvent[] = ['passed', 'failed', 'interrupted', 'not_run', 'unknown'].map((status, seq) => ({
@@ -502,6 +679,278 @@ describe('local DSH handoff deliveries', () => {
       expect.stringContaining('whether checks ran is unknown'),
       expect.stringContaining('workspace observation'),
     ]) })
+  })
+
+  it.each(['check --api_key fixture-value', 'check ' + 'x'.repeat(8192)])(
+    'discloses a failed check when its command cannot be captured (%#)', async command => {
+      const readBoundary: BoundaryReader = async (_context, selected) => ({
+        source: selected, objective: work.objective,
+        selectedReply: { messageId: selected.messageId, seq: selected.throughSeq, text: 'Selected reply' },
+        events: [{ kind: 'check', sessionId: selected.sessionId, seq: 1, command, status: 'failed', exitCode: 1 }],
+        workspace: null,
+      })
+      open({ readBoundary, resolveConnection: async () => ({ client, generation: { maxInputBytes: 12000 } }) })
+      let captured = ''
+      fetch.mockImplementationOnce(async (_url, init) => {
+        captured = JSON.parse(init.body as string).content
+        return response({}, 422)
+      })
+      await service.prepare(caller(), input({ workInput: undefined }))
+      expect(captured).not.toContain(command)
+      expect(JSON.parse(captured)).toMatchObject({ omissions: expect.arrayContaining([
+        expect.stringContaining('observed check failed'),
+      ]) })
+    },
+  )
+
+  const adapter: TargetAdapter = {
+    ...createCodexDesktopAdapter({}), qualification: { platform: 'darwin', evidence: 'fixture' },
+    detect: async () => ({ state: 'present', version: '1', configurationKey: 'test' }),
+    checkIntegration: async () => ({ state: 'ready' }),
+    resolveEnvironment: async (_target, cwd) => ({ serverIdentity: 'local-server', scopeId: 'scope-a',
+      effectiveCwd: cwd, configurationGeneration: 'test', newSession: true, unsentPrefill: true, packageAccess: true }),
+    canReadPackage: async () => true, launchIntent: () => ({ draft: 'Open saved package' }),
+  }
+
+  it.each([
+    { mode: 'manual', scopeId: 'project space' },
+    { mode: 'native', scopeId: ' 项目/' + '😀'.repeat(251) + ' ' },
+  ])('preserves the exact resolved Scope through $mode preparation and receipt verification', async ({ mode, scopeId }) => {
+    const owner = caller()
+    const selected = { ...source, cwd: parent }
+    const config = resolveConfig({ baseUrl: 'http://127.0.0.1:9000' },
+      mode === 'manual' ? { POWERCONTEXT_DSH_SCOPE_ID: scopeId } : {})
+    const hostClient = new PowerContextClient({ ...config, fetch: async (url, init) => {
+      const path = new URL(url).pathname
+      if (path.startsWith('/v1/scopes/')) {
+        expect(path).toContain('/v1/scopes/' + encodeURIComponent(scopeId) + '/sources/content/dsh-ack%3A')
+        return response({}, 404)
+      }
+      switch (path) {
+        case '/v1/connection/identity':
+          return response({ server_id: 'local-server', authentication: 'disabled', access_mode: 'disabled', principal: null })
+        case '/health/ready': return response({ status: 'ready' })
+        case '/v1/capabilities': return response({ source_types: ['content'] })
+        case '/v1/scope-bindings/resolve': {
+          const body = JSON.parse(init.body as string)
+          if (mode === 'manual') expect(body.explicit_scope_id).toBe(scopeId)
+          else expect(body.binding_keys).toContainEqual(expect.objectContaining({ kind: 'workspace' }))
+          return response({ scope_id: scopeId })
+        }
+        default: return fetch(url, init)
+      }
+    } })
+    const { sourceConnection, resolveReceiptConnection } = createHostConnectionResolvers({ get: () => undefined }, {
+      client: hostClient, config, log() {}, resolveScope: (cwd, signal) => resolveScopeId(hostClient, cwd, config.scopeId, signal),
+    }, Buffer.alloc(32), () => {})
+    const target: TargetAdapter = { ...adapter,
+      ...(mode === 'manual' ? { detect: async () => ({ state: 'unqualified' as const, version: '1' }) } : {}),
+      resolveEnvironment: async (target, cwd, signal) => ({ ...await adapter.resolveEnvironment(target, cwd, signal), scopeId }),
+    }
+    const services = createHandoffServices({ root: parent, catalog: new TargetCatalog([target], 'darwin'),
+      client: hostClient, signal: owner.signal, resolveReceiptConnection,
+      authority: { requireLocal() {}, verifySource: async () => {}, sourceConnection } })
+    try {
+      const offer = await services.preflight.create(owner, { requestId: 'offer', source: selected, targetId: target.id })
+      const gate = mode === 'manual' ? await services.preflight.decide(owner, offer.preflightId, selected.sessionId,
+        { action: 'manual', expectedRevision: offer.revision }) : offer
+      expect(gate.binding?.scopeId).toBe(scopeId)
+      const saved = await services.delivery.prepare(owner, input({
+        source: selected, preflightId: gate.preflightId, expectedRevision: gate.revision,
+      }))
+      const exported = await services.delivery.exportPackage(owner, saved.deliveryId)
+      const pkg = JSON.parse(Buffer.from(exported.bytes).toString())
+      expect(pkg).toMatchObject({ binding: { scopeId }, carrier: { prepared: { scope_id: scopeId } } })
+      const bundle = await services.delivery.getForLaunch(owner, saved.deliveryId)
+      expect(await services.receipt?.read(owner, bundle)).toMatchObject({ state: 'awaiting', readState: 'not_found' })
+    } finally { await services.close() }
+  })
+
+  function launchFixture(maxRecords?: number) {
+    const verified = { adapter, target: { state: 'present' as const, version: '1', configurationKey: 'test' },
+      assertCurrent() {} }
+    const validateForLaunch = vi.fn(async () => verified)
+    const dispatch = vi.fn<() => Promise<'opened' | 'unknown'>>(async () => 'opened')
+    const launch = new LaunchService({ delivery: service, preflight: { validateForLaunch },
+      records: launchRecords(join(parent, 'launch-attempts'), maxRecords), requireLocal() {},
+      signal: caller().signal, plan: () => ({ dispatch }) })
+    const run = (id: string) => launch.launch(caller(), id, { targetId: adapter.id,
+      sessionId: source.sessionId, requestId: 'launch' })
+    return { launch, run, validateForLaunch, verified, dispatch }
+  }
+
+  function openForLaunch(now: () => number) {
+    open({ now, preflightGate: { validateForPrepare: async (_ctx, selection) =>
+      ({ ...bindingFor(selection.source, selection.preflightId), targetId: 'codex-desktop' }) } })
+  }
+
+  it.each(['opened', 'failed validation', 'cancelled'] as const)(
+    'holds the package through final launch validation and releases it after %s', async outcome => {
+      let now = Date.now()
+      openForLaunch(() => now)
+      const owner = caller()
+      const { deliveryId } = await service.prepare(owner, input())
+      const confirmedAt = now
+      now += 8 * 86_400_000
+      const f = launchFixture()
+      const validating = deferred<void>()
+      const proceed = deferred<void>()
+      f.validateForLaunch.mockResolvedValueOnce(f.verified).mockImplementationOnce(async () => {
+        validating.resolve()
+        await proceed.promise
+        if (outcome === 'failed validation') throw new HandoffError('binding_mismatch')
+        return f.verified
+      })
+      const result = f.run(deliveryId)
+      await validating.promise
+      let cancel: Promise<unknown> | undefined
+      try {
+        await expect(service.delete(owner, deliveryId)).rejects.toMatchObject({ code: 'not_ready' })
+        await service.prune(owner, async () => confirmedAt)
+        expect((await service.get(owner, deliveryId)).expired).toBe(false)
+        if (outcome === 'cancelled') cancel = f.launch.cancelPending(owner, deliveryId, source.sessionId)
+      } finally { proceed.resolve(); await result.catch(() => undefined) }
+      if (outcome === 'failed validation') await expect(result).rejects.toMatchObject({ code: 'binding_mismatch' })
+      else expect((await result).state).toBe(outcome)
+      await cancel
+      expect(f.dispatch).toHaveBeenCalledTimes(outcome === 'opened' ? 1 : 0)
+      await service.delete(owner, deliveryId)
+      await expect(service.get(owner, deliveryId)).rejects.toMatchObject({ code: 'not_found' })
+    },
+  )
+
+  it.each(['codex-desktop', 'claude-desktop', 'claude-code-cli'] as const)(
+    'persists a manual %s delivery across restart without ever granting native launch', async targetId => {
+      const owner = caller()
+      const selected = { ...source, cwd: parent }
+      const desktop = targetId === 'claude-desktop'
+      const checkIntegration = vi.fn(adapter.checkIntegration)
+      const manual: TargetAdapter = {
+        ...adapter, id: targetId, checkIntegration,
+        ...(desktop ? { qualification: undefined, manualDelivery: true } : {}),
+        detect: async () => desktop ? { state: 'present', version: '2', configurationKey: 'desktop' }
+          : { state: 'unqualified', version: '2' },
+      }
+      const dispatch = vi.fn(async () => 'opened' as const)
+      const start = (target: TargetAdapter) => createHandoffServices({
+        root: parent, catalog: new TargetCatalog([target], 'darwin'), signal: owner.signal, client,
+        authority: { requireLocal() {}, verifySource: async () => {}, sourceConnection: async () => ({
+          serverIdentity: 'local-server', scopeId: 'scope-a', connectionRef: 'profile-a', connectionGeneration: 1,
+        }) },
+        plan: () => ({ dispatch }),
+      })
+      let services = start(manual)
+      try {
+        const offer = await services.preflight.create(owner, { requestId: 'offer', source: selected, targetId })
+        expect(offer.nextAction).toBe(desktop ? 'manual_only' : 'version_not_verified')
+        const approval = await services.preflight.decide(owner, offer.preflightId, selected.sessionId, {
+          action: 'manual', expectedRevision: offer.revision,
+        })
+        expect(fetch).not.toHaveBeenCalled()
+        expect(checkIntegration).not.toHaveBeenCalled()
+        const request = input({ source: selected, preflightId: approval.preflightId, expectedRevision: approval.revision })
+        const saved = await services.delivery.prepare(owner, request)
+        expect(saved).toMatchObject({ preparationState: 'prepared', binding: { deliveryMode: 'manual', targetId } })
+        const exported = await services.delivery.exportPackage(owner, saved.deliveryId)
+        expect(JSON.parse(Buffer.from(exported.bytes).toString())).toMatchObject({
+          binding: { deliveryMode: 'manual', scopeId: 'scope-a', targetId }, receiptAttempt: saved.receiptAttempt,
+        })
+        await services.close()
+        services = start({ ...adapter, id: targetId })
+        expect(await services.delivery.prepare(owner, request)).toEqual(saved)
+        expect(fetch).toHaveBeenCalledTimes(1)
+        expect(await services.delivery.exportPackage(owner, saved.deliveryId)).toEqual(exported)
+        await expect(services.launch.launch(owner, saved.deliveryId, {
+          targetId, sessionId: selected.sessionId, requestId: 'open',
+        })).rejects.toMatchObject({ code: 'not_ready' })
+        expect(dispatch).not.toHaveBeenCalled()
+      } finally { await services.close() }
+    },
+  )
+
+  it('aborts preparation on shutdown while a dispatched launch still holds the delivery writer lease', async () => {
+    const dispatched = deferred<void>()
+    const finish = deferred<'opened'>()
+    const lifetime = new AbortController()
+    const owner = caller()
+    const services = createHandoffServices({
+      root: parent, catalog: new TargetCatalog([adapter], 'darwin'), signal: lifetime.signal, client,
+      authority: { requireLocal() {}, verifySource: async () => {}, sourceConnection: async () => ({
+        serverIdentity: 'local-server', scopeId: 'scope-a', connectionRef: 'profile-a', connectionGeneration: 1,
+      }) },
+      plan: () => ({ dispatch: () => { dispatched.resolve(); return finish.promise } }),
+    })
+    const prepare = async (id: string) => {
+      const selected = { ...source, cwd: parent, messageId: id }
+      const gate = await services.preflight.create(owner, { requestId: id, source: selected, targetId: adapter.id })
+      return services.delivery.prepare(owner, input({ requestId: id, source: selected,
+        preflightId: gate.preflightId, expectedRevision: gate.revision }))
+    }
+    const first = await prepare('first')
+    const opening = services.launch.launch(owner, first.deliveryId,
+      { targetId: adapter.id, sessionId: source.sessionId, requestId: 'open' })
+    await dispatched.promise
+    const writing = deferred<AbortSignal>()
+    fetch.mockImplementationOnce(async (_url, request) => new Promise((_resolve, reject) => {
+      writing.resolve(request.signal!)
+      request.signal!.addEventListener('abort', () => reject(request.signal!.reason), { once: true })
+    }))
+    const preparing = prepare('second')
+    const signal = await writing.promise
+    lifetime.abort()
+    const shutdown = services.close()
+    try {
+      expect(signal.aborted).toBe(true)
+      expect((await preparing).preparationState).toBe('unknown')
+      expect(() => new LocalDeliveryService({ directory, resolveConnection })).toThrow()
+    } finally {
+      finish.resolve('opened')
+      await shutdown
+    }
+    expect((await opening).state).toBe('opened')
+    expect((await open().get(owner, first.deliveryId)).preparationState).toBe('prepared')
+  })
+
+  it.each([false, true])('reclaims only ended launches after restart (delivery metadata pruned: %s)', async prune => {
+    let now = Date.now()
+    const day = 86_400_000
+    openForLaunch(() => now)
+    const owner = caller()
+    const prepare = async (id: string) => (await service.prepare(owner, input({ requestId: id,
+      source: { ...source, messageId: id } }))).deliveryId
+    let f = launchFixture(3)
+    const live = await prepare('live')
+    const liveAttempt = await f.run(live)
+    await service.pin(owner, live, true)
+    const unknown = await prepare('uncertain')
+    f.dispatch.mockResolvedValueOnce('unknown')
+    const unknownAttempt = await f.run(unknown)
+    await service.delete(owner, unknown)
+    const ended = await prepare('ended')
+    const endedAttempt = await f.run(ended)
+    // Time while a delivery is still live does not count toward terminal retention.
+    now += 40 * day
+    await service.delete(owner, ended)
+    const fresh = await prepare('new')
+    await service.close()
+    openForLaunch(() => now)
+    f = launchFixture(3)
+    now += 29 * day
+    await service.prune(owner)
+    f.launch.maintain()
+    await expect(f.run(fresh)).rejects.toMatchObject({ code: 'capacity_exceeded' })
+    expect(await f.run(ended)).toEqual(endedAttempt)
+    now += day
+    if (prune) {
+      await service.prune(owner)
+      f.launch.maintain()
+      expect(f.launch.list(owner, ended, source.sessionId)).toEqual([])
+    }
+    expect((await f.run(fresh)).state).toBe('opened')
+    expect(f.launch.list(owner, ended, source.sessionId)).toEqual([])
+    expect(await f.run(unknown)).toEqual(unknownAttempt)
+    expect(await f.run(live)).toEqual(liveAttempt)
+    expect(f.dispatch).toHaveBeenCalledTimes(1)
   })
 
   it('protects unconfirmed and pinned packages, and serializes deletion with a path consumer', async () => {

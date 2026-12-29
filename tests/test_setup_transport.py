@@ -556,3 +556,57 @@ def test_setup_json_listener_override_matches_server_precedence(tmp_path, monkey
             resolve_setup_endpoint("pi")
     else:
         assert resolve_setup_endpoint("pi") == "http://127.0.0.1:18123"
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_concurrent_codex_and_claude_configuration_preserves_connections(tmp_path, monkeypatch, rollback):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from powercontext.cli.transport import SetupTransport, configure_connection
+
+    codex_publishing, claude_started, claude_done = Event(), Event(), Event()
+    original_publish = installation.publish
+    path = tmp_path / "clients.json"
+
+    def publish(*, writes, action=None):
+        if "claude-code" not in json.loads(writes[path])["hosts"]:
+            codex_publishing.set()
+            assert claude_started.wait(5)
+            # Allow an overlapping writer to finish before Codex publishes its snapshot.
+            claude_done.wait(0.5)
+        original_publish(writes=writes, action=action)
+
+    def failed_action():
+        assert json.loads(path.read_text())["hosts"]["codex"]["server_url"] == "https://codex.example"
+        codex_publishing.set()
+        assert claude_started.wait(5)
+        # A concurrent setup must wait until the previous connection has been restored.
+        assert not claude_done.wait(0.5)
+        message = "plugin installation failed"
+        raise RuntimeError(message)
+
+    def configure_claude():
+        assert codex_publishing.wait(5)
+        claude_started.set()
+        try:
+            configure_connection(SetupTransport("claude-code", "https://claude.example", False))
+        finally:
+            claude_done.set()
+
+    if rollback:
+        configure_connection(SetupTransport("codex", "https://previous.example", False))
+    else:
+        monkeypatch.setattr(installation, "publish", publish)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claude = pool.submit(configure_claude)
+        settings = SetupTransport("codex", "https://codex.example", False)
+        if rollback:
+            with pytest.raises(RuntimeError, match="plugin installation failed"):
+                configure_connection(settings, action=failed_action)
+        else:
+            configure_connection(settings)
+        claude.result()
+    hosts = json.loads(path.read_text())["hosts"]
+    assert hosts["codex"]["server_url"] == ("https://previous.example" if rollback else "https://codex.example")
+    assert hosts["claude-code"]["server_url"] == "https://claude.example"
