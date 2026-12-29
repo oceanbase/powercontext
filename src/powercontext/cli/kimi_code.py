@@ -47,11 +47,17 @@ class KimiProfile(StrEnum):
     FULL = "full"
 
 
-HOOK = {"event": "UserPromptSubmit", "command": "node ./hooks/user_prompt_submit.mjs", "timeout": 5}
+HOOKS = [
+    {"event": "SessionStart", "command": "node ./hooks/session_start.mjs", "timeout": 2},
+    {"event": "PostCompact", "command": "node ./hooks/session_start.mjs", "timeout": 2},
+    {"event": "UserPromptSubmit", "command": "node ./hooks/user_prompt_submit.mjs", "timeout": 5},
+]
 REQUIRED_FILES = (
     "kimi.plugin.json",
     "profiles.json",
     "shared/mcp.mjs",
+    "hooks/session_start.mjs",
+    "shared/restore.mjs",
     "hooks/user_prompt_submit.mjs",
     "shared/runtime.mjs",
     "shared/git-worktree.mjs",
@@ -229,7 +235,7 @@ class KimiInstaller:
             manifest = _read_json(plugin / "kimi.plugin.json")
             if (
                 manifest.get("name") != "powercontext"
-                or manifest.get("hooks") != [HOOK]
+                or manifest.get("hooks") != HOOKS
                 or manifest.get("skills") != "./skills/"
                 or manifest.get("sessionStart") != {"skill": "powercontext-project-context"}
             ):
@@ -402,9 +408,7 @@ class KimiInstaller:
                 ok if configured else failed,
                 "configured (not a live MCP check)" if configured else "disabled or configuration mismatch",
             )
-            hooks_ok = manifest.get("hooks") == [HOOK] and all(
-                (destination / name).is_file() for name in REQUIRED_FILES
-            )
+            hooks_ok = manifest.get("hooks") == HOOKS and all((destination / name).is_file() for name in REQUIRED_FILES)
             skill_ok = (
                 manifest.get("skills") == "./skills/"
                 and manifest.get("sessionStart") == {"skill": "powercontext-project-context"}

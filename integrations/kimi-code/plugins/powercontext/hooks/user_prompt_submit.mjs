@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { authorization, diagnostic, Failure, loadSettings, MAX_CONTEXT_BYTES, preparedText, request, resolveScope } from '../shared/runtime.mjs'
 import { startObservation } from '../shared/observations.mjs'
+import { consumeRestore } from '../shared/restore.mjs'
 import { scrubSecrets } from '../shared/prompt-privacy.mjs'
 import { boundedRecallQuery } from '../shared/recall-query.mjs'
 
@@ -56,6 +57,9 @@ async function run(input) {
   try {
     observation = startObservation(input, settings, () => diagnostic('observation', new Failure('runtime_unavailable')))
   } catch { diagnostic('observation', new Failure('runtime_unavailable')) }
+  let restore = false
+  try { restore = await consumeRestore(input, settings) }
+  catch { diagnostic('session_restore', new Failure('runtime_unavailable')) }
   if (!recall && !settings.capturePrompts) {
     for (const name of ['scope', 'prepare', 'capture', 'injection']) observation?.record(name, 'skipped', { reason: 'disabled' })
     return
@@ -102,6 +106,22 @@ async function run(input) {
   } else {
     observation?.record('capture', 'skipped', { reason: !settings.capturePrompts ? 'disabled' :
       prompt.length > MAX_SOURCE_CHARACTERS ? 'too_large' : signal.aborted ? 'deadline_exceeded' : 'sensitive' })
+  }
+  // Use only the remaining time and bytes. Prompt recall and Source capture have priority.
+  const remaining = MAX_CONTEXT_BYTES - Buffer.byteLength(context) - (context ? 2 : 0)
+  if (recall && restore && remaining >= 512 && !signal.aborted) {
+    try {
+      const { status, value } = await request(settings, 'POST', '/v1/context/prepare', {
+        scope_id: scopeId, query: 'Current project decisions, constraints, and outstanding work', max_bytes: remaining,
+      }, signal)
+      if (status !== 200 || value.content_bytes > remaining) throw new Failure('invalid_response')
+      const restored = preparedText(value)
+      if (restored && !context.includes(restored)) {
+        const suffix = (context ? '\n\n' : '') + restored
+        context += suffix
+        prepared += suffix
+      }
+    } catch (error) { diagnostic('session_restore', error) }
   }
   emit(prepared)
   observation?.record('injection', context ? 'emitted' : 'skipped',

@@ -1376,6 +1376,12 @@ capabilities = ["external_skill"]
 id = "kimi-code-prompt-hook"
 probe = "kimi_code_prompt_hook"
 [[toolsets.tools]]
+id = "kimi-code:SessionStart"
+capabilities = ["context_injection"]
+[[toolsets.tools]]
+id = "kimi-code:PostCompact"
+capabilities = ["context_injection"]
+[[toolsets.tools]]
 id = "kimi-code:UserPromptSubmit"
 capabilities = ["source_capture", "context_injection"]
 
@@ -1402,7 +1408,7 @@ toolsets = ["kimi-code-mcp", "kimi-code-prompt-hook", "kimi-code-scope"]
 [integrations.lifecycle.pre_compaction]
 mode = "unsupported"
 [integrations.evidence]
-implementation = ["integrations/kimi-code/plugins/powercontext/kimi.plugin.json", "integrations/kimi-code/plugins/powercontext/hooks/user_prompt_submit.mjs", "integrations/kimi-code/plugins/powercontext/scripts/scope.mjs", "src/powercontext/cli/kimi_code.py"]
+implementation = ["integrations/kimi-code/plugins/powercontext/kimi.plugin.json", "integrations/kimi-code/plugins/powercontext/hooks/session_start.mjs", "integrations/kimi-code/plugins/powercontext/hooks/user_prompt_submit.mjs", "integrations/kimi-code/plugins/powercontext/scripts/scope.mjs", "src/powercontext/cli/kimi_code.py"]
 documentation = ["docs/en/docs/integrations/kimi-code.md", "docs/zh/docs/integrations/kimi-code.md"]
 tests = ["tests/test_cli_kimi_code.py", "integrations/kimi-code/plugins/powercontext/tests/plugin.test.mjs", "tests/e2e/test_kimi_code_host.py"]
 
