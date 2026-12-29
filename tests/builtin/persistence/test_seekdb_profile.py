@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
@@ -99,7 +100,11 @@ class _SeekDBModule:
 
 
 async def _skip_dream_preflight(
-    _engine: AsyncEngine, *, _archive_recovery: bool = False, _spawned_worker: bool = False
+    _engine: AsyncEngine,
+    *,
+    logical_references: bool = False,
+    _archive_recovery: bool = False,
+    _spawned_worker: bool = False,
 ) -> None:
     """These profile unit tests use engine doubles; read-only preflight has integration coverage."""
 
@@ -117,6 +122,26 @@ def test_config_requires_an_explicit_non_empty_path() -> None:
         SeekDBConfig.model_validate({})
     with pytest.raises(ValidationError, match="seekdb path must not be empty"):
         SeekDBConfig.model_validate({"path": ""})
+
+
+@pytest.mark.skipif(os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1", reason="real seekdb probe not enabled")
+def test_logical_references_require_managed_storage(short_tmp_path: Path) -> None:
+    pytest.importorskip("pylibseekdb")
+    from powercontext.builtin.persistence.dream_schema import DreamSchemaNotReadyError
+    from powercontext.builtin.persistence.tables import SCOPES_TABLE
+
+    async def scenario() -> None:
+        config = SeekDBConfig(path=short_tmp_path, foreign_keys="logical")
+        with pytest.raises(DreamSchemaNotReadyError, match="db-migrate"):
+            async with SeekDBProfile.open(config, tables=(SCOPES_TABLE,)):
+                pytest.fail("An unmanaged profile cannot enforce logical references.")
+        async with (
+            SeekDBProfile.open_existing(SeekDBConfig(path=short_tmp_path), tables=()) as profile,
+            profile.database.transaction() as connection,
+        ):
+            assert SCOPES_TABLE.name not in (await connection.exec_driver_sql("SHOW TABLES")).scalars()
+
+    asyncio.run(scenario())
 
 
 def test_dialect_terminates_connections_on_close() -> None:

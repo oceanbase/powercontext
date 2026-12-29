@@ -116,15 +116,17 @@ def publish_profile(connection, profile):
 class NativeVectorEnablement:
     """Recognize only ordered, recoverable DDL prefixes of first-time enablement."""
 
-    def __init__(self, target: MigrationBundle, *, embedded_code=False):
+    def __init__(self, target: MigrationBundle, *, embedded_code=False, logical_references=False):
         import copy
 
         from .mysql_native import Table, initialization_sql
         from .mysql_schema import MySQLSchema, _without_native_defaults
 
         self.target = target
-        self.source_schema = MySQLSchema(full_text_bundle(target), embedded_code=embedded_code)
-        self.target_schema = MySQLSchema(target, embedded_code=embedded_code)
+        self.source_schema = MySQLSchema(
+            full_text_bundle(target), embedded_code=embedded_code, logical_references=logical_references
+        )
+        self.target_schema = MySQLSchema(target, embedded_code=embedded_code, logical_references=logical_references)
         profile = target.vector_profile
         if profile is None:
             raise MigrationError("embedding_profile_mismatch", "Embedding enablement requires a target profile.")

@@ -55,7 +55,11 @@ _T = TypeVar("_T")
 
 def migration_database_config(config: SQLiteConfig | SeekDBConfig | OceanBaseConfig) -> dict[str, object]:
     """Keep runtime pool limits out of existing migration plan fingerprints."""
-    return config.model_dump(mode="json", exclude={"url", "echo", "pool_size", "max_overflow", "pool_timeout"})
+    excluded = {"url", "echo", "pool_size", "max_overflow", "pool_timeout"}
+    # Preserve the original native default fingerprint, including SQLite's distinct boolean setting.
+    if config.foreign_keys == "native":
+        excluded.add("foreign_keys")
+    return config.model_dump(mode="json", exclude=excluded)
 
 
 @dataclass(frozen=True)

@@ -107,7 +107,11 @@ def validate_native_operations(bundle) -> None:
     for resource in [*manifest.get("mysql_state_layouts", []), *manifest.get("mysql_layouts", [])]:
         layout = json.loads((bundle.snapshot_directory / resource).read_text(encoding="utf-8"))
         for entry in layout["revisions"].values():
-            statements = entry["statements"] if isinstance(entry, dict) else entry
+            statements = (
+                [*entry["statements"], *entry.get("logical_reference_indexes", [])]
+                if isinstance(entry, dict)
+                else entry
+            )
             for statement in statements:
                 if statement.startswith("@"):
                     module, separator, operation = statement[1:].partition(":")
@@ -142,12 +146,12 @@ def validate_logical_references(schema) -> None:
         raise ValueError(message)
 
 
-def validate_initialization(bundle, *, embedded_code: bool) -> None:
+def validate_initialization(bundle, *, embedded_code: bool, logical_references: bool = False) -> None:
     """Compare the installation artifact with the cumulative upgrade target."""
     from powercontext.builtin.persistence.migrations.mysql_native import Table, initialization_sql
     from powercontext.builtin.persistence.migrations.mysql_schema import MySQLSchema, _tokens
 
-    schema = MySQLSchema(bundle, embedded_code=embedded_code)
+    schema = MySQLSchema(bundle, embedded_code=embedded_code, logical_references=logical_references)
     resources = schema.native_resources.get(bundle.head, {})
     if resources.keys() != {"comments", "initialize"}:
         message = f"MySQL initialization and comment resources must be registered for {bundle.head}"
@@ -174,8 +178,8 @@ def validate_initialization(bundle, *, embedded_code: bool) -> None:
     tables = {}
     for name, sql in statements.items():
         table = Table.reflect(sql)
-        if _tokens(sql)[2] != name or table.foreign_keys or table.mode != modes.get(name, ""):
-            message = f"Unexpected table name, foreign keys or TABLE_MODE in MySQL initialization for {name}"
+        if _tokens(sql)[2] != name or table.mode != modes.get(name, ""):
+            message = f"Unexpected table name or TABLE_MODE in MySQL initialization for {name}"
             raise ValueError(message)
         expected = {"": catalog[name]["comment"], **catalog[name]["columns"]}
         if table.comments != expected or any(not text.strip() for text in table.comments.values()):
@@ -294,8 +298,9 @@ def check(root: Path, *, base_ref: str | None = None, release: bool = False):
         raise ValueError(message)
     for bundle in current.values():
         if bundle.readiness_scope == "server" and any(name.startswith("schemas/mysql-") for name in bundle.resources):
-            validate_initialization(bundle, embedded_code=False)
-            validate_initialization(bundle, embedded_code=True)
+            for logical in (False, True):
+                validate_initialization(bundle, embedded_code=False, logical_references=logical)
+                validate_initialization(bundle, embedded_code=True, logical_references=logical)
     if base_ref is not None:
         with tempfile.TemporaryDirectory(prefix="pc-schema-base-") as temporary:
             base = Path(temporary)

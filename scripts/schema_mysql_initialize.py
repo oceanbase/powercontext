@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reproduce the default MySQL installation SQL from an empty embedded seekdb."""
+"""Reproduce the shared MySQL installation SQL from an empty embedded seekdb."""
 
 from __future__ import annotations
 
@@ -82,7 +82,10 @@ def main() -> int:
     parser.add_argument("--write", action="store_true", help="Replace the generated artifact of the unpublished 000")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="pc-mysql-initialize-") as directory:
-        runner = deployment_runner(ServerSettings(database=SeekDBConfig(path=Path(directory) / "db")))
+        # The common artifact holds the logical layout. Initialization
+        # adds the registered constraints for the default native profile.
+        database = SeekDBConfig(path=Path(directory) / "db", foreign_keys="logical")
+        runner = deployment_runner(ServerSettings(database=database))
         if not isinstance(runner, MySQLMigrationRunner):
             parser.error("The default schema must use native seekdb migrations")
         head = runner.bundle.head

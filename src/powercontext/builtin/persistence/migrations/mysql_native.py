@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from graphlib import TopologicalSorter
 from typing import Any
 
 from .models import MigrationError, digest
@@ -28,6 +29,7 @@ from .mysql_schema import (
     MySQLSchema,
     _column,
     _foreign_key,
+    _foreign_key_label,
     _literal,
     _parse_table,
     _quote,
@@ -294,6 +296,41 @@ def _with_comments(name: str, ddl: str, catalog: dict[str, Any]) -> str:
     return f"CREATE TABLE {_quote(name)} (" + ", ".join(parts) + ") " + suffix + " " + _comment(catalog["comment"])
 
 
+def _native_tables(tables: dict[str, str], required: dict[str, Any]) -> dict[str, str]:
+    """Restore the target's constraints on the generated logical layout.
+
+    The lookup indexes exist only in the logical profile. Inline constraints
+    must reference tables that already exist, except for self references.
+    """
+    order: TopologicalSorter[str] = TopologicalSorter()
+    for name, ddl in tables.items():
+        order.add(name)
+        if name not in required or not required[name]["foreign_keys"]:
+            continue
+        target = required[name]
+        parts, suffix = _clauses(ddl)
+        parts = [part for part in parts if (tokens := _tokens(part))[0] != "key" or tokens[1] in target["indexes"]]
+        # Keep CHECK constraints after the other keys, as in SHOW CREATE.
+        end = next((i for i, part in enumerate(parts) if _tokens(part)[0] == "constraint"), len(parts))
+        constraints = []
+        for i, key in enumerate(target["foreign_keys"], start=1):
+            parent = key["referred_table"]
+            if parent != name:
+                order.add(name, parent)
+            local = ", ".join(map(_quote, key["columns"]))
+            remote = ", ".join(map(_quote, key["referred_columns"]))
+            # Give names to constraints so the DDL journal has stable
+            # fingerprints across backends and interrupted initialization.
+            label = _foreign_key_label(name, i)
+            constraints.append(
+                f"CONSTRAINT {label} FOREIGN KEY ({local}) REFERENCES {_quote(parent)} ({remote}) "
+                f"ON UPDATE {key['onupdate'].upper()} ON DELETE {key['ondelete'].upper()}",
+            )
+        parts[end:end] = constraints
+        tables[name] = f"CREATE TABLE {_quote(name)} (" + ", ".join(parts) + ") " + suffix
+    return {name: tables[name] for name in order.static_order()}
+
+
 def initialization_sql(schema: MySQLSchema) -> dict[str, str]:
     revision = schema.bundle.head
     tables = _resource(schema, revision, "initialize")
@@ -317,7 +354,7 @@ def initialization_sql(schema: MySQLSchema) -> dict[str, str]:
             tables[name] = _with_comments(name, statement, catalog[name])
     if tables.keys() != {*required, _CONTROL_TABLE}:
         raise MigrationError("invalid_bundle", "Native initialization does not cover the selected profile.")
-    return tables
+    return tables if schema.logical_references else _native_tables(tables, required)
 
 
 _EXTENSION = re.compile(
@@ -405,7 +442,7 @@ def fresh_operations(schema: MySQLSchema, reviewed: str | None = None) -> list[O
     for name, sql in tables.items():
         table = Table.reflect(sql)
         managed = required[name]["columns"] if name in required else ("version_num",)
-        if table.foreign_keys or not all(table.comments.get(key) for key in ["", *managed]) or _tokens(sql)[2] != name:
+        if not all(table.comments.get(key) for key in ["", *managed]) or _tokens(sql)[2] != name:
             raise MigrationError("invalid_bundle", f"Invalid final definition for {name}.")
         inventory["tables"][name] = table.layout
         operations.append(Operation(name, _without_native_defaults(sql), None, table.fingerprint()))

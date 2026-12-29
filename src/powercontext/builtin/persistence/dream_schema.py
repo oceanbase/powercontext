@@ -40,7 +40,11 @@ class DreamSchemaNotReadyError(RuntimeError):
 
 
 async def assert_dream_schema_ready(
-    engine: AsyncEngine, *, _archive_recovery: bool = False, _spawned_worker: bool = False
+    engine: AsyncEngine,
+    *,
+    logical_references: bool = False,
+    _archive_recovery: bool = False,
+    _spawned_worker: bool = False,
 ) -> bool:
     """Check before any DDL and report whether the Server owns the database."""
     async with engine.connect() as connection:
@@ -57,12 +61,19 @@ async def assert_dream_schema_ready(
         elif connection.dialect.name == "mysql":
             await begin_mysql_read_snapshot(connection)
         return await connection.run_sync(
-            check_dream_schema, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+            check_dream_schema,
+            logical_references=logical_references,
+            _archive_recovery=_archive_recovery,
+            _spawned_worker=_spawned_worker,
         )
 
 
 def check_dream_schema(
-    connection: Connection, *, _archive_recovery: bool = False, _spawned_worker: bool = False
+    connection: Connection,
+    *,
+    logical_references: bool = False,
+    _archive_recovery: bool = False,
+    _spawned_worker: bool = False,
 ) -> bool:
     inspector = inspect(connection)
     names = set(inspector.get_table_names())
@@ -70,11 +81,24 @@ def check_dream_schema(
         from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
 
         check_server_schema(
-            connection, _archive_recovery=_archive_recovery, _startup=True, _spawned_worker=_spawned_worker
+            connection,
+            logical_references=logical_references,
+            _archive_recovery=_archive_recovery,
+            _startup=True,
+            _spawned_worker=_spawned_worker,
         )
         if connection.dialect.name == "mysql":
             _check_managed_topic_recovery(connection)
         return True
+    if logical_references:
+        raise DreamSchemaNotReadyError(
+            "migration_required", "Logical references require managed Server storage initialized with db-migrate"
+        )
+    _check_unmanaged_dream_schema(inspector, names)
+    return False
+
+
+def _check_unmanaged_dream_schema(inspector: Inspector, names: set[str]) -> None:
     if names & {"pc_catalog_change_candidate_heads", "pc_catalog_change_candidate_versions"}:
         raise DreamSchemaNotReadyError("unknown_baseline", "Unpublished Catalog Change storage is unsupported")
     old = names & {"pc_artifact_candidate_heads", "pc_artifact_candidate_versions"}
@@ -103,7 +127,6 @@ def check_dream_schema(
         for index in inspector.get_indexes("pc_dream_runs")
     ):
         raise DreamSchemaNotReadyError("migration_required", "Dream deduplication index is missing")
-    return False
 
 
 def _check_managed_topic_recovery(connection: Connection) -> None:

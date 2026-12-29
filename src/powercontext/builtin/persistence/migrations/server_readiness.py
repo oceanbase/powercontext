@@ -120,9 +120,15 @@ def startup_data_validated(connection, *, embedding_profile, revision=None) -> b
 
 
 def check_server_schema(
-    connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False, _bundle=None
+    connection,
+    *,
+    logical_references: bool = False,
+    _archive_recovery=False,
+    _startup=False,
+    _spawned_worker: bool = False,
+    _bundle=None,
 ):
-    bundle = check_server_layout(connection) if _bundle is None else _bundle
+    bundle = check_server_layout(connection, logical_references=logical_references) if _bundle is None else _bundle
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
     pending_restore = connection.exec_driver_sql(
@@ -150,7 +156,7 @@ def check_server_schema(
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
-def check_server_layout(connection):
+def check_server_layout(connection, *, logical_references: bool = False):
     """Validate the exact managed layout before a registered domain repair."""
     from .deployment import server_bundle
     from .mysql_schema import MySQLSchema, mysql_inventory
@@ -191,7 +197,7 @@ def check_server_layout(connection):
         embedded_code = connection.engine.url.drivername == "mysql+aseekdb" and any(
             name.startswith("pc_code_") for name in inventory["tables"]
         )
-        schema = MySQLSchema(bundle, embedded_code=embedded_code)
+        schema = MySQLSchema(bundle, embedded_code=embedded_code, logical_references=logical_references)
         schema.verify(inventory, bundle.head)
     return bundle
 
@@ -276,7 +282,7 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
                 raise MigrationError(
                     "migration_required", "Initialize the remote database with an explicit db-migrate job."
                 )
-            bundle = check_server_layout(connection)
+            bundle = check_server_layout(connection, logical_references=database.foreign_keys == "logical")
             stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
             require_matching_embedding_profile(stored, profile)
             check_server_schema(connection, _bundle=bundle)

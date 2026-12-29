@@ -12,6 +12,9 @@ The declared target release is **1.6.4**. Public migration output maps the two s
 when present. SQLite advances to this head even when its physical layout stays unchanged. The suite checks the first
 three `v1_4_1_*` display names while retaining the original revision IDs in execution and recovery evidence.
 
+The installed-release matrix uses the default `native` foreign keys on embedded seekdb and OceanBase.
+The optional `logical` layout and a switch from `native` to `logical` at the same revision require separate validation.
+
 The `automatic_sources` policy uses `strategy: "fixed-version"` and `source_version: "1.3.0"`.
 Explicit `cases` are empty. The catalog retains twelve configurations of the 1.3.0 source across SQLite,
 embedded seekDB, and OceanBase. The target is the **actual wheel built by the shared preparation job**, not the latest published

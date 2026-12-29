@@ -119,6 +119,7 @@ class SeekDBConfig(BaseModel):
         default=DEFAULT_DATABASE,
         description="Database to create or reuse; backticks are unsupported; explicitly select test to retain legacy seekdb data",
     )
+    foreign_keys: Literal["native", "logical"] = "native"
     echo: bool = False
     pool_pre_ping: bool = True
     pool_size: int = Field(default=32, ge=1, description="Maximum reusable connections per engine")
@@ -219,11 +220,16 @@ class SeekDBProfile:
                     )
                 else:
                     await require_existing_database(engine, name=config.database)
+                logical_references = config.foreign_keys == "logical"
                 managed = await assert_dream_schema_ready(
-                    engine, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+                    engine,
+                    logical_references=logical_references,
+                    _archive_recovery=_archive_recovery,
+                    _spawned_worker=_spawned_worker,
                 )
                 if managed:
-                    database.protect_references()
+                    if logical_references:
+                        database.protect_references()
                 elif tables:
                     await prepare_topic_memory_recovery_schema(
                         engine, initialize=any(table.name == BUDGET for table in tables)

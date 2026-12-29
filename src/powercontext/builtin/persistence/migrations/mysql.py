@@ -96,6 +96,7 @@ class _Evidence(BaseModel):
     last_revision: str | None
     pending_revision: str | None = None
     adopting: bool = False
+    logical_references: bool = False
     native: _NativeProgress | None = None
     native_history: dict[str, _NativeProgress] = {}
     maintenance_window_id: str
@@ -264,12 +265,16 @@ class MySQLMigrationRunner:
         self.reviewed_sql: str | None = None
         self.external_ddl: Path | None = None
         self._vector_target: MigrationBundle | None = None
+        self._switch_references = False
         self._compatibility_objects: tuple[str, ...] = ()
         self.evidence_directory = evidence_directory.expanduser().resolve()
         self.configuration = json.loads(json.dumps(configuration or {}))
         embedded_code = self.configuration.get("embedded_code_enabled", False)
         if embedded_code and connections.config.kind != "seekdb":
             raise MigrationError("unsupported_upgrade_configuration", "Embedded Code storage requires seekDB.")
+        if connections.config.foreign_keys == "logical":
+            # Bind the mode even for direct callers without a ServerSettings snapshot.
+            self.configuration["logical_references"] = True
         self.configuration_digest = digest(self.configuration)
         if connections.config.kind == "oceanbase":
             if (
@@ -314,7 +319,11 @@ class MySQLMigrationRunner:
 
     def _load_bundle(self, bundle: MigrationBundle) -> None:
         self.bundle = bundle
-        self.schema = MySQLSchema(bundle, embedded_code=self.configuration.get("embedded_code_enabled", False))
+        self.schema = MySQLSchema(
+            bundle,
+            embedded_code=self.configuration.get("embedded_code_enabled", False),
+            logical_references=self.connections.config.foreign_keys == "logical",
+        )
         self._history_directory = (
             bundle.snapshot_directory / "mysql"
             if bundle.readiness_scope == "server"
@@ -531,6 +540,7 @@ class MySQLMigrationRunner:
         if (
             not initial.revisions
             and not initial.adopt_baseline
+            and not self._switch_references
             and self._vector_target is None
             and (previous is None or previous.state == "complete")
         ):
@@ -599,6 +609,10 @@ class MySQLMigrationRunner:
             evidence.release_checksums[target] = self.checksums[target]
             journal.write(evidence)
             current = target
+        if self._switch_references:
+            # The revision is already current. Use the same ordered operations and
+            # per-statement journal as an upgrade, without touching the version row.
+            self._execute_native(connection, current, self.bundle.head, journal, evidence, guard)
         if self._vector_target is not None:
             from .vector_enablement import NativeVectorEnablement
 
@@ -609,9 +623,11 @@ class MySQLMigrationRunner:
             transition["ddl_started"] = True
             journal.write(evidence)
             target = self._vector_target
-            NativeVectorEnablement(target, embedded_code=self.configuration.get("embedded_code_enabled", False)).apply(
-                connection, guard
-            )
+            NativeVectorEnablement(
+                target,
+                embedded_code=self.configuration.get("embedded_code_enabled", False),
+                logical_references=self.schema.logical_references,
+            ).apply(connection, guard)
             self._vector_target = None
             self._load_bundle(target)
         self.schema.verify(mysql_inventory(connection), self.bundle.head)
@@ -673,23 +689,32 @@ class MySQLMigrationRunner:
             observed[name] = Table.reflect(ddl, database).fingerprint()
         if progress is not None:
             progress.reconcile(observed)
-            if progress.revision == current and progress.completed == len(progress.operations):
+            if (
+                not self._switch_references
+                and progress.revision == current
+                and progress.completed == len(progress.operations)
+            ):
                 progress = None
         offset = progress.completed if progress is not None else 0
         if current is None:
             if inventory["views"] or inventory["triggers"]:
                 raise MigrationError("recovery_required", "Unexpected views or triggers during initialization.")
             operations = fresh_operations(self.schema, self.reviewed_sql)[offset:]
-        elif self.bundle.pending(current):
-            recovery = self.schema.recovery(inventory, current)
-            start = len(self.schema.statements(recovery.revision)) - len(recovery.pending_statements)
+        elif self._switch_references or self.bundle.pending(current):
+            if self._switch_references:
+                revision = self.bundle.head
+                start = self.schema.logical_position(inventory)
+            else:
+                recovery = self.schema.recovery(inventory, current)
+                revision = recovery.revision
+                start = len(self.schema.statements(revision)) - len(recovery.pending_statements)
             reviewed = None
             if self.reviewed_sql is not None:
                 reviewed = self.reviewed_sql.rstrip().removesuffix(";").split(";\n\n")
                 reviewed = reviewed[offset:]
             operations = upgrade_operations(
                 self.schema,
-                recovery.revision,
+                revision,
                 definitions,
                 database,
                 start,
@@ -861,6 +886,7 @@ class MySQLMigrationRunner:
         )
         selected.assert_unchanged()
         self._vector_target = None
+        self._switch_references = False
         enablement_ddl = bool(
             evidence
             and evidence.embedding_enablement
@@ -927,8 +953,13 @@ class MySQLMigrationRunner:
                     "recovery_required", "Enablement DDL requires its original target and current schema."
                 )
             NativeVectorEnablement(
-                self._vector_target, embedded_code=self.configuration.get("embedded_code_enabled", False)
+                self._vector_target,
+                embedded_code=self.configuration.get("embedded_code_enabled", False),
+                logical_references=self.schema.logical_references,
             ).position(inventory)
+            adopt = False
+        elif initialized and current == self.bundle.head and self.schema.logical_start is not None:
+            self._switch_references = self._reference_switch_required(inventory, evidence)
             adopt = False
         elif evidence is not None and not evidence.compatibility_complete:
             from .mysql_compatibility import validate_resume
@@ -983,7 +1014,8 @@ class MySQLMigrationRunner:
             not compatibility_steps
             and not enablement_ddl
             and (
-                (current is None and self.bundle.head in self.schema.native_resources)
+                self._switch_references
+                or (current is None and self.bundle.head in self.schema.native_resources)
                 or (pending and pending[0] in self.schema.native_resources)
                 or (evidence and evidence.state == "active" and evidence.native and not pending)
             )
@@ -1018,7 +1050,7 @@ class MySQLMigrationRunner:
         fingerprint = self.schema.fingerprint(inventory)
         state = (
             "migration_required"
-            if self.bundle.pending(current) or adopt or self._vector_target is not None
+            if pending or adopt or self._vector_target is not None or self._switch_references
             else "ready"
         )
         if not initialized and current is None:
@@ -1054,7 +1086,8 @@ class MySQLMigrationRunner:
             "state": state,
             "revisions": self.bundle.pending(current),
             "domain_steps": tuple(step.id for step in domain_steps)
-            + (("embedding_enablement",) if self._vector_target is not None else ()),
+            + (("embedding_enablement",) if self._vector_target is not None else ())
+            + (("logical_references",) if self._switch_references else ()),
             "domain_validators": self.bundle.domains.readiness.get(self.bundle.head, ()),
             "adopt_baseline": adopt,
             "backup_policy": backup_policy,
@@ -1080,6 +1113,36 @@ class MySQLMigrationRunner:
                 sorted(set(self.bundle.affected_objects) | set(self._compatibility_objects))
             )
         return MigrationPlan.model_validate({"plan_id": digest(fields), **fields})
+
+    def _reference_switch_required(self, inventory, evidence: _Evidence | None) -> bool:
+        """Admit a complete native layout or a journaled prefix of the one-way conversion."""
+        head = self.bundle.head
+        position = self.schema.logical_position(inventory)
+        if position == len(self.schema.statements(head)):
+            # A committed last DROP can be ahead of its journal. Reconcile it
+            # before marking this maintenance window complete.
+            if evidence and evidence.state == "complete" and not evidence.logical_references:
+                raise MigrationError("recovery_required", "Logical storage differs from the completed native layout.")
+            return bool(
+                evidence and evidence.state == "active" and evidence.source_revision == head and evidence.native
+            )
+        if self._vector_target is not None:
+            raise MigrationError(
+                "unsupported_upgrade_configuration",
+                "Switch foreign keys before enabling vector storage in a separate operation.",
+            )
+        if evidence is None:
+            raise MigrationError("recovery_required", "Switching foreign keys needs the original maintenance evidence.")
+        if evidence.state == "complete":
+            if evidence.logical_references or position != self.schema.logical_start:
+                raise MigrationError("recovery_required", "Partial foreign key changes require their original intent.")
+        elif (
+            evidence.source_revision != head
+            or not evidence.logical_references
+            or (position != self.schema.logical_start and evidence.native is None)
+        ):
+            raise MigrationError("recovery_required", "Resume the original foreign key migration.")
+        return True
 
     def _initializing(self, current: str | None, evidence: _Evidence | None) -> bool:
         return (
@@ -1131,6 +1194,10 @@ class MySQLMigrationRunner:
             if not evidence.compatibility_steps or evidence.compatibility_checksum != checksum():
                 raise MigrationError("recovery_required", "Keep the original historical conversion definitions.")
         self._validate_release_history(evidence)
+        if evidence.state == "complete" and evidence.logical_references and not self.schema.logical_references:
+            raise MigrationError(
+                "incompatible_schema", "Automatic restoration of physical foreign keys is unsupported."
+            )
         if evidence.state != "complete" and (
             evidence.bundle_checksum != self.checksum or evidence.configuration_digest != self.configuration_digest
         ):
@@ -1257,6 +1324,7 @@ class MySQLMigrationRunner:
                 state="preparing",
                 database_id=plan.database_id,
                 source_revision=plan.source_revision,
+                logical_references=self.schema.logical_references,
                 source_fingerprint=plan.schema_fingerprint,
                 bundle_checksum=self.checksum,
                 configuration_digest=self.configuration_digest,

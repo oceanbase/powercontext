@@ -22,7 +22,7 @@ The full Server framework uses two normalization checkpoints before its shared m
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
-Both source paths preserve existing references and history and reach the same managed target. Their original
+For the same configuration, both source paths preserve existing references and history and reach the same managed target. Their original
 resource checksums remain independently verifiable, including after a later registered revision is appended.
 Unmanaged historical databases are admitted by their actual storage requirements and data state, including databases
 created by early releases and evolved through several upgrades. SQL formatting, column order, independent tables and
@@ -160,11 +160,20 @@ Rehearse on a copy and use a released build containing the change for production
 
 | Scenario | Migration behavior |
 | --- | --- |
-| Existing OceanBase in MySQL mode or embedded seekdb | Add the Dream history index and 12 indexes for reference lookups, retain existing indexes and remove 32 physical foreign keys from 24 tables. The application checks references and enforces cascading or restricted deletes. Migration stops on orphaned records. |
-| New MySQL-compatible database | Create the target schema generated from the same migration chain without creating and dropping foreign keys first. The default layout has 74 business tables plus `pc_schema_revision`. Vectors add four tables, embedded Code adds three and Gateway session state adds two. Enabling all three gives 84 tables and 728 columns. |
+| Existing OceanBase in MySQL mode or embedded seekdb, `native` (default) | Add the Dream history index. Retain existing indexes and all 32 foreign keys on 24 tables. The database enforces references for all writers, including direct SQL. |
+| Existing OceanBase in MySQL mode or embedded seekdb, `logical` | Retain existing indexes, add the Dream history index and 12 lookup indexes, then drop the 32 foreign keys. Managed transactions check references and enforce cascading or restricted deletes. Migration stops on orphaned records. |
+| New MySQL-compatible database | Create the configured layout directly. Only `native` creates foreign keys. The default layout has 74 business tables plus `pc_schema_revision`. Vectors add four tables, embedded Code adds three and Gateway session state adds two. Enabling all three gives 84 tables and 728 columns. |
 | SQLite | Create the Dream history index `ix_pc_dream_operation_list` and advance the revision. Keep table definitions and native foreign keys. |
 
-On these managed MySQL-compatible databases, only writes through the application's managed transactions enforce the registered references. A direct SQL insert can leave a child row without a parent. Restrict direct writes and run `verify` after imports. Verification reports orphaned rows without deleting them. Parent lookups can add network round trips, so compare representative writes on a copy before rollout.
+**Choose the mode before planning.** On managed seekdb and OceanBase, omit the setting or use
+`POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=native` to keep foreign keys. If the deployment prohibits them,
+set `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=logical` in the environment file used with `--env-file`.
+Use the same mode for every maintenance command, Server process and SDK client. Unmanaged storage does not
+support `logical`. SQLite keeps its existing boolean `foreign_keys` option.
+
+In `logical` mode, a direct SQL insert can leave a child row without a parent. Restrict direct writes and run
+`verify` after imports. Verification reports orphaned rows without deleting them. Parent lookups can add
+network round trips, so compare representative writes on a copy before rollout.
 
 The same revision adds optional tables for vector backfill and Gateway session state when configured.
 Direct upgrades from `v1_6_4` with unchanged vector settings require no business data transfer or backfill.
@@ -183,8 +192,15 @@ include comments on every managed table and column.
 policy. Stop writers on every node, including workers and SDK clients, and disable automatic restarts. Follow
 [Backup choices](#backup-choices) to preserve the database and its maintenance evidence. Run `apply` with the latest
 plan after writes stop, then run `verify`. Resume writes on the new version only when `state=ready` and `server_ready=true`.
-For rollback, restore the pre-upgrade database and evidence together. Never drop foreign keys by hand, edit the revision
-table or run fresh installation SQL over an existing database.
+For rollback, restore the pre-upgrade database, configuration and evidence together. Never drop foreign keys by hand,
+edit the revision table or run fresh installation SQL over an existing database.
+
+**To switch from `native` to `logical` at the current revision**, stop writers and back up the database,
+configuration and evidence. Select `logical` and use the original evidence directory. Check that
+`db-migrate plan` lists `logical_references` in `domain_steps` even though the source and target revisions
+are the same. Run `apply` and `verify` as above. If you also need to enable vectors for the first time, do that separately
+after completing the switch. Startup rejects a layout that differs from the configured mode. The migrator
+cannot automatically restore foreign keys. To undo the switch, restore the pre-switch backup, configuration and evidence.
 
 ## Migration names and software versions
 
@@ -311,9 +327,9 @@ make schema-check
 The first command replays migrations and domain tasks from an empty, isolated temporary seekdb and verifies each
 step before generating the registered `schemas/mysql-initialize-000.json`. Only `--write` on an unpublished `000` can
 replace the artifact. Never edit it by hand. The second command independently replays and compares the file.
-`make schema-check` statically compares fresh and upgraded targets in 16 combinations of the default and 1.4.0
-bridge sources with vectors, embedded Code and Gateway session state each on or off. It checks columns, indexes, comments, table modes
-and logical references. Real backend upgrades still need separate acceptance.
+`make schema-check` statically compares fresh and upgraded targets in 32 combinations of two source paths
+(default and 1.4.0 bridge), both foreign key modes, vectors, embedded Code and Gateway session state.
+It checks columns, indexes, comments, table modes and relationships. Real backend upgrades still need separate acceptance.
 
 ### Transition existing schema PRs
 
@@ -576,7 +592,8 @@ service lifecycle actions. Switching the application version remains a separate 
 
 ## Review and execute MySQL DDL one statement at a time
 
-These options cover native full Server migrations to `000` on a new installation or a direct upgrade from `v1_6_4`.
+These options cover full Server migrations to `000` in both foreign key modes, including new installations,
+direct upgrades from `v1_6_4` and a switch to `logical` at the current revision.
 Earlier supported sources must follow the existing process for frozen prerequisites. SQLite keeps its existing commands.
 `plan --export-sql NEW_FILE` writes all actual pending DDL in the current plan to a new file. Each statement ends in a
 semicolon, with a blank line between statements. Use the file for review. Never run it as a batch. Choose a writable
@@ -636,7 +653,7 @@ powercontext server db-migrate apply "${db[@]}" --backup manual --backup-confirm
 
 1. `state=awaiting_ddl` and `server_ready=false` mean maintenance is incomplete. The DBA executes only the authorized statement in `step-001.sql` and waits for the database to finish.
 2. Run `plan` again with the same backup and coordination options. You may omit `--export-sql`. Use the latest `plan_id` for the next `apply` and specify a new filename such as `--external-ddl step-002.sql`. For a new installation, retain its backup policy. If you selected `--reviewed-sql`, supply the same file in each round.
-3. After the final DDL, run `plan` again, then run `apply` with `--external-ddl` once more so the migrator can verify the result, finish domain tasks and record the revision. Then run `verify`. If execution stops or the layout differs, preserve maintenance evidence and follow the recovery procedure. Never skip steps or switch execution modes.
+3. After the final DDL, run `plan` again, then run `apply` with `--external-ddl` once more so the migrator can verify the result and complete maintenance. A mode switch alone leaves the revision unchanged. Then run `verify`. If execution stops or the layout differs, preserve maintenance evidence and follow the recovery procedure. Never skip steps or switch execution modes.
 
 ## Target configuration and external evidence
 

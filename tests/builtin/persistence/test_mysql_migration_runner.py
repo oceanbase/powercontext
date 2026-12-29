@@ -1635,8 +1635,45 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
     assert not _apply(_full_server_runner(backend), policy="manual").changed
 
 
-@pytest.mark.parametrize("managed", [False, True], ids=["physical", "logical"])
-def test_mysql_managed_logical_references(backend: _BackendTarget, managed: bool) -> None:
+def test_native_foreign_keys_switch_offline_with_review_and_resume(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.migrations.mysql_native import sql_document
+
+    native = _full_server_runner(backend)
+    native.plan()
+    assert sum(sql.count("FOREIGN KEY") for sql in native.review_sql) == 32
+    assert _apply(native).changed
+    assert native.verify().state == "ready"
+
+    target = _BackendTarget(backend.config.model_copy(update={"foreign_keys": "logical"}), backend.evidence_directory)
+    logical = _full_server_runner(target)
+    plan = logical.plan(backup_policy="manual")
+    assert plan.state == "migration_required"
+    assert plan.source_revision == plan.target_revision == native.bundle.head
+    assert not plan.revisions and plan.domain_steps == ("logical_references",)
+    assert sum("DROP FOREIGN KEY" in sql for sql in logical.review_sql) == 32
+    assert sum(sql.startswith("CREATE INDEX") for sql in logical.review_sql) == 12
+    with pytest.raises(MigrationError, match="migration_required"):
+        logical.verify()
+    reviewed = sql_document(logical.review_sql)
+    logical.reviewed_sql = reviewed
+    first_drop = next(sql for sql in logical.review_sql if "DROP FOREIGN KEY" in sql)
+    _interrupt_after_ddl(logical, first_drop)
+    with pytest.raises(MigrationError, match="recovery_required"):
+        native.plan(backup_policy="manual")
+    recovery = logical.plan(backup_policy="manual")
+    assert recovery.state == "recovery_required"
+    assert sum("DROP FOREIGN KEY" in sql for sql in logical.review_sql) == 31
+    resumed = _full_server_runner(target, acknowledge_previous_run=(recovery.coordination or {}).get("pending_run_id"))
+    resumed.reviewed_sql = reviewed
+    assert _apply(resumed, policy="manual").changed
+    assert _full_server_runner(target).verify().state == "ready"
+    assert not _apply(_full_server_runner(target)).changed
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        native.plan()
+
+
+@pytest.mark.parametrize("mode", ["unmanaged", "native", "logical"])
+def test_mysql_managed_logical_references(backend: _BackendTarget, mode: str) -> None:
     from sqlalchemy import delete, insert, inspect, select, update
     from sqlalchemy.exc import IntegrityError
 
@@ -1644,7 +1681,8 @@ def test_mysql_managed_logical_references(backend: _BackendTarget, managed: bool
     from powercontext.builtin.persistence.seekdb import SeekDBProfile
     from powercontext.builtin.persistence.tables import SCOPE_CONTEXT_REFERENCES_TABLE, SCOPES_TABLE
 
-    if managed:
+    if mode != "unmanaged":
+        backend = _BackendTarget(backend.config.model_copy(update={"foreign_keys": mode}), backend.evidence_directory)
         _apply(_full_server_runner(backend), policy="manual")
 
         def extend(connection, _identity, _guard):
@@ -1670,6 +1708,17 @@ def test_mysql_managed_logical_references(backend: _BackendTarget, managed: bool
         }
 
     async def scenario():
+        if mode != "unmanaged":
+            wrong = backend.config.model_copy(update={"foreign_keys": "native" if mode == "logical" else "logical"})
+            mismatched = (
+                OceanBaseProfile.open(wrong, tables=tables, _spawned_worker=True)
+                if isinstance(wrong, OceanBaseConfig)
+                else SeekDBProfile.open(wrong, tables=tables, _spawned_worker=True)
+            )
+            with pytest.raises(MigrationError, match="incompatible_schema"):
+                async with mismatched:
+                    pytest.fail("A worker must reject the opposite reference mode before serving queries.")
+
         opened = (
             OceanBaseProfile.open(backend.config, tables=tables)
             if isinstance(backend.config, OceanBaseConfig)
@@ -1679,7 +1728,7 @@ def test_mysql_managed_logical_references(backend: _BackendTarget, managed: bool
             database = profile.database
             async with database.transaction() as connection:
                 physical = await connection.run_sync(lambda conn: inspect(conn).get_foreign_keys(links.name))
-                assert len(physical) == (0 if managed else 2)
+                assert len(physical) == (0 if mode == "logical" else 2)
                 await connection.execute(insert(scopes), [scope("owner"), scope("target")])
 
             started = asyncio.Event()
@@ -1724,7 +1773,7 @@ def test_mysql_managed_logical_references(backend: _BackendTarget, managed: bool
                 await inserting
 
     asyncio.run(scenario())
-    if managed:
+    if mode != "unmanaged":
         assert _full_server_runner(backend).verify().state == "ready"
 
 
@@ -1755,10 +1804,12 @@ def test_native_recovers_interrupted_fresh_vector_initialization(backend: _Backe
     assert runner().verify().state == "ready"
 
 
-def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarget):
+@pytest.mark.parametrize("mode", ["native", "logical"])
+def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarget, mode: str):
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
 
+    backend = _BackendTarget(backend.config.model_copy(update={"foreign_keys": mode}), backend.evidence_directory)
     original = _full_server_runner(backend)
     _apply(original, policy="skip")
     from fastapi.testclient import TestClient
@@ -1826,7 +1877,7 @@ def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarg
     assert target.verify().state == "ready"
 
     def verify(connection, _identity, _guard):
-        check_server_schema(connection)
+        check_server_schema(connection, logical_references=mode == "logical")
         definitions = {}
         mysql_inventory(connection, definitions=definitions)
         assert Table.reflect(definitions["pc_atomic_memory_current"]).comments["embedding"] == "Local vector"

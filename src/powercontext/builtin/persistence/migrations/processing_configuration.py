@@ -68,7 +68,7 @@ class ProcessingConfigurationMigrationRunner(ManagedMaintenanceRunner):
 
     @override
     def _state(self, connection: Connection, identity: BackendIdentity) -> tuple[str, bool, bool]:
-        check_server_schema(connection)
+        check_server_schema(connection, logical_references=self.logical_references)
         marker = dict(
             connection
             .execute(

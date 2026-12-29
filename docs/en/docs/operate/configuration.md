@@ -180,6 +180,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_DATABASE_URL` | user data SQLite file | SQLAlchemy async URL for SQLite or OceanBase; do not set for seekdb |
 | `POWERCONTEXT_SERVER_DATABASE_PATH` | user data `seekdb` directory | Embedded seekdb path; used only when `DATABASE_KIND=seekdb` |
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB database name; explicitly set `test` to retain legacy data |
+| `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS` | `native` (seekdb, OceanBase), `true` (SQLite) | Managed seekdb and OceanBase keep database constraints by default. Choose `logical` only where foreign keys are prohibited. Switching an existing database requires [offline migration](database-migrations.md). SQLite accepts a boolean. |
 | `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | Maximum connections each OceanBase or seekDB engine keeps for reuse (positive integer) |
 | `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | Additional connections each engine may open when its pool is full (nonnegative integer) |
 | `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | Seconds to wait for a free OceanBase or seekDB connection when all slots are busy (positive, finite, fractional seconds allowed) |
@@ -647,7 +648,7 @@ The table assumes the default `global` Supervisor mode. In `dedicated` mode each
 
 With several processes, start them all from one environment file, so that they share these settings:
 
-- **Database.** `DATABASE_KIND=oceanbase` and the same `DATABASE_URL`. Before the first start, prepare the database and
+- **Database.** `DATABASE_KIND=oceanbase` with the same `DATABASE_URL` and `DATABASE_FOREIGN_KEYS`. Before the first start, prepare the database and
   run `server db-migrate` with this file; see [Use OceanBase](../get-started/install-and-run.md#use-oceanbase).
 - **Processing configuration.** `db-migrate` records the Supervisor mode and the processing Families. Each process
   compares its own with that record at startup and stops with `Processing configuration differs from the completed

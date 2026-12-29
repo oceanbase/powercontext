@@ -883,10 +883,11 @@ def test_portable_integrity_queries_reject_preexisting_invalid_rows(schema: MySQ
 
 
 def test_server_checks_orphans_after_physical_keys_drop_before_and_after_stamp(
-    server_schema: MySQLSchema, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from powercontext.builtin.persistence.migrations import mysql_schema
 
+    server_schema = MySQLSchema(server_bundle(), logical_references=True)
     source = "v1_6_4"
     target = server_schema.bundle.pending(source)[0]
     inventory = server_schema.required(target)

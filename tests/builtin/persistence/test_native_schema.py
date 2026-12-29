@@ -88,10 +88,13 @@ def schema():
     return MySQLSchema(server_bundle())
 
 
-def test_reviewed_columns_are_appended_only_to_the_requested_table(schema):
+@pytest.mark.parametrize("logical", [False, True])
+def test_reviewed_columns_are_appended_only_to_the_requested_table(logical):
+    schema = MySQLSchema(server_bundle(), logical_references=logical)
     registered = fresh_operations(schema)
     ddl = sql_document(tuple(op.sql for op in registered))
-    assert "FOREIGN KEY" not in ddl and "TABLE_MODE = 'EXTREME'" in ddl
+    assert ddl.count("FOREIGN KEY") == (0 if logical else 32)
+    assert "TABLE_MODE = 'EXTREME'" in ddl
     edited = _reviewed(ddl, "created_by VARCHAR(16), created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)")
     modified = fresh_operations(schema, edited)
     assert [op.table for op, old in zip(modified, registered, strict=True) if op != old] == ["pc_scopes"]
@@ -117,7 +120,8 @@ def test_reviewed_sql_cannot_change_constraints_or_execute_other_statements(sche
         fresh_operations(schema, _reviewed(ddl, extra))
 
 
-def test_local_index_name_cannot_satisfy_a_pending_change(schema):
+def test_local_index_name_cannot_satisfy_a_pending_change():
+    schema = MySQLSchema(server_bundle(), logical_references=True)
     source = schema.revisions[-2]
     inventory = schema.required(source)
     name = "ix_pc_scopes_parent"

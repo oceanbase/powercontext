@@ -170,9 +170,11 @@ class MySQLSchema:
     """Validate source, intermediate and post-DDL shapes from frozen resources."""
 
     def __init__(  # noqa: C901 -- Keep ordered admission checks with their operation.
-        self, bundle: MigrationBundle, *, embedded_code: bool = False
+        self, bundle: MigrationBundle, *, embedded_code: bool = False, logical_references: bool = False
     ) -> None:
         self.bundle = bundle
+        self.logical_references = logical_references
+        self.logical_start: int | None = None
         self.revisions = bundle.revisions
         manifest = json.loads((bundle.snapshot_directory / "manifest.json").read_text())
         self.optional_table_options = {}
@@ -316,6 +318,12 @@ class MySQLSchema:
                                 self._removed_columns.setdefault(name, set()).update(removed)
                         inventory["tables"][name] = table
                 prefixes.append(_layout_snapshot(inventory))
+            # The shared prefix is also the complete native layout at this
+            # revision. Derive the optional steps from that exact layout.
+            if self.logical_references and "logical_reference_indexes" in entry:
+                if revision == self.bundle.head:
+                    self.logical_start = len(selected)
+                _append_logical_steps(inventory, entry["logical_reference_indexes"], selected, prefixes)
             self._statements[revision] = tuple(selected)
             self._prefixes[revision] = prefixes
             self._schemas[revision] = _layout_snapshot(inventory)
@@ -556,12 +564,26 @@ class MySQLSchema:
         if not pending:
             raise MigrationError("incompatible_schema", "There is no registered next MySQL revision to recover.")
         target = pending[0]
-        for position in reversed(range(len(self._prefixes[target]))):
-            expected = self._prefixes[target][position]
-            if self._matches(inventory, expected):
-                while position > 0 and self._prefixes[target][position] == self._prefixes[target][position - 1]:
+        position = self._prefix_position(inventory, target, 0)
+        return MySQLRecovery(target, self._statements[target][position:])
+
+    def logical_position(self, inventory: dict[str, Any]) -> int:
+        """Recognize native, partial and logical layouts at the current revision.
+
+        As with revision recovery, the caller must check the original journal
+        before accepting a partial state.
+        """
+        if self.logical_start is None:
+            raise MigrationError("incompatible_schema", "No logical reference transition at this revision.")
+        return self._prefix_position(_business_inventory(inventory), self.bundle.head, self.logical_start)
+
+    def _prefix_position(self, inventory: dict[str, Any], target: str, start: int) -> int:
+        states = self._prefixes[target]
+        for position in reversed(range(start, len(states))):
+            if self._matches(inventory, states[position]):
+                while position > start and states[position] == states[position - 1]:
                     position -= 1
-                return MySQLRecovery(target, self._statements[target][position:])
+                return position
         raise MigrationError("incompatible_schema", "Actual MySQL schema is not a controlled next-revision DDL state.")
 
     def validate_data(self, connection: Connection, revision: str) -> None:
@@ -611,6 +633,36 @@ class MySQLSchema:
                 ).first()
                 if violation is not None:
                     raise MigrationError("data_integrity_error", "Existing rows violate a registered foreign key.")
+
+
+def _foreign_key_label(name: str, position: int) -> str:
+    return _quote(f"fk_{name}_{position}")
+
+
+def _append_logical_steps(
+    inventory: dict[str, Any], indexes: list[str], statements: list[str], prefixes: list[dict[str, Any]]
+) -> None:
+    """Keep one immutable recovery prefix per lookup index and foreign key."""
+    tables = inventory["tables"]
+    for statement in indexes:
+        tokens = _tokens(statement)
+        if tokens[:2] != ["create", "index"] or tokens[3:4] != ["on"] or tokens[4] not in tables:
+            raise MigrationError("invalid_bundle", "Invalid logical reference index.")
+        name = tokens[4]
+        table = tables[name]
+        tables[name] = {**table, "indexes": table["indexes"].copy()}
+        _apply_statement(inventory, statement)
+        statements.append(statement)
+        prefixes.append(_layout_snapshot(inventory))
+
+    # The frozen layout fixes key order. The planner resolves each semantic
+    # removal against the actual local constraint name before exporting SQL.
+    for name in sorted(tables):
+        keys = tables[name]["foreign_keys"]
+        for position in range(1, len(keys) + 1):
+            tables[name] = {**tables[name], "foreign_keys": keys[position:]}
+            statements.append(f"ALTER TABLE {_quote(name)} DROP FOREIGN KEY {_foreign_key_label(name, position)}")
+            prefixes.append(_layout_snapshot(inventory))
 
 
 def _layout_snapshot(inventory: dict[str, Any]) -> dict[str, Any]:

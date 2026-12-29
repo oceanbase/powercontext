@@ -9,13 +9,15 @@ description: "Which tables change, how to upgrade existing databases with writes
 
 # Summary
 
-This proposal follows the versioning model in [RFC 1771](1771-unified-database-migrations.md). **All deployments on the same backend share one set of core table definitions and one upgrade chain.** On MySQL-compatible backends, PowerContext adds missing comments, moves referential integrity enforcement into the application and migration checks, and preserves the precision of existing business timestamps. DBAs can add audit columns that allow normal writes. Existing databases reach the target schema through one explicit upgrade. Fresh installs use initialization SQL generated from that same schema. Maintainers define each subsequent change once, and release checks verify that both paths produce equivalent results.
+This proposal follows [RFC 1771](1771-unified-database-migrations.md). **Managed seekdb and OceanBase databases keep native foreign keys by default.** Deployments that prohibit foreign keys can opt into application checks. Both modes use one migration chain, add missing comments, preserve business timestamp precision and allow compatible audit columns. Maintainers define each business change once. Release checks compare fresh installations and upgrades under the same configuration.
 
 # Motivation
 
 Consider a deployment that prohibits foreign keys and requires comments on every table and column. Business tables must also record who created and last modified each row, and when, with millisecond precision. A DBA can get the SQL through review only to find that the application rejects the database at restart or during the next upgrade. Disabling all checks could let the application run with missing unique constraints, incorrect column precision, or an incomplete migration.
 
-A ban on foreign keys blocks approval of the generated DDL. Removing constraints manually also conflicts with the registered schema at startup. These are deployment constraints. We have no evidence that native foreign keys are a performance bottleneck or that PowerContext needs application-level sharding. SQL export, DBA execution, compatible extension columns and a single migration chain can all work with native foreign keys. The separate decision in this proposal is to use one physical target for all managed MySQL-compatible deployments, including those that prohibit foreign keys. This makes every such deployment pay for application checks. SQLite retains its native constraints.
+A ban on foreign keys blocks DDL approval. Manually removing constraints breaks startup validation. SQL review, DBA execution and compatible extensions all work with native foreign keys, which protect direct SQL writes as well as application writes. Only deployments that need to remove these constraints should pay for extra application queries.
+
+In an [OceanBase 4.3.5.6 comparison](https://github.com/oceanbase/powercontext/pull/3482#issuecomment-8177274796), median transaction time for creating a Scope with references was 15.20 ms with native foreign keys and 28.91 ms with application checks. Deleting a Scope with one cascading reference took 12.03 ms and 50.29 ms respectively. Each operation had 360 observations per configuration across six execution orders. These measurements cover repository transactions in that workload. They do not predict end-to-end latency.
 
 A worker rebuilding a search index cannot identify the author of a memory. Use Sources, Artifact revisions and access audit events to explain provenance and actions. A deployment adding audit columns defines whose identity they record. Choose the precision of each new timestamp from its ordering, lease or audit requirements.
 
@@ -27,11 +29,13 @@ Suppose a DBA adds four nullable audit columns to `pc_scopes`. When the next rel
 
 | Scenario | Operator action | Completion criteria |
 | --- | --- | --- |
-| Managed seekdb or OceanBase database from a released version | Run the standard Server migration once during maintenance. Apply the same change even if the database has no DBA extensions | All databases on the same backend reach the same target revision and retain existing data and compatible extensions |
+| Managed seekdb or OceanBase database from a released version | Run the standard Server migration once during maintenance. Keep the default `native` mode unless the deployment prohibits foreign keys | Reach the shared revision with the configured constraints, original data and compatible extensions |
 | Fresh OceanBase database | Have the DBA review the target release’s table creation SQL and run the initialization job on an empty database | Startup requires initialized business configuration, successful validation, and a recorded revision |
 | Fresh embedded seekdb database | Local initialization acquires the lock and uses the same SQL generation process | Users have no historical table creation scripts to run individually |
 | SQLite | Keep the existing migration entry point and native SQLite constraints | Preserve the same logical revision and business behavior without rebuilding SQLite tables for MySQL comment or foreign key policies |
 | Manually modified database | Use the target release to inspect the actual schema in read-only mode and distinguish supported extensions from unknown changes | Allow writes only after determining how to handle every difference |
+
+For managed seekdb and OceanBase, set `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=logical` in the deployment environment file to use application checks. Omitting the setting selects `native`. Use the same mode for migration, Server processes and SDK clients. SQLite keeps native constraints.
 
 This document describes proposed behavior. See the [database migration guide](../docs/operate/database-migrations.md) for current release support and maintenance requirements. The scope covers managed Server storage, including SDK access to the same database. Support for independent third-party storage, revision chains for partial recovery tools, and arbitrary MySQL instances remains unchanged.
 
@@ -42,7 +46,7 @@ The inventory uses the [PowerContext 1.6.4 migration resources](https://github.c
 | Object | Scope | Common change | Effect on existing data |
 | --- | --- | --- | --- |
 | Default managed tables | 74 tables and 663 columns, including 2 tables retained for Dream history | Provide meaningful comments for every table and column. Preserve existing nonempty comments | No business data backfill. Retained tables keep their contents and identities |
-| Foreign keys | 24 child tables and 32 relationships, with 27 distinct tables across both sides | Retain existing indexes, add 12 indexes for reference lookups and drop physical foreign keys after the application takes over enforcement. Of these relationships, 14 cascade deletes, 18 restrict deletes, and all restrict parent key updates | Check for orphaned records during migration without triggering business deletes or automatically repairing inconsistent data |
+| Foreign keys | 24 child tables and 32 relationships, with 27 distinct tables across both sides | `native` retains all 32 constraints. Only `logical` adds 12 lookup indexes and drops the constraints. Both preserve existing indexes, 14 cascading deletes, 18 restricted deletes and restrictions on all parent key updates | Check for orphaned records during migration without triggering business deletes or automatically repairing inconsistent data |
 | Business timestamps | 10 tables with 17 `DATETIME` columns and 9 tables with 13 `DATETIME(6)` columns | Preserve all existing precision. An optional audit timestamp may use `DATETIME(3)` when milliseconds suffice | No timestamp conversion. Existing sort order, lease boundaries, and archived values stay intact |
 | Four audit fields | Of the 74 default tables, 10 already use a subset of `created_by`, `created_at`, `updated_by` and `updated_at` | DBAs check existing column semantics and add extensions to applicable tables only. No bulk addition of four columns | Leave unknown historical values null. Never substitute the upgrade time or current account for historical facts |
 | Revision control table | Count `pc_schema_revision(version_num)` separately | Add table and column comments, retain the single-column primary key and revision semantics, and prohibit extra columns and triggers | Only the migration runner advances the revision |
@@ -111,7 +115,7 @@ For example, Topic Memory uses `pc_topic_memory_revision_publications.published_
 
 ## 3. How to upgrade an existing database
 
-Consider multiple nodes sharing an OceanBase database in MySQL mode. Use the target release containing the proposed changes and keep the original configuration and external evidence directory. The commands below use the existing CLI. Replace `PLAN_ID` with the value returned by the current plan.
+Consider multiple nodes sharing an OceanBase database in MySQL mode. Use the target release and the original external evidence directory. Keep the current configuration in `oceanbase.env` for a standard upgrade. To remove native foreign keys, set `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=logical` before planning. Replace `PLAN_ID` with the value returned by the current plan.
 
 1. Rehearse on a copy. Record row counts per table, DDL execution times, lock waits, temporary space and recovery time. Estimate backup space for the database and maintenance evidence separately from the additional space used by DDL. Maintenance can take a long time even without a business data backfill.
 2. Stop the API, background processes, schedulers, SDK clients writing directly to the database, and all other writers. Pause automatic restarts. Designate one maintenance host and run the migration once for the entire shared database.
@@ -128,15 +132,17 @@ powercontext server db-migrate verify --env-file oceanbase.env \
   --evidence-dir /var/lib/powercontext/migration-state --lock-coordination single-host
 ```
 
+**Switching at the current revision.** A database already at the target revision with native foreign keys can use the same offline procedure to switch to `logical`. The revision stays unchanged. Complete this operation before enabling vectors for the first time. Restart with the verified mode. Setting the option back to `native` cannot recreate the constraints. To undo the switch, restore the pre-switch backup, configuration and evidence.
+
 Keep compatible extensions in place. A database with missing foreign keys required by its source revision, manually changed timestamp precision, or missing maintenance evidence cannot automatically qualify as upgraded. Use the original backup and change records to restore a registered state. Stop if you cannot establish the source state. Earlier supported releases follow the frozen prerequisite steps before applying the same new revision. If historical steps violate local DDL review rules, obtain approval before executing them. Never use the empty-database initialization script to overwrite an existing database.
 
-For new installations and direct upgrades from `v1_6_4`, use `plan --export-sql NEW_FILE` to review all pending DDL. If the DBA must execute it, use `apply --external-ddl NEW_FILE` to authorize one statement at a time. After each `awaiting_ddl` response, the DBA runs the statement in that file. Wait for it to finish, then plan again and continue with a new file. After the last statement, plan and run `apply` once more to verify the result and record the revision. Keep writers stopped throughout. This mode cannot be combined with `--manage-service`. See the [Database migration guide](../docs/operate/database-migrations.md).
+For new installations, direct upgrades from `v1_6_4` and switches to `logical` at the current revision, use `plan --export-sql NEW_FILE` to review pending DDL. If the DBA must execute it, use `apply --external-ddl NEW_FILE` to authorize one statement at a time. After each `awaiting_ddl` response, the DBA runs the statement in that file. Wait for it to finish, then plan again and continue with a new file. After the last statement, plan and run `apply` once more to verify the result and complete maintenance. Keep writers stopped throughout. This mode cannot be combined with `--manage-service`. See the [database migration guide](../docs/operate/database-migrations.md).
 
 When enabling vectors for the first time on an existing full-text database, the migrator also creates vector storage. The runtime backfills historical vectors. This operation does not support `--export-sql`, `--reviewed-sql` or `--external-ddl`. If the DBA must approve each upgrade statement, complete the upgrade with the full-text configuration first and schedule vector enablement separately.
 
 ### Interruption and rollback
 
-DDL on MySQL-compatible backends may have committed before an interruption. Suppose the process exits after dropping foreign key 9. Recovery must match the intent recorded before execution, the database identity, the observed result of step 9 in the plan, and the remaining constraints. After confirming that remote operations have ended, follow the [interruption recovery procedure](../docs/operate/database-migrations.md) to replan and resume on the original maintenance host. If someone also dropped foreign key 10 manually without a corresponding intent, stop.
+DDL on MySQL-compatible backends may have committed before an interruption. Suppose the process exits after dropping the ninth foreign key in a `logical` migration. Recovery must match the recorded intent, database identity, result of that operation and remaining constraints. After confirming that remote operations have ended, follow the [interruption recovery procedure](../docs/operate/database-migrations.md) to replan and resume on the original maintenance host with the same mode. If someone also dropped the tenth foreign key without a corresponding intent, stop.
 
 Repeating a completed upgrade returns `changed=false`. On failure, keep writes paused and the original recovery point intact. Never edit the revision manually or revert the application binary alone. To roll back, restore the database, configuration, and maintenance evidence from the same point in time, then verify with the matching old release before resuming writes. If the upgraded application has already accepted writes, reconcile changes since the backup first to avoid overwriting new data.
 
@@ -182,7 +188,7 @@ If review rules require all four columns in the initial `CREATE TABLE`, the DBA 
 
 ## 1. Define each change once for both installation paths
 
-**A single migration chain has one logical revision history and one incremental definition per backend for each logical change.** SQLite and MySQL-compatible backends retain their own dialect entry points. Registered historical sources, vector profiles and Code configurations share the same target revision. Standard and enterprise deployments follow the same revision history.
+**A single migration chain has one logical revision history and one incremental definition per backend for each business change.** SQLite and MySQL-compatible backends retain their own dialect entry points. Both foreign key modes, registered historical sources, vector profiles and Code configurations share the same target revision. Only the selected mode determines whether to include lookup indexes and foreign key removal in the plan.
 
 | Artifact | Maintainer | Purpose |
 | --- | --- | --- |
@@ -194,7 +200,7 @@ If review rules require all four columns in the initial `CREATE TABLE`, the DBA 
 ### Contributor workflow
 
 1. Start from the latest frozen revision. The first schema change creates the shared `server_resources/versions/000.py` and `server_resources/mysql/versions/000.py`. Subsequent changes update the same draft using the existing SQL, snapshot, domain task and source registration mechanisms. Paths are relative to `src/powercontext/builtin/persistence/migrations/`.
-2. All supported source paths must yield the same target schema. The author also checks SQLite fingerprints, MySQL intermediate states, vector and Code layouts and the storage compatibility rationale. Published scripts and dependencies remain unchanged. Relaxing comment parsing alone requires no empty revision if storage stays unchanged.
+2. For each configuration, all supported source paths must yield the same target schema. Check SQLite fingerprints, MySQL intermediate states, both foreign key modes, vector and Code layouts and the storage compatibility rationale. Published scripts and dependencies remain unchanged. Relaxing comment parsing alone requires no empty revision if storage stays unchanged.
 3. Generate and check installation SQL from the shared `000` before freezing. At release time, run `make version-bump`, `make schema-freeze` and `make release-check` in that order, passing `VERSION=X.Y.Z` to each. The freeze tool renames registered resources and verifies frozen history. Only released versions qualify as upgrade sources.
 4. Inspect the actual schema and domain state after a clean install and a real upgrade, then compare the managed portions. Block release if the generated SQL drifts, a new column is missing or a deployment gains a separate revision chain.
 
@@ -208,22 +214,24 @@ uv run --locked --extra seekdb python scripts/schema_mysql_initialize.py
 make schema-check
 ```
 
-The first command generates the registered `schemas/mysql-initialize-000.json`. Only an unpublished `000` can be updated. The second command replays migrations again and compares the generated file. Vectors, embedded Code and Gateway session state use their registered profile definitions. `make schema-check` statically checks the 16 combinations of the default and 1.4.0 bridge sources with vectors, Code and Gateway session state each on or off. It compares managed columns, indexes, table modes, comments and logical references. Live database upgrades and recovery still need separate acceptance.
+The first command generates the shared `schemas/mysql-initialize-000.json` from the `logical` layout. For a `native` installation, the runner omits the 12 additional indexes and includes the registered foreign keys. Only an unpublished `000` can be updated. The second command replays migrations again and compares the generated file. `make schema-check` compares 32 combinations of two source paths (default and 1.4.0 bridge), two foreign key modes, vectors, embedded Code and Gateway session state. It checks managed columns, indexes, table modes, comments and relationships. Live database upgrades and recovery still need separate acceptance.
 
 ### Why a new database can skip historical DDL
 
 The [current MySQL runner](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.4/src/powercontext/builtin/persistence/migrations/mysql.py) applies and verifies each revision in sequence. Some earlier steps create foreign keys that later steps look up by name and drop. A policy that prohibits foreign keys can block the first table creation on an empty database even if the last step would remove them.
 
-We propose an empty-database initialization path within the existing `db-migrate` maintenance workflow. The runner uses table definitions captured from a real database replay and includes the optional objects for enabled profiles. Planning fixes deployment-specific values such as vector dimensions according to the registered configuration. Concatenating historical SQL, stripping foreign keys through text substitution and using ORM auto-creation in place of migration are all prohibited.
+The `db-migrate` workflow uses the replayed table definitions and registered relationships to generate the selected layout directly. In `native` mode, it creates parent tables before their children and includes foreign keys. In `logical` mode, it creates the lookup indexes without first creating foreign keys. Both modes include the optional objects for the enabled profiles. Planning fixes deployment-specific values such as vector dimensions. Never concatenate historical SQL, edit constraints with text substitution or rely on ORM auto-creation.
 
 1. Generate an initialization plan only after confirming the target is empty and no maintenance operation remains unfinished. Bind the plan to the database identity, release version, configuration and digest of the actual SQL. Databases with existing business objects follow the usual identification process.
 2. Keep the maintenance lock throughout the operation. Automated execution and DBA change tickets use the same plan. Before each automated or external DDL statement, durably record its intent, statement digest and expected before and after states outside the database. Check the live result before authorizing the next statement. The pending revision alone is insufficient for recovery. Resume only from confirmed steps of the same operation. Reject partially initialized databases of unknown origin.
 3. After table creation, verify the complete schema and check for unexpected business data. Register a retryable empty-database initialization task on the target revision. Reuse domain logic to write the Processing configuration, initial authorization revision, search projection versions, Topic retrieval shape and applicable vector profile. Check each item for missing or duplicate entries and configuration conflicts. Never assume that intermediate records from older revisions exist.
 4. After the last DDL statement, write initial data, verify logical relationships and domain state, and register `pc_schema_revision` in one data transaction. After commit, record checksums and external completion evidence compatible with future upgrades, identifying the empty-database initialization path. After an interruption before commit, recheck the created schema and retry the transaction. If the commit succeeded but evidence is incomplete, match the original intent and revalidate the revision and data before completing the evidence. Never initialize twice or edit the revision manually. Later upgrades use the same incremental chain.
 
-## 2. One-time changes to existing foreign keys and comments
+## 2. Foreign key modes and existing comments
 
-### Preserving write and delete behavior with logical relationships
+### Preserving write and delete behavior in `logical` mode
+
+In `native` mode, the database enforces references and the application skips its additional parent lookups. In `logical` mode, PowerContext enforces the following rules inside managed transactions.
 
 The new revision extracts the 32 relationships from the prior layout for review and freezes each set of child and parent columns, null handling, and update and delete actions. Future changes register new relationships alongside the business changes. Migration checks use this list so that the [current validator](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.4/src/powercontext/builtin/persistence/migrations/mysql_schema.py) can still check references after physical foreign keys disappear. The relationship definitions ship with the package and require no new database table.
 
@@ -235,13 +243,13 @@ The new revision extracts the 32 relationships from the prior layout for review 
 ### Migration execution order
 
 1. Preflight all pending changes. Record each constraint’s structural identity and actual name. Check indexes for finding child rows, extension dependencies and available space. Inspect automatically generated foreign key indexes. Where necessary, register and create a regular index for child lookups first. Never infer an index’s role from its name or drop it automatically with the constraint.
-2. Release the revision that removes foreign keys only after application writes, restricted deletes, cascades and offline checks pass acceptance tests. Uniquely identify each constraint by its child and parent column groups and actions. Drop constraints one at a time and verify those remaining. Stop if a name is ambiguous.
+2. For a transition to `logical`, add the 12 lookup indexes first. Identify each constraint by its child and parent column groups and actions. Drop constraints one at a time and verify those remaining. Stop if a name is ambiguous. In `native` mode, skip both the additional indexes and constraint removal.
 3. Use registered definitions to fill in missing table and column comments. When restating a column definition, preserve its type, precision, character set, collation, default, nullability and other attributes. Compare the schema before and after the change to detect unintended column changes. Skip both non-null `embedding` columns in existing Topic vector tables, preserving their definitions and comments.
-4. Advance the revision only after verifying the target schema, preservation of extensions and domain data. Record digests of the statements actually executed and the expected result of each step. Even when routine validation ignores comment text, recovery must verify that comments were written before marking those steps complete.
+4. Verify the target schema, preservation of extensions and domain data before completing maintenance. Advance the revision only for a version upgrade. A mode switch at the same revision still requires evidence for each statement and its expected result. Even when routine validation ignores comment text, recovery must verify that comments were written before marking those steps complete.
 
 ## 3. Startup checks and extension boundaries
 
-Startup, `plan`, `apply`, `verify` and interruption recovery share the same schema comparison rules. Normal startup inspects existing databases in read-only mode and never repairs them. Keep the full observed schema for recovery and diagnostics. Compare its managed subset with the target definition.
+Startup, `plan`, `apply`, `verify` and interruption recovery share the same schema comparison rules. Normal startup inspects existing databases in read-only mode and never repairs them. A matching revision alone is insufficient. Startup requires all registered foreign keys in `native` mode and the registered lookup indexes with no physical foreign keys in `logical` mode. Keep the full observed schema for recovery and diagnostics. Compare its managed subset with the configured target.
 
 | Object | Allowed differences | Reject |
 | --- | --- | --- |
@@ -269,9 +277,10 @@ Implement comment parsing, extension preservation and conflict detection first. 
 
 | Scenario | Required evidence |
 | --- | --- |
-| Fresh install and upgrade from a released version | Compare schemas, initialization invariants and relationship rules on real seekdb and OceanBase in MySQL mode under matching configurations. Cover supported sources, vectors on and off and applicable Code settings. Pass existing SQLite upgrade tests |
+| Fresh install and upgrade from a released version | Compare schemas, initialization invariants and relationship rules on real seekdb and OceanBase in MySQL mode under matching configurations. Cover both foreign key modes, supported sources, vectors on and off and applicable Code settings. Pass existing SQLite upgrade tests |
+| Mode switch at the same revision | Change `native` to `logical` offline, interrupt after a constraint drop, resume and verify. Check that the revision stays unchanged, a repeat has no effect, and startup rejects a mismatched configuration. Reject automatic reversal |
 | Two successive changes | Create the example table, populate one database with four audit columns and leave another without them, then add the business column. Use the same release resources. Verify all old values, new reads and writes, restart and a later upgrade |
-| Conflicts and recovery | Detect name collisions, unknown defaults, unexpected remaining foreign keys and local index dependencies before writes. Interrupt after DDL commits, during initialization registration and during comment changes. Verify safe recovery or explicit refusal |
+| Conflicts and recovery | Detect name collisions, unknown defaults, foreign keys inconsistent with the configured mode and local index dependencies before writes. Interrupt after DDL commits, during initialization registration and during comment changes. Verify safe recovery or explicit refusal |
 | Referential integrity | Cover all 32 relationships, null references, self-references and multilevel cascades. Race child insertion against parent deletion and verify rollback, orphan detection and restricted deletes |
 | Historical data | Compare Scopes, Artifact revisions, timestamp precision, pagination, queues and retrieval results before and after upgrade. Read old vectors and preserve original business identities |
 | Runtime cost | Compare identical Source-linked memory writes with native foreign keys and application checks on the same backend. Alternate the order, verify orphan rejection in both cases and report SQL counts and median and p95 transaction latency. Test concurrent writes separately |
@@ -279,11 +288,12 @@ Implement comment parsing, extension preservation and conflict detection first. 
 
 # Drawbacks
 
-Existing deployments without extensions also need a maintenance window. Removing database foreign keys puts more concurrency control responsibilities on the application and requires verification of every write path. The cost of commenting all tables, finding referencing rows and rebuilding tables depends on the backend and data volume. A single upgrade chain still needs testing across supported configurations and extension combinations.
+Existing deployments without extensions also need a maintenance window. Deployments choosing `logical` take on application concurrency checks, additional queries and restrictions on direct SQL. The cost of commenting all tables, finding referencing rows and rebuilding tables depends on the backend and data volume. A single upgrade chain still needs testing across supported configurations and extension combinations.
 
 # Rationale and alternatives
 
-- **Retain native foreign keys and seek an exception**. This keeps database enforcement for all writers and avoids application lookups. Deployments with a strict prohibition still cannot install the schema. Whether to accept that limitation should be weighed against the extra cost for every managed writer.
+- **Require native foreign keys everywhere.** Database enforcement covers every writer, but deployments that prohibit foreign keys need an exception before they can install PowerContext.
+- **Remove foreign keys everywhere.** All managed deployments would incur extra queries and lose database protection for direct SQL writes.
 - **Copy vector tables to add missing comments**. This provides full comment coverage on existing installations. Rewriting every vector and rebuilding the indexes costs too much for a metadata-only change.
 - **Separate migrations per deployment type**. Each new table, data repair and recovery operation would require checking two histories, increasing the chance of omissions.
 - **Relax startup checks alone**. Table creation reviews and subsequent upgrades could still fail. Data would lose protection when physical foreign keys disappear.

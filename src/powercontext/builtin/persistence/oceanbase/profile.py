@@ -141,6 +141,7 @@ class OceanBaseConfig(BaseModel):
             description="Official async OceanBase URL; an omitted database selects powercontext; database names cannot contain backticks",
         ),
     ]
+    foreign_keys: Literal["native", "logical"] = "native"
     echo: bool = False
     pool_pre_ping: bool = True
     pool_size: int = Field(default=32, ge=1, description="Maximum reusable connections per engine")
@@ -223,6 +224,7 @@ class OceanBaseProfile:
                 await require_existing_database(engine, name=name)
             async with _initialized_profile(
                 cls(database=database, tables=tables),
+                logical_references=config.foreign_keys == "logical",
                 _archive_recovery=_archive_recovery,
                 _spawned_worker=_spawned_worker,
             ) as profile:
@@ -277,16 +279,24 @@ def _create_engine(config: OceanBaseConfig, url: URL) -> AsyncEngine:
 
 @asynccontextmanager
 async def _initialized_profile(
-    profile: OceanBaseProfile, *, _archive_recovery: bool = False, _spawned_worker: bool = False
+    profile: OceanBaseProfile,
+    *,
+    logical_references: bool = False,
+    _archive_recovery: bool = False,
+    _spawned_worker: bool = False,
 ) -> AsyncIterator[OceanBaseProfile]:
     try:
         async with profile.database.transaction() as connection:
             await _require_mysql_tenant(connection)
         managed = await assert_dream_schema_ready(
-            profile.database.engine, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+            profile.database.engine,
+            logical_references=logical_references,
+            _archive_recovery=_archive_recovery,
+            _spawned_worker=_spawned_worker,
         )
         if managed:
-            profile.database.protect_references()
+            if logical_references:
+                profile.database.protect_references()
         elif profile.tables:
             await prepare_topic_memory_recovery_schema(
                 profile.database.engine, initialize=any(table.name == BUDGET for table in profile.tables)
