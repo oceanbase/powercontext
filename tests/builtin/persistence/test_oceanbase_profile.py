@@ -145,6 +145,7 @@ class _Engine:
         "mysql+aiomysql://root:secret@127.0.0.1:2881/powercontext?charset=utf8mb4",
         "postgresql+asyncpg://root:secret@127.0.0.1:2881/powercontext?charset=utf8mb4",
         "mysql+aoceanbase://root:secret@127.0.0.1/powercontext?charset=utf8mb4",
+        "mysql+aoceanbase://root:secret@127.0.0.1:0/powercontext?charset=utf8mb4&unix_socket=/tmp/mysql.sock",
         "mysql+aoceanbase://root:secret@127.0.0.1:2881/powercontext",
     ],
 )

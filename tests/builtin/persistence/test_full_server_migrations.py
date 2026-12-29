@@ -101,6 +101,58 @@ def test_server_startup_retries_only_uncommitted_revisions_without_a_backup(sour
     assert source.database.read_bytes() == before
 
 
+def test_startup_reuses_only_unchanged_sqlite_checks_between_revisions(source, monkeypatch):
+    from powercontext.service import startup_progress
+
+    runner = SQLiteMigrationRunner(source.database, source.bundle, configuration=source.configuration, startup=True)
+    first, second, *_ = source.bundle.pending("s1300")
+    checked = []
+    verify = runner._verify_schema
+
+    def record(connection, revision):
+        checked.append(revision)
+        verify(connection, revision)
+
+    def external_write(phase, *, revision=None, **kwargs):
+        if phase == "committed" and revision == second:
+            with closing(sqlite3.connect(source.database)) as db, db:
+                db.execute("DROP TABLE pc_scopes")
+
+    monkeypatch.setattr(runner, "_verify_schema", record)
+    monkeypatch.setattr(startup_progress, "report_startup", external_write)
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        runner.upgrade_at_startup()
+    assert checked.count(first) == 1  # Reuse the preceding validation.
+    assert checked.count(second) == 2  # Another writer committed between revisions.
+
+
+def test_failed_legacy_backup_preserves_evidence_and_explains_recovery(source):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.database_migration import _revision_status
+    from powercontext.server.settings import ServerSettings
+    from tests.builtin.persistence.test_portable_storage_migration import previous_bundle
+
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
+    old = previous_bundle(source.database.parent / "previous", None, through="v1_6_4")
+    legacy = SQLiteMigrationRunner(source.database, old, configuration=source.configuration)
+    blocked = source.database.with_name(source.database.name + ".pc-migration-backups")
+    blocked.touch()
+    with pytest.raises(MigrationError, match="backup_failed"):
+        apply(legacy)
+    blocked.unlink()
+    before = source.evidence_path.read_bytes(), source.database.read_bytes()
+    for inspect in (_revision_status, prepare_server_storage):
+        with pytest.raises(MigrationError, match=r"recovery_required.*preparing.*s1300") as error:
+            inspect(settings)
+        message = str(error.value)
+        assert "maintenance.json" in message and "original release" in message and "db-migrate plan" in message
+        assert str(source.database) not in message
+        assert (source.evidence_path.read_bytes(), source.database.read_bytes()) == before
+    apply(legacy)
+    prepare_server_storage(settings)
+    assert _revision_status(settings)[:2] == ("ready", source.bundle.head)
+
+
 @pytest.mark.parametrize("stop", ["v1_6_3", "after_commit", "old_release"])
 def test_startup_reconciles_legacy_maintenance_only_after_validation(source, monkeypatch, stop):
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage

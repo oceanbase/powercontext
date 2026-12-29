@@ -224,6 +224,16 @@ def _write_status(status: ServiceStatus, *, json_output: bool) -> None:
     if status.endpoint is not None:
         liveness = f"{liveness} ({status.endpoint})"
     typer.echo(f"server liveness: {liveness}")
+    if startup := status.startup:
+        summary = (
+            f"startup: {startup['phase']} committed={startup['committed_revision'] or 'unknown'} "
+            f"updated={startup['updated']:.0f}"
+        )
+        if startup["applying"]:
+            summary += f" applying={startup['applying']}"
+        if startup["error_code"]:
+            summary += f" error={startup['error_code']}"
+        typer.echo(summary)
     typer.echo(f"logs: {status.log_location or 'unavailable'}")
     if status.detail:
         typer.echo(f"detail: {status.detail}")

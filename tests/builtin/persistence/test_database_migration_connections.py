@@ -338,7 +338,7 @@ def test_seekdb_directory_replacement_is_rejected_before_success(tmp_path: Path,
 
 
 class _RemoteSession:
-    def __init__(self, cluster_id: int) -> None:
+    def __init__(self, cluster_id: int, *, triggers_visible: bool = True) -> None:
         self.connection = Mock(spec=Connection)
 
         def query(statement: str):
@@ -347,6 +347,8 @@ class _RemoteSession:
                 result.first.return_value = ("ob_compatibility_mode", "MYSQL")
             elif "SELECT DATABASE()" in statement:
                 result.one.return_value = ("scratch", 1002)
+            elif "SCHEMA_PRIVILEGES" in statement:
+                result.first.return_value = (1,) if triggers_visible else None
             elif "GV$OB_PARAMETERS" in statement:
                 result.scalars.return_value.all.return_value = [str(cluster_id)]
             elif "DBA_OB_TENANTS" in statement:
@@ -399,7 +401,7 @@ def test_remote_server_preflight_times_out_before_opening_a_write_session(monkey
             return self
 
         async def run_sync(self, operation):
-            if operation is connections._oceanbase_identity:
+            if operation is connections._maintenance_identity:
                 return await super().run_sync(operation)
             await asyncio.sleep(0)
             pytest.fail("Startup did not bound inspection after login")
@@ -446,6 +448,23 @@ def test_oceanbase_write_requires_an_explicit_single_host_coordinator() -> None:
     with pytest.raises(MigrationError) as error:
         MaintenanceConnections(config).run(operation, writable=True)
     assert error.value.code == "coordination_required"
+    operation.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["preflight", "work", "guard"])
+def test_remote_migration_requires_trigger_visibility_before_dispatch(monkeypatch, phase):
+    sessions = iter((_RemoteSession(1, triggers_visible=phase == "guard"), _RemoteSession(1, triggers_visible=False)))
+    engine = SimpleNamespace(connect=lambda: next(sessions), dispose=AsyncMock())
+    monkeypatch.setattr(connections, "create_async_engine", lambda *_args, **_kwargs: engine)
+    monkeypatch.setattr(connections, "begin_mysql_read_snapshot", AsyncMock())
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    adapter = MaintenanceConnections(config)
+    operation = Mock()
+    with pytest.raises(MigrationError, match=r"database_access_denied.*TRIGGER"):
+        if phase == "preflight":
+            adapter.run(operation, preflight=True)
+        else:
+            adapter.run_startup(operation)
     operation.assert_not_called()
 
 
@@ -1044,7 +1063,7 @@ def test_native_read_admission_keeps_one_snapshot(tmp_path, monkeypatch, entry):
     elif entry == "oceanbase":
         monkeypatch.setattr(connections, "create_async_engine", lambda *_args, **_kwargs: adapter)
         monkeypatch.setattr(
-            connections, "_oceanbase_identity", lambda _connection: BackendIdentity("oceanbase", "isolated", "test")
+            connections, "_maintenance_identity", lambda _connection: BackendIdentity("oceanbase", "isolated", "test")
         )
         config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
         MaintenanceConnections(config).run(read_twice)

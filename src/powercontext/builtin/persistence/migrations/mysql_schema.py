@@ -594,19 +594,22 @@ class MySQLSchema:
     def statements(self, revision: str) -> tuple[str, ...]:
         return self._statements[revision]
 
+    def step_tables(self, revision: str, position: int) -> set[str]:
+        """Tables changed by a registered operation, including renames and drops."""
+        before, after = self._prefixes[revision][position : position + 2]
+        old, new = before["tables"], after["tables"]
+        return {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
+
     def reusable_tables(self, inventory: dict[str, Any], revision: str, statement: str) -> dict[str, Any]:
         """Reuse only unaffected definitions from this locked revision's last inspection."""
         steps = self._statements[revision]
         if statement.startswith("@") or steps.count(statement) != 1 or inventory["views"] or inventory["triggers"]:
             return {}
-        # Frozen layouts describe each SQL operation, including renames and
-        # dropped objects. Determine dependencies before and after the change.
         position = steps.index(statement)
-        before, after = self._prefixes[revision][position : position + 2]
-        old, new = before["tables"], after["tables"]
-        touched = {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
+        touched = self.step_tables(revision, position)
         if not touched:
             return {}
+        new = self._prefixes[revision][position + 1]["tables"]
         refresh = touched.copy()
         for tables in (inventory["tables"], new):
             for name, table in tables.items():

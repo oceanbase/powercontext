@@ -416,8 +416,8 @@ def _validate_oceanbase_url(value: str | URL) -> URL:
         raise ValueError("OceanBase profile URL must include a username")  # noqa: TRY003
     if not url.host:
         raise ValueError("OceanBase profile URL must include a host")  # noqa: TRY003
-    if url.port is None:
-        raise ValueError("OceanBase profile URL must include an explicit port")  # noqa: TRY003
+    if url.port is None or not 1 <= url.port <= 65535:
+        raise ValueError("OceanBase profile URL must include an explicit port from 1 to 65535")  # noqa: TRY003
     if url.database is None or url.database == "":
         url = url.set(database=DEFAULT_DATABASE)
     validate_database_name(url.database or DEFAULT_DATABASE)

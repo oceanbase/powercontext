@@ -18,8 +18,10 @@ Stop old writers and prevent automatic restarts. Take a backup first if you need
 create one. Start one upgraded main Server with `powercontext service start` or
 `powercontext server run --env-file deployment.env`. It inspects the database first. If initialization or migration
 is necessary, it acquires the database lock and checks the target again before making changes. A separate migration
-Job is not required for this path. Start the remaining upgraded instances and background workers after the first
-Server is ready. The lock coordinates migrations only. It cannot stop clients already writing to the database.
+Job is not required for this path. Wait for the first Server to be ready. With vectors enabled, run
+`powercontext --json capabilities` against that instance and wait for both `atomic-memory` and `topic-memory` under
+`vector_backfill` to report `status` equal to `ready`. Then start the remaining upgraded instances and workers.
+The lock coordinates migrations only. It cannot stop clients already writing to the database.
 
 ### Before the first revision
 
@@ -32,8 +34,10 @@ The startup account needs the following access in the selected database.
 
 - Read database and tenant identity, including `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS` and
   `oceanbase.DBA_OB_TENANTS`. Allow inspection of tables, definitions, [triggers](https://en.oceanbase.com/docs/common-oceanbase-database-10000000003451203)
-  and indexes with `SHOW FULL TABLES`, `SHOW CREATE TABLE`, `SHOW TRIGGERS` and `SHOW INDEX`. Check trigger visibility
-  with the startup account. OceanBase filters the results by the `TRIGGER` privilege.
+  and indexes with `SHOW FULL TABLES`, `SHOW CREATE TABLE`, `SHOW TRIGGERS` and `SHOW INDEX`. OceanBase filters trigger metadata.
+  Startup and diagnostics require a direct `TRIGGER` grant visible in `information_schema.SCHEMA_PRIVILEGES`
+  for the target database or globally in `information_schema.USER_PRIVILEGES`. Prefer a database grant.
+  If this cannot be verified, expect `database_access_denied`. An empty result alone cannot rule out triggers.
 - Allow `CREATE TABLE` if the lock table is absent. Even if a DBA pre-creates it, the Server needs `SELECT`,
   `SELECT ... FOR UPDATE` and `INSERT` on that table. It uses two independent transactional sessions. The lock session
   inserts a temporary row `0` inside the transaction and rolls it back on release. The other session executes revisions.

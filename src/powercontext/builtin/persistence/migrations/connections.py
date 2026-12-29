@@ -347,11 +347,11 @@ class MaintenanceConnections:
             async with engine.connect() as connection:
                 if not writable:
                     await begin_mysql_read_snapshot(connection)
-                identity = await connection.run_sync(_oceanbase_identity)
+                identity = await connection.run_sync(_maintenance_identity)
                 if not writable:
                     return await connection.run_sync(lambda sync: operation(sync, identity, lambda: None))
                 async with engine.connect() as contender:
-                    other_identity = await contender.run_sync(_oceanbase_identity)
+                    other_identity = await contender.run_sync(_maintenance_identity)
                     if other_identity != identity or (expected_identity is not None and expected_identity != identity):
                         raise MigrationError(
                             "target_identity_unavailable", "Maintenance sessions reached different database identities."
@@ -453,6 +453,34 @@ def _directory_inode(path: Path) -> tuple[int, int]:
     except OSError as error:
         raise MigrationError("migration_lock_lost", "The seekdb maintenance directory is unavailable.") from error
     return stat.st_dev, stat.st_ino
+
+
+def _maintenance_identity(connection: Connection) -> BackendIdentity:
+    """SHOW TRIGGERS silently omits tables without the TRIGGER privilege."""
+    identity = _oceanbase_identity(connection)
+    # GRANTEE quotes user and host separately. Match the authenticated account,
+    # not the client-supplied login or any other grantee visible to this session.
+    try:
+        visible = connection.exec_driver_sql(
+            "SELECT 1 FROM ("
+            "SELECT GRANTEE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE = 'TRIGGER' "
+            "UNION ALL SELECT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES "
+            "WHERE PRIVILEGE_TYPE = 'TRIGGER' "
+            # A literal database grant can escape _ and %. Compare the exact name, never a LIKE pattern.
+            "AND BINARY DATABASE() = REPLACE(REPLACE(TABLE_SCHEMA, CHAR(92,95), '_'), CHAR(92,37), CHAR(37))"
+            ") AS grants_for_triggers "
+            "WHERE BINARY REPLACE(GRANTEE, '''@''', '@') = QUOTE(CURRENT_USER()) LIMIT 1"
+        ).first()
+    except SQLAlchemyError as error:
+        if (storage := migration_storage_error(error)) is not None:
+            raise storage from error
+        raise MigrationError("database_access_denied", "Cannot verify the database TRIGGER privilege.") from error
+    if visible is None:
+        raise MigrationError(
+            "database_access_denied",
+            "Cannot verify direct TRIGGER access for this account. Check the grant on the target database.",
+        )
+    return identity
 
 
 def _oceanbase_identity(connection: Connection) -> BackendIdentity:

@@ -11,7 +11,7 @@ Alembic 在 `pc_schema_revision(version_num)` 中记录已提交的数据库修�
 
 ## 使用共享 OceanBase 数据库启动 Server
 
-先停止旧版写入方并暂停自动重启。需要回退点时请提前备份，启动过程不会自动备份。先用 `powercontext service start` 或 `powercontext server run --env-file deployment.env` 启动一台新版主 Server。它先检查数据库，仅在需要初始化或迁移时获取数据库锁，拿锁后再检查一次，确认仍有必要才执行变更。此流程无需另跑迁移 Job。首台 Server 就绪后，再启动其余新版实例和后台 worker。迁移锁只协调迁移执行者，无法阻止已连接的业务客户端继续写入。
+先停止旧版写入方并暂停自动重启。需要回退点时请提前备份，启动过程不会自动备份。先用 `powercontext service start` 或 `powercontext server run --env-file deployment.env` 启动一台新版主 Server。它先检查数据库，仅在需要初始化或迁移时获取数据库锁，拿锁后再检查一次，确认仍有必要才执行变更。此流程无需另跑迁移 Job。首台 Server 就绪后，若启用了向量，先向该实例执行 `powercontext --json capabilities`。确认 `vector_backfill` 下 `atomic-memory`、`topic-memory` 的 `status` 均为 `ready` 后，再启动其余新版实例和后台 worker。迁移锁只协调迁移执行者，无法阻止已连接的业务客户端继续写入。
 
 ### 首个修订提交之前
 
@@ -19,7 +19,7 @@ Alembic 在 `pc_schema_revision(version_num)` 中记录已提交的数据库修�
 
 启动账号需要在目标库具备以下操作能力。
 
-- 可读取数据库和租户标识，包括 `effective_tenant_id()`、`oceanbase.GV$OB_PARAMETERS` 和 `oceanbase.DBA_OB_TENANTS`。能通过 `SHOW FULL TABLES`、`SHOW CREATE TABLE`、`SHOW TRIGGERS` 和 `SHOW INDEX` 检查表、表定义、[触发器](https://en.oceanbase.com/docs/common-oceanbase-database-10000000003451203)及索引。OceanBase 会按 `TRIGGER` 权限过滤触发器，请用启动账号确认实际可见范围。
+- 可读取数据库和租户标识，包括 `effective_tenant_id()`、`oceanbase.GV$OB_PARAMETERS` 和 `oceanbase.DBA_OB_TENANTS`。能通过 `SHOW FULL TABLES`、`SHOW CREATE TABLE`、`SHOW TRIGGERS` 和 `SHOW INDEX` 检查表、表定义、[触发器](https://en.oceanbase.com/docs/common-oceanbase-database-10000000003451203)及索引。OceanBase 会按权限过滤触发器。启动和诊断要求可在 `information_schema.SCHEMA_PRIVILEGES` 或 `USER_PRIVILEGES` 中核实直接授予当前账号的目标库或全局 `TRIGGER` 权限。建议只授予目标库权限。查不到时会报 `database_access_denied`，不能仅靠空结果判断无触发器。
 - 锁表不存在时，自动建表需要 `CREATE TABLE` 权限。即使 DBA 已预建锁表，Server 仍需能对它执行 `SELECT`、`SELECT ... FOR UPDATE` 和 `INSERT`。Server 使用两条独立的事务连接。持锁连接在事务内临时插入行 `0`，释放锁时回滚。另一条连接执行迁移。
 - 按待执行修订授予建表、改表、管理索引及读写业务数据等必要权限。仅预建锁表无法让只读账号执行升级。
 

@@ -1384,7 +1384,8 @@ class MySQLMigrationRunner:
         # A new nullable column or ordinary index can be compatible with the
         # preceding revision. Always check the prefix, even if verify() passes.
         recovery = self.schema.recovery(inventory, current)
-        at_start = recovery.pending_statements == self.schema.statements(recovery.revision)
+        statements = self.schema.statements(recovery.revision)
+        at_start = recovery.pending_statements == statements
         if (
             current is None
             and at_start
@@ -1408,13 +1409,23 @@ class MySQLMigrationRunner:
                     table, kind, name = addition_target(sql)
                     objects = tables if kind == "tables" else tables.get(table, {}).get(kind, {})
                     if name in objects:
+                        target = name if kind == "tables" else f"{table}.{name}"
                         raise MigrationError(
-                            "recovery_required", "A pending object conflicts with the registered DDL order."
+                            "recovery_required",
+                            f"{recovery.revision}: {target} conflicts with the registered DDL order. "
+                            "Keep writers stopped and reconcile its definition before retrying startup.",
                         )
             elif not at_start:
+                position = len(statements) - len(recovery.pending_statements)
+                affected = self.schema.step_tables(recovery.revision, position - 1) | self.schema.step_tables(
+                    recovery.revision, position
+                )
+                detail = f" Check {', '.join(sorted(affected))}." if affected else ""
                 raise MigrationError(
                     "recovery_required",
-                    "Incomplete remote DDL. Verify the previous operation and target objects before retrying.",
+                    f"Incomplete remote DDL for {recovery.revision} before step {position + 1} of {len(statements)}."
+                    f"{detail} Keep writers stopped, isolate the previous writer and check in-flight DDL. "
+                    "Reconcile the registered layout before retrying startup.",
                 )
         return recovery
 

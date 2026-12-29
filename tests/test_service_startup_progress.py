@@ -19,8 +19,10 @@ import json
 import multiprocessing
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -363,7 +365,9 @@ def _probe_ready_twice(notify):
     return instance
 
 
-@pytest.mark.parametrize("case", ["matching", "no_pid", "wrong_pid", "wrong_listener", "unmanaged", "new_attempt"])
+@pytest.mark.parametrize(
+    "case", ["matching", "no_pid", "wrong_pid", "wrong_listener", "unmanaged", "new_attempt", "missing"]
+)
 def test_managed_readiness_matches_the_current_listener(tmp_path, monkeypatch, case):
     controller, adapter = _installed(tmp_path, current=True)
     definition = adapter.definition
@@ -382,6 +386,8 @@ def test_managed_readiness_matches_the_current_listener(tmp_path, monkeypatch, c
         assert progress.poll() == "ready"
         if case == "new_attempt":
             StartupProgress.observe(adapter, definition, launch=True, emit=None)
+        if case == "missing":
+            progress.path.unlink()
         if case in {"wrong_listener", "unmanaged"}:
             instance = "0" * 16 if case == "wrong_listener" else ""
         if case != "no_pid":
@@ -398,7 +404,53 @@ def test_managed_readiness_matches_the_current_listener(tmp_path, monkeypatch, c
                 controller.start()
 
 
-@pytest.mark.parametrize("phase", ["failed", "ready"])
+@pytest.mark.parametrize("restart", [False, True])
+def test_waiter_confirms_the_listener_after_the_owner_finishes(tmp_path, monkeypatch, restart):
+    owner, adapter = _installed(tmp_path, running=restart, current=True)
+    definition = adapter.definition
+    assert definition is not None
+    data_dir = Path(definition.data_dir)
+    with server_settings_context(data_dir=data_dir) as settings:
+        with managed_startup(definition.endpoint, data_dir, settings.database, service_identifier=adapter.identifier):
+            if restart:
+                report_startup("ready")
+            else:
+                report_startup("failed", error_code="maintenance_busy")
+
+        # A concurrent restart may still expose the previous ready listener.
+        waiting = Event()
+        waiter = ServiceController(adapter, probe=owner._probe, readiness_probe=lambda _: ready)
+        mutation = waiter.mutation
+
+        def wait_for_owner(*, timeout=10):
+            if timeout and waiter._probe is owner._probe and not restart:
+                # One lock timeout while the listener is live but the manager still says inactive.
+                waiter._probe = lambda _: ProbeResult(ProbeState.LIVE, "starting")
+                return mutation(timeout=0)
+            if timeout:
+                waiting.set()
+            return mutation(timeout=timeout)
+
+        monkeypatch.setattr(waiter, "mutation", wait_for_owner)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with owner.mutation():
+                if not restart:
+                    owner._write_maintenance_record({"phase": "manual_stopped"})
+                second = pool.submit(waiter.start)
+                second.add_done_callback(lambda _: waiting.set())
+                assert waiting.wait(5)
+                assert (owner.restart() if restart else owner.start()).ok
+                with managed_startup(
+                    definition.endpoint, data_dir, settings.database, service_identifier=adapter.identifier
+                ):
+                    notify = ready_notification()
+                    assert notify is not None
+                    ready = ProbeResult(ProbeState.LIVE, "ready", notify())
+            assert second.result(timeout=5).ok
+        assert adapter.events.count("start:False") == 1
+
+
+@pytest.mark.parametrize("phase", ["failed", "ready", "unknown"], ids=["failed", "ready", "abrupt-exit"])
 def test_manager_activation_replaces_an_unrelated_request_and_preserves_terminal_status(tmp_path, monkeypatch, phase):
     controller, adapter = _installed(tmp_path, current=True)
     definition = adapter.definition
@@ -417,13 +469,32 @@ def test_manager_activation_replaces_an_unrelated_request_and_preserves_terminal
         if phase == "failed":
             report_startup("failed", error_code="maintenance_busy")
             adapter.manager = ManagerState.FAILED
+        elif phase == "unknown":
+            adapter.manager = ManagerState.FAILED
+            monkeypatch.setattr("powercontext.service.startup_progress.native_process_exited", lambda _: True)
         else:
             report_startup("ready", revision="000")
     # No new events after a terminal report. Its timestamp does not imply a stale migration.
     event = json.loads(old.path.read_text())
     assert old.event.attempt != event["attempt"] and event["changes_required"]
-    event["updated"] -= 300
-    write_protected_file(old.path, json.dumps(event).encode())
+    if phase != "unknown":
+        event["updated"] -= 300
+        write_protected_file(old.path, json.dumps(event).encode())
+    if phase != "ready":
+        # systemd and launchd report PID zero when the job has exited.
+        adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=0)
     result = controller.status().startup
     assert result is not None and result["phase"] == phase
     assert result["error_code"] == ("maintenance_busy" if phase == "failed" else None)
+    if phase != "ready":
+        assert result["updated"] == event["updated"]
+        assert result["committed_revision"] == "v1_6_4" and result["applying"] is None
+        adapter.manager_registration_override = None
+        adapter.stop()  # launchd bootout leaves an installed but unloaded service.
+        monkeypatch.setattr(cli, "ServiceController", lambda: controller)
+        status = CliRunner().invoke(cli.app, ["status", "--json"])
+        assert status.exit_code == 1 and json.loads(status.stdout)["startup"] == result
+        plain = CliRunner().invoke(cli.app, ["status"])
+        assert plain.exit_code == 1 and "committed=v1_6_4" in plain.stdout
+        StartupProgress.observe(adapter, definition, launch=True, emit=None)
+        assert controller.status().startup is None

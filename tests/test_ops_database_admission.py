@@ -194,6 +194,12 @@ def test_supported_old_server_layout_requires_explicit_migration(database):
     assert not result.allowed_to_start and result.reason == "database_migration_required"
     assert database.database_path.read_bytes() == before
 
+    # Only an explicit Core startup migrates the stopped database. Ops may then admit it.
+    with server_settings_context(env_file=Path(database.identity.path), data_dir=database.data_dir) as settings:
+        prepare_server_storage(settings)
+    result = admit_database(database, version("powercontext"), python_executable=Path(sys.executable))
+    assert result.allowed_to_start and result.classification == "existing_ready"
+
 
 def test_configured_vector_profile_is_compared_with_stored_declaration(tmp_path):
     environment = tmp_path / "configuration" / "server.env"

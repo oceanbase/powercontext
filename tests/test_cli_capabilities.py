@@ -38,7 +38,7 @@ class _CapabilitiesClient:
     async def __aexit__(self, *_args: object) -> None:
         return None
 
-    async def get_capabilities(self) -> Capabilities:
+    async def get_capabilities(self, *, include_vector_backfill: bool = False) -> Capabilities:
         return self.capabilities
 
 
@@ -100,6 +100,7 @@ def test_capabilities_human_output_prints_available_extraction_diagnostics(monke
 def test_capabilities_human_output_reports_missing_extraction_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
     output = _invoke(monkeypatch, _capabilities(None, memory_extraction=False))
 
+    assert "Vector backfill: unknown" in output
     assert "Memory extraction: disabled" in output
     assert "Extraction diagnostics: unavailable" in output
     assert "Extraction configuration:" not in output

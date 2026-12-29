@@ -144,7 +144,7 @@ class StartupProgress:
         except (ImportError, OSError, ServiceError, ValueError):
             return None
 
-    def _latest(self) -> _Event | None:
+    def _latest(self, *, include_exited: bool = False) -> _Event | None:
         event = _read(self.path)
         previous = self.event
         if (
@@ -155,7 +155,7 @@ class StartupProgress:
             or event.phase == "requested"
             or event.updated < previous.updated
             or event.updated > time.time()
-            or (event.phase != "failed" and native_process_exited(event.pid))
+            or (not include_exited and event.phase != "failed" and native_process_exited(event.pid))
         ):
             return None
         return event
@@ -171,15 +171,15 @@ class StartupProgress:
         )
 
     def snapshot(self, manager_pid: int | None, *, running: bool) -> dict[str, object] | None:
-        event = self._latest()
-        if event is None:
+        event = self._latest(include_exited=not running)
+        if not running and manager_pid == 0:  # systemd and launchd have no live PID after exit.
+            manager_pid = None
+        if event is None or manager_pid not in (None, event.pid):
             return None
-        if running and (manager_pid not in (None, event.pid) or event.phase == "failed"):
+        if (running and event.phase == "failed") or (not running and event.phase == "ready"):
             return None
-        if not running and event.phase != "failed":
-            return None
-        # Terminal observations are not heartbeat records. They are never refreshed.
-        stale = event.phase not in {"ready", "failed"} and time.time() - event.updated > _STALE_SECONDS
+        # Only status can retain the last confirmed revision after the process has exited.
+        stale = event.phase not in {"ready", "failed"} and (not running or time.time() - event.updated > _STALE_SECONDS)
         return {
             "phase": "unknown" if stale else event.phase,
             "attempt": event.attempt[:8],

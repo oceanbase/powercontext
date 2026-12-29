@@ -131,7 +131,7 @@ def test_conflicting_or_out_of_order_additions_are_not_replayed(runner, conflict
         table["indexes"]["ix_pc_processing_intent_requested"]["columns"].reverse()
     else:
         del table["indexes"]["ix_pc_processing_intent_requested"]
-    with pytest.raises(MigrationError, match="recovery_required"):
+    with pytest.raises(MigrationError, match=f"recovery_required.*{_TARGET}.*{_TABLE}"):
         runner._startup_recovery(layout, _SOURCE, locked=True)
 
 
@@ -190,10 +190,21 @@ def test_frozen_additions_reinspect_one_table_and_fallback_on_opaque_dependencie
     assert not schema.reusable_tables(original, _TARGET, schema.statements(_TARGET)[0])
 
 
-def test_partial_destructive_revision_is_not_eligible(runner):
-    layout = runner.schema._prefixes["v1_5_0_005"][1]
-    with pytest.raises(MigrationError, match="recovery_required"):
-        runner._startup_recovery(layout, "v1_5_0_004", locked=True)
+@pytest.mark.parametrize(
+    ("source", "target", "table"),
+    [(None, "s1300", "pc_access_audit"), ("v1_5_0_004", "v1_5_0_005", "pc_artifact_search_text")],
+)
+def test_partial_remote_ddl_identifies_interrupted_step_without_replay(runner, source, target, table):
+    layout = runner.schema._prefixes[target][1]
+    with pytest.raises(MigrationError, match=f"recovery_required.*{target}.*step 2 .*{table}") as error:
+        runner._startup_recovery(layout, source, locked=True)
+    assert "in-flight DDL" in str(error.value)
+    assert runner.schema.statements(target)[0] not in str(error.value)
+
+
+def test_completed_remote_ddl_needs_no_replay_before_revision_commit(runner):
+    layout = runner.schema._prefixes["v1_5_0_005"][-1]
+    assert not runner._startup_recovery(layout, "v1_5_0_004", locked=True).pending_statements
 
 
 def _duplicate(code):

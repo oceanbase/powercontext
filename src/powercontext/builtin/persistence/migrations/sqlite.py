@@ -370,7 +370,7 @@ class SQLiteMigrationRunner:
                         )
                     self._prepare_version_table(connection, plan)
                     connection.commit()
-                    self._upgrade(connection)
+                    self._upgrade(connection, opened=opened)
                     self._begin(connection)
                 self._finish_startup(connection, opened, plan, evidence, data_version)
                 self.inspected_target = ("sqlite", opened)
@@ -719,6 +719,18 @@ class SQLiteMigrationRunner:
                 "embedding_enablement"
             ) else verify_release_checksums(evidence["release_checksums"], self.bundle.checksums)
             if self.startup and evidence["state"] != "complete":
+                if (
+                    revision is not None
+                    and evidence["backup_policy"] == "auto"
+                    and self._pristine_preparation(evidence, revision, fingerprint)
+                ):
+                    raise MigrationError(
+                        "recovery_required",
+                        f"SQLite backup still preparing at {revision}. Keep writers stopped, preserve maintenance.json "
+                        "and check the original backup error. Only if no newer writes occurred and the original "
+                        "release supports this database, rerun its db-migrate plan and apply with the original "
+                        "configuration before retrying startup.",
+                    )
                 transition = evidence.get("embedding_enablement")
                 enabling = transition is not None and not transition["completed"]
                 if (
@@ -960,17 +972,27 @@ class SQLiteMigrationRunner:
         config.attributes["configuration"] = self._domain_configuration
         return config
 
-    def _upgrade(self, connection: Connection) -> None:
+    def _upgrade(self, connection: Connection, *, opened: tuple[int, int] | None = None) -> None:
         from powercontext.service.startup_progress import report_startup
 
+        driver = connection.connection
+        validated_version = data_version = None
         current = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one_or_none()
         connection.commit()
-        for revision in self.bundle.pending(current):
+        pending = self.bundle.pending(current)
+        for revision in pending:
             if self.startup:
                 report_startup("applying", revision=current, applying=revision)
                 logging.getLogger(__name__).info("Applying Server revision %s", revision)
             self._begin(connection)
-            self._verify_schema(connection, current)
+            # Under the startup file lock, the preceding post-check is still
+            # valid if no other writer committed before this BEGIN IMMEDIATE.
+            if opened is not None and len(pending) > 1:
+                if connection.connection is not driver or self._check_file() != opened:
+                    raise MigrationError("migration_lock_lost", "The SQLite database changed during migration.")
+                data_version = connection.exec_driver_sql("PRAGMA data_version").scalar_one()
+            if data_version is None or data_version != validated_version:
+                self._verify_schema(connection, current)
             if self.bundle.readiness_scope == "server":
                 from .sqlite_compatibility import adopt_existing_tables
 
@@ -986,6 +1008,7 @@ class SQLiteMigrationRunner:
             self.bundle.domains.apply(connection, revision, backend="sqlite", configuration=self._domain_configuration)
             self._verify_schema(connection, revision)
             connection.commit()
+            validated_version = data_version
             if self.startup:
                 report_startup("committed", revision=revision)
             current = revision
