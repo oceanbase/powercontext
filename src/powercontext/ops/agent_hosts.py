@@ -33,7 +33,7 @@ from urllib.parse import unquote, urlsplit
 from powercontext.cli.authorization import (
     AuthorizationStatus,
     codex_headers_helper,
-    inspect_authorization,
+    inspect_codex_authorization,
     inspect_native_header,
 )
 from powercontext.cli.installation import codex_cache
@@ -50,6 +50,7 @@ HOSTS = {
 }
 
 
+_SYSTEM_APPLICATIONS = Path("/Applications")
 _SYSTEM_PREFIXES = (Path("/opt/homebrew"), Path("/usr/local"), Path("/usr"))
 _VERSION = re.compile(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}")
 
@@ -258,8 +259,10 @@ def _codex_credentials(
     status["credential_status"] = native
     if native != "not_configured":
         return True, None
-    stored = inspect_authorization(
-        lambda: root.read(credentials, private=True), server_url=status["configured_endpoint"]
+    stored = inspect_codex_authorization(
+        lambda: root.read(credentials, private=True),
+        server_url=status["configured_endpoint"],
+        helper_url=entry["url"] if helper is not None else None,
     )
     if helper is None:
         if stored != "not_configured":
@@ -278,7 +281,9 @@ def _plugin_enabled(root: Directory) -> bool | None:
     database = root.optional(path)
     if database is None:
         return True
-    if root.size(path + "-wal") or not hasattr(sqlite3.Connection, "deserialize"):
+    # SQLite may leave a zero-byte file before its first write. CPython's
+    # deserialize(b"") raises MemoryError and would abort discovery of both hosts.
+    if not database or root.size(path + "-wal") or not hasattr(sqlite3.Connection, "deserialize"):
         return None
     # A checkpointed WAL-mode database still advertises WAL. SQLite's in-memory
     # deserializer requires rollback mode. Change only the private copy.
@@ -454,7 +459,8 @@ def launcher(home: Directory, host: str, status: dict[str, Any]) -> tuple[Path |
                     status["host_version"] = version(metadata.get("version"))
             elif resolved.parent.parent.parent == prefix / "Caskroom" / name:
                 status["host_version"] = version(resolved.parent.parent.name)
-        if host == "codex" and resolved == package / "bin/codex.js":
+        entrypoint = "bin/codex.js" if host == "codex" else "cli.js"
+        if resolved == package / entrypoint:
             node = _node_runtime(prefix, prefixes)
             return (resolved, node) if node else (None, None)
         return resolved, None
@@ -469,18 +475,31 @@ def _trusted_binary(path: Path) -> bool:
 
 
 def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
-    for apps in (home.path / "Applications", Path("/Applications")):
+    # Both names can coexist. Rank only runnable bundles and keep the first
+    # candidate on a version tie, so user applications still take precedence.
+    best: Path | None = None
+    best_version: tuple[int, ...] = ()
+    for apps in (home.path / "Applications", _SYSTEM_APPLICATIONS):
         for app in ("Codex.app", "ChatGPT.app"):
             contents = apps / app / "Contents"
-            if not contents.is_dir() or contents.resolve() != contents:
+            try:
+                if contents.resolve(strict=True) != contents or not contents.is_dir():
+                    continue
+            except (OSError, RuntimeError):
                 continue
             metadata: dict[str, Any] = {}
-            with suppress(ValueError, OSError):
+            with suppress(ValueError, OSError, RuntimeError):
                 metadata = _metadata(contents / "Info.plist")
             if app == "ChatGPT.app" and metadata.get("CFBundleIdentifier") != "com.openai.codex":
                 continue
+            if not (home.path / ".codex").exists():
+                status["install_state"] = "installed"
+            release = None
             with suppress(ValueError):
-                status["host_version"] = version(metadata.get("CFBundleShortVersionString"))
+                release = version(metadata.get("CFBundleShortVersionString"))
+            rank = tuple(map(int, release.split("."))) if release else ()
+            if best is not None and rank <= best_version:
+                continue
             for name in ("codex-cli/bin/codex", "codex"):
                 candidate = contents / "Resources" / name
                 with suppress(OSError, RuntimeError):
@@ -489,13 +508,10 @@ def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
                         and _trusted_binary(candidate)
                         and os.access(candidate, os.X_OK)
                     ):
-                        status["install_state"] = "installed"
-                        return candidate
-            # A configuration without a usable CLI gets config_only_cli_not_found.
-            if not (home.path / ".codex").exists():
-                status["install_state"] = "installed"
-            return None
-    return None
+                        best, best_version = candidate, rank
+                        status.update(install_state="installed", host_version=release)
+                        break
+    return best
 
 
 def _metadata(path: Path) -> dict[str, Any]:

@@ -101,6 +101,7 @@ from powercontext.http import (
     GeneratePromptDemonstrationsRequest,
     GenerateSkillRequest,
     GetCandidateRequest,
+    GetCapabilitiesRequest,
     GetConnectorCheckpointRequest,
     GetExperienceRequest,
     GetHandoffReportRequest,
@@ -436,10 +437,11 @@ class PowerContextClient:
 
         return await self._request(GET_READINESS)
 
-    async def get_capabilities(self) -> Capabilities:
-        """Read behavior enabled by the assembled runtime."""
+    async def get_capabilities(self, *, include_vector_backfill: bool = False) -> Capabilities:
+        """Read runtime capabilities and optionally request per-family vector backfill status."""
 
-        return await self._request(GET_CAPABILITIES)
+        request = GetCapabilitiesRequest(include_vector_backfill=True) if include_vector_backfill else None
+        return await self._request(GET_CAPABILITIES, request)
 
     async def get_source_limits(self) -> SourceLimits:
         """Read the deployment's effective Content Source capture limit."""

@@ -27,12 +27,14 @@ Ops 为个人 Server 提供非交互式的配置与服务管理入口，复用 `
 | --- | --- |
 | `install_state` | `installed`、`config_only_cli_not_found`、`not_installed` 或 `unsupported_on_platform`。只搜索已知位置。 |
 | `integration_status` | `not_installed`、`installed_not_configured`、`configured`、`disabled`、`needs_repair`、`unreadable_config` 或 `unsupported_on_platform`。配置状态无法证明实际使用成功。 |
-| `credential_status` | `configured`、`not_configured`、`invalid`、`unsafe_permissions`、`url_mismatch` 或 `not_applicable`。仅当已启用的原生入口选用了保存的凭据时，才将该凭据计为已配置。 |
+| `credential_status` | `configured`、`not_configured`、`invalid`、`unsafe_permissions`、`url_mismatch` 或 `not_applicable`。对 Codex 插件，已启用的原生入口必须选用已保存的凭据，且符合辅助程序的 URL 绑定规则，包括主机名的原始拼写和显式端口。对 MiniMax 和仅配置 MCP 的入口，此字段描述认证头状态，与启用状态分开。 |
 | `plugin_enabled` | 布尔值，缺失或未知时为 `null`。MiniMax 插件停用时，独立的私有 MCP 连接仍可生效。 |
 | `capture_prompts` | 不支持或已停用采集时为 `false`。对已启用的 Codex 钩子，返回 Ops 可见的显式设置，未知时为 `null`。Desktop 会清理辅助进程的环境。该字段无法证明某次提示词已被采集。 |
 | `supported_actions` | 空列表，或对符合条件的目标返回 `["verify"]`。执行前需复核不透明的 `instance_ref`。发现操作不授予修改配置的权限。 |
 
-未知版本保留为 `null`。一个宿主的文件损坏不影响另一个宿主的检查。MiniMax 的 WAL 非空时，插件启用状态保持未知。数据库已关闭且没有待合并的 WAL 数据时，Ops 仅查询私有内存副本。
+未知版本保留为 `null`。一个宿主的文件损坏不影响另一个宿主的检查。MiniMax 的 WAL 非空、状态数据库为零字节或大于 2 MiB 时，插件启用状态保持未知。若数据库已关闭、非空、不超过 2 MiB 且没有待合并的 WAL 数据，Ops 会在 SQLite 支持反序列化时仅查询私有内存副本。启用状态未知时，已启用的私有 MCP 入口仍可提供连接。否则，辅助程序会返回 `needs_repair` 和 `plugin_state_unknown`。
+
+回退到 macOS 应用包时，Ops 从具有可用内嵌 Codex CLI 的应用包中选择数字版本最新的一个。没有可用 CLI 的应用包不会遮蔽其他安装。对于 npm 安装的 Codex 和 MiniMax 启动器，Ops 会从已知安装前缀查找 Node，不使用 shell 的 PATH。找不到 Node 时仍显示安装状态，但不提供验证操作。
 
 ## 绑定目标与启动方式
 

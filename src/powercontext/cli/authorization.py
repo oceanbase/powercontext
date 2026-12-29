@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from powercontext.transport import normalize_client_url
 
@@ -178,7 +179,9 @@ def inspect_native_header(value: str, *, token_only: bool = False) -> Authorizat
     return "configured" if value[:7].casefold() == "bearer " and value[7:] == normalized[7:] else "invalid"
 
 
-def inspect_authorization(read_private: Callable[[], bytes], *, server_url: str) -> AuthorizationStatus:
+def inspect_codex_authorization(
+    read_private: Callable[[], bytes], *, server_url: str, helper_url: str | None
+) -> AuthorizationStatus:
     """Keep URL-bound credential bytes inside the reader and expose only their health."""
 
     def unique(items: list[tuple[str, object]]) -> dict[str, object]:
@@ -196,10 +199,19 @@ def inspect_authorization(read_private: Callable[[], bytes], *, server_url: str)
     except (OSError, ValueError, RecursionError):
         return "invalid"
     status = _resolve_authorization(payload, server_url).status
-    if status == "configured":
-        # Unlike setup inputs, the helper's stored value must already be a complete header.
-        return inspect_native_header(payload["authorization"])
-    return status
+    if status != "configured":
+        return status
+    if helper_url is not None:
+        # Codex's helper preserves authority spelling and explicit ports. It
+        # strips the MCP endpoint suffix, then accepts a base or MCP URL.
+        native = urlsplit(helper_url.rstrip("/"))
+        if not native.path.endswith("/mcp"):
+            return "invalid"
+        base_path = native.path.removesuffix("/mcp").rstrip("/")
+        expected = native._replace(path=base_path.removesuffix("/mcp").rstrip("/"))
+        if urlsplit(payload["server_url"].rstrip("/")) != expected:
+            return "url_mismatch"
+    return inspect_native_header(payload["authorization"])
 
 
 def _resolve_authorization(payload: Any, server_url: str) -> AuthorizationResolution:
