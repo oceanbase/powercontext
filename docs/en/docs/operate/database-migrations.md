@@ -969,5 +969,6 @@ registered migration chain and read-only startup admission; its startup never in
 
 Revision `v1_6_0` adds only `pc_context_prepare_diagnostics` and its Scope/time/status indexes. It does not change existing
 records or backfill past prepare calls. The table has no Scope deletion foreign key or cascade. Existing managed
-installations must migrate before startup. Capture is always on for the Server; recovery uses the existing
-verified-backup workflow and never automatically drops diagnostic records.
+installations must migrate before startup. Capture is enabled by default for the Server through
+`POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED`; recovery uses the existing verified-backup workflow and never automatically
+drops diagnostic records.

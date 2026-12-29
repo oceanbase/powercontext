@@ -222,6 +222,9 @@ class TracingConfig(BaseModel):
     enabled: bool = False
 
 
+MAX_DIAGNOSTICS_RETENTION_DAYS = 365_000
+
+
 class DiagnosticsConfig(BaseModel):
     """Server-owned prepare diagnostics capture and retention.
 
@@ -230,7 +233,7 @@ class DiagnosticsConfig(BaseModel):
     """
 
     enabled: bool = True
-    retention_days: int | None = Field(default=None, ge=1)
+    retention_days: int | None = Field(default=None, ge=1, le=MAX_DIAGNOSTICS_RETENTION_DAYS)
     max_records: int | None = Field(default=None, ge=0)
     max_bytes: int | None = Field(default=None, ge=0)
     # Derived to 3600 when a bound is set and this value is unset; 0 disables the scheduled pass.

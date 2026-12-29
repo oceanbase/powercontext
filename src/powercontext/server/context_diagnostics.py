@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import heapq
 import logging
 import os
 import sqlite3
@@ -475,6 +476,38 @@ class PrepareDiagnosticsRetention:
                 deleted_bytes += sum(by_id[record_id] for record_id in present_ids)
         return deleted, deleted_bytes
 
+    async def _refill_stream(
+        self,
+        connection: AsyncConnection,
+        table,
+        size,
+        stream: _ScopeStream,
+        extra,
+        after: tuple[datetime, str] | None = None,
+    ) -> None:
+        statement = select(
+            table.c.scope_id,
+            table.c.record_id,
+            table.c.finished_at,
+            size.label("payload_bytes"),
+        ).where(table.c.scope_id == stream.scope_id)
+        if extra is not None:
+            statement = statement.where(extra)
+        if after is not None:
+            finished_at, record_id = after
+            statement = statement.where(tuple_(table.c.finished_at, table.c.record_id) > (finished_at, record_id))
+        if stream.cursor is not None:
+            finished_at, record_id = stream.cursor
+            statement = statement.where(tuple_(table.c.finished_at, table.c.record_id) > (finished_at, record_id))
+        page_size = min(self._chunk_size, _REFILL_PAGE_SIZE)
+        rows = list(
+            (
+                await connection.execute(statement.order_by(table.c.finished_at, table.c.record_id).limit(page_size))
+            ).all()
+        )
+        stream.rows = rows
+        stream.exhausted = len(rows) < page_size
+
     async def _refill(
         self,
         connection: AsyncConnection,
@@ -489,31 +522,8 @@ class PrepareDiagnosticsRetention:
             if stream.rows or stream.exhausted:
                 any_rows = any_rows or bool(stream.rows)
                 continue
-            statement = select(
-                table.c.scope_id,
-                table.c.record_id,
-                table.c.finished_at,
-                size.label("payload_bytes"),
-            ).where(table.c.scope_id == stream.scope_id)
-            if extra is not None:
-                statement = statement.where(extra)
-            if after is not None:
-                finished_at, record_id = after
-                statement = statement.where(tuple_(table.c.finished_at, table.c.record_id) > (finished_at, record_id))
-            if stream.cursor is not None:
-                finished_at, record_id = stream.cursor
-                statement = statement.where(tuple_(table.c.finished_at, table.c.record_id) > (finished_at, record_id))
-            page_size = min(self._chunk_size, _REFILL_PAGE_SIZE)
-            rows = list(
-                (
-                    await connection.execute(
-                        statement.order_by(table.c.finished_at, table.c.record_id).limit(page_size)
-                    )
-                ).all()
-            )
-            stream.rows = rows
-            stream.exhausted = len(rows) < page_size
-            any_rows = any_rows or bool(rows)
+            await self._refill_stream(connection, table, size, stream, extra, after)
+            any_rows = any_rows or bool(stream.rows)
         return any_rows
 
     async def _take(
@@ -530,32 +540,39 @@ class PrepareDiagnosticsRetention:
     ) -> list[Any]:
         selected: list[Any] = []
         selected_bytes = 0
-        while limit is None or len(selected) < limit:
-            # Refill every empty stream before comparing, so a Scope's next row is
-            # considered before an already-buffered newer row from another Scope.
-            await self._refill(connection, table, size, streams, extra, after)
-            candidates = [
-                (stream.rows[0].finished_at, stream.rows[0].record_id, stream) for stream in streams if stream.rows
-            ]
-            if not candidates:
-                break
-            stream = min(candidates)[2]
+        await self._refill(connection, table, size, streams, extra, after)
+        # Exactly one buffered head per Scope. Pop the oldest, then refill only
+        # that Scope's page; never rescan every Scope for each selected row.
+        heap = [
+            (stream.rows[0].finished_at, stream.rows[0].record_id, index)
+            for index, stream in enumerate(streams)
+            if stream.rows
+        ]
+        heapq.heapify(heap)
+        while heap and (limit is None or len(selected) < limit):
+            _, _, index = heapq.heappop(heap)
+            stream = streams[index]
             row = stream.rows.pop(0)
             selected.append(row)
             selected_bytes += int(row.payload_bytes or 0)
-            self._advance(streams, [row])
-            if byte_target is not None and selected_bytes >= byte_target:
+            stream.cursor = (row.finished_at, row.record_id)
+            if (limit is not None and len(selected) >= limit) or (
+                byte_target is not None and selected_bytes >= byte_target
+            ):
                 break
+            if stream.rows:
+                next_row = stream.rows[0]
+                heapq.heappush(heap, (next_row.finished_at, next_row.record_id, index))
+            elif not stream.exhausted:
+                await self._refill_stream(connection, table, size, stream, extra, after)
+                if stream.rows:
+                    next_row = stream.rows[0]
+                    heapq.heappush(heap, (next_row.finished_at, next_row.record_id, index))
+            if len(selected) % 128 == 0:
+                # The SQL cursor is keyset-paged, so yielding between these
+                # local heap steps cannot change the selection boundary.
+                await asyncio.sleep(0)
         return selected
-
-    def _advance(self, streams: list[_ScopeStream], selected: list[Any]) -> None:
-        by_scope = {}
-        for row in selected:
-            by_scope[row.scope_id] = row
-        for stream in streams:
-            row = by_scope.get(stream.scope_id)
-            if row is not None:
-                stream.cursor = (row.finished_at, row.record_id)
 
 
 class _SweepState:

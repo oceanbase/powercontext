@@ -188,7 +188,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | Effective maximum labels on one Artifact tag set; `1` to `256`. Applies to tag replacement, Dream/catalog approval and merge selection |
 | `POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED` | `true` | Capture Server prepare diagnostics. Disabling it stops new rows and leaves existing rows for the operator; an upgrade does not re-enable it |
-| `POWERCONTEXT_SERVER_DIAGNOSTICS_RETENTION_DAYS` | unset | Delete diagnostic rows older than this many days; unset keeps them |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_RETENTION_DAYS` | unset | Delete diagnostic rows older than this many days (`1` to `365000`); unset keeps them |
 | `POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS` | unset | Keep at most this many newest diagnostic rows; `0` deletes all |
 | `POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_BYTES` | unset | Keep stored diagnostic payload bytes at or below this bound, deleting oldest first |
 | `POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS` | derived `3600` when bounded | Scheduled sweep interval; `0` disables the scheduled pass. `powercontext server diagnostics cleanup` remains the explicit primitive |
@@ -302,6 +302,10 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_DECISION_MAX_REQUESTS` | generation request limit | Maximum model requests for one decision operation, including model-output validation retries; excludes provider SDK HTTP retries |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_SCHEDULE_SECONDS` | unset | Experience automatic admission interval; unset preserves accepted work and stops new automatic admission |
 | `POWERCONTEXT_SERVER_EXTERNAL_SKILLS` | automatic local project targets | JSON override containing the host identity and explicit Agent Skill targets |
+
+Deleting diagnostic rows removes them from `pc_context_prepare_diagnostics`, but on SQLite the database file does not
+shrink until an operator runs `VACUUM`; whether deleted text is overwritten in place depends on how SQLite was built
+(for example `SQLITE_SECURE_DELETE`).
 
 The recall channel weights are a ratio and apply to Atomic Memory and Topic Memory only after hybrid candidates pass
 their channel admission floors. Single-channel searches remain unweighted; `auto` applies the weights only when it

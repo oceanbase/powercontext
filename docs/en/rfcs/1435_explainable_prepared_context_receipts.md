@@ -353,8 +353,10 @@ responses, reuse or the public Receipt schema and never reruns prepare.
 Capture covers all Server Scopes and rounds. The default remains capture-on with permanent retention. An operator can
 opt into age, record-count and payload-byte bounds; bounded cleanup deletes oldest-first by `(finished_at, record_id)`,
 in chunks, and exposes the same path through `powercontext server diagnostics cleanup` and an optional scheduled sweep.
-Each delete transaction re-reads the current row/byte total and stops on a zero or partial deletion, so overlapping
-sweeps cannot spend a stale budget and erase the retained window twice.
+Each sweep reads the current row/byte total once and reduces it by verified deletions; the whole sweep is
+serialized, so overlapping sweeps cannot spend a stale budget and erase the retained window twice.
+Deleting rows does not shrink the SQLite database file until an operator runs `VACUUM`, and whether deleted text is
+overwritten in place depends on how SQLite was built (for example `SQLITE_SECURE_DELETE`).
 Bounds limit the retained window, not the content of retained rows: cleanup output and logs carry counts and bytes only,
 existing rows are never rewritten or silently deleted, and disabling capture is not re-enabled by an upgrade. Existing
 Dashboard authorization and completed audit protect reads, including current authorization of referenced Scopes before

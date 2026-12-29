@@ -84,6 +84,7 @@ from powercontext.server.ownership import (
     plan_ownership_migration,
 )
 from powercontext.server.settings import (
+    MAX_DIAGNOSTICS_RETENTION_DAYS,
     MissingAuthenticationProviderError,
     MissingBearerTokenError,
     ServerSettings,
@@ -134,9 +135,30 @@ app.add_typer(diagnostics_app, name="diagnostics")
 
 @asynccontextmanager
 async def _diagnostics_database(settings: ServerSettings, *, dry_run: bool):
-    """Open the database needed by cleanup without initializing storage for previews."""
+    """Open the database needed by cleanup without initializing missing targets."""
 
-    if not dry_run:
+    database = settings.database
+    try:
+        if isinstance(database, SQLiteConfig):
+            if not database.is_persistent:
+                raise typer.BadParameter("cleanup requires a persistent database")  # noqa: TRY003
+            # Probe existing read-only storage for both previews and real runs:
+            # a writable runtime open would create a schema-less SQLite file.
+            async with SQLiteProfile.open_readonly(database) as profile:
+                if dry_run:
+                    yield profile.database
+                    return
+        elif dry_run:
+            if isinstance(database, OceanBaseConfig):
+                async with OceanBaseProfile.open_existing(database, tables=()) as profile:
+                    yield profile.database
+                return
+            if isinstance(database, SeekDBConfig):
+                async with SeekDBProfile.open_existing(database, tables=()) as profile:
+                    yield profile.database
+                return
+            raise typer.BadParameter("unsupported cleanup database")  # noqa: TRY003
+
         # Match the deployed runtime's retrieval shape; a default BuiltinConfig would validate a
         # hybrid-ready database as fts-only and fail before cleanup inspects any rows.
         config = BuiltinConfig(
@@ -152,27 +174,10 @@ async def _diagnostics_database(settings: ServerSettings, *, dry_run: bool):
         # opener supplies it; dispatch_processing keeps this an offline command.
         async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
             yield runtime.primary_database
-        return
-
-    database = settings.database
-    try:
-        if isinstance(database, SQLiteConfig):
-            if not database.is_persistent:
-                raise typer.BadParameter("cleanup --dry-run requires a persistent database")  # noqa: TRY003
-            async with SQLiteProfile.open_readonly(database) as profile:
-                yield profile.database
-        elif isinstance(database, OceanBaseConfig):
-            async with OceanBaseProfile.open_existing(database, tables=()) as profile:
-                yield profile.database
-        elif isinstance(database, SeekDBConfig):
-            async with SeekDBProfile.open_existing(database, tables=()) as profile:
-                yield profile.database
-        else:
-            raise typer.BadParameter("unsupported cleanup database")  # noqa: TRY003
     except OperationalError as error:
         code = getattr(error.orig, "sqlite_errorcode", None)
         if isinstance(database, SQLiteConfig) and isinstance(code, int) and code & 0xFF == SQLITE_CANTOPEN:
-            raise typer.BadParameter("cleanup --dry-run requires an existing readable SQLite database") from error  # noqa: TRY003
+            raise typer.BadParameter("cleanup requires an existing readable SQLite database") from error  # noqa: TRY003
         raise
     except (MissingDatabaseError, DatabaseAccessError, DatabaseCreationError) as error:
         raise typer.BadParameter(str(error)) from error
@@ -181,7 +186,13 @@ async def _diagnostics_database(settings: ServerSettings, *, dry_run: bool):
 @diagnostics_app.command("cleanup")
 def diagnostics_cleanup(
     older_than_days: Annotated[
-        int | None, typer.Option("--older-than-days", min=1, help="Delete rows older than this many days.")
+        int | None,
+        typer.Option(
+            "--older-than-days",
+            min=1,
+            max=MAX_DIAGNOSTICS_RETENTION_DAYS,
+            help="Delete rows older than this many days.",
+        ),
     ] = None,
     max_records: Annotated[
         int | None, typer.Option("--max-records", min=0, help="Keep at most this many newest rows.")

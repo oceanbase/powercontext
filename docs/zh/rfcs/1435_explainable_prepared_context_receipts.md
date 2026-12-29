@@ -309,14 +309,15 @@ reason 为封闭枚举：
 
 ### 显式 Server 诊断扩展
 
-内置 Server 尝试向 `pc_context_prepare_diagnostics` 保存被观察的 prepare 执行，没有开启开关。
+内置 Server 尝试向 `pc_context_prepare_diagnostics` 保存被观察的 prepare 执行；采集是 Server 范围的运维设置（`POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED`，默认开启）。
 它采集同一次已授权执行的原始 prepare query、准确最终正文、可用的 Receipt、各类真实返回数、分阶段候选文本以及失败/取消终态证据。
 认证请求头、向量和原始模型响应不作为独立字段复制。查询和候选/最终正文不做脱敏，包含正文中已有的秘密。
 Receipt JSON 自身保持无正文，不注入模型。
 扩展不修改宿主请求、响应、reuse 或公开 Receipt 格式，也不重新执行 prepare。
 
 采集覆盖全部 Server Scope 和轮次。默认仍为开启采集并永久保留；运维可以显式配置按天、按条数和按 payload 字节的上限。
-有界清理按 `(finished_at, record_id)` 最旧优先、分批删除，并同时提供 `powercontext server diagnostics cleanup` 和可选的定时清理。每个删除事务重新读取当前行数/字节数，遇到零删除或部分删除即停止，因此重叠的清理不会重复消耗过期预算、误删保留窗口。
+有界清理按 `(finished_at, record_id)` 最旧优先、分批删除，并同时提供 `powercontext server diagnostics cleanup` 和可选的定时清理。每次 sweep 只读取一次当前行数/字节数，再按已验证的删除量递减；整个 sweep 已串行化，因此重叠的 sweep 不能消耗过期预算并两次删除保留窗口。
+删除行不会让 SQLite 数据库文件缩小，直到运维执行 `VACUUM`；被删除文本是否原地覆写取决于 SQLite 的构建方式（例如 `SQLITE_SECURE_DELETE`）。
 上限只限制保留窗口，不改变保留内容：清理输出和日志只包含条数与字节数，已有记录不会被重写或静默删除，关闭采集也不会被升级重新开启。
 读取沿用 Dashboard 授权和完整审计，在返回历史正文前检查引用 Scope 的当前权限。
 持久化尽力执行，不能替换业务结果或压制取消。普通日志和 Trace 仍无正文。

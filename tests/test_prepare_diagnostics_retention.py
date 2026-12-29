@@ -106,6 +106,9 @@ def test_diagnostics_settings_defaults_and_derived_sweep() -> None:
     assert DiagnosticsConfig(max_bytes=0).has_bounds is True
     with pytest.raises(ValidationError):
         DiagnosticsConfig(retention_days=0)
+    with pytest.raises(ValidationError):
+        DiagnosticsConfig(retention_days=800_000)
+    assert DiagnosticsConfig(retention_days=365_000).retention_days == 365_000
 
 
 def test_diagnostics_env_can_disable_capture_and_bounds(monkeypatch) -> None:
@@ -519,6 +522,26 @@ def test_dry_run_does_not_create_sqlite_lock_sidecar(tmp_path: Path) -> None:
         )
         assert planned.deleted_rows == 2
         assert not lock_path.exists()
+
+
+def test_cli_cleanup_does_not_create_missing_sqlite_database(tmp_path: Path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from powercontext.cli.app import create_cli
+
+    database_path = tmp_path / "missing.db"
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", "sqlite")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS", "1")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS", "0")
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(create_cli([server_app]), ["server", "diagnostics", "cleanup"])
+
+    assert result.exit_code != 0
+    assert not database_path.exists()
+    assert not list(tmp_path.glob("missing.db*"))
 
 
 def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) -> None:
