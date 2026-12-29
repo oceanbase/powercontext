@@ -61,13 +61,18 @@ def mocked_fixture(project: Path, mcp: dict) -> dict:
 def mcp_tool_catalog() -> set[str]:
     """Read the Server's declared tool subset without importing its runtime dependencies."""
     operations = ast.parse((REPOSITORY / "src/powercontext/http/_generated/operations.py").read_text(encoding="utf-8"))
-    operation_ids = {
-        node.target.id: ast.literal_eval(keyword.value)
-        for node in operations.body
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Call)
-        for keyword in node.value.keywords
-        if keyword.arg == "operation_id"
-    }
+    operation_ids = {}
+    for node in operations.body:
+        if isinstance(node, ast.AnnAssign):
+            target = node.target
+        elif isinstance(node, ast.Assign):
+            target = node.targets[0]
+        else:
+            continue
+        if isinstance(target, ast.Name) and isinstance(node.value, ast.Call):
+            for keyword in node.value.keywords:
+                if keyword.arg == "operation_id":
+                    operation_ids[target.id] = ast.literal_eval(keyword.value)
     server = ast.parse((REPOSITORY / "src/powercontext/server/mcp.py").read_text(encoding="utf-8"))
     declaration = next(
         node.value
