@@ -31,7 +31,11 @@ from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceUnavailableError
+from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
+    InferencePrivacyError,
+    InferenceUnavailableError,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -103,25 +107,25 @@ def _status(current: Any) -> tuple[str, float]:
                 body = current.response.json()
         delay = _retry_after(current.response.headers.get("retry-after", "").strip())
     delay = min(1800, delay) if delay and math.isfinite(delay) and delay > 0 else 0
+    detail = body.get("error", body) if isinstance(body, dict) else None
     if status == 429:
-        if isinstance(body, dict):
-            detail = body.get("error", body)
-            if isinstance(detail, dict):
-                code = code or detail.get("code") or detail.get("type")
+        if isinstance(detail, dict):
+            code = code or detail.get("code") or detail.get("type")
         if code in ("insufficient_quota", "billing_hard_limit_reached", "user_rate_limit_exceeded"):
             return "http", 0
         if _shared_limit(body):
             return "shared", delay
         return ("http" if isinstance(current, ModelQuotaExceededError) else "429"), delay
-    if status in (500, 502, 503) and isinstance(body, dict):
-        detail = body.get("error", body)
-        if (
-            isinstance(detail, dict)
-            and detail.get("code") == "deployment_unavailable"
-            and detail.get("scope") == "deployment"
-        ):
-            return "shared", delay
-    return ("5xx" if status in (500, 502, 503) else "http"), delay
+    # Limit 5xx backoff to known statuses. A 504 can leave the upstream outcome unknown.
+    if status not in (500, 502, 503):
+        return "http", delay
+    if (
+        isinstance(detail, dict)
+        and detail.get("code") == "deployment_unavailable"
+        and detail.get("scope") == "deployment"
+    ):
+        return "shared", delay
+    return "5xx", delay
 
 
 def classify(error: BaseException) -> tuple[str, float]:
@@ -134,7 +138,8 @@ def classify(error: BaseException) -> tuple[str, float]:
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, ssl.SSLError):
+        # A protected response can be withheld because of a disconnect. Preserve that decision.
+        if isinstance(current, (InferencePrivacyError, ssl.SSLError)):
             return "other", 0
         if isinstance(current, (ModelHTTPError, httpx2.HTTPStatusError)):
             return _status(current)

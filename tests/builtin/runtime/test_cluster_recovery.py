@@ -502,6 +502,53 @@ def test_inflight_reservation_rechecks_the_stage_before_sending(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("model", "variable", "header"),
+    [
+        ("anthropic:fixture", "ANTHROPIC_API_KEY", "X-Api-Key"),
+        ("openai-chat:fixture", "OPENAI_PROJECT_ID", "openai-project"),
+        ("openai-responses:fixture", "OPENAI_ORG_ID", "OpenAI-Organization"),
+    ],
+)
+def test_shared_cooldown_follows_the_effective_provider_account(tmp_path, monkeypatch, model, variable, header):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+
+    async def scenario():
+        async with _database(tmp_path) as db:
+
+            def controller(**overrides):
+                inference = InferenceConfig(
+                    generation_model=model,
+                    generation_base_url=AnyHttpUrl("https://shared.test"),
+                    generation_headers={"Authorization": SecretStr("Bearer gateway"), **overrides},
+                )
+                return RecoveryController(db, BuiltinConfig(inference=inference))
+
+            monkeypatch.setenv(variable, "account-a")
+            db.processing_recovery = controller()
+            async with processing_calls(db):
+                with pytest.raises(DependencyInterrupted) as failed:
+                    async with model_call("generation"):
+                        raise exc.ModelHTTPError(
+                            503, "fixture", body={"code": "deployment_unavailable", "scope": "deployment"}
+                        )
+                assert failed.value.reason == "shared"
+
+            monkeypatch.setenv(variable, "account-b")
+            db.processing_recovery = controller()
+            async with processing_calls(db), model_call("generation"):
+                pass
+
+            db.processing_recovery = controller(**{header: SecretStr("account-a")})
+            async with processing_calls(db):
+                with pytest.raises(DependencyInterrupted) as blocked:
+                    async with model_call("generation"):
+                        pytest.fail("the explicitly selected account is still cooling down")
+                assert blocked.value.reason == "paused"
+
+    asyncio.run(scenario())
+
+
 def test_shared_outage_without_an_account_still_limits_the_local_model(tmp_path, monkeypatch):
     exc = pytest.importorskip("pydantic_ai.exceptions")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)

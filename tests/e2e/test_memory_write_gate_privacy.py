@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A real model HTTP refusal must prevent Memory publication and Source consumption."""
+"""Exercise privacy and dependency isolation during Atomic Memory flush over HTTP."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from typing import cast
@@ -28,6 +29,7 @@ from pydantic import AnyHttpUrl, SecretStr
 from powercontext.builtin.decision_observations import DecisionPolicyMode, DecisionPrivacyBoundary
 from powercontext.builtin.inference import InferencePrivacyError
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
+from powercontext.builtin.inference.recovery import DependencyInterrupted
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import (
     BuiltinConfig,
@@ -47,15 +49,33 @@ _MODEL = "memory-gate-test-model"
 class _ModelServer(ThreadingHTTPServer):
     refuse_gate = True
     gate_responses = 0
+    throttle_gate = False
+    embedding_requests = 0
 
 
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         server = cast(_ModelServer, self.server)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/embeddings":
+            server.embedding_requests += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b'{"vectors":[')
+            self.close_connection = True
+            return
         task = json.loads(next(item["content"] for item in request["messages"] if item["role"] == "user"))
         if "decision_kind" in task:
             server.gate_responses += 1
+            if server.throttle_gate:
+                self.send_response(429)
+                self.send_header("Retry-After", "120")
+                self.send_header("x-should-retry", "false")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             output = {
                 "answer": "no",
                 "confidence": 1.0,
@@ -104,11 +124,43 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
-def test_privacy_refusal_keeps_memory_unpublished_and_source_retryable_after_restart(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-gate-key")
+def _gate_config() -> RuntimeConfig:
+    return RuntimeConfig(
+        memory_write_gate_enabled=True,
+        memory_write_gate_mode=DecisionPolicyMode.ENFORCING,
+        memory_write_gate_privacy_boundary=DecisionPrivacyBoundary.LOCAL_ONLY,
+        atomic_memory_related_mode="fts",
+        profile_schedule_enabled=False,
+        dream_enabled=False,
+    )
+
+
+def _generation_profile(base_url: str) -> UpstreamProfile:
+    return UpstreamProfile(
+        endpoint=base_url + "/chat/completions",
+        model=_MODEL,
+        protocol="openai-chat",
+        context_window_tokens=32768,
+        max_output_tokens=1024,
+        validated_utf8_token_bound=True,
+    )
+
+
+@contextmanager
+def _model_server():
     server = _ModelServer(("127.0.0.1", 0), _Handler)
     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_privacy_refusal_keeps_memory_unpublished_and_source_retryable_after_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-gate-key")
 
     async def scenario():
         base_url = f"http://127.0.0.1:{server.server_port}/v1"
@@ -121,26 +173,10 @@ def test_privacy_refusal_keeps_memory_unpublished_and_source_retryable_after_res
                 protection=InferenceProtectionConfig(
                     mode="enforcing",
                     forbidden_values=(SecretStr(_FORBIDDEN),),
-                    targets={
-                        "model": UpstreamProfile(
-                            endpoint=base_url + "/chat/completions",
-                            model=_MODEL,
-                            protocol="openai-chat",
-                            context_window_tokens=32768,
-                            max_output_tokens=1024,
-                            validated_utf8_token_bound=True,
-                        )
-                    },
+                    targets={"model": _generation_profile(base_url)},
                 ),
             ),
-            runtime=RuntimeConfig(
-                memory_write_gate_enabled=True,
-                memory_write_gate_mode=DecisionPolicyMode.ENFORCING,
-                memory_write_gate_privacy_boundary=DecisionPrivacyBoundary.LOCAL_ONLY,
-                atomic_memory_related_mode="fts",
-                profile_schedule_enabled=False,
-                dream_enabled=False,
-            ),
+            runtime=_gate_config(),
         )
         async with open_builtin_runtime(config) as runtime:
             assert runtime.scopes is not None and runtime.atomic_memory is not None
@@ -179,9 +215,93 @@ def test_privacy_refusal_keeps_memory_unpublished_and_source_retryable_after_res
             )
             assert not (await memory.flush()).processed
 
-    try:
+    with _model_server() as server:
         asyncio.run(scenario())
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+
+
+def test_throttled_gate_without_decision_budget_keeps_generation_available_across_scopes(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-gate-key")
+
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'isolation.db'}"),
+            inference=InferenceConfig(
+                generation_model="openai-chat:" + _MODEL,
+                generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{generation.server_port}/v1"),
+                decision_model="openai-chat:gate",
+                decision_base_url=AnyHttpUrl(f"http://127.0.0.1:{gate.server_port}/v1"),
+            ),
+            runtime=_gate_config(),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            for name in ("first", "second"):
+                scope = await runtime.scopes.create(ScopeDraft(title=name, summary=name, idempotency_key=name))
+                await runtime.sources.for_scope(scope.scope_id).capture(
+                    CaptureSource(source_id="preference", content=_MEMORY, metadata={})
+                )
+                memory = runtime.atomic_memory.for_scope(scope.scope_id)
+                assert (await memory.flush()).processed
+                assert len((await memory.list()).items) == 1
+            assert gate.gate_responses == 2
+
+    with _model_server() as generation, _model_server() as gate:
+        gate.throttle_gate = True
+        asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["enforcing", "disabled"])
+def test_truncated_minimax_embedding_preserves_protected_withhold(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-gate-key")
+
+    async def scenario():
+        base_url = f"http://127.0.0.1:{server.server_port}/v1"
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'withhold.db'}"),
+            inference=InferenceConfig(
+                generation_model="openai-chat:" + _MODEL,
+                generation_base_url=AnyHttpUrl(base_url),
+                generation_model_settings={"max_tokens": 1024},
+                embedding_model="minimax:embo-01",
+                embedding_base_url=AnyHttpUrl(base_url),
+                embedding_headers={"Authorization": SecretStr("Bearer synthetic-embedding-key")},
+                embedding_profile_id="fixture",
+                embedding_dimension=3,
+                protection=InferenceProtectionConfig(
+                    mode=mode,
+                    targets={
+                        "model": _generation_profile(base_url),
+                        "embedding": UpstreamProfile(
+                            endpoint=base_url + "/embeddings", model="embo-01", protocol="minimax-embeddings"
+                        ),
+                    },
+                ),
+            ),
+            runtime=RuntimeConfig(
+                atomic_memory_related_mode="vector", profile_schedule_enabled=False, dream_enabled=False
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = await runtime.scopes.create(ScopeDraft(title="test", summary="test", idempotency_key="test"))
+            await runtime.sources.for_scope(scope.scope_id).capture(
+                CaptureSource(source_id="preference", content=_MEMORY, metadata={})
+            )
+            memory = runtime.atomic_memory.for_scope(scope.scope_id)
+            if mode == "enforcing":
+                with pytest.raises(InferencePrivacyError) as caught:
+                    await memory.flush()
+                assert caught.value.phase == "before_release"
+                assert caught.value.decision == "withhold"
+                assert caught.value.reason_codes == ("send_or_response_uncertain",)
+                usage = caught.value.usage
+                assert usage is not None and usage.incomplete and usage.requests == 1
+            else:
+                with pytest.raises(DependencyInterrupted) as interrupted:
+                    await memory.flush()
+                assert interrupted.value.reason == "transport"
+            assert server.embedding_requests == 1
+            assert not (await memory.list()).items
+
+    with _model_server() as server:
+        asyncio.run(scenario())

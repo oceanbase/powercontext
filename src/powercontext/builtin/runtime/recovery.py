@@ -45,6 +45,7 @@ from powercontext.builtin.persistence.dependency_recovery import (
     report,
 )
 from powercontext.builtin.persistence.errors import is_database_interruption
+from powercontext.builtin.runtime._provider_headers import provider_headers
 
 if TYPE_CHECKING:
     from powercontext.builtin.persistence.database import AsyncDatabase
@@ -78,7 +79,8 @@ def _key(config: InferenceConfig, capability: str, hostname: str) -> str | None:
         provider = "openai"
     if provider == "google-gla":
         provider = "google"
-    headers = {k.lower(): v.get_secret_value() for k, v in getattr(config, capability + "_headers").items()}
+    resolved = provider_headers(provider, getattr(config, capability + "_headers"))
+    headers = {name.lower(): value for name, value in resolved.items()}
     endpoint = getattr(config, capability + "_base_url")
     env = provider.upper().replace("-", "_")
     default = "https://api.openai.com/v1" if provider == "openai" else ""

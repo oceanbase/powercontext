@@ -104,6 +104,7 @@ from powercontext.builtin.persistence.topic_memory_index import (
     CompositeTopicMemoryIndex,
     TopicMemoryIndex,
 )
+from powercontext.builtin.runtime._provider_headers import provider_headers
 from powercontext.builtin.runtime._scope_cache import ScopeCacheObserver
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
@@ -2245,7 +2246,7 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                 name="memory_rerank",
                 prompt_key="memory.rerank",
                 budget=rerank_budget,
-                operation="memory.rerank" if rerank_budget is not None else None,
+                operation="memory.rerank",
             )
             generated_reranker = LLMMemoryReranker(UsageReportingStructuredGenerator(rerank_generator))
             _register_prompt_demonstrators(
@@ -2376,7 +2377,7 @@ async def _generation_decision(
         model_settings=decision_request_settings,
         name="decision_evaluate",
         budget=decision_budget,
-        operation="memory.write-gate" if decision_budget is not None else None,
+        operation="memory.write-gate",
     )
     generated_decision = LLMDecisionModel(
         UsageReportingStructuredGenerator(decision_generator),
@@ -2652,7 +2653,7 @@ def _protected_provider_factory(
             sdk = AsyncOpenAI(
                 base_url=None if base_url is None else str(base_url),
                 api_key=os.getenv("OPENAI_API_KEY") or "api-key-not-set",
-                default_headers=_resolve_headers(headers),
+                default_headers=provider_headers("openai", headers),
                 http_client=client,
             )
             if disable_retries:
@@ -2716,7 +2717,7 @@ def _unbounded_provider_factory(  # noqa: C901 - provider-specific SDK and authe
                 client = AsyncOpenAI(
                     base_url=None if base_url is None else str(base_url),
                     api_key=os.getenv("OPENAI_API_KEY") or "api-key-not-set",
-                    default_headers=_resolve_headers(headers),
+                    default_headers=provider_headers("openai", headers),
                     http_client=http_client,
                 )
                 resources.push_async_callback(client.close)
@@ -2748,15 +2749,15 @@ def _anthropic_client(
 
     endpoint = str(base_url) if base_url is not None else os.getenv("ANTHROPIC_BASE_URL")
     custom_endpoint = endpoint is not None and urlsplit(endpoint).hostname != "api.anthropic.com"
-    resolved = _resolve_headers(headers)
-    header_api_key = _pop_header(resolved, "x-api-key")
-    api_key = header_api_key or os.getenv("ANTHROPIC_API_KEY")
+    resolved = provider_headers("anthropic", headers)
+    api_key = resolved.get("X-Api-Key")
+    explicit_key = any(name.casefold() == "x-api-key" for name in headers)
     has_authorization = any(name.casefold() == "authorization" for name in resolved)
-    if api_key and has_authorization:
-        resolved["X-Api-Key"] = api_key
+    if not has_authorization:
+        resolved.pop("X-Api-Key", None)
     if http_client is None and endpoint is not None:
         http_client = httpx2.AsyncClient(follow_redirects=False)
-    if api_key and not has_authorization and (base_url is not None or custom_endpoint or header_api_key is not None):
+    if api_key and not has_authorization and (base_url is not None or custom_endpoint or explicit_key):
         http_client = http_client or httpx2.AsyncClient()
         http_client.auth = partial(_anthropic_api_key_header, api_key=api_key)
     return AsyncAnthropic(
@@ -2794,18 +2795,6 @@ def _is_loopback_endpoint(endpoint: AnyHttpUrl | str | None) -> bool:
         return ip_address(host).is_loopback
     except ValueError:
         return False
-
-
-def _resolve_headers(headers: Mapping[str, SecretStr]) -> dict[str, str]:
-    return {name: value.get_secret_value() for name, value in headers.items()}
-
-
-def _pop_header(headers: dict[str, str], name: str) -> str | None:
-    expected = name.casefold()
-    for existing_name in headers:
-        if existing_name.casefold() == expected:
-            return headers.pop(existing_name)
-    return None
 
 
 def _merge_headers(*values: Mapping[str, SecretStr]) -> dict[str, SecretStr]:
@@ -2990,7 +2979,7 @@ def _minimax_embedding_models(
     if settings.embedding_model is None or settings.embedding_base_url is None:
         raise BuiltinConfigurationError("inference-endpoint-provider")
     profile = _required(_configured_embedding_profile(settings))
-    headers = _resolve_headers(settings.embedding_headers) if settings.embedding_headers else None
+    headers = provider_headers("minimax", settings.embedding_headers) if settings.embedding_headers else None
     model_name = _embedding_model_name(settings.embedding_model)
 
     def adapter(instrument: InstrumentationSettings | bool | None) -> EmbeddingModel:
