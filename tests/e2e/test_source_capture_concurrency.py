@@ -19,12 +19,26 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from powercontext.builtin.artifacts.experience import ExperienceContent
+from powercontext.builtin.artifacts.skill import CodexSkillRoot, SkillContent
 from powercontext.builtin.persistence.errors import InvalidStoredPayloadError
 from powercontext.builtin.persistence.records import RelationalRecordService
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import InvalidBaseAccessRequestError
-from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, SourceReceipt, open_builtin_runtime
+from powercontext.builtin.review.models import CandidateStatus
+from powercontext.builtin.runtime import (
+    BuiltinConfig,
+    CaptureSource,
+    ExternalSkillsConfig,
+    GenerateExperienceRequest,
+    GenerateSkillRequest,
+    ImportExternalSkillRequest,
+    SkillGenerationOrigin,
+    SourceReceipt,
+    open_builtin_runtime,
+)
 from powercontext.builtin.scope import ScopeDraft
+from powercontext.builtin.sources import ExternalSkillImportMode
 from powercontext.errors import SourceConflictError
 
 
@@ -217,5 +231,97 @@ def test_close_waits_for_queued_captures(monkeypatch) -> None:
             assert [receipt.sequence for receipt in receipts] == [1, 2]
             with pytest.raises(RuntimeError, match="closed"):
                 await sources.capture(CaptureSource(source_id="late", content="late", metadata={}))
+
+    asyncio.run(scenario())
+
+
+class _HeldModel:
+    """Write an Experience or a Skill, but only once the test lets the model answer."""
+
+    def __init__(self, content: ExperienceContent | SkillContent) -> None:
+        self.asked, self.answer = asyncio.Event(), asyncio.Event()
+        self._content = content
+
+    async def generate(self, _value, /):
+        self.asked.set()
+        await self.answer.wait()
+        return self._content
+
+
+@pytest.mark.parametrize("operation", ("generate-experience", "generate-skill", "fork-external-skill"))
+def test_captures_finish_while_a_model_writes_a_candidate_for_the_scope(tmp_path, operation: str) -> None:
+    package = tmp_path / "skills" / "review-python"
+    package.mkdir(parents=True)
+    (package / "SKILL.md").write_text(
+        "---\nname: review-python\ndescription: Use when reviewing Python.\n---\n\nRead the tests first.\n",
+        encoding="utf-8",
+    )
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'captures.db'}"),
+        external_skills=ExternalSkillsConfig(
+            host_id="workstation",
+            codex_roots=(CodexSkillRoot(root_id="project", installation_scope="project", path=package.parent),),
+        ),
+    )
+
+    async def scenario() -> None:
+        experience = _HeldModel(
+            ExperienceContent(
+                situation="A review.", action="Read the tests.", outcome="Found it.", lesson="Tests first."
+            )
+        )
+        skill = _HeldModel(
+            SkillContent(
+                name="review-python-managed",
+                description="Use when reviewing Python.",
+                instructions="Read the tests first.",
+                validation=("The tests pass.",),
+            )
+        )
+        async with open_builtin_runtime(config, experience_generator=experience, skill_generator=skill) as runtime:
+            assert runtime.scopes is not None
+            scope_id = await runtime.scopes.default_scope_id()
+            assert scope_id is not None
+            sources = runtime.sources.for_scope(scope_id)
+            evidence = (
+                await sources.capture(CaptureSource(source_id="before", content="Before", metadata={}))
+            ).source_ref
+
+            if operation == "generate-experience":
+                model = experience
+                running = runtime.experience.for_scope(scope_id).generate(
+                    GenerateExperienceRequest(sources=(evidence,), artifacts=())
+                )
+            elif operation == "generate-skill":
+                model = skill
+                running = runtime.skill.for_scope(scope_id).generate(
+                    GenerateSkillRequest(origin=SkillGenerationOrigin.SOURCE, sources=(evidence,), artifacts=())
+                )
+            else:
+                model = skill
+                external = runtime.external_skills.for_scope(scope_id)
+                (registration,) = (await external.scan()).registrations
+                running = external.import_managed(
+                    ImportExternalSkillRequest(
+                        external_skill_id=registration.external_skill_id,
+                        fingerprint=registration.fingerprint,
+                        mode=ExternalSkillImportMode.FORK,
+                    )
+                )
+
+            generation = asyncio.create_task(running)
+            try:
+                await asyncio.wait_for(model.asked.wait(), 30)
+                receipt = await asyncio.wait_for(
+                    sources.capture(CaptureSource(source_id="during", content="During", metadata={})), 30
+                )
+                assert not generation.done()
+            finally:
+                model.answer.set()
+            result = await asyncio.wait_for(generation, 30)
+            assert result.candidate is not None
+            assert result.candidate.status is CandidateStatus.PENDING
+            record = await runtime.records.for_scope(scope_id).get_source("content", "during")
+            assert record.position == receipt.sequence
 
     asyncio.run(scenario())
