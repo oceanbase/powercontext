@@ -59,7 +59,7 @@ from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app
-from powercontext.server.settings import ServerSettings
+from powercontext.server.settings import BearerAuthConfig, HttpConfig, ServerSettings
 
 
 def test_pool_tuning_preserves_migration_plans(tmp_path: Path) -> None:
@@ -289,9 +289,14 @@ def test_mysql_topic_bundle_refuses_managed_server_storage(backend: _BackendTarg
     assert not list(backend.evidence_directory.rglob("topic-memory-recovery.json"))
 
 
-def test_server_resumes_gateway_ddl_after_revision_commit(backend: _BackendTarget) -> None:
+def test_server_resumes_gateway_ddl_after_revision_commit(backend: _BackendTarget, short_tmp_path: Path) -> None:
     _load_full_server_baseline(backend)
-    settings = ServerSettings(database=backend.config, gateway_state_token=SecretStr("state-token"))
+    settings = ServerSettings(
+        database=backend.config,
+        http=HttpConfig(uds=short_tmp_path / "gateway.sock"),
+        auth=BearerAuthConfig(enabled=True, token=SecretStr("core-token")),
+        gateway_state_token=SecretStr("state-token"),
+    )
 
     def server_runner(pending: str | None = None) -> MySQLMigrationRunner:
         runner = deployment_runner(
