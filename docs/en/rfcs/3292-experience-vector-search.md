@@ -128,8 +128,13 @@ its nearest neighbors, then applies the similarity threshold. Only admitted cand
 
 **Similarity determines eligibility for the vector ranking.** For unit vectors, cosine similarity is `1 - L2² / 2`,
 clamped to `[-1, 1]`. For example, Euclidean distances (L2) of `0.4` to the problem and `1.2` to the solution give
-similarities of `0.92` and `0.28`. Only the problem qualifies at the default threshold
-`admission.min_semantic_similarity = 0.3`. Equality also qualifies. Text search evaluates matching terms independently.
+similarities of `0.92` and `0.28`. Only the problem qualifies at the default threshold of `0.3`.
+A similarity equal to the threshold also qualifies. Text search evaluates matching terms independently.
+
+Search callers can set `admission.min_semantic_similarity` in the request. Prepare does not accept this parameter.
+Its first round also defaults to `0.3`. If the recall sufficiency gate expands the search, each expansion uses
+the deployment's threshold for that round. The defaults are `0.15` for the first expansion and `0.10` for the second.
+In the example above, the solution's similarity of `0.28` would pass the first expansion's default threshold.
 
 **How Search and Prepare score results.** Both follow [RFC 1858](1858-artifact-search.md). Experience supplies
 each channel’s admitted ranking and weight. The Artifact framework selects and runs the fusion algorithm for both
@@ -222,6 +227,12 @@ Backfill and normal writes share `inference.embedding_batch_size` and any config
 Operators can configure concurrent requests, requests per second and vectors per transaction separately for backfill.
 The worker holds no database transaction while waiting for the model.
 
+**Backfilling long inputs.** Backfill, normal writes and archive restores follow the same rule. If the problem
+or solution exceeds a configured token limit, PowerContext splits the text and embeds each piece. It computes
+a weighted average of the vectors using each piece's estimated token count as its weight, then L2-normalizes
+the result. Each channel still stores one vector. This exception to the rejection rule in
+[RFC 2127](2127_inference_budget_contract.md) applies only to Experience documents. Query text stays intact.
+
 **Protecting concurrent writes.** Suppose computation starts for revision 3 and a user publishes revision 4 before
 the model responds. The worker locks the current record in the write transaction, rechecks its revision, governance
 state and inputs, and discards the result for revision 3. Revision 4 already has vectors from publication.
@@ -243,8 +254,15 @@ the index does not trigger a new backfill.
 Experience alongside Atomic Memory at startup. Each active Experience must have both vectors for its current
 revision and embedding profile. Missing or incompatible vectors in any Scope, or vectors for inactive revisions,
 block startup. This keeps readiness at the database level without a per-Scope cache or per-query scans.
-To move a text-only database to vector search, export the Scopes with the original configuration and
-[restore them into a new database](../docs/operate/portable-archive.md) with embeddings enabled.
+
+Earlier versions did not generate Experience vectors even when embeddings were enabled. If the database holds
+any such active Experiences, the upgraded CLI fails its startup check before export begins. Use a
+[portable archive](../docs/operate/portable-archive.md) to recover such a database or to enable vector search
+for a text-only database.
+
+1. Use the source version's CLI and original configuration to export the Scopes you need with `powercontext archive export`.
+2. Use the upgraded CLI to run `powercontext archive restore` into a new database with embeddings enabled.
+   Restore automatically generates the Experience vectors.
 
 # Drawbacks
 
@@ -269,6 +287,11 @@ To move a text-only database to vector search, export the Scopes with the origin
 
 [RFC 0051](0051_experience_skill_artifact_families.md) defines Experience content and admission.
 [RFC 1858](1858-artifact-search.md) defines the unified search API.
+
+In [RFC 1560](1560_recall_sufficiency_gate.md), Experience supports only full-text search, so the recall sufficiency
+gate skips it when evaluating semantic relevance. This proposal applies Atomic Memory's per-Scope relevance rules
+to Experience vector matches.
+
 [RFC 1771](1771-unified-database-migrations.md) covers database migrations and
 [RFC 3196](https://github.com/oceanbase/powercontext/pull/3196) covers online backfill. This design reuses their
 progress tracking, rate limits and recovery rules and defines how to publish and search a pair of Experience vectors.

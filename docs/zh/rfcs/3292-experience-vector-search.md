@@ -114,8 +114,11 @@ Search 和 Prepare 用同一个查询向量分别检索问题和解决办法。�
 
 **相似度决定能否进入向量排名。** 单位向量的余弦相似度为 `1 - L2² / 2`，计算结果限制在 `[-1, 1]`。
 例如，查询到问题和解决办法的欧氏距离（L2）分别为 `0.4` 和 `1.2`，对应的相似度为 `0.92` 和 `0.28`。
-按默认阈值 `admission.min_semantic_similarity = 0.3`，只有问题进入向量排名。相似度等于阈值时也能进入排名。
-文本检索独立判断关键词是否匹配。
+按默认阈值 `0.3`，只有问题进入向量排名。相似度等于阈值时也能进入排名。文本检索独立判断关键词是否匹配。
+
+Search 可在请求中用 `admission.min_semantic_similarity` 调整阈值。Prepare 不接受这个参数，首轮默认阈值也是 `0.3`。
+若召回充分性门控触发扩展检索，各轮使用部署配置的阈值，首次扩展默认为 `0.15`，第二次默认为 `0.10`。
+因此，上例中相似度为 `0.28` 的解决办法在首次扩展时也能通过默认阈值。
 
 **Search 和 Prepare 如何计分。** 两者都沿用 [RFC 1858](1858-artifact-search.md) 的分工。
 Experience 提供各通道通过准入后的排名和权重，Artifact 框架统一选择并执行融合算法，当前默认为倒数排名融合（RRF）。
@@ -190,6 +193,10 @@ SQLite 的每个向量通道都按 L2 距离升序排列，距离相同时按经
 补算与正常写入共用 `inference.embedding_batch_size` 以及为单条输入和整批输入配置的 token 上限。
 补算任务可以单独配置并发请求数、每秒请求数和每次事务提交的向量数。等待模型返回时，补算任务不占用数据库事务。
 
+**超长文本如何补算。** 补算、正常写入和归档恢复采用相同的分段规则。问题或解决办法超过配置的 token 上限时，
+先分段生成向量，再按各段的估算 token 数对向量加权平均，最后做 L2 归一化。每个通道仍只保存一个向量。
+这是 [RFC 2127](2127_inference_budget_contract.md) 超限拒绝规则的例外，仅适用于 Experience 文档。查询文本不分段。
+
 **如何避免覆盖新内容。** 假设开始计算时经验是第 3 版，返回时用户已发布第 4 版。任务在写入事务中锁定当前记录，
 复核版本号、治理状态和输入，丢弃第 3 版的结果。第 4 版已有随发布写入的向量。
 
@@ -206,7 +213,12 @@ SQLite 的每个向量通道都按 L2 距离升序排列，距离相同时按经
 **非托管数据库。** 这类数据库没有在线补算任务。启用向量模型后，运行时在启动时统一校验 Experience 和
 Atomic Memory。每条有效经验都必须有两路向量，且与当前版本和向量模型配置匹配。任一 Scope 缺少向量、
 向量不匹配或仍有失效版本的向量，都会阻止启动。就绪状态由全库校验决定，无需按 Scope 缓存或逐次查询时扫描。
-要为纯文本库启用向量检索，先用原配置导出所需的 Scope，再[恢复到已启用向量模型的新库](../docs/operate/portable-archive.md)。
+
+即使旧库已启用向量模型，旧版也没有为 Experience 生成向量。只要库中有这类有效经验，新版 CLI 就会在导出前因启动校验失败而退出。
+恢复这类数据库或为纯文本库启用向量检索，都可以用[可移植归档](../docs/operate/portable-archive.md)迁移。
+
+1. 使用升级前的 CLI 和原配置执行 `powercontext archive export`，导出所需的 Scope。
+2. 使用新版 CLI 执行 `powercontext archive restore`，将这些 Scope 恢复到已启用向量模型的新库。恢复时会自动生成 Experience 向量。
 
 # Drawbacks
 
@@ -228,6 +240,10 @@ Atomic Memory。每条有效经验都必须有两路向量，且与当前版本�
 
 [RFC 0051](0051_experience_skill_artifact_families.md) 定义 Experience 的内容和准入。
 [RFC 1858](1858-artifact-search.md) 定义统一搜索接口。
+
+[RFC 1560](1560_recall_sufficiency_gate.md) 中的 Experience 只支持全文检索，因此召回充分性门控不评估它的语义相关度。
+本提案沿用 Atomic Memory 的规则，让门控按 Scope 评估 Experience 向量命中的语义相关度。
+
 [RFC 1771](1771-unified-database-migrations.md) 和 [RFC 3196](https://github.com/oceanbase/powercontext/pull/3196)
 分别规定数据库迁移和在线补算。本文沿用同一套进度、限流与失败恢复机制，补充一条经验的两个向量如何一起发布和检索。
 
