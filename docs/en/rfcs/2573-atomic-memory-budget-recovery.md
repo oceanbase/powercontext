@@ -16,13 +16,14 @@ Atomic Memory checks effective extraction instructions plus the complete rendere
 Multiple journal positions can still reduce their persisted window; the rejecting flush returns HTTP 422
 `inference_budget_exceeded` with the budget decision details (operation, dimension, estimate, limit, estimator and
 phase), and a later flush processes the smaller window. At a window of one position, a local
-`atomic_memory.extract` budget rejection becomes a durable `input_budget_exceeded` block and returns HTTP 409
-`atomic_memory_processing_blocked` with its block ID. The cursor position, Source material and processing intent
-remain intact. No model extraction request is sent and no partial Memory is published. When a prefixed extraction
-gateway was attempted in the same attempt, a gateway outcome that may have sent upstream (a completed response, an
-indeterminate send, a timeout, or a refusal after upstream generation) prevents recording an unsent block, while a
-definite pre-send refusal (for example `prefix_unavailable`, `decision=not_sent`, or a connection failure) does not
-count as a send.
+`atomic_memory.extract` budget rejection with a positive executable input allowance becomes a durable
+`input_budget_exceeded` block and returns HTTP 409 `atomic_memory_processing_blocked` with its block ID. A zero
+executable input allowance instead returns HTTP 422 `inference_budget_exceeded` with `limit_value = 0` and creates no
+block. The cursor position, Source material and processing intent remain intact. No model extraction request is sent and
+no partial Memory is published. When a prefixed extraction gateway was attempted in the same attempt, a gateway outcome
+that may have sent upstream (a completed response, an indeterminate send, a timeout, or a refusal after upstream
+generation) prevents recording an unsent block, while a definite pre-send refusal (for example `prefix_unavailable`,
+`decision=not_sent`, or a connection failure) does not count as a send.
 
 This also covers the first serialized SDK request when the Source preview fits but provider templates or output schemas
 make the assembled input exceed its request budget. Only `initial_dispatch` input/context refusals for

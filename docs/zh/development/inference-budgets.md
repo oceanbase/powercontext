@@ -108,6 +108,7 @@ Embedding 不支持 `extra_body.input` 覆盖，包括 null 或空值。配置�
 处理更小的窗口。尝试过前缀提取网关后仍保持这一行为。若单个 Source 被拒绝，且此前没有任何可能已发送的模型请求，
 则创建持久 block，返回 409 / `atomic_memory_processing_blocked` 和 `block_id`。检查 block、提高预算并显式 retry；
 单纯再次 flush 不会解除 block。网关发送结果不确定或已经完成时，不会记录未发送 block。
+生效的提取额度扣除安全裕量后没有可执行输入时，拒绝返回 422 且 `limit_value = 0`，不会创建持久 block。
 
 HTTP/MCP 的 `inference.budget.rejected` 日志通过 allowlist 输出到 JSON、console 和 Server-owned Worker 通道。
 `unit=inference`，计量单位使用 `budget_unit`。后台失败码保留 `inference_budget_exceeded`；日志不是持久预算账本。

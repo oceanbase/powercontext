@@ -15,7 +15,8 @@ description: 完整提取输入超过本地预算时的持久阻塞与条件式�
 Atomic Memory 在生成前检查生效的提取指令与完整渲染证据。包含多个 journal 位置的窗口继续使用现有的持久化缩窗；
 触发拒绝的 flush 返回 HTTP 422 `inference_budget_exceeded` 及预算决定详情（operation、dimension、估算值、上限、
 估算器和 phase），后续 flush 处理缩小后的窗口。窗口只有一个位置时，本地 `atomic_memory.extract` 预算拒绝转为持久的
-`input_budget_exceeded` 阻塞，并返回 HTTP 409 `atomic_memory_processing_blocked` 与阻塞 ID。
+`input_budget_exceeded` 阻塞，并返回 HTTP 409 `atomic_memory_processing_blocked` 与阻塞 ID；该路径要求存在正的可执行输入额度。
+额度为零时返回 HTTP 422 `inference_budget_exceeded` 且 `limit_value = 0`，不创建阻塞。
 cursor 位置、Source 材料与处理 intent 保持不变，不发送模型提取请求，也不发布部分 Memory。
 同一次尝试中尝试过前缀提取网关时，任何可能已向上游发送的网关结果（已完成的响应、不确定的发送、超时，或上游生成后的拒绝）
 都会阻止记录未发送阻塞；明确在发送前拒绝的结果（例如 `prefix_unavailable`、`decision=not_sent` 或连接失败）不计为已发送。

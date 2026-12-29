@@ -305,8 +305,9 @@ provider's prompt cache for the agent's conversation instead of sending the tran
   after changing it.
   That limit covers the whole extraction input, which also holds the instructions and the Source metadata. When it is
   set near or below 50,000, a Source close to the limit may exceed it together with them. A single Source rejected
-  before any model request could have been sent becomes a persistent budget block; increase the budget and explicitly
-  retry the block. Ordinary flushes do not clear it.
+  before any model request could have been sent with a positive executable allowance becomes a persistent budget block;
+  increase the budget and explicitly retry the block. Ordinary flushes do not clear it. A zero executable allowance
+  returns 422 without creating a block.
   A larger turn is captured as consecutive Sources that end at step boundaries. Their metadata `turn` names the turn
   and the part, and the handle is on the last part. The gateway writes every part of a turn to the Server in one batch
   request (`POST /v1/sources/content/batch`): the Server stores all of them or none, and rejects the whole batch when

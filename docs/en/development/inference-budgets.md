@@ -127,6 +127,8 @@ extraction gateway attempt. A single Source rejected before any model request co
 a durable block and returns 409 / `atomic_memory_processing_blocked` with `block_id`. Inspect the block, increase the
 budget, and explicitly retry it; another flush alone does not lift it. An indeterminate or completed gateway send
 prevents recording an unsent block.
+When the effective extraction allowance leaves no executable input after the safety margin, the rejection returns 422
+with `limit_value = 0` and never creates a durable block.
 
 The HTTP/MCP `inference.budget.rejected` event uses registered fields in JSON, console, and Server-owned Worker logging.
 `unit=inference`; measurement units use `budget_unit`. Background failures retain `inference_budget_exceeded`.

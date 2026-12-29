@@ -88,7 +88,6 @@ from powercontext.builtin.artifacts.prompt.service import PromptService, current
 from powercontext.builtin.artifacts.search import analyze_text, fts_query_requirements
 from powercontext.builtin.decision_observations import DecisionObservation
 from powercontext.builtin.inference import (
-    InferenceConfigurationError,
     InferencePrivacyError,
     InferenceTimeoutError,
     InferenceUnavailableError,
@@ -1693,10 +1692,41 @@ class AtomicMemorySourceWindowProcessor:
             rendered = self._budget_input(pipeline, value, key)
             estimated = pipeline.estimator.estimate(rendered)
         limit = self._input_limit(pipeline, key)
-        if limit < 1:
-            raise InferenceConfigurationError(f"{key} input budget leaves no executable capacity")  # noqa: TRY003
         if estimated <= limit:
             return rendered
+        if limit < 1:
+            budget = pipeline.request_budgets.get(key)
+            if budget is None:
+                dimension = "input_tokens"
+            elif budget.allowed_input_tokens <= self.config.input_tokens_limit:
+                dimension = budget.binding_dimension
+            else:
+                dimension = "input_tokens"
+            raise attach_diagnostics(
+                InferenceBudgetExceededError(
+                    AdmissionDecision(
+                        allowed=False,
+                        operation=key,
+                        dimension=dimension,
+                        estimated_value=estimated,
+                        limit_value=limit,
+                        phase="selection",
+                        estimator_id=pipeline.estimator.profile.estimator_id,
+                        estimator_version=pipeline.estimator.profile.version,
+                        output_reserve_tokens=0 if budget is None else budget.output_reserve_tokens,
+                        safety_margin_tokens=0 if budget is None else budget.safety_margin_tokens,
+                    )
+                ),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.BUSINESS_VALIDATION,
+                    reason=ProcessingFailureReason.CONTEXT_OVERFLOW,
+                    input_item_count=_input_item_count(value),
+                    estimated_input_tokens=estimated,
+                    effective_budget=limit,
+                    token_estimator_id=pipeline.estimator.profile.estimator_id,
+                    failure_location=key,
+                ),
+            )
         if key == "atomic_memory.extract":
             # The local extraction preflight owns its durable rejection snapshot,
             # including when the operation request budget is the tighter limit.

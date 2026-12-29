@@ -817,9 +817,6 @@ def test_http_flush_window_reduction_reports_context_binding_dimension(tmp_path,
 
 
 def test_zero_extraction_capacity_fails_at_use_without_a_durable_block(tmp_path, monkeypatch):
-    from powercontext.builtin.inference import InferenceConfigurationError
-    from powercontext.builtin.inference.budget import EffectiveRequestBudget
-
     async def scenario():
         provider = _Provider()
         try:
@@ -829,8 +826,8 @@ def test_zero_extraction_capacity_fails_at_use_without_a_durable_block(tmp_path,
                 zero = EffectiveRequestBudget.model_validate({
                     **original.model_dump(),
                     "context_semantics": "separate_limits",
-                    "input_tokens_limit": 1000,
-                    "safety_margin_tokens": 1000,
+                    "input_tokens_limit": 1500,
+                    "safety_margin_tokens": 2000,
                 })
                 pipeline = replace(
                     pipeline, request_budgets={**pipeline.request_budgets, "atomic_memory.extract": zero}
@@ -839,13 +836,107 @@ def test_zero_extraction_capacity_fails_at_use_without_a_durable_block(tmp_path,
                     assert runtime.atomic_memory is not None
                     scope = await _capture(runtime)
                     memory = runtime.atomic_memory.for_scope(scope)
-                    with pytest.raises(
-                        InferenceConfigurationError,
-                        match=r"atomic_memory\.extract input budget leaves no executable capacity",
-                    ):
+                    with pytest.raises(InferenceBudgetExceededError) as rejected:
                         await memory.flush()
+                    assert rejected.value.decision.limit_value == 0
+                    assert rejected.value.decision.estimated_value > 0
+                    assert rejected.value.requests_sent == 0
                     assert (await memory.processing_status()).block is None
                     assert provider.calls == []
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_zero_extraction_capacity_returns_422_without_a_block(tmp_path, monkeypatch):
+    async def scenario():
+        provider = _Provider()
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 4000)
+                original = pipeline.request_budgets["atomic_memory.extract"]
+                zero = EffectiveRequestBudget.model_validate({
+                    **original.model_dump(),
+                    "context_semantics": "separate_limits",
+                    "input_tokens_limit": 1500,
+                    "safety_margin_tokens": 2000,
+                })
+                pipeline = replace(
+                    pipeline, request_budgets={**pipeline.request_budgets, "atomic_memory.extract": zero}
+                )
+                async with open_builtin_runtime(_config(tmp_path), candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime)
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=create_app(application=cast(ServerApplication, runtime))),
+                        base_url="http://test",
+                    ) as client:
+                        response = await client.post("/v1/memory/flush", json={"scope_id": scope})
+                        assert response.status_code == 422, response.text
+                        error = response.json()["error"]
+                        assert error["code"] == "inference_budget_exceeded"
+                        details = error["details"]
+                        assert details["operation"] == "atomic_memory.extract"
+                        assert details["dimension"] == "input_tokens"
+                        assert details["phase"] == "selection"
+                        assert details["estimated_value"] > 0
+                        assert details["limit_value"] == 0
+                        assert (await runtime.atomic_memory.for_scope(scope).processing_status()).block is None
+                        assert provider.calls == []
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_zero_extraction_capacity_retry_keeps_existing_block_and_returns_422(tmp_path, monkeypatch):
+    async def scenario():
+        provider = _Provider()
+        try:
+            async with AsyncExitStack() as resources:
+                normal = await _pipeline(provider, resources, monkeypatch, 1500)
+                config = _config(tmp_path)
+                async with open_builtin_runtime(config, candidate_pipeline=normal) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime)
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    with pytest.raises(ArtifactProcessingBlockedError):
+                        await memory.flush()
+                    block = (await memory.processing_status()).block
+                    assert block is not None
+                original = normal.request_budgets["atomic_memory.extract"]
+                zero = EffectiveRequestBudget.model_validate({
+                    **original.model_dump(),
+                    "context_semantics": "separate_limits",
+                    "input_tokens_limit": 1500,
+                    "safety_margin_tokens": 2000,
+                })
+                pipeline = replace(normal, request_budgets={**normal.request_budgets, "atomic_memory.extract": zero})
+                async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    with pytest.raises(InferenceBudgetExceededError) as rejected:
+                        await memory.retry(block.block_id)
+                    assert rejected.value.decision.limit_value == 0
+                    assert rejected.value.decision.estimated_value > 0
+                    assert (await memory.processing_status()).block == block
+                    assert (await memory.cursor()).sequence == 0
+                    assert provider.calls == []
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=create_app(application=cast(ServerApplication, runtime))),
+                        base_url="http://test",
+                    ) as client:
+                        response = await client.post(
+                            "/v1/atomic-memory/processing/retry",
+                            json={"scope_id": scope, "block_id": block.block_id},
+                        )
+                        assert response.status_code == 422, response.text
+                        error = response.json()["error"]
+                        assert error["code"] == "inference_budget_exceeded"
+                        assert error["details"]["estimated_value"] > 0
+                        assert error["details"]["limit_value"] == 0
+                    assert (await memory.processing_status()).block == block
         finally:
             await provider.aclose()
 
