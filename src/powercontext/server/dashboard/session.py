@@ -159,7 +159,9 @@ async def account_page(request: Request) -> Response:
 
     page = request.url.path.rsplit("/", 1)[-1]
     auth = current_authentication()
-    if page == "account" and (auth is None or auth.credential is None or auth.credential.kind != "session"):
+    if page in {"account", "sharing"} and (
+        auth is None or auth.credential is None or auth.credential.kind != "session"
+    ):
         return Response(status_code=403)
     if page == "organizations" and (
         auth is None or auth.subject.type != "user" or "authorization" not in request.headers
@@ -167,9 +169,15 @@ async def account_page(request: Request) -> Response:
         return Response(status_code=403)
     if request.app.state.account_auth is None:
         return Response(status_code=404)
+    display = presentation(request)
+    if page == "sharing":
+        display["sharing"] = {
+            key.removeprefix("sharing_"): text for key, text in display["t"].items() if key.startswith("sharing_")
+        }
+        display["worker_configured"] = request.app.state.organization._background_principal is not None
     response = HTMLResponse(
-        ENV.get_template("account.html").render(
-            **presentation(request),
+        ENV.get_template("sharing.html" if page == "sharing" else "account.html").render(
+            **display,
             page=page,
             csrf=csrf_token(request),
             config=request.app.state.account_auth.config,

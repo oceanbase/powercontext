@@ -1,0 +1,108 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% from 'components/page-heading.html' import page_heading %}
+<!doctype html>
+<html lang="{{ html_language }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>{{ sharing.title }} · PowerContext</title>
+  {% include 'components/account-assets.html' %}
+  {% include 'components/scope-assets.html' %}
+  <script defer src="/dashboard/static/sharing.js"></script>
+</head>
+<body>
+<main class="container-md py-4" id="sharing" data-csrf="{{ csrf }}">
+  <div class="d-flex align-items-center justify-content-between mb-4 gap-3 flex-wrap">
+    <a href="/dashboard/home">{% include 'components/brand.html' %}</a>
+    <div class="d-flex align-items-center gap-3">
+      <a href="/dashboard/account">{{ t.account_security }}</a>
+      {% include 'components/preferences.html' %}
+    </div>
+  </div>
+  {{ page_heading(sharing.title, sharing.intro) }}
+  <script type="application/json" id="sharing-labels">{{ sharing|tojson }}</script>
+  <div id="notice" role="status" class="alert alert-secondary">{{ t.loading }}</div>
+  <div id="workspace" hidden>
+    <nav class="nav nav-tabs mb-4">
+      <button type="button" id="mine" class="nav-link active" aria-pressed="true">{{ sharing.mine }}</button>
+      <button type="button" id="subscriptions" class="nav-link" aria-pressed="false">{{ sharing.subscriptions }}</button>
+    </nav>
+    <section id="sent">
+      <div class="d-flex gap-3 align-items-center justify-content-between mb-3">
+        <div>
+          <strong id="organization"></strong>
+          <div class="text-secondary text-break small">{{ sharing.my_id }} · <span id="my-id"></span></div>
+        </div>
+        <button id="new" class="btn btn-primary">{{ sharing.new }}</button>
+      </div>
+      <div id="outgoing" class="d-grid gap-3"></div>
+    </section>
+    <section id="received" hidden>
+      {% if not worker_configured %}<p class="alert alert-warning">{{ sharing.no_worker }}</p>{% endif %}
+      <label class="form-label" for="target">{{ sharing.target }}</label>
+      <select data-no-results="{{ t.scope_no_match }}" class="form-select" id="target" placeholder="{{ sharing.choose }}"></select>
+      <p data-scope-error class="text-danger" hidden>{{ sharing.error }}</p>
+      <p class="form-hint mb-3">{{ sharing.manage }}</p>
+      <div id="inbox"></div>
+    </section>
+  </div>
+  <dialog id="editor" class="border-0 rounded-3 shadow p-0 bg-body text-body" aria-labelledby="editor-title">
+    <form id="change" class="p-4">
+      <h2 class="mb-3 text-break" id="editor-title"></h2>
+      <p id="subject" class="text-secondary text-break"></p>
+      <fieldset id="entry-fields" class="border-0 p-0 m-0">
+        <label for="name" class="form-label">{{ sharing.name }}</label>
+        <input class="form-control mb-3" required maxlength="128" id="name" autocomplete="off">
+        <label for="sources" class="form-label">{{ sharing.sources }}</label>
+        <select data-no-results="{{ t.scope_no_match }}" class="form-select" multiple id="sources" placeholder="{{ sharing.choose }}"></select>
+        <p class="form-hint">{{ sharing.source_help }}</p>
+        <div id="expansion" class="mt-3" hidden>
+          <strong>{{ sharing.expand }}</strong>
+          <ul class="text-break" id="affected"></ul>
+          <label class="form-check">
+            <input type="checkbox" id="expand" class="form-check-input">
+            <span class="form-check-label">{{ sharing.expand_consent }}</span>
+          </label>
+        </div>
+      </fieldset>
+      <fieldset id="grant-fields" class="border-0 p-0 m-0">
+        <label for="recipient" class="form-label">{{ sharing.recipient }}</label>
+        <select data-no-results="{{ t.scope_no_match }}" class="form-select" id="recipient" placeholder="{{ sharing.choose }}"></select>
+        <label class="form-check mt-3">
+          <input type="checkbox" class="form-check-input" id="consent" required>
+          <span class="form-check-label">{{ sharing.consent }}</span>
+        </label>
+      </fieldset>
+      <fieldset id="rule-fields" class="border-0 p-0 m-0">
+        <label for="provider" class="form-label">{{ sharing.provider_id }}</label>
+        <input class="form-control" required maxlength="64" id="provider" autocomplete="off">
+        <p class="form-hint">{{ sharing.provider_help }}</p>
+      </fieldset>
+      <p class="mt-3" id="consequence"></p>
+      <p data-scope-error class="text-danger" hidden>{{ sharing.error }}</p>
+      <div id="modal-error" role="alert" class="text-danger"></div>
+      <div class="d-flex justify-content-end gap-2 mt-4 flex-wrap">
+        <button class="btn" type="button" id="cancel">{{ sharing.cancel }}</button>
+        <button class="btn btn-primary" id="confirm-action" type="submit"></button>
+      </div>
+    </form>
+  </dialog>
+</main>
+</body>
+</html>

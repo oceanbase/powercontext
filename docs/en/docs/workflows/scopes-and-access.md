@@ -139,6 +139,33 @@ blocks automatic processing and leaves the requester's Dream authorization intac
 
 For the membership, team, and project interfaces, see [RFC 2857](https://github.com/oceanbase/powercontext/pull/2857).
 
+## Share experiences with a team or project
+
+Suppose you work on both Orders and Search. Share the Orders troubleshooting Scope with Orders alone. Put the load testing Scope in a separate share and grant it to both projects. All recipients of a share can receive eligible new Experience revisions written by anyone in its selected Scopes. Joining a project or creating a Scope never expands a share.
+
+### Manage shares in the Dashboard
+
+Sign in to the Dashboard with an account and open **Memory sharing** (`/dashboard/sharing`).
+
+- **Members** create a share in **My shares**, search for source Scopes by name and save the selection. Add readable teams or projects one at a time. Check the sources and recipient before consenting to retained copies and skill derivation with Dream. Adding sources to an existing share lists every affected recipient. Create a separate share to add a source for just one project.
+- **Direct administrators of the receiving Scope** select a team or project in **Subscriptions**. Subscribe to an invitation or enable automatic subscription for that member. The rule covers only shares that the member explicitly grants to this Scope. Before the first invitation, choose **Add rule by member ID** and use the ID the provider copied from **My shares**. Manual opt-outs stay in effect.
+- **Check delivery** separately from subscription status. A pending invitation still needs acceptance. A subscription authorizes pulls of future revisions and does not guarantee a copy exists yet. Earlier revisions are skipped. With read access, open **View experiences** to check copies or **Choose experiences for Dream** to start a separate workflow. If permissions or versions change, reload and verify the selection before resubmitting.
+
+### Manage shares through the API
+
+All paths below use the `/v1/orgs/{slug}` prefix. Use an account session. Organization origin and CSRF checks apply to writes.
+
+1. As the provider, send a name, a unique `request_id` and `entries` to `POST /shares`. Each entry specifies a `source_scope_id` and `family: experience`. Choose your personal Scope or a standalone Scope where you have both `scope.admin` and `scope.read`.
+2. Read the share version from `GET /shares`. Send `expected_version`, a `recipient` (team or project `kind` and `id`) and `families: [experience]` to `POST /shares/{share_id}/grants`. You must have read access to the destination and explicitly confirm `retain: true` and `derive_skill: true`. To expand the share, submit the full entry list to `PUT /shares/{share_id}/entries` and confirm all affected grants in `confirmed_grant_ids`.
+3. As a direct Scope administrator at the destination, inspect invitations with `GET /share-inbox/{kind}/{recipient_id}`. Send the expected grant version, family list and `enabled: true` to `PUT /share-grants/{grant_id}/subscription`. Alternatively, use `PUT /auto-subscriptions` to enable automatic subscription for a recipient, provider member ID and family. Use `expected_version` 0 for the first rule. A manual opt-out overrides the rule.
+4. Grant the service specified by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID` the `scope.contributor` role at the destination. Server pulls revisions written after subscription or source activation. The service needs no source read grant. Look up the receipt for a destination copy with `GET /deliveries/{scope_id}/{artifact_id}/{revision}`. Only readers of the original can see its identifiers.
+
+A pull takes only the latest active revision of each changed experience. Inactive originals do not fall back to earlier revisions. Later updates keep the same copy ID and each delivered revision retains its receipt. Synchronized content is read-only.
+
+`GET /shares` returns `inactive_source_scope_ids`. The inbox shows only aggregate source availability as `available`, `partial` or `paused`. After restoring interrupted read or administration access, send the full selection, current version, all non-revoked grant IDs and the affected `renew_source_scope_ids` to `PUT /shares/{share_id}/entries`. Renewed sources start at that point. Other sources keep their progress. An empty selection pauses all sources. A manual opt-out survives revocation and regrant of the same share.
+
+Unsubscribing or revoking a grant with `POST /share-grants/{grant_id}/revoke` stops future pulls. The recipient retains delivered copies. Delivery never starts Dream. Members can select copies alongside local experiences for `derive_skill` in the destination Scope. Approval publishes the resulting Skill.
+
 ## Recover external ownership writes
 
 When `create_server_app` composes the built-in Runtime with relationship/audit stores outside its business transaction,

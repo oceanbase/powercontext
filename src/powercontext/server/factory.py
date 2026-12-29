@@ -123,6 +123,7 @@ from powercontext.server.metrics import HttpMetricsMiddleware, ServerMetrics, ht
 from powercontext.server.middleware import AuthenticationMiddleware
 from powercontext.server.organization.accounts import OrganizationAccountDirectory
 from powercontext.server.organization.application import OrganizationApplication, invitation_key_id
+from powercontext.server.organization.delivery import serve_deliveries
 from powercontext.server.organization.storage import OrganizationCatalog
 from powercontext.server.plugins import PluginManager
 from powercontext.server.processing_security import (
@@ -472,6 +473,7 @@ def create_server_app(  # noqa: C901
             app.state.server_info = server_info(server_id)
             await _initialize_gateway_epoch_state(app, runtime, resolved.gateway_state_token, resources, metrics)
             await readiness_probe()
+            await resources.enter_async_context(serve_deliveries(app.state.organization, runtime.publications))
             if metrics is not None:
                 await resources.enter_async_context(readiness_probe.monitor())
             try:

@@ -60,7 +60,8 @@ limitations under the License.
     </div>
     {% if csrf|default(None) %}
     <div class="px-3 mt-3 d-grid gap-2" hx-boost="false">
-      {% if member_session %}<a href="/dashboard/account" class="btn">{{ t.account_security }}</a>{% endif %}
+      {% if member_session %}<a href="/dashboard/sharing" class="btn">{{ t.sharing_title }}</a>
+      <a href="/dashboard/account" class="btn">{{ t.account_security }}</a>{% endif %}
       {{ logout_form(csrf, t.sign_out, 'btn-ghost-secondary w-100') }}
     </div>
     {% endif %}

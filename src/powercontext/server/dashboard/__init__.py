@@ -57,6 +57,7 @@ def mount_account_pages(app: FastAPI, *, dashboard_enabled: bool) -> None:
 
 def mount_dashboard(app: FastAPI) -> None:
     from powercontext.server.dashboard.routes import router
+    from powercontext.server.dashboard.sharing import sharing_options
 
     app.mount(
         "/dashboard/static", _DashboardStaticFiles(directory=Path(__file__).parent / "static"), name="dashboard-static"
@@ -64,7 +65,8 @@ def mount_dashboard(app: FastAPI) -> None:
     app.add_api_route("/dashboard/login", login, include_in_schema=False)
     app.add_api_route("/dashboard/logout", logout, methods=["POST"], include_in_schema=False)
     mount_account_pages(app, dashboard_enabled=True)
-    for page in ("join", "account"):
+    app.add_api_route("/dashboard/sharing/options", sharing_options, include_in_schema=False)
+    for page in ("join", "account", "sharing"):
         app.add_api_route(f"/dashboard/{page}", account_page, include_in_schema=False)
     app.add_api_route("/dashboard/join", invitation_details, methods=["POST"], include_in_schema=False)
     app.add_api_route(

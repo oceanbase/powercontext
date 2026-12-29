@@ -122,6 +122,185 @@ class OrganizationProject(BaseModel):
     scope_id: StrictStr
 
 
+class ShareFamily(StrEnum):
+    EXPERIENCE = "experience"
+
+
+class ShareRecipientKind(StrEnum):
+    TEAM = "team"
+    PROJECT = "project"
+
+
+class ShareRecipient(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: ShareRecipientKind
+    id: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+
+
+class ShareEntry(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    family: ShareFamily
+
+
+class CreateShareRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern=".*\\S.*")]
+    request_id: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern=".*\\S.*")]
+    entries: Annotated[list[ShareEntry], Field(max_length=100, min_length=1)]
+
+
+class RenewSourceScopeId(RootModel[StrictStr]):
+    root: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+
+
+class ConfirmedGrantId(RootModel[StrictStr]):
+    root: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+
+
+class ReplaceShareEntriesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    renew_source_scope_ids: Annotated[list[RenewSourceScopeId] | None, Field(max_length=100)] = None
+    entries: Annotated[list[ShareEntry], Field(max_length=100)]
+    expected_version: Annotated[StrictInt, Field(ge=1)]
+    confirmed_grant_ids: list[ConfirmedGrantId]
+
+
+class GrantShareRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    recipient: ShareRecipient
+    families: Annotated[list[ShareFamily], Field(max_length=1, min_length=1)]
+    retain: StrictBool
+    derive_skill: StrictBool
+    expected_version: Annotated[StrictInt, Field(ge=1)]
+
+
+class RevokeShareRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expected_version: Annotated[StrictInt, Field(ge=1)]
+
+
+class ShareSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expected_version: Annotated[StrictInt, Field(ge=1)]
+    enabled: StrictBool
+    families: Annotated[list[ShareFamily], Field(max_length=1, min_length=1)]
+
+
+class Subscription(StrEnum):
+    PENDING = "pending"
+    AUTOMATIC = "automatic"
+    MANUAL = "manual"
+    STOPPED = "stopped"
+    EXPIRED = "expired"
+
+
+class SourceStatus(StrEnum):
+    AVAILABLE = "available"
+    PARTIAL = "partial"
+    PAUSED = "paused"
+
+
+class ShareGrant(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    grant_id: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+    share_id: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+    provider_id: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+    share_name: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern=".*\\S.*")]
+    version: Annotated[StrictInt, Field(ge=1)]
+    subscription: Subscription
+    source_status: SourceStatus
+    recipient: ShareRecipient
+    families: Annotated[list[ShareFamily], Field(max_length=1, min_length=1)]
+    retain: StrictBool
+    derive_skill: StrictBool
+
+
+class InactiveSourceScopeId(RootModel[StrictStr]):
+    root: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+
+
+class ArtifactShare(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    share_id: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+    name: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern=".*\\S.*")]
+    inactive_source_scope_ids: Annotated[list[InactiveSourceScopeId], Field(max_length=100)]
+    entries: Annotated[list[ShareEntry], Field(max_length=100)]
+    version: Annotated[StrictInt, Field(ge=1)]
+    grants: list[ShareGrant]
+
+
+class ArtifactShares(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    items: list[ArtifactShare]
+
+
+class AutoSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    recipient: ShareRecipient
+    provider_id: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+    family: ShareFamily
+    enabled: StrictBool
+    expected_version: Annotated[StrictInt, Field(ge=0)]
+
+
+class AutoSubscription(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    recipient: ShareRecipient
+    provider_id: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+    family: ShareFamily
+    enabled: StrictBool
+    version: Annotated[StrictInt, Field(ge=1)]
+
+
+class ShareInbox(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    grants: list[ShareGrant]
+    rules: list[AutoSubscription]
+
+
+class ShareDelivery(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    artifact_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    revision: Annotated[StrictInt, Field(ge=1)]
+    family: ShareFamily
+    content_digest: Annotated[StrictStr, Field(max_length=64, min_length=1)]
+    retain: StrictBool
+    derive_skill: StrictBool
+    source_scope_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1)] = None
+    source_artifact_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1)] = None
+    source_revision: Annotated[StrictInt | None, Field(ge=1)] = None
+
+
 class OrganizationSession(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

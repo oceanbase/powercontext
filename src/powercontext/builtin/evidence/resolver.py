@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
@@ -51,8 +52,10 @@ from powercontext.builtin.evidence.models import (
 )
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.atomic_memory import AtomicMemoryStateRepository
+from powercontext.builtin.persistence.codec import dump_model
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess
+from powercontext.builtin.persistence.sharing import delivery
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.source_eligibility import SourceNotEligibleError
 from powercontext.errors import InvalidSourceProjectionError, SourceProjectionNotFoundError
@@ -69,6 +72,7 @@ RootIdentityResolver = Callable[[SourceRef, Source], str | None]
 
 @dataclass
 class _Traversal:
+    skill_inputs: frozenset[str] = frozenset()
     project: bool = True
     target_ref: ArtifactRef | None = None
     prompt_target: ArtifactRef | None = None
@@ -203,8 +207,11 @@ class EvidenceResolver:
         project: bool = True,
         expose_prompt_target: bool = False,
         expose_catalog_target: bool = False,
+        derive_skill: bool = False,
     ) -> ResolvedEvidence:
         traversal = _Traversal(
+            # A selected copy may also be reached through another input's lineage first.
+            skill_inputs=frozenset(evidence_id(ref) for ref in artifacts) if derive_skill else frozenset(),
             project=project,
             target_ref=target,
             prompt_target=target if expose_prompt_target and isinstance(target, ArtifactRef) else None,
@@ -222,6 +229,7 @@ class EvidenceResolver:
                 project=False,
                 expose_prompt_target=expose_prompt_target,
                 expose_catalog_target=expose_catalog_target,
+                derive_skill=derive_skill,
             )
             atomic_refs = tuple(
                 node.artifact
@@ -387,7 +395,13 @@ class EvidenceResolver:
                 "",
                 _artifact_children(artifact, ref, state),
             )
-        if not isinstance(artifact, Experience) or artifact.lineage.publication_source is not None:
+        published = artifact.lineage.publication_source is not None
+        if not isinstance(artifact, Experience) or (
+            published
+            and not (
+                evidence_id(ref) in state.skill_inputs and await permits_derivation(connection, self.scope_id, artifact)
+            )
+        ):
             return (
                 EvidenceNode(
                     evidence_id=evidence_id(ref),
@@ -410,7 +424,7 @@ class EvidenceResolver:
                 historical=current.as_ref() != ref,
             ),
             artifact.content.model_dump_json(),
-            _artifact_children(artifact, ref, state),
+            () if published else _artifact_children(artifact, ref, state),
         )
 
     async def _read_atomic(self, connection, ref, artifact, *, locked, history_owner):
@@ -518,9 +532,31 @@ class EvidenceResolver:
             raise EvidenceResolutionError("evidence_unavailable")
         for key, node in state.nodes.items():
             old = before[key]
-            if node.digest != old.digest:
+            if node.digest != old.digest or (old.kind == "experience" and node.kind == "unresolved"):
                 raise EvidenceResolutionError("evidence_unavailable")
             state.nodes[key] = old
+
+
+async def permits_derivation(connection: AsyncConnection, scope_id: str, artifact: Experience) -> bool:
+    """Only a retained, exact local delivery can stand alone as derived evidence."""
+    receipt = await delivery(connection, scope_id, artifact.as_ref())
+    if receipt is None:
+        return False
+    source = artifact.lineage.publication_source
+    digest = hashlib.sha256(dump_model(artifact.content, kind="artifact", name=artifact.family)).hexdigest()
+    if (
+        not receipt["derive_skill"]
+        or not receipt["retain"]
+        or source is None
+        or source.scope_id != receipt["source_scope_id"]
+        or source.artifact.family != receipt["family"]
+        or source.artifact.artifact_id != receipt["artifact_id"]
+        or source.artifact.revision != receipt["revision"]
+        or digest != receipt["content_digest"]
+        or digest != artifact.lineage.publication_digest
+    ):
+        raise EvidenceResolutionError("evidence_unavailable")
+    return True
 
 
 def _lineage_children(artifact) -> tuple[EvidenceChild, ...]:

@@ -102,7 +102,7 @@ limitations under the License.
   {% else %}
     <section class="card card-body mb-3">
       <h2 class="text-break" id="account-name"></h2><p class="text-secondary text-break" id="email"></p>
-      <h3>{{ t.account_organizations }}</h3>
+      <div class="d-flex flex-wrap justify-content-between gap-2"><h3>{{ t.account_organizations }}</h3><a href="/dashboard/sharing">{{ t.sharing_title }}</a></div>
       <div class="list-group list-group-flush" id="organizations"></div>
       <form method="post" id="invite" hidden>
         <label class="form-label mt-3" for="invitee">{{ t.account_email }}</label>
