@@ -109,6 +109,10 @@ The job processes bounded Content Source windows and considers only Sources whos
 model request, it handles the first ones that fit, and the next activation continues with the rest. Ordinary prompt
 Sources are ignored.
 
+Each Task Outcome is passed in full, without a fixed character limit for incubation. The complete model request must
+fit the configured token budget. If a single Task Outcome does not fit, it is rejected before dispatch and the cursor
+stays before it.
+
 Scheduled incubation follows the same Scope setting for automatic Experience approval. By default, candidates enter the Review Inbox.
 
 For configuration defaults and provider settings, see [Configuration](../operate/configuration.md).

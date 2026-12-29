@@ -36,16 +36,15 @@ TASK_OUTCOME_SOURCE_KIND = "task-outcome"
 EXPERIENCE_INCUBATION_CURSOR_NAME = "experience-incubation"
 EXPERIENCE_INCUBATION_WINDOW_LIMIT = 32
 MAX_EXPERIENCE_INCUBATION_SOURCES = 100
-MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS = 64_000
 MAX_EXPERIENCE_CANDIDATE_EVIDENCE = 32
 EXPERIENCE_INCUBATION_REASON = "Incubated from bounded task-outcome evidence by the configured Experience pipeline."
 
 
 class ExperienceIncubationEvidence(BaseModel):
-    """One bounded Task Outcome exposed to the Experience generator."""
+    """One complete Task Outcome exposed to the Experience generator."""
 
     evidence_id: str
-    content: str = Field(min_length=1, max_length=MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS)
+    content: str = Field(min_length=1)
 
 
 class ExperienceIncubationInput(BaseModel):
@@ -156,22 +155,6 @@ def _incubation_input(
         if not isinstance(source, ContentSource) or source.metadata.get("kind") != TASK_OUTCOME_SOURCE_KIND:
             continue
         evidence_id = f"source:{CONTENT_SOURCE_NAME}/{source.name}"
-        if len(source.content) > MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS:
-            # Keeping the whole case boundary matters more than admitting a cut-down
-            # Task Outcome: truncation would let the generator reason about a case it
-            # only partially received.
-            from powercontext.builtin.inference import InferenceBudgetExceededError
-            from powercontext.builtin.inference.budget import hard_limit_decision
-
-            raise InferenceBudgetExceededError(
-                hard_limit_decision(
-                    operation="experience.incubate",
-                    dimension="input_bytes",
-                    estimated_value=len(source.content),
-                    limit_value=MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS,
-                    unit="characters",
-                )
-            )
         projected.append(ExperienceIncubationEvidence(evidence_id=evidence_id, content=source.content))
         evidence[evidence_id] = SourceRef(source_type=CONTENT_SOURCE_NAME, source_id=source.name)
         # Keep schema-tagged, JSON-shaped and BOM-prefixed records under strict Review even if malformed.
@@ -244,7 +227,6 @@ __all__ = [
     "EXPERIENCE_INCUBATION_WINDOW_LIMIT",
     "MAX_EXPERIENCE_CANDIDATE_EVIDENCE",
     "MAX_EXPERIENCE_INCUBATION_SOURCES",
-    "MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS",
     "TASK_OUTCOME_SOURCE_KIND",
     "ExperienceCandidateInput",
     "ExperienceCandidatePipeline",

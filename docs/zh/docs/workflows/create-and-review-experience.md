@@ -112,6 +112,9 @@ powercontext server run
 activation 最多检查 100 条 Source。待处理的 Task Outcome 一次模型请求放不下时，先处理放得下的前几条，
 其余由下一次 activation 继续处理。普通 Prompt Source 会被忽略。
 
+每条 Task Outcome 都完整传入，孵化不再使用固定字符上限。完整模型请求必须满足配置的 token 预算。
+如果单条 Task Outcome 仍然放不下，会在发送前拒绝，cursor 停留在该条之前。
+
 定时孵化同样遵循该 Scope 的 Experience 自动审批配置，默认进入 Review Inbox。
 
 配置默认值和 provider 设置见[配置](../operate/configuration.md)。
