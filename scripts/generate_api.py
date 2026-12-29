@@ -897,7 +897,8 @@ def _render_operation(
         f"scope_id_field={access['scope_id_field']!r}, "
         f"resolver={access['resolver']!r})"
     )
-    return f"""{constant_name} = Operation[{request_type}, {response_type}](
+    # Postpone the generic annotation so importing the SDK does not build a Pydantic class for each type pair.
+    return f"""{constant_name}: Operation[{request_type}, {response_type}] = Operation(
     method={method!r},
     path={path!r},
     operation_id={operation_id!r},
