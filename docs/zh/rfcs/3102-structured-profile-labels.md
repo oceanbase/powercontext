@@ -24,40 +24,39 @@ description: "在现有 Profile 中增加可直接读取的属性，支持默认
 
 # 使用指南
 
-## 1. 启用一次
+## 1. 通过配置 API 启用一次
 
-如果只需要 `occupation`、`communication_preference` 等内置字段，在 Server 的 `.env` 中设置
-`POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES=true` 即可。无需创建文件来定义字段。
+管理员用 [#3366 统一配置管理](https://github.com/oceanbase/powercontext/pull/3366) 提议的
+`PUT /v1/config` 设置共享参数。只需要 `occupation`、`communication_preference` 等内置字段时，
+将 `profile_attributes` 设为 `true` 即可。下面的例子改用三个业务字段，整体替换内置集合。
+示例用 `items` 表示配置接口的一批参数，具体报文封装以该接口的契约为准。
 
-本例还需要数字预算和固定的联系渠道选项。将下面的内容保存为 Server 启动目录下的 `profile.yaml`。
-这三个字段整体替换内置集合。
+```http
+PUT /v1/config
+Content-Type: application/json
 
-```yaml
-profile:
-  lock_on_set: true
-  attributes:
-    contact_channel:
-      description: "客户明确要求的常用联系渠道，单次例外不改变长期偏好"
-      type: enum
-      values: [sms, phone, email]
-    budget:
-      description: "客户明确给出的购车预算，单位为元"
-      type: integer
-    visit_availability: "客户明确说明的方便上门时段"
+{
+  "items": [
+    {
+      "name": "profile_attributes",
+      "level": "global",
+      "value": {
+        "contact_channel": {
+          "description": "客户明确要求的常用联系渠道，单次例外不改变长期偏好",
+          "type": "enum",
+          "values": ["sms", "phone", "email"]
+        },
+        "budget": {"description": "客户明确给出的购车预算，单位为元", "type": "integer"},
+        "visit_availability": "客户明确说明的方便上门时段"
+      }
+    }
+  ]
+}
 ```
 
-只写描述就能定义字符串属性。需要数字、布尔值或固定选项时再声明类型。
-
-在同一目录的 `.env` 中指定文件路径。若已设置 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES`，
-请移除该变量，让文件中的字段表生效。
-
-```dotenv
-POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE=./profile.yaml
-```
-
-在该目录运行 `powercontext server run`，沿用现有模型和后台调度配置。
-此后通过双写新建的个人 Scope 共享这三个字段，每位客户的取值和依据各自保存。
-应用无需为每位客户创建模板或选择版本。已有个人 Scope 可通过画像策略单独启用。
+只写描述即可定义字符串属性。可用 `GET /v1/config?name=profile_attributes&level=global` 核对已保存的字段表。
+各实例刷新后，双写新建的个人 Scope 共用这三个字段，取值和依据按人隔离。已有个人 Scope 可通过画像策略单独启用。
+无需分发配置文件、重启服务或为每位客户创建模板。模型和后台调度沿用原配置。
 
 ## 2. 将售前和售后对话写入同一个人的 Scope
 
@@ -276,11 +275,14 @@ Content-Type: application/json
 
 ## 接口与版本
 
-以下路径相对于 `/v1`。只有 `PATCH` 是新路由。字段配置、结构化生成和 v2 响应都是拟议扩展。
+以下路径相对于 `/v1`。部署级设置依赖 #3366 拟议的统一配置接口，本文新增的业务路由是属性 `PATCH`。
+字段配置、结构化生成和 v2 响应均为拟议能力。
 已有接口的纯文本用法见[生成和审核 Scope 画像](../docs/workflows/use-profiles.md)。
 
 | 操作 | 输入和权限 | 成功结果 |
 | --- | --- | --- |
+| `GET /config` | `server.observe` 或 `server.admin`，可按 `name` 和 `level` 筛选 | 200，读取已保存的值和共享版本 `revision` |
+| `PUT /config` | `server.admin`，批量提交要修改的参数 | 200，返回保存结果和本次保存的值 |
 | `POST /scopes/{scope_id}/subject-sources` | 业务 Scope。必填 `subject_key`、`content`。双边写权限，新建绑定需 `server.admin` | 201，返回个人 Scope ID 和两份 Source |
 | `GET /scopes/{scope_id}/profile-policy` | 个人 Scope，`scope.read` | 200，读取策略及其 `version`。尚无策略时为 404 |
 | `PUT /scopes/{scope_id}/profile-policy` | 个人 Scope，`scope.admin` | 200，返回更新后的策略 |
@@ -295,51 +297,63 @@ Content-Type: application/json
 
 ## 配置字段与覆盖规则
 
-### 部署配置与优先级
+### 共享配置的读写
 
-Server 先按现有的[配置加载规则](../docs/operate/configuration.md)确定各环境变量的值。
-以 `powercontext server run` 为例，同名变量优先取进程环境，其次取启动目录的 `.env` 或
-`--env-file` 指定的环境文件。在环境变量 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE` 中指定 YAML 路径。
+在统一配置中注册三个 `runtime` 参数，均为 `global`、`dynamic`。连接同一主库的实例共用一份值，
+请求不传 `config_id`。管理员通过配置管理界面或同一组 API 操作。共享配置只存字段规则和开关，用户取值通过个人画像接口提交。
 
-仅在指定路径时加载 YAML。相对路径从 Server 启动时的工作目录解析，即使环境文件在其他目录也一样。
-例如，在 `/srv/app` 下运行 `powercontext server run --env-file /etc/powercontext/server.env`，
-其中的 `./profile.yaml` 指向 `/srv/app/profile.yaml`。服务或容器部署建议使用进程可读的绝对路径。
-
-对下表的两项设置分别取值，优先级从高到低为 **直接环境变量 > YAML 同名设置 > 默认值**。
-显式的 `false` 也会覆盖文件值。两项都可以只用环境变量配置。
-
-| 直接环境变量 | YAML 路径 | 默认值 | 接受的值 |
-| --- | --- | --- | --- |
-| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES` | `profile.attributes` | `false` | `false` 默认使用纯文本，`true` 使用内置字段，非空字段表指定自定义字段 |
-| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET` | `profile.lock_on_set` | `true` | 布尔值，决定业务方 `set` 时是否默认锁定 |
+| 参数名 | 默认值 | 可选值和用途 |
+| --- | --- | --- |
+| `profile_attributes` | `false` | `false` 表示新建个人 Scope 默认使用纯文本，`true` 使用内置字段，非空对象指定完整字段表 |
+| `profile_lock_on_set` | `true` | 布尔值，下文简称 `lock_on_set`。决定业务方执行 `set` 时是否默认锁定 |
+| `profile_on_invalid_output` | `"block"` | `"block"` 保留失败窗口供重试，`"skip"` 跳过该窗口。仅处理常规画像生成的结构化输出错误 |
 
 内置字段为 `name`、`occupation`、`location`、`language`、`interests` 和 `communication_preference`，均为字符串。
-环境变量中的字段表使用 JSON，YAML 中直接写映射。每次选择整张字段表，不跨来源合并字段或字段定义。
+例如，管理员要让新赋值默认不锁定，并允许跳过无效输出，可以只改两个参数。
 
-如需保留使用指南中的三个字段，并让业务方新写入的键默认解锁，将以下两行写入 `.env`。
+```http
+PUT /v1/config
+Content-Type: application/json
 
-```dotenv
-POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE=./profile.yaml
-POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET=false
+{
+  "items": [
+    {"name": "profile_lock_on_set", "level": "global", "value": false},
+    {"name": "profile_on_invalid_output", "level": "global", "value": "skip"}
+  ]
+}
 ```
 
-如果再向同一份 `.env` 添加下面一行，生效的分析字段就只剩 `budget`，`lock_on_set` 仍为 `false`。
-移除这一行并重启后，三个字段重新生效。
+三个字段保持不变。通过 `GET /v1/config?name=profile_on_invalid_output&level=global` 查询，响应节选如下。
+假设保存前共享版本为 10，两个参数在同一批次变更后版本为 11。
 
-```dotenv
-POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES='{"budget":{"description":"购车预算，单位为元","type":"integer"}}'
+```json
+{
+  "items": [
+    {"name": "profile_on_invalid_output", "level": "global", "value": "skip", "is_explicit": true, "revision": 11}
+  ]
+}
 ```
 
-`lock_on_set` 只作用于后续 `PATCH` 的 `set`。设为 `false` 时，新键不锁定，已有键维持原锁定状态。
-同一键的显式 `lock` 或 `unlock` 优先。个人 Scope 的 `profile-policy` 和字段定义都不能设置此开关。
-例如，默认开启时，今天单独解锁的预算会在下次普通 `set` 时重新锁定。要保持解锁，可随赋值显式提交 `unlock`。
+`PUT` 只改提交的参数，不要求传版本号。同一参数以最后成功提交的值为准。修改 `profile_attributes` 时，
+先读取当前字段表，编辑后整表提交，未带回的字段会被移除。重复参数、未知设置、错误类型、无效字段定义或
+非法开关值使整批失败，返回 422 并指出出错的键，值和版本均不变。权限不足返回 403。
 
-### 文件加载与字段校验
+`lock_on_set` 只影响后续 `PATCH` 的 `set`。设为 `false` 时，新键不锁定，已有键维持原锁定状态。
+同一键显式的 `lock` 或 `unlock` 优先。默认开启时，今天单独解锁的预算会在下次普通 `set` 时重新锁定。
+两个开关都不能在 `profile-policy`、字段定义或单次画像请求中覆盖。
 
-Server 在启动时读取一次指定的 UTF-8 YAML 文件。文件只含一个文档，顶层为 `profile` 对象，
-其中 `attributes` 和 `lock_on_set` 均可省略。启动时校验整个文件，包括被环境变量覆盖的设置。
-文件不存在或不可读、语法错误、键重复、设置名未知或字段定义无效时，启动失败并指出文件或出错的配置键。
-修改文件或环境变量后重启生效。分开部署的 API 和后台进程应使用相同的生效配置，工作进程沿用启动时解析的值。
+### 多实例何时生效
+
+`GET` 从主库读取已保存的配置。各进程按 #3366 的机制刷新整份快照，保存成功时各副本可能尚未同步。
+请求开始或任务派发时固定一份快照，Worker 使用派发值。生成期间不持有配置行锁，也不逐字段查库。
+
+在创建个人策略、写入画像、提交候选或推进游标的短事务中，复核本次操作依赖的设置。
+复核与写入必须相对于相关配置变更原子完成，避免在检查后、提交前切换配置。
+例如，实例 A 已将 `skip` 改为 `block`，实例 B 仍按旧快照准备跳过。若 A 先提交，
+B 返回 `conflict`，保留窗口，刷新后再处理。业务写入遇到相关配置冲突返回 409。
+无关参数引起的共享版本变化不阻断提交。无法核实配置时不写入、不推进，也不回退到本地默认值。
+
+### 字段校验
 
 | 字段 | 必填 | 约束与示例 |
 | --- | --- | --- |
@@ -357,7 +371,8 @@ Server 在启动时读取一次指定的 UTF-8 YAML 文件。文件只含一个�
 | `enum` | 选项中的一个字符串 | `"sms"` |
 
 没有隐式类型转换。例如 `"300000"` 和 `true` 都不能写入整数预算。数组和嵌套对象不作为属性值。
-部署配置有误时启动校验失败，策略定义有误时返回 422。两者都指出出错的键。
+共享配置和个人策略使用同一套字段校验，错误返回 422 并指出出错的键。
+两处均不限制字段数量，不设置字段定义的 Token 预算。
 
 ### 个人 Scope 的字段选择
 
@@ -365,7 +380,7 @@ Server 在启动时读取一次指定的 UTF-8 YAML 文件。文件只含一个�
 关闭时保存 `attributes: false`。指定已有 Scope 不改变其策略。
 
 已有个人 Scope 的策略优先。保存 `true` 表示跟随部署字段表，部署没有自定义表时使用内置字段。
-例如，将部署的 `profile.attributes` 改为 `false` 后，新建的个人 Scope 默认使用纯文本。
+例如，将部署的 `profile_attributes` 改为 `false` 后，新建的个人 Scope 默认使用纯文本。
 已保存 `true` 的 Scope 会使用内置字段。要关闭它，需在该 Scope 的策略中显式设置 `false`。
 
 管理员先读取策略。下例假设 `S_EXISTING` 已有策略，版本为 5，并且希望保留人工审核。
@@ -393,7 +408,7 @@ Content-Type: application/json
 假设部署只配置了 `budget`，上例中的用户就跟随部署提取预算。
 
 另一位用户 `S_OTHER` 的策略版本为 2，使用自动发布。下面的请求只为这位用户提取上门时段，
-不再提取 `budget`。两位用户共享同一个部署级 `lock_on_set`。
+不再提取 `budget`。两位用户仍共用 `lock_on_set` 和 `profile_on_invalid_output`。
 
 ```http
 PUT /v1/scopes/S_OTHER/profile-policy
@@ -425,7 +440,7 @@ Content-Type: application/json
 | `status` | 调用方如何处理 |
 | --- | --- |
 | `updated` | 已发布，按 `artifact.revision` 读取该次结果 |
-| `noop` | 没有新版本。相同结论也可能推进游标，首次处理后仍可能没有画像 |
+| `noop` | 没有新版本。相同结论或 `skip` 都可能推进游标，首次处理后仍可能没有画像 |
 | `review_pending` | 用 `candidate_id` 查看待审提案。当前正式画像和常规游标保持不变 |
 | `disabled` | 检查生成开关和模式，避免重复请求 |
 | `conflict` | 本次提交未成功，重新读取当前进度后再决定是否重试 |
@@ -468,10 +483,36 @@ Content-Type: application/json
 旧摘要自身不能证明新取值。单纯没有新信息时省略该键。若新消息只给出相对变化，获准用于该键的原话
 又无法确定基数，也省略该键，让应用向客户确认。此时没有两个相互矛盾的取值，不应写入 `null`。
 
-服务端校验键、类型、枚举、操作互斥、证据范围和权限。未定义的模型键、越权改写或虚构的编号使本次生成失败，
-整窗保留重试。服务端在上一份完整画像上应用变更。只改属性或依据也产生新版本，重复相同结果只推进游标。
-仅生成时间变化不产生版本。沿用现有的[推理预算](2127_inference_budget_contract.md)和直接引用上限，
-只能在发送前按预算缩短连续窗口，不能静默截断字段或证据。
+验证通过后，服务端在上一份完整画像上应用变更。只改属性或依据也产生新版本，重复相同结果只推进游标。
+仅生成时间变化不产生版本。完整发送本次可更新的字段定义，沿用现有的[推理预算](2127_inference_budget_contract.md)和直接引用上限。
+发送前可缩短连续证据窗口。若完整定义和最小窗口仍无法放入模型上下文，按原有预算错误处理，不截断字段、不消费材料。
+
+### 模型返回的结构化结果无效时
+
+`profile_on_invalid_output` 只处理常规 `profile.generate_structured` 收到完整响应后的格式错误。
+例如 JSON 无法解析、缺少必填项、类型或枚举错误、未知字段、同一键同时赋值和撤回，或缺少所需的证据列表。
+自动发布和人工审核采用相同规则。两种模式都丢弃整份输出，包括可读的 Markdown 和其他正确的属性。
+原画像、锁、证据和原始 Source 不变，不创建版本或候选，也不额外调用模型修补。
+
+假设当前游标为 2，`high_watermark=5`，发送前因推理预算缩短窗口，最终只送入位置 3 的 `S3`。模型把整数预算写成了字符串 `"400000"`。
+
+| 配置 | 本次 `flush` | 后续处理 |
+| --- | --- | --- |
+| `block`（默认） | HTTP 503，`error.code` 为 `invalid_model_output`，游标仍为 2 | 本轮停止，后台沿用现有失败退避，也可稍后手动重试。下次从位置 3 开始 |
+| `skip` | HTTP 200，`status=noop`，`previous_cursor=2`、`current_cursor=3`、`processed_source_count=1` | 只消费本次送模的连续窗口，位置 4、5 仍待处理。常规生成不会自动重放位置 3 |
+
+以最终送模的窗口末位和材料数为准，不能用缩窗前的上界。`skip` 提交前同样复核权限、个人策略、
+生效配置、画像版本和游标。发生并发冲突时不能跳过。若需要补回跳过的更正，有画像时可用
+`Dream.revise_profile` 选取原话，无画像时可按首建条件使用 `initial_sources`。
+
+对可解析的输出，优先检查权限、锁定键和证据范围。虚构或越界引用、修改锁定键或权限失败时，
+即便同时出现格式错误也不能跳过。超时、流中断、已知截断、推理预算不足和存储故障均不适用此开关。
+不能仅凭 `InvalidInferenceOutputError` 异常类型决定跳过。
+纯文本生成、业务 `PATCH`、人工修订、`initial_sources` 首建和 Dream 沿用各自的错误处理。
+
+每次最终输出无效只通过 `log_safely` 记一条 `WARN`，说明操作、错误类别和实际处理结果。
+HTTP 层和 Supervisor 不重复报错或将该事件升级为 `ERROR`。不记录提示词、模型原文、属性值、证据正文或异常原文。
+其他故障的日志级别不变。
 
 ## 业务方赋值、撤回和锁定
 
@@ -734,12 +775,12 @@ Content-Type: application/json
 
 ## 配置切换与历史数据
 
-服务端按个人 Scope 最终使用的字段定义计算摘要和每个分析键的定义指纹。只改变配置来源、文件路径、
-注释或字段排列顺序，生效定义相同时，不触发重新提取，也不使待审提案失效。配置变化不会批量改写已发布版本。
+服务端按个人 Scope 最终使用的字段定义计算摘要和每个分析键的定义指纹。调整字段顺序或改用内容相同的
+个人覆盖时，不触发重新提取，也不使待审提案失效。配置变化不会批量改写已发布版本。
 下次生成时，对未锁定的分析键保留未变化的字段，移除停用字段，按新定义重评变化的字段，依据不足则为 `null`。
 字段移除或含义、类型改变时，旧摘要不能直接沿用。直接赋值不重算分析字段。
 配置变更保留锁定的键和业务方写入的值、撤回记录及其来源。新定义不能追溯转换旧值。
-后续 `set` 按当前类型校验，仍可 `remove`。仅调整 `lock_on_set` 不改变字段定义或待审提案。
+后续 `set` 按当前类型校验，仍可 `remove`。仅调整 `lock_on_set` 或 `profile_on_invalid_output` 不改变字段定义或待审提案。
 
 已有 v2 时在个人 Scope 策略中选择 `attributes: false` 暂停结构化发布，保留最后版本，`flush` 返回 `disabled` 且不消费新材料。
 重新启用后从原位置继续。尚无 v2 的 Scope 关闭后继续使用纯文本模式。
@@ -766,21 +807,26 @@ Dream 仍需审核，不改变常规游标。
 
 ### 存储与升级
 
-复用 `pc_artifacts`、现有来源关系和 Candidate 存储。仅在 `pc_profile_policies` 增加可空的
-`attribute_config` 保存个人 Scope 的选择、可选覆盖和已知主体键。沿用累计迁移 `000`，同步两条迁移链及归档恢复。
-`locked`、逐键的取证起点和最后有效业务回执引用随画像版本保存，重启和归档恢复时不按当前开关重新推算。
-Markdown 仍限 256 KiB，另对属性和依据设置大小预算，超限时整次拒绝。
-OpenAPI、SDK、Dashboard 和历史读取同步支持两种格式。
-部署时先升级读写器，拒绝不兼容的旧写入器。不增加标签表、独立配置制品或逐属性版本。
+| 存储 | 变更与职责 |
+| --- | --- |
+| `pc_config_parameters`、`pc_config_head` | 依赖 #3366 的共享存储。初始化或升级时注册三个全局参数，同一事务写入参数值、显式赋值标记和共享版本。无需画像专用配置表 |
+| `pc_profile_policies` | 新增可空的 `attribute_config`，保存个人 Scope 的选择、可选覆盖和已知主体键。旧行为空时沿用纯文本行为。不复制共享字段表 |
+| `pc_artifacts`、现有来源关系和 Candidate 存储 | 复用现有表。`locked`、逐键的取证起点和最后有效业务回执引用随画像版本保存，重启和归档恢复时不按当前开关重新推算 |
+
+共享版本、个人策略版本和画像版本分别维护。修改共享配置不扫描或改写所有个人 Scope。
+沿用累计迁移 `000`，同步两条迁移链及归档恢复。Markdown 仍限 256 KiB，现有存储和引用约束继续生效。
+OpenAPI、SDK、Dashboard 和历史读取同步支持两种格式。部署时先升级读写器，拒绝不兼容的旧写入器。
+不增加标签表、独立配置制品或逐属性版本。
 
 ## 验收场景
 
 1. 未启用的 Scope 保持文本行为。内置字段无需额外配置。两个用户共用一份业务配置，各自只读到自己的材料。
-   验证无文件、仅 YAML、直接变量单项覆盖与整表替换、个人 Scope 跟随或覆盖。检查不同启动目录下的相对路径、
-   指定文件缺失或无效时启动失败，以及重启后 API 和后台进程使用相同的字段定义。
+   在 OceanBase 上由一个实例批量写入，另一个实例查询并在刷新后派发任务。验证整表替换、仅改开关、
+   个人覆盖、非法批次回滚和权限。长字段表可保存，模型上下文不足时不消费材料。
 2. 从售前和售后写入同一用户，按字段查看不同原话。错误的目标主体拒绝整个双写。多主体 Scope 启用失败时保留原策略。
 3. 只改预算时，模型省略其余键。保留原证据和时间。覆盖未知、矛盾、撤回、仅证据变化及无变化。
-4. 错误类型、编造的引用和越权更新不能部分提交或推进游标。失去原文访问权后不能展开原文。
+4. 用错误 JSON 和错误类型分别验证 `block` 和 `skip`。两种模式均不发布部分结果或候选，只记一条脱敏 `WARN`。
+   检查缩窗后的游标、重试和未送模材料。伪造引用叠加格式错误、越权修改、超时或流中断均不得推进游标。失去原文访问权后不能展开原文。
 5. 无画像时直接赋值，验证两种 `lock_on_set` 默认行为、显式覆盖、同值变更来源、重复操作和切换默认值后的安全重试。
    仅锁定或解锁保留值、时间和依据。分别一次撤回模型、人工和业务方提供的属性。重复撤回不新增版本，
    混入未知键或同键冲突时整批失败。`PATCH` 不调用或调度模型。
@@ -788,13 +834,15 @@ OpenAPI、SDK、Dashboard 和历史读取同步支持两种格式。
    覆盖解锁后重发、迟到补录与上游去重，验证按新记录的位置判断资格。待审时并发人工替换或仅改变锁，
    旧提案不能发布。重试能处理同一通话的其他字段。
 7. 验证已消费但未建档的首次生成、配置切换、旧客户端写入保护、历史恢复及升级后重启读回。
-   将相同字段表从环境变量迁至 YAML，验证历史版本、字段依据和待审提案均保持不变。
+   字段顺序变更不影响历史、依据或候选。在另一实例将 `skip` 改为 `block` 后，旧任务不能跳过失败窗口。
 8. 用带标注的真实对话核对主体归属、取值和依据。复现摘要三十万、外部预算四十万和“再加五万”的场景，
    验证外部值与回执未注入模型，预算保持原值，联系渠道正常更新。撤回后业务读取不得从摘要恢复预算。
    分别测量单字段更新与完整输出的 Token、重试次数及延迟。
 
 # 缺点
 
+字段越多、描述越长，每次生成的输入开销越大，可容纳的对话越少。
+持续返回无效结构时，`block` 会积压该用户的材料，`skip` 可能漏掉唯一一次预算更正。
 增量输出可能遗漏应修改的属性。一个陈旧的偏好可能一直保留到明确更正或撤回。
 把整份属性表交给默认开启自动锁定的部署，可能意外冻结应随对话更新的字段。外部属性不会自动改写对话摘要。
 相同键的并发同步若不使用版本条件，后提交的值生效。日志位置只能证明入库先后，解锁后重发的旧话可能被当作新证据。
@@ -813,9 +861,9 @@ OpenAPI、SDK、Dashboard 和历史读取同步支持两种格式。
 
 # 未决问题
 
-发布前需用代表性负载确定字段数量和证据大小的默认上限，验证不同模型对省略、撤回和冲突的处理质量。
+发布前需用代表性负载测量不同字段规模下的输入开销和结构化失败率，验证不同模型对省略、撤回和冲突的处理质量。
 
 # 未来可能性
 
 跨用户检索由 [#3257](https://github.com/oceanbase/powercontext/pull/3257) 单独讨论，需要另行约定属性与索引的映射。
-共享配置版本管理、外部事件排序、允许外部值参与推断及自动过期可按实际需求分别评审。
+外部事件排序、允许外部值参与推断及自动过期可按实际需求分别评审。

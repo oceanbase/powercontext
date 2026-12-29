@@ -28,42 +28,42 @@ Profile should retain the contact preference and its evidence.
 
 # Guide-level explanation
 
-## 1. Enable attributes once
+## 1. Enable attributes once through the configuration API
 
-For built-in fields such as `occupation` and `communication_preference`, set
-`POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES=true` in the Server's `.env`. No field definition file is required.
+An administrator sets shared parameters with `PUT /v1/config` from the
+[unified configuration proposal #3366](https://github.com/oceanbase/powercontext/pull/3366).
+Set `profile_attributes` to `true` to use built-ins such as `occupation` and `communication_preference`.
+This example replaces the built-in set with three business fields. The examples use `items` to illustrate
+a batch of parameters. The configuration API owns the final message envelope.
 
-This application also needs a numeric budget and a fixed choice of contact channels. Save the following as
-`profile.yaml` in the directory where you start the Server. These three fields replace the built-in set.
+```http
+PUT /v1/config
+Content-Type: application/json
 
-```yaml
-profile:
-  lock_on_set: true
-  attributes:
-    contact_channel:
-      description: "The customer's stated usual contact channel. A one-time exception leaves the long-term preference unchanged."
-      type: enum
-      values: [sms, phone, email]
-    budget:
-      description: "The customer's stated budget for buying a car, in yuan"
-      type: integer
-    visit_availability: "Times the customer explicitly says are convenient for home visits"
+{
+  "items": [
+    {
+      "name": "profile_attributes",
+      "level": "global",
+      "value": {
+        "contact_channel": {
+          "description": "The customer's stated usual contact channel. A one-time exception leaves the long-term preference unchanged.",
+          "type": "enum",
+          "values": ["sms", "phone", "email"]
+        },
+        "budget": {"description": "The customer's stated budget for buying a car, in yuan", "type": "integer"},
+        "visit_availability": "Times the customer explicitly says are convenient for home visits"
+      }
+    }
+  ]
+}
 ```
 
-A description alone defines a string attribute. Specify a type for numbers, booleans or a fixed set of
-choices.
-
-Set the file path in `.env` in the same directory. If `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES`
-is already set, remove that variable to use the field map from the file.
-
-```dotenv
-POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE=./profile.yaml
-```
-
-Run `powercontext server run` from that directory with the existing model and background scheduling settings.
-Personal Scopes created by subsequent dual writes share these three fields. Each customer has separate values
-and evidence. Applications can skip per-customer template creation and version selection.
-Existing personal Scopes can opt in through their Profile policies.
+A description alone defines a string attribute. Check the saved map with
+`GET /v1/config?name=profile_attributes&level=global`. Once instances refresh, personal Scopes created by
+dual writes share these definitions. Values and evidence stay separate for each person. Existing personal
+Scopes can opt in through their Profile policies. No file distribution, restart or per-customer template is
+required. Existing model and scheduling settings still apply.
 
 ## 2. Collect sales and support conversations for one person
 
@@ -299,12 +299,15 @@ the original conversations and the existing summary.
 
 ## Interfaces and versions
 
-Paths below are relative to `/v1`. Only `PATCH` adds a route. Field configuration, structured generation and
-v2 responses are proposed extensions. See [Generate and review Scope profiles](../docs/workflows/use-profiles.md)
+Paths below are relative to `/v1`. Deployment settings depend on the configuration API proposed in #3366.
+The attribute `PATCH` is the new business route. Field configuration, structured generation and v2 responses
+are proposed extensions. See [Generate and review Scope profiles](../docs/workflows/use-profiles.md)
 for existing text-only behavior.
 
 | Operation | Input and access | Success |
 | --- | --- | --- |
+| `GET /config` | `server.observe` or `server.admin`. Filter by `name` and `level` | 200 with saved values and the shared `revision` |
+| `PUT /config` | `server.admin`. Submit the parameters to change in one batch | 200 with the result and the values saved by this request |
 | `POST /scopes/{scope_id}/subject-sources` | Business Scope. Require `subject_key` and `content`, write access to both Scopes and `server.admin` for a new binding | 201 with the personal Scope ID and two Sources |
 | `GET /scopes/{scope_id}/profile-policy` | Personal Scope, `scope.read` | 200 with the policy and its `version`. A missing policy returns 404 |
 | `PUT /scopes/{scope_id}/profile-policy` | Personal Scope, `scope.admin` | 200 with the updated policy |
@@ -321,62 +324,73 @@ Repeating the same conversation request can create another Source pair.
 
 ## Field definitions and overrides
 
-### Deployment configuration and precedence
+### Reading and updating shared settings
 
-The Server resolves each environment variable using its existing [configuration rules](../docs/operate/configuration.md).
-For `powercontext server run`, a process environment variable takes precedence over the same name in
-the startup directory's `.env` or the environment file selected by `--env-file`.
-Set the YAML path in `POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE`.
+Register three `runtime` parameters with `global` scope and `dynamic` activation in unified configuration.
+Instances using the same primary database share the values. Omit `config_id`. Administrators can use the
+configuration UI or the same API. Store only field rules and switches here. Send personal values through the Profile API.
 
-The Server loads YAML only when a path is specified. Relative paths resolve against the Server's working
-directory at startup, even when the environment file is elsewhere. For example, running
-`powercontext server run --env-file /etc/powercontext/server.env` from `/srv/app` resolves
-`./profile.yaml` in that file to `/srv/app/profile.yaml`. For services or containers, prefer an absolute
-path readable by the process.
+| Parameter | Default | Values and purpose |
+| --- | --- | --- |
+| `profile_attributes` | `false` | `false` starts new personal Scopes in text mode, `true` selects built-ins, and a nonempty object supplies the complete field map |
+| `profile_lock_on_set` | `true` | Boolean, shortened to `lock_on_set` below. Controls automatic locking on a business `set` |
+| `profile_on_invalid_output` | `"block"` | `"block"` retains the failed window for retry. `"skip"` consumes it. Applies only to invalid structured output during normal Profile generation |
 
-Each setting follows the same precedence independently.
-**Direct environment variable > corresponding YAML setting > default**.
-An explicit `false` also overrides the file. Both settings can be supplied through environment variables alone.
+The built-ins are `name`, `occupation`, `location`, `language`, `interests` and `communication_preference`,
+all strings. To leave new assignments unlocked by default and allow invalid output to be skipped, an
+administrator can update just two parameters.
 
-| Direct environment variable | YAML path | Default | Accepted values |
-| --- | --- | --- | --- |
-| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES` | `profile.attributes` | `false` | `false` defaults to text, `true` selects built-ins, a nonempty map selects custom fields |
-| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET` | `profile.lock_on_set` | `true` | Boolean controlling the default lock for an application's `set` |
+```http
+PUT /v1/config
+Content-Type: application/json
 
-The built-in string fields are `name`, `occupation`, `location`, `language`, `interests` and `communication_preference`.
-Use JSON for a field map in an environment variable and a mapping in YAML. Select one complete map.
-Fields and their definitions never merge across sources.
-
-For example, to keep all three fields from the guide and leave new keys unlocked when first assigned by
-the application, put both lines in `.env`.
-
-```dotenv
-POWERCONTEXT_SERVER_RUNTIME_PROFILE_CONFIG_FILE=./profile.yaml
-POWERCONTEXT_SERVER_RUNTIME_PROFILE_LOCK_ON_SET=false
+{
+  "items": [
+    {"name": "profile_lock_on_set", "level": "global", "value": false},
+    {"name": "profile_on_invalid_output", "level": "global", "value": "skip"}
+  ]
+}
 ```
 
-Adding the following line to the same `.env` leaves `budget` as the only analysis field and keeps
-`lock_on_set` at `false`. Remove this line and restart to use all three fields again.
+The three fields remain in place. Query `GET /v1/config?name=profile_on_invalid_output&level=global`.
+This response excerpt assumes the shared revision was 10 before both settings changed in one batch,
+taking it to 11.
 
-```dotenv
-POWERCONTEXT_SERVER_RUNTIME_PROFILE_ATTRIBUTES='{"budget":{"description":"Car budget in yuan","type":"integer"}}'
+```json
+{
+  "items": [
+    {"name": "profile_on_invalid_output", "level": "global", "value": "skip", "is_explicit": true, "revision": 11}
+  ]
+}
 ```
 
-`lock_on_set` applies only to future `set` operations in `PATCH`. With `false`, new keys start unlocked
-and existing keys keep their lock state. An explicit `lock` or `unlock` for the same key takes precedence.
-Neither a personal Scope's `profile-policy` nor a field definition can set this switch.
-With the default enabled, the next ordinary `set` locks a previously unlocked budget again.
-Include `unlock` with that assignment to keep the budget unlocked.
+`PUT` changes only the submitted parameters and requires no version number. The last successful commit
+wins for each parameter. To edit `profile_attributes`, read the current map and submit the complete edited
+map. Omitted fields are removed. Duplicate parameters, unknown settings, wrong types, invalid definitions
+or invalid switch values return 422 with the offending key. The batch leaves all values and the revision
+unchanged. Insufficient permissions return 403.
 
-### File loading and field validation
+`lock_on_set` affects only future `set` operations in `PATCH`. With `false`, new keys start unlocked and existing
+keys keep their lock state. An explicit `lock` or `unlock` for the same key takes precedence. With the default
+enabled, the next ordinary `set` locks a previously unlocked budget again. Neither switch can be overridden
+in `profile-policy`, a field definition or an individual Profile request.
 
-The Server reads the specified UTF-8 YAML file once at startup. It must contain one document with a
-single top-level `profile` object. Its `attributes` and `lock_on_set` settings are independently optional.
-Validate the entire file even if an environment variable overrides a setting. A missing or unreadable file,
-invalid syntax, duplicate key, unknown setting or invalid field definition fails startup. Identify the file
-or offending configuration key. Restart after changing the file or environment variables.
-Separately deployed API and background processes should use the same effective configuration.
-Workers use the values resolved at startup.
+### When replicas adopt a change
+
+`GET` reads saved values from the primary database. Each process refreshes its whole snapshot as specified
+in #3366. Replicas may still be catching up after a successful save. Pin a snapshot at request start or
+task dispatch. Workers use the dispatched values. Generation holds no configuration row locks and does
+not query the database per field.
+
+Recheck relevant settings in the short transaction that creates a personal policy, writes a Profile,
+submits a candidate or advances a cursor. Make the check and write atomic with respect to changes to
+those settings. For example, instance A changes `skip` to `block` while B is about to skip under an
+older snapshot. If A commits first, B returns `conflict`,
+retains the window and processes it after refresh. A relevant configuration conflict on a business write
+returns 409. Unrelated shared revision changes do not block the commit. If verification fails, leave data
+and progress unchanged and never fall back to local defaults.
+
+### Field validation
 
 | Field | Required | Constraints and examples |
 | --- | --- | --- |
@@ -394,8 +408,8 @@ Workers use the values resolved at startup.
 | `enum` | One of the declared strings | `"sms"` |
 
 No implicit conversion applies. Both `"300000"` and `true` are invalid for an integer budget.
-Arrays and nested objects cannot be attribute values. Invalid deployment definitions fail startup validation.
-Invalid policy definitions return 422. Both identify the offending key.
+Arrays and nested objects cannot be attribute values. Shared settings and personal policies use the same
+field validation. Errors return 422 and identify the offending key. Neither entry point caps the field count or imposes a token budget on field definitions.
 
 ### Field selection for a personal Scope
 
@@ -405,7 +419,7 @@ otherwise. Targeting an existing Scope leaves its policy intact.
 
 An existing personal Scope’s policy takes precedence. A saved selection of `true` follows the deployment
 field map and uses built-ins in the absence of a custom map. For example, after changing the deployment’s
-`profile.attributes` to `false`, new personal Scopes default to text. Scopes with a saved selection of
+`profile_attributes` to `false`, new personal Scopes default to text. Scopes with a saved selection of
 `true` use built-ins. To disable one, set `false` explicitly in its policy.
 
 An administrator reads the policy first. Assume `S_EXISTING` has policy version 5 and should retain human review.
@@ -433,7 +447,7 @@ The policy response includes the stored `attributes` selection alongside existin
 `version=6` on success. If the deployment defines only `budget`, the server extracts the budget for this user.
 
 Another user, `S_OTHER`, has policy version 2 and uses automatic publication. The following request
-replaces `budget` with home visit times for this user alone. Both users share the deployment's `lock_on_set`.
+replaces `budget` with home visit times for this user alone. Both users still share `lock_on_set` and `profile_on_invalid_output`.
 
 ```http
 PUT /v1/scopes/S_OTHER/profile-policy
@@ -467,7 +481,7 @@ Skipping internal receipts or other ineligible rows can make this count smaller 
 | `status` | What the caller should do |
 | --- | --- |
 | `updated` | Read the published result at `artifact.revision` |
-| `noop` | No new revision. Identical conclusions may advance the cursor, and an initial attempt may still leave no Profile |
+| `noop` | No new revision. Unchanged output or `skip` can advance the cursor. A first attempt may leave no Profile |
 | `review_pending` | Inspect the proposal using `candidate_id`. The published Profile and normal cursor stay unchanged |
 | `disabled` | Check generation settings and mode before sending another request |
 | `conflict` | This attempt did not commit. Read current progress before deciding whether to retry |
@@ -517,12 +531,47 @@ describes only a relative change and eligible original evidence for the key cann
 The application can ask the customer to clarify. A missing baseline does not establish two conflicting
 values and does not justify writing `null`.
 
-The server checks keys, types, enum values, disjoint operations, evidence scope and permissions. An undefined
-model key, unauthorized change or fabricated reference fails the attempt and leaves the window available for retry.
-The server merges changes into the last complete Profile. Changes to attributes or evidence alone create a revision.
-An identical result advances only the cursor. A change to generation time alone creates no revision.
-Existing [inference budgets](2127_inference_budget_contract.md) and direct reference limits apply. Only shorten
-the contiguous window for budget reasons before dispatch. Never silently truncate fields or evidence.
+After validation the server merges changes into the last complete Profile. Changes to attributes or
+evidence alone create a revision. An identical result advances only the cursor. A change to generation time
+alone creates no revision. Include the complete eligible field definitions. Existing
+[inference budgets](2127_inference_budget_contract.md) and direct reference limits apply. The server can
+shorten the contiguous evidence window before dispatch. If the definitions and the smallest window still
+exceed the model context, use the existing budget error path. Keep all fields and leave the inputs unconsumed.
+
+### Invalid structured model output
+
+`profile_on_invalid_output` applies only to format failures in a complete final response from normal
+`profile.generate_structured` runs. Examples include unparseable JSON, missing required members, wrong types or enum values, unknown
+fields, updating and removing the same key, or a missing required evidence list. The same rules apply to
+automatic publication and review. Both modes discard the entire output, including readable Markdown and
+otherwise valid attributes. Preserve the Profile, locks, evidence and original Sources. Create no revision
+or candidate and make no extra repair call.
+
+Suppose the cursor is 2 and `high_watermark=5`. The inference budget shortened the window before
+dispatch. Only `S3` at position 3 went to the model. It returned the integer budget as the string `"400000"`.
+
+| Setting | This `flush` | Next action |
+| --- | --- | --- |
+| `block` (default) | HTTP 503 with `error.code` set to `invalid_model_output`. The cursor stays at 2 | Stop this run. The background processor uses its existing failure backoff. A caller can also retry later. Resume at position 3 |
+| `skip` | HTTP 200 with `status=noop`, `previous_cursor=2`, `current_cursor=3` and `processed_source_count=1` | Consume only the contiguous window sent to the model. Positions 4 and 5 remain pending. Normal generation will not automatically replay position 3 |
+
+Use the final dispatched window's end position and input count. Never advance to the original bound after
+shortening the window. Before committing `skip`, recheck permissions, personal policy, effective settings,
+Profile revision and cursor. A concurrent conflict prevents the skip. To recover a missed correction,
+select the original message with `Dream.revise_profile` for an existing Profile or use `initial_sources`
+when eligible for first creation.
+
+For parseable output, check permissions, locked keys and evidence scope first. Fabricated or out-of-range
+references, edits to locked keys or authorization failures prevent a skip even alongside a format error.
+Timeouts, interrupted streams, known truncation, insufficient inference budget and storage failures are
+outside this setting. The `InvalidInferenceOutputError` type alone cannot justify a skip.
+Text generation, business `PATCH`, manual corrections, `initial_sources` creation
+and Dream retain their own error handling.
+
+For each final invalid output, emit one `WARN` via `log_safely` with the operation, error category and
+actual outcome. The HTTP layer and Supervisor must avoid duplicates and escalation to `ERROR` for this
+event. Exclude prompts, raw model output, attribute values, evidence content and raw exceptions. Other
+failures keep their existing log levels.
 
 ## Direct assignments, withdrawals and locks
 
@@ -824,15 +873,14 @@ original references in `evidence` from the admitted evidence of that Candidate o
 ## Configuration changes and historical data
 
 The server computes the digest and each analysis key's fingerprint from the effective definitions for the
-personal Scope. Changing only the configuration source, file path, comments or field order with identical
-effective definitions leaves pending proposals valid and does not trigger extraction. Configuration
-changes leave published revisions intact. For unlocked analysis keys, the next generation keeps unchanged
+personal Scope. Reordering fields or switching to an identical personal override leaves pending proposals
+valid and does not trigger extraction. Configuration changes leave published revisions intact. For unlocked analysis keys, the next generation keeps unchanged
 fields, removes retired ones and reassesses changed definitions, using `null` for insufficient evidence.
 Do not carry over an old summary when a field disappears or changes meaning or type. Direct assignments
 do not recompute analysis. Configuration changes preserve locked keys as well as external values, withdrawals
 and their sources. New definitions cannot coerce existing values. Validate later `set` operations against
-the current type and continue to allow `remove`. Changing only `lock_on_set` leaves definitions and pending
-proposals intact.
+the current type and continue to allow `remove`. Changing only `lock_on_set` or `profile_on_invalid_output` leaves
+definitions and pending proposals intact.
 
 With an existing v2 Profile, setting `attributes: false` in the personal Scope policy pauses structured
 publication and retains the last revision.
@@ -864,30 +912,35 @@ the normal cursor unchanged.
 
 ### Storage and upgrades
 
-Reuse `pc_artifacts`, existing lineage and Candidate storage. Add only a nullable `attribute_config` column to
-`pc_profile_policies` for the personal Scope selection, optional override and known subject key.
-Use cumulative migration `000`, keeping both migration chains and archive recovery in sync. Keep the 256 KiB
-limit on Markdown. Set a separate budget for attributes and evidence, rejecting the whole change if exceeded.
-Persist `locked`, the per-key evidence cutoff and last effective business receipt reference with each Profile
-revision. Restart and archive recovery preserve them independently of the current default.
-Support both formats in OpenAPI, the SDK, Dashboard
-and historical reads. Upgrade readers and writers before activation and reject incompatible older writers.
-The design adds no label tables, separate configuration Artifacts or per-attribute versions.
+| Storage | Change and responsibility |
+| --- | --- |
+| `pc_config_parameters` and `pc_config_head` | Depend on shared storage from #3366. Register three global parameters at initialization or upgrade. Commit values, explicit assignment flags and the shared revision together. No dedicated Profile configuration table is needed |
+| `pc_profile_policies` | Add nullable `attribute_config` for the personal Scope selection, optional override and known subject key. Existing null rows retain text behavior. Do not copy the shared field map |
+| `pc_artifacts`, existing lineage and Candidate storage | Reuse existing tables. Persist `locked`, each key's evidence cutoff and the last effective business receipt reference with the Profile revision. Restart and archive recovery preserve these independently of current settings |
+
+Track shared, personal policy and Profile revisions independently. A shared configuration edit requires no
+scan or rewrite of personal Scopes. Use cumulative migration `000`, keeping both migration chains and archive
+recovery in sync. Markdown retains its 256 KiB limit. Existing storage and reference constraints apply.
+Support both formats in OpenAPI, the SDK, Dashboard and historical reads. Upgrade readers and writers before
+activation and reject incompatible older writers. The design adds no label tables, separate configuration
+Artifacts or per-attribute versions.
 
 ## Acceptance scenarios
 
 1. Unselected Scopes retain text behavior. Built-in fields need no additional setup. Two users sharing one
    configuration see only their own material.
-   Test deployment without a file, YAML alone, single-setting overrides, whole-map replacement and personal
-   Scopes that follow or override the deployment. Check relative paths from different working directories,
-   startup failure for missing or invalid files, and matching API and background definitions after restart.
+   On OceanBase, write a batch on one instance, read it on another and dispatch after refresh. Test map
+   replacement, switch-only updates, personal overrides, invalid batch rollback and permissions. Large field
+   maps can be saved. Exhausting the model context leaves inputs unconsumed.
 2. Ingest the same user through sales and support. Inspect distinct original passages for each field.
    A target subject mismatch prevents both writes. Enabling attributes on a multi-subject Scope fails
    without altering the policy.
 3. When only budget changes, omit the other keys in model output and preserve original evidence and dates.
    Cover unknown values, conflicts, withdrawals, evidence-only changes and unchanged output.
-4. Wrong types, fabricated references and unauthorized updates cannot cause partial commits or advance the cursor.
-   Losing access to the original blocks evidence expansion.
+4. Test `block` and `skip` with malformed JSON and wrong types. Neither mode publishes partial results
+   or creates candidates. Check one redacted `WARN`, cursor movement after window reduction, retries and
+   unsent inputs. Fabricated references combined with format errors, unauthorized edits, timeouts and
+   interrupted streams cannot advance progress. Losing access blocks evidence expansion.
 5. Assign values before the first Profile. Test both `lock_on_set` defaults, explicit overrides, equal-value
    origin changes, repeated operations and safe retries across a default change. Locking or unlocking alone
    preserves the value, timestamp and evidence. Withdraw model, manual and external attributes in one step
@@ -900,8 +953,8 @@ The design adds no label tables, separate configuration Artifacts or per-attribu
    the same conversation.
 7. Exercise first generation after prior consumption, configuration changes, old-client write protection,
    historical restoration and readback after upgrade and restart.
-   Move the same field map from an environment variable to YAML and verify unchanged revisions, field
-   evidence and pending proposals.
+   Reordering fields preserves history, evidence and pending proposals. After another instance switches
+   from `skip` to `block`, a stale task cannot skip a failed window.
 8. Check attribution, values and evidence against labeled conversations. Reproduce the 300,000 yuan summary,
    400,000 yuan external budget and “add 50,000 yuan” case. Verify the external value and receipt stay out of
    model input, the budget is preserved and the contact channel updates. After withdrawal, consumers must
@@ -910,7 +963,9 @@ The design adds no label tables, separate configuration Artifacts or per-attribu
 
 # Drawbacks
 
-Incremental output can miss a needed change. An outdated preference can persist until corrected or withdrawn.
+More fields and longer descriptions increase input costs per generation and leave less room for conversations.
+Repeated invalid output under `block` can build a backlog for one user. Under `skip` the only budget
+correction may be missed. Incremental output can miss a needed change. An outdated preference can persist until corrected or withdrawn.
 Sending the entire map with automatic locking enabled can freeze fields that should track later conversations.
 External values do not automatically rewrite conversation summaries. Without a version condition, the last
 commit wins when concurrent integrations update the same key. Journal position establishes ingestion order
@@ -931,11 +986,11 @@ Reuse [Candidate review](0050_artifact_candidate_review_inbox.md) and [Dream rev
 
 # Unresolved questions
 
-Before release, representative workloads should determine default limits on field counts and evidence size.
+Measure input cost and structured output failure rates across representative field sets before release.
 Evaluate how reliably different models handle omissions, withdrawals and conflicts.
 
 # Future possibilities
 
 [PR #3257](https://github.com/oceanbase/powercontext/pull/3257) discusses cross-subject search separately.
-Mapping attributes to indexes requires a separate agreement. Shared configuration versioning, upstream event
-ordering, external values as inference inputs and automatic expiration can be evaluated independently as needed.
+Mapping attributes to indexes requires a separate agreement. Upstream event ordering, external values as
+inference inputs and automatic expiration can be evaluated independently as needed.
