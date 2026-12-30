@@ -15,13 +15,14 @@
  */
 
 import { parseArgs } from 'node:util'
+import { pendingStatus } from '../shared/pending.mjs'
 import { queryObservations } from '../shared/observations.mjs'
 import { loadSettings } from '../shared/runtime.mjs'
 
 try {
   const { values } = parseArgs({ options: { cwd: { type: 'string' }, 'session-id': { type: 'string' } } })
   console.log(JSON.stringify(await queryObservations(
-    { cwd: values.cwd, session_id: values['session-id'] }, loadSettings({ credentials: false }))))
+    { cwd: values.cwd, session_id: values['session-id'] }, loadSettings({ credentials: false }), pendingStatus)))
 } catch (error) {
   const code = ['workspace_required', 'invalid_session', 'invalid_state', 'runtime_capacity_exceeded', 'invalid_settings']
     .includes(error.code ?? error.message) ? error.code ?? error.message : 'runtime_unavailable'

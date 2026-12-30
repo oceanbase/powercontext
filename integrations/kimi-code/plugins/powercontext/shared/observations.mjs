@@ -191,7 +191,7 @@ export function startObservation(input, settings, onFailure) {
   }
 }
 
-export async function queryObservations(input, settings) {
+export async function queryObservations(input, settings, readPending) {
   const expected = identity(input, settings)
   const all = (await records()).filter(item => item.identity.workspace === expected.workspace &&
     (input.session_id === undefined || item.identity.session === expected.session))
@@ -201,6 +201,10 @@ export async function queryObservations(input, settings) {
   if (!latest) return { ...result, status: 'not_observed' }
   if (latest.identity.configuration !== expected.configuration || settings.scopeId && latest.scope_id !== settings.scopeId) {
     return { ...result, status: 'configuration_mismatch' }
+  }
+  if (readPending && latest.scope_id) {
+    try { result.pending = await readPending(latest.identity, settings, latest.scope_id) }
+    catch { result.pending = { status: 'unavailable' } }
   }
   return { ...result, status: 'observed', attempt_id: latest.attempt_id,
     started_at: latest.started_at, completed_at: latest.completed_at, scope_id: latest.scope_id,

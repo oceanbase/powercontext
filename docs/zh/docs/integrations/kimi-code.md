@@ -194,9 +194,11 @@ powercontext setup kimi-code --source /path/to/powercontext --scope-id <existing
 powercontext config agent kimi-code --no-boundary-flush
 ```
 
-启用后，插件在 Kimi 主目录的 `powercontext/pending` 中跟踪已确认接收的提示词 Source 位置。空文件名包含端点、工作区、会话和 Scope 的哈希标识及位置数字。每组端点、工作区和会话最多跟踪 256 条回执。跟踪失败不影响采集。Stop 对照待处理回执核验当前 Scope，跳过重入，网络请求共用 800 毫秒预算。`POST /v1/memory/flush` 可能处理**同一 Scope 内的其他 Source** 并产生 Generation 费用。只清理返回游标已覆盖的位置。宿主未投递 Stop 时仍可由后台调度处理。
+启用后，插件在 Kimi 主目录的 `powercontext/pending` 中跟踪已确认接收的提示词 Source 位置。空文件名包含端点、工作区、会话和 Scope 的哈希标识及位置数字。每组端点、工作区和会话最多跟踪 256 条回执。跟踪失败不影响采集。Stop 对照待处理回执核验当前 Scope，跳过重入，网络请求共用 800 毫秒预算。`POST /v1/memory/flush` 可能处理**同一 Scope 内的其他 Source** 并产生 Generation 费用。只清理返回游标已覆盖的位置。在打印模式（`kimi -p`）下，Kimi 有时不会投递 Stop。事件缺失时仍可由后台调度处理。
 
-第一条命令可离线查看指定会话和 Scope。超时、响应丢失或成功响应无效时，插件保留回执并暂停自动重试。请先核对 Server 端结果，再使用第二条命令确认接受结果未知的风险，允许后续 Stop 再次尝试。该命令不发送请求，也不会解除创建未满五秒的暂停标记。
+超时、响应丢失或成功响应无效时，插件保留回执并暂停写入。后续 Stop 会只读查询 `GET /v1/scopes/{scope_id}/processing-status?family=memory`。只有该 Scope 的 Memory 游标已覆盖上次尝试时的全部回执，插件才会解除暂停，并刷新尚未覆盖的新回执。若无法读取状态或确认进度，写入会继续暂停。
+
+下文的本地脚本 `status.mjs` 可显示 `pending.receipt_count` 和 `pending.flush_paused`。省略 `--session-id` 时，脚本选取工作区最近一次观测到的会话和 Scope。以下第一条命令可离线查看指定会话和 Scope。若暂停持续存在（例如 Hook 中断或旧版插件未记录目标位置），请先核对 Server 端结果，再使用第二条命令确认接受结果未知的风险，允许后续 Stop 再次尝试。该命令不发送请求，也不会解除创建未满五秒的暂停标记。
 
 ```text
 node "<Kimi home>/plugins/managed/powercontext/scripts/pending.mjs" status --cwd /absolute/project --session-id <session-id> --scope-id <scope-id>

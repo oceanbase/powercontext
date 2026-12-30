@@ -806,7 +806,7 @@ test('concurrent Stops claim once, retain newer receipts and clean up only cover
   assert.equal(f.requests.length, before)
 })
 
-test('ambiguous Stop results pause future writes until explicitly acknowledged offline', async t => {
+test('ambiguous Stop results with no progress evidence require explicit offline acknowledgement', async t => {
   const f = await fixture(t, {
     '/v1/memory/flush': (_, res) => res.end(JSON.stringify({ status: 'processed',
       previous_cursor: 1, current_cursor: 2, high_watermark: 1, processed_source_count: 1 })),
@@ -853,6 +853,64 @@ test('Stop keeps receipts after rejection and pauses on a lost flush reply', asy
   assert.equal(status.receipt_count, 1)
   await stop(f)
   assert.equal(f.requests.filter(r => r.path === '/v1/memory/flush').length, 2)
+})
+
+test('a paused Stop only flushes newer receipts after confirmed Memory progress, even concurrently', async t => {
+  let writes = 0
+  const progress = { scope_id: 'scope-test', family: 'memory', source_consumption_applicable: true,
+    progress: { source_cursor: 0, source_head: 3 } }
+  const f = await fixture(t, {
+    '/v1/memory/flush': (_, res) => {
+      if (++writes === 1) return res.destroy()
+      setTimeout(() => res.end(JSON.stringify({ status: 'processed', previous_cursor: 2, current_cursor: 3,
+        high_watermark: 3, processed_source_count: 1 })), 100)
+    },
+    '/v1/scopes/scope-test/processing-status?family=memory': (req, res) => {
+      assert.equal(req.method, 'GET')
+      res.end(JSON.stringify(progress))
+    },
+  }, { boundary_flush: true })
+  await f.invoke()
+  await f.invoke()
+  await stop(f)
+  await f.invoke()
+  progress.progress.source_cursor = 1
+  await stop(f)
+  assert.equal(writes, 1)
+  progress.progress.source_cursor = 2
+  progress.scope_id = 'other'
+  await stop(f)
+  assert.equal(writes, 1)
+  progress.scope_id = 'scope-test'
+  await Promise.all([stop(f), stop(f)])
+  assert.equal(writes, 2)
+  assert.equal((await pending(f)).receipt_count, 0)
+  assert.equal((await pending(f)).flush_paused, false)
+})
+
+test('offline status shows a slow flush and a later Stop clears it without a duplicate write', async t => {
+  const f = await fixture(t, {
+    '/v1/memory/flush': () => {},
+    '/v1/scopes/scope-test/processing-status?family=memory': (_, res) => res.end(JSON.stringify({
+      scope_id: 'scope-test', family: 'memory', source_consumption_applicable: true,
+      progress: { source_cursor: 1, source_head: 1 },
+    })),
+  }, { boundary_flush: true })
+  await f.invoke()
+  assert.match((await stop(f)).stderr, /unknown_flush_paused/u)
+  const start = f.requests.length
+  const result = await promisify(execFile)(process.execPath,
+    [join(f.installed, 'scripts/status.mjs'), '--cwd', f.workspace],
+    { env: { KIMI_CODE_HOME: f.home, PATH: process.env.PATH }, windowsHide: true })
+  const status = JSON.parse(result.stdout)
+  assert.equal(status.pending.flush_paused, true)
+  assert.equal(status.pending.receipt_count, 1)
+  assert.doesNotMatch(result.stdout, /session-test/)
+  assert.equal(f.requests.length, start)
+  await stop(f)
+  assert.equal((await f.status()).pending.flush_paused, false)
+  assert.equal((await pending(f)).receipt_count, 0)
+  assert.equal(f.requests.filter(r => r.path === '/v1/memory/flush').length, 1)
 })
 
 test('a lost capture response creates no receipt or automatic flush', async t => {

@@ -15,6 +15,7 @@
  */
 
 import { parseArgs } from 'node:util'
+import { identity } from '../shared/observations.mjs'
 import { pendingStatus } from '../shared/pending.mjs'
 import { Failure, loadSettings } from '../shared/runtime.mjs'
 
@@ -27,7 +28,9 @@ try {
   if (positionals.length !== 1 || (!resume && positionals[0] !== 'status') ||
       resume !== values['accept-unknown-outcome']) throw new Failure('invalid_arguments')
   const input = { cwd: values.cwd, session_id: values['session-id'] }
-  const status = await pendingStatus(input, loadSettings({ credentials: false }), values['scope-id'], resume)
+  if (!input.session_id) throw new Failure('invalid_session')
+  const settings = loadSettings({ credentials: false })
+  const status = await pendingStatus(identity(input, settings), settings, values['scope-id'], resume)
   console.log(JSON.stringify(status))
 } catch (error) {
   console.log(JSON.stringify({ status: 'failed', code: error instanceof Failure ? error.code : 'pending_unavailable' }))
