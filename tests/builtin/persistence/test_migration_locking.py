@@ -12,14 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Migration callbacks require an OS-backed lock even after runtime fallback."""
+"""Migration callbacks require an OS-backed lock."""
 
 from __future__ import annotations
 
 import errno
 import sys
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 from filelock import FileLock, SoftFileLock
@@ -28,37 +27,10 @@ from powercontext.builtin.persistence.migrations.locking import local_migration_
 from powercontext.builtin.persistence.migrations.models import MigrationError
 
 
-@pytest.mark.parametrize("release_fails", [False, True])
-def test_runtime_soft_lock_fallback_blocks_the_operation_and_preserves_unsupported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_fails: bool
-) -> None:
-    target = tmp_path / "database"
-    operation = Mock()
-    original_release = SoftFileLock.release
-
-    def fallback(lock, *args, **kwargs):
-        lock.__class__ = SoftFileLock
-        return SoftFileLock.acquire(lock, *args, **kwargs)
-
-    def release(lock, force: bool = False) -> None:
-        was_locked = lock.is_locked
-        original_release(lock, force)
-        if was_locked and release_fails:
-            message = "Release failed after closing the lock."
-            raise OSError(message)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(FileLock, "acquire", fallback)
-        patch.setattr(SoftFileLock, "release", release)
-        with pytest.raises(MigrationError) as error, local_migration_lock(target):
-            operation()
-
-    assert error.value.code == "migration_lock_unsupported"
-    operation.assert_not_called()
-    assert not target.exists()
-    assert not target.with_name(target.name + ".pc-migration.lock").exists()
-    with local_migration_lock(target):
-        pass
+def test_soft_lock_only_platform_rejects_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("powercontext.builtin.persistence.migrations.locking.FileLock", SoftFileLock)
+    with pytest.raises(MigrationError, match="migration_lock_unsupported"), local_migration_lock(tmp_path / "database"):
+        pytest.fail("Migration entered without an OS lock")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="flock capability detection is a Unix filesystem boundary")
@@ -66,24 +38,15 @@ def test_native_flock_unsupported_does_not_enter_a_migration(tmp_path: Path, mon
     import fcntl
 
     target = tmp_path / "database"
-    operation = Mock()
 
     def unsupported_flock(_descriptor: int, _operation: int) -> None:
         raise OSError(errno.ENOSYS, "Native flock is unavailable on this filesystem.")
 
     with monkeypatch.context() as patch:
         patch.setattr(fcntl, "flock", unsupported_flock)
-        with (
-            pytest.warns(UserWarning, match="falling back to SoftFileLock"),
-            pytest.raises(MigrationError) as error,
-            local_migration_lock(target),
-        ):
-            operation()
+        with pytest.raises(MigrationError, match="migration_lock_unsupported"), local_migration_lock(target):
+            pytest.fail("Migration entered without an OS lock")
 
-    assert error.value.code == "migration_lock_unsupported"
-    operation.assert_not_called()
-    assert not target.exists()
-    assert not target.with_name(target.name + ".pc-migration.lock").exists()
     with local_migration_lock(target):
         pass
 

@@ -23,15 +23,16 @@ no-replay contract without depending on that private lifecycle.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-import httpx
 import httpx2
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.httpx_client import AsyncOAuth2Client, OAuth2Auth
@@ -74,12 +75,7 @@ class _DeviceAuthorization(BaseModel):
 
 
 def apply_oauth_token(request: httpx2.Request, token: Mapping[str, Any]) -> None:
-    """Use Authlib's public signer without converting HTTPX2's request to HTTPX 0.x.
-
-    Authlib 1.7's OAuth2Auth.auth_flow builds a legacy HTTPX Request. Only the
-    default header placement is needed here; prepare() leaves URL/body intact.
-    Refresh is explicitly performed before signing, never in a response hook.
-    """
+    """Sign the request after refresh without replaying it on a 401."""
     _, headers, _ = OAuth2Auth(dict(token)).prepare(str(request.url), {}, b"")
     request.headers.update(headers)
 
@@ -98,13 +94,37 @@ def atomic_save_json(path: Path, value: Mapping[str, Any]) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def complete_token_response(response: httpx.Response) -> httpx.Response:
+def complete_token_response(response: httpx2.Response) -> httpx2.Response:
     """Reject partial rotation before Authlib can reuse an omitted refresh token."""
     if response.status_code != 400:
         response.raise_for_status()
     if response.is_success:
         _TokenResponse.model_validate(response.json())
     return response
+
+
+@asynccontextmanager
+async def credential_lock(path: Path) -> AsyncIterator[None]:
+    lock = AsyncFileLock(path, timeout=30, mode=0o600, run_in_executor=False, fallback_to_soft=False)
+    if isinstance(lock, AsyncSoftFileLock):
+        message = "Credential updates require operating-system file locks"
+        raise UserError(message)
+    try:
+        acquired = await lock.acquire()
+    except OSError as error:
+        if error.errno in {
+            errno.ENOSYS,
+            getattr(errno, "ENOTSUP", errno.ENOSYS),
+            getattr(errno, "EOPNOTSUPP", errno.ENOSYS),
+        }:
+            message = (
+                "The credential directory does not support native file locks. Use a filesystem that supports them."
+            )
+        else:
+            message = "Could not acquire the credential file lock. Check directory access and try again."
+        raise UserError(message) from None
+    async with acquired:
+        yield
 
 
 class OAuthCredentialsFile:
@@ -141,14 +161,14 @@ class OAuthCredentialsFile:
         try:
             data = self._read()
             if data["expires_at"] <= self._clock() + 60:
-                async with AsyncFileLock(self.path.with_suffix(".lock"), timeout=30, mode=0o600, run_in_executor=False):
+                async with credential_lock(self.path.with_suffix(".lock")):
                     data = self._read()
                     if data["expires_at"] <= self._clock() + 60:
                         token = _TokenResponse.model_validate(await refresh(data)).model_dump()
                         data.update(token)
                         data["expires_at"] = self._clock() + float(token["expires_in"])
                         atomic_save_json(self.path, data)
-        except (OSError, TimeoutError, ValueError, KeyError, TypeError, OAuthError, httpx.HTTPError):
+        except (OSError, TimeoutError, ValueError, KeyError, TypeError, OAuthError, httpx2.HTTPError):
             message = "Coding subscription credentials are unavailable or renewal failed; run the device login again"
             raise UserError(message) from None
         return data
@@ -164,7 +184,7 @@ class OAuthCredentialsFile:
                 "expires_at": self._clock() + float(token["expires_in"]),
             }
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            async with AsyncFileLock(self.path.with_suffix(".lock"), timeout=30, mode=0o600, run_in_executor=False):
+            async with credential_lock(self.path.with_suffix(".lock")):
                 self.require_new()
                 atomic_save_json(self.path, data)
         except (OSError, TimeoutError, ValueError, KeyError, TypeError):
@@ -195,7 +215,7 @@ async def authorize_device(
         uri = device.verification_uri_complete or device.verification_uri
         if uri is None:
             raise ValueError  # noqa: TRY301 - a verification target is required
-        url = httpx.URL(uri)
+        url = httpx2.URL(uri)
         if url.scheme != "https" or url.host != verification_host or url.port not in {None, 443} or url.userinfo:
             raise ValueError  # noqa: TRY301 - never present a foreign verification URL
         present(str(uri), device.user_code)
@@ -215,6 +235,6 @@ async def authorize_device(
                         interval += 5
                     elif error.error != "authorization_pending":
                         raise
-    except (OSError, TimeoutError, ValueError, KeyError, TypeError, OAuthError, httpx.HTTPError):
+    except (OSError, TimeoutError, ValueError, KeyError, TypeError, OAuthError, httpx2.HTTPError):
         message = "Coding subscription device authorization failed"
         raise UserError(message) from None
