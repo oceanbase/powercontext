@@ -67,6 +67,7 @@ pub fn run() {
             commands::connect_local_server,
             commands::ops_references,
             commands::ops_inspect,
+            commands::ops_agent_discover,
             commands::ops_config_validate,
             commands::ops_preflight,
             commands::ops_apply,
