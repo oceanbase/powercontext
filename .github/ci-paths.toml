@@ -69,7 +69,7 @@ tests = [
   # Release tooling is covered by unit tests; the packaging and publication workflows are manual.
   ".github/workflows/desktop-candidate.yml", "scripts/desktop_candidate.py",
   ".github/workflows/desktop-release.yml", "scripts/desktop_publication_manifest.py",
-  "scripts/publish_desktop_release.py", "scripts/prepare_desktop_product.py",
+  "scripts/publish_desktop_release.py", "scripts/prepare_desktop_product.py", "scripts/prepare_managed_resources.py",
   "scripts/desktop_linux_package.py",
   # These evaluator suites still live under the root tests/ directory.
   "evaluation/memory/locomo/**", "evaluation/memory/locomo_plus/**", "evaluation/memory/write_gate/**",
@@ -188,6 +188,7 @@ website = [
 docs_tests = ["docs/**", "README*.md"]
 native = [
   "src/powercontext/server/cursor_secret.py", "src/powercontext_service_bootstrap/**",
+  "src/powercontext/paths.py", "src/powercontext/env_file.py",
   "tests/native/**", "tests/test_service*.py", "tests/test_cursor_secret.py", "tests/test_server.py",
 ]
 harness = [
@@ -266,7 +267,8 @@ script_installation = [
 desktop = [
   "desktop/**", "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_linux_installed.py", "website/assets/**",
   ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**", "scripts/desktop_linux_package.py",
-  "tests/test_desktop_linux_package.py",
+  "tests/test_desktop_linux_package.py", "tests/test_desktop_product.py", "tests/test_desktop_macos_bundle.py",
+  "scripts/prepare_desktop_product.py", "scripts/prepare_managed_resources.py",
 ]
 managed_resources = [
   "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",
@@ -311,6 +313,9 @@ database = [
   "tests/builtin/runtime/test_statistics.py", "tests/builtin/runtime/test_model_usage_recorder.py",
   "tests/builtin/runtime/test_prepared_context.py", "tests/e2e/test_recall_sufficiency_gate.py",
   "tests/e2e/test_context_text_assembly.py",
+]
+native = [
+  "tests/test_service_flow_observability.py",
 ]
 
 # Packaged guidance and its generators are inputs to the native host tests.
@@ -467,3 +472,37 @@ upgrade = ["seekdb-managed-startup"]
 [dependency_suites.knowledge_base]
 extras = ["knowledge-base", "knowledge-base-formats"]
 groups = ["knowledge-base-tests"]
+
+# Hosted macOS runners run on PRs and pushes only when native macOS inputs or
+# unclassified paths change. Internal Linux and Windows checks in those suites
+# remain active for shared, dependency and full-scope changes; nightly, manual
+# and ci:full runs exercise every macOS job.
+[macos]
+desktop = [
+  "desktop/**", "website/assets/**", "src/powercontext/ops/resources.py",
+  "scripts/prepare_desktop_product.py", "scripts/prepare_managed_resources.py",
+  "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_product.py",
+  "tests/test_desktop_macos_bundle.py",
+  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**",
+  ".github/actions/cache-pnpm/**",
+]
+managed_resources = [
+  "src/powercontext/ops/**", "src/powercontext/service/**",
+  "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",
+  "scripts/build_intel_managed_wheel.py",
+  "tests/test_managed_resource_producer.py", "tests/test_ops_resources.py",
+  ".github/workflows/managed-resource-candidates.yml",
+]
+native = [
+  "src/powercontext/service/**", "src/powercontext_service_bootstrap/**",
+  "src/powercontext/paths.py", "src/powercontext/env_file.py",
+  "tests/native/test_personal_service_lifecycle.py", "tests/test_service*.py",
+  ".github/workflows/native-service.yml", ".github/actions/setup-python-env/**",
+]
+script_installation = [
+  "website/public/install.sh",
+  "tests/test_installation_contract.py", "tests/native/test_installation.py",
+  "tests/native/test_install_sources.py", "tests/test_installation.py",
+  "tests/fixtures/installation/**",
+  ".github/workflows/installation.yml", ".github/actions/setup-python-env/**",
+]
