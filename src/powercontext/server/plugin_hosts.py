@@ -34,6 +34,7 @@ from typing import Any
 from uuid import uuid4
 
 from powercontext._logging import log_safely
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.plugins.host import run_plugin_host
 from powercontext.builtin.plugins.host_protocol import (
     HostCancel,
@@ -85,16 +86,38 @@ class HostProcessBudget:
     def __init__(self, total: int | None = None) -> None:
         self.total = total
         self.running = 0
+        self._allocated: dict[PluginHost, int] = {}
 
-    def take(self, *, resident: bool) -> bool:
+    def take(self, group: PluginHost, *, resident: bool) -> bool:
         # The one process each plugin keeps always starts; the ceiling limits growth under load.
-        if not resident and self.total is not None and self.running >= self.total:
+        total = option("plugin_total_host_processes", self.total)
+        if not resident and total is not None and self.running >= total:
             return False
         self.running += 1
+        self._allocated[group] = self._allocated.get(group, 0) + 1
         return True
 
-    def give_back(self) -> None:
+    def give_back(self, group: PluginHost) -> None:
         self.running -= 1
+        self._allocated[group] -= 1
+        if not self._allocated[group]:
+            del self._allocated[group]
+
+    def admission_limit(self, group: PluginHost, limit: int) -> int:
+        """Let surplus hosts drain after a reduction without interrupting active calls."""
+        total = option("plugin_total_host_processes", None)
+        if total is None or self.running <= total:
+            return limit
+        # Reserve one resident per plugin. Only over-capacity groups need to
+        # divide the remaining slots, in stable registration order.
+        extra = max(0, total - len(self._allocated))
+        for owner, count in self._allocated.items():
+            if owner is group:
+                return min(limit, extra + 1)
+            extra -= count - 1
+            if extra <= 0:
+                return 1
+        return limit
 
 
 class _HostProcess:
@@ -279,7 +302,7 @@ class PluginHost:
     def _launch(self, *, resident: bool) -> bool:
         if self._closing or self.failure is not None or time.monotonic() < self._not_before:
             return False
-        if not self._budget.take(resident=resident):
+        if not self._budget.take(self, resident=resident):
             return False
         process = _HostProcess(self)
         self._processes.append(process)
@@ -300,7 +323,7 @@ class PluginHost:
         if not process.ready and self.start_failure is None and process.reason in _START_FAILURES:
             self.start_failure = _START_FAILURES[process.reason]
         self._processes.remove(process)
-        self._budget.give_back()
+        self._budget.give_back(self)
         self.notify()
         if process.reason == "idle" or self._closing or self.failure is not None:
             return
@@ -336,10 +359,14 @@ class PluginHost:
             for process in reversed(idle[: max(0, len(serving) - 1)]):
                 self.spawn_task(process.shut_down("idle"))
 
-    def _grow(self) -> None:
-        serving = [process for process in self._processes if process.accepting]
-        if len(serving) < self.limit and all(process.ready for process in serving):
-            self._launch(resident=False)
+    def _admission_limit(self) -> int:
+        overrides = option("plugin_host_processes", None)
+        limit = (
+            self.limit
+            if overrides is None
+            else overrides.get(self.name, self.spec.manifest.get("spec", {}).get("host_processes", 1))
+        )
+        return self._budget.admission_limit(self, limit)
 
     async def _acquire(self, deadline: float) -> _HostProcess:
         """Take a slot on the least busy ready process, queueing until one frees up."""
@@ -348,14 +375,15 @@ class PluginHost:
             if self.failure is not None:
                 raise PluginHostUnavailable(self.name)
             serving = [process for process in self._processes if process.accepting]
-            ready = [process for process in serving if process.ready]
+            limit = self._admission_limit()
+            ready = [process for process in serving[:limit] if process.ready]
             free = [process for process in ready if process.in_flight < HOST_CONCURRENCY]
             if free:
                 chosen = min(free, key=lambda process: process.in_flight)
                 chosen.in_flight += 1
                 return chosen
-            if ready:
-                self._grow()
+            if ready and len(serving) < limit and all(process.ready for process in serving):
+                self._launch(resident=False)
             elif not serving and not self._launch(resident=True):
                 raise PluginHostUnavailable(self.name)
             changed = self._changed

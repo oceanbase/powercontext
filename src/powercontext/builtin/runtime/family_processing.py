@@ -79,6 +79,8 @@ class FamilyWorkerSpec(BaseModel):
 def run_family_worker(
     spec: FamilyWorkerSpec, assignment: ArtifactProcessingWorkAssignment, /
 ) -> ArtifactProcessingWorkerCompletion:
+    if assignment.parameters is not None:
+        spec = spec.model_copy(update={"config": assignment.parameters.apply(spec.config)})
     return asyncio.run(_run_family_worker(spec, assignment))
 
 

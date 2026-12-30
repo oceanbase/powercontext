@@ -150,6 +150,7 @@ from powercontext.builtin.code.service import CodeService
 from powercontext.builtin.context import BuiltinArtifacts, BuiltinSources
 from powercontext.builtin.dream.application import DreamApplication
 from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer, DreamService
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.evidence.resolver import (
     AuthorizationContext,
     ScopedEvidenceAuthorizer,
@@ -1258,9 +1259,8 @@ class ScopedContextApplication:
         binding_identity: str = "local",
         diagnostic_sink: Callable[[dict[str, object]], Awaitable[None]] | None = None,
     ) -> PrepareContextResult:
-        if (
-            request.assembly is not None
-            and sum(section.limit for section in request.assembly.sections) > self._runtime.context_assembly_max_entries
+        if request.assembly is not None and sum(section.limit for section in request.assembly.sections) > option(
+            "context_assembly_max_entries", self._runtime.context_assembly_max_entries
         ):
             raise InvalidRuntimeRequestError("context-assembly-entry-limit")
         async with self._runtime._scope_operation(self.scope_id) as scope:
@@ -1542,7 +1542,7 @@ class ScopedContextApplication:
         evidence = current_receipt_evidence()
         builder = PreparedContextBuilder(diagnostics=evidence is not None and evidence.diagnostics)
         if request.include_code:
-            builder.entry_limit = self._runtime.context_assembly_max_entries
+            builder.entry_limit = option("context_assembly_max_entries", self._runtime.context_assembly_max_entries)
         scope_ids = [self.scope_id, *scope.context_references]
         families: set[str] = (
             {section.family for section in request.assembly.sections}
@@ -1565,7 +1565,9 @@ class ScopedContextApplication:
 
         # One budget covers every query embedding this preparation waits for. Each search gets what the earlier ones
         # left, so the waits cannot add up past it however many Scopes and families are searched.
-        embedding_budget = _EmbeddingBudget(self._runtime.recall_embedding_timeout_seconds)
+        embedding_budget = _EmbeddingBudget(
+            option("recall_embedding_timeout_seconds", self._runtime.recall_embedding_timeout_seconds)
+        )
         round_zero = await self._recall_round(
             request,
             scope_ids,
@@ -1584,7 +1586,7 @@ class ScopedContextApplication:
         topic_memory_hits = round_zero.topic_memory.hits
         profile_candidates = list(round_zero.profiles)
 
-        policy = self._runtime.recall_sufficiency_policy
+        policy = self._runtime.current_recall_policy()
         recall_effort: RecallEffort | None = None
         if policy is not None:
             (
@@ -2670,7 +2672,7 @@ class ScopedContextApplication:
             result: AtomicMemorySearchPage | None = None
             atomic = self._runtime.atomic_memory
             if limit > 0 and atomic is not None:
-                policy = self._runtime.recall_sufficiency_policy
+                policy = self._runtime.current_recall_policy()
                 try:
                     result = await atomic.for_scope(scope_id).search(
                         query.strip(),
@@ -4864,6 +4866,7 @@ class BuiltinRuntime:
         source_window_limit: int = 100,
         context_assembly_max_entries: int = 8,
         recall_sufficiency_policy: RecallSufficiencyPolicy | None = None,
+        recall_policy_source: Callable[[], RecallSufficiencyPolicy | None] | None = None,
         recall_embedding_timeout_seconds: float = 0.5,
         scope_cache_size: int = DEFAULT_SCOPE_CACHE_SIZE,
         scope_evictor: ScopeEvictor | None = None,
@@ -5017,6 +5020,7 @@ class BuiltinRuntime:
         self.source_window_limit = source_window_limit
         self.context_assembly_max_entries = context_assembly_max_entries
         self.recall_sufficiency_policy = recall_sufficiency_policy
+        self.current_recall_policy = recall_policy_source or (lambda: self.recall_sufficiency_policy)
         self.recall_embedding_timeout_seconds = recall_embedding_timeout_seconds
         self._scope_cache = ScopeCache(
             scope_cache_size,
@@ -5345,7 +5349,7 @@ class BuiltinRuntime:
             generation_purpose=ModelUsagePurpose.MEMORY_EXTRACTION,
             embedding_purpose=ModelUsagePurpose.MEMORY_INDEXING,
         ) as runtime_context:
-            window_limit = self.source_window_limit if limit is None else limit
+            window_limit = option("source_window_limit", self.source_window_limit) if limit is None else limit
             # Relational triggers serialize activations and recheck cursor,
             # window and Artifact reads at commit. Capture may proceed while
             # their model prepares; custom triggers retain Runtime serialization.

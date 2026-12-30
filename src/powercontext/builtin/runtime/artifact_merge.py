@@ -38,6 +38,7 @@ from powercontext.builtin.artifacts.merge_models import (
     ArtifactMergeRestorationPreview,
     ArtifactMergeRestoreOperation,
 )
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACT_TAGS_TABLE
 from powercontext.builtin.records import BaseOperationNotSupportedError
@@ -310,7 +311,8 @@ class ScopedArtifactMerge:
         context: Any = None,
     ) -> ArtifactMergeMutationResult:
         context = self._context(context)
-        for attempt in range(self.application.restore_retry_budget + 1):
+        retry_budget = option("atomic_memory_restore_retry_budget", self.application.restore_retry_budget)
+        for attempt in range(retry_budget + 1):
             try:
                 async with self.application.database.transaction() as connection:
                     plan = await self.service.inspect_restore(
@@ -330,7 +332,7 @@ class ScopedArtifactMerge:
                     if isinstance(error, self.service.errors.preview_stale):
                         raise
                     raise self.service.errors.preview_stale("restoration preview is stale") from error  # noqa: TRY003
-                if attempt == self.application.restore_retry_budget:
+                if attempt == retry_budget:
                     raise
         raise AssertionError("restoration retry loop ended without a result")  # noqa: TRY003
 

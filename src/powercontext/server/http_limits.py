@@ -17,15 +17,22 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from contextlib import nullcontext
+from typing import TYPE_CHECKING
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from powercontext.builtin.dynamic import option, pin_configuration
 from powercontext.http import ErrorDetail, ErrorResponse
 from powercontext.http._generated.operations import ENROLL_REMOTE_SKILL_TARGET
 from powercontext.server.context import is_internal_bridge
 from powercontext.server.dashboard.session import DASHBOARD_SESSION_MAX_BODY_BYTES
 from powercontext.server.middleware import is_bodyless_public_request
+
+if TYPE_CHECKING:
+    from powercontext.server.config_manager import ConfigSnapshot
 
 _PLUGIN_API = re.compile(r"^/(?:v1|dashboard)/plugins/[^/]+/api/")
 _REMOTE_ENROLLMENT_MAX_BODY_BYTES = 8 * 1024
@@ -34,8 +41,11 @@ _REMOTE_ENROLLMENT_MAX_BODY_BYTES = 8 * 1024
 class HttpAdmissionMiddleware:
     """Bound concurrent external response lifetimes."""
 
-    def __init__(self, app: ASGIApp, *, max_concurrent_requests: int) -> None:
+    def __init__(
+        self, app: ASGIApp, *, max_concurrent_requests: int, snapshot: Callable[[], ConfigSnapshot] | None = None
+    ) -> None:
         self.app = app
+        self._snapshot = snapshot
         self._max_requests = max_concurrent_requests
         self._active = 0
 
@@ -44,7 +54,14 @@ class HttpAdmissionMiddleware:
         if scope["type"] != "http" or is_internal_bridge():
             await self.app(scope, receive, send)
             return
-        if self._active >= self._max_requests:
+        context = nullcontext()
+        limit = self._max_requests
+        if self._snapshot is not None:
+            current = self._snapshot()
+            scope.setdefault("state", {})["config_snapshot"] = current
+            context = pin_configuration(current.values)
+            limit = current.values["max_concurrent_requests"]
+        if self._active >= limit:
             response = JSONResponse(
                 ErrorResponse(
                     error=ErrorDetail(code="server_overloaded", message="The Server is at HTTP capacity.", details=None)
@@ -77,7 +94,8 @@ class HttpAdmissionMiddleware:
                 release()
 
         try:
-            await self.app(scope, receive, send_response)
+            with context:
+                await self.app(scope, receive, send_response)
         except _RequestBodyDisconnected:
             return
         finally:
@@ -107,11 +125,12 @@ class HttpRequestBodyLimitMiddleware:
 
     def _limit(self, scope: Scope) -> int:
         path = scope["path"]
+        body = option("max_request_body_bytes", self._max_body)
         if path == ENROLL_REMOTE_SKILL_TARGET.path:
-            return min(self._max_body, _REMOTE_ENROLLMENT_MAX_BODY_BYTES)
+            return min(body, _REMOTE_ENROLLMENT_MAX_BODY_BYTES)
         if self._dashboard_enabled and scope["method"] == "POST" and path == "/dashboard/session":
-            return min(self._max_body, DASHBOARD_SESSION_MAX_BODY_BYTES)
-        return self._plugin_max_body if _PLUGIN_API.match(path) else self._max_body
+            return min(body, DASHBOARD_SESSION_MAX_BODY_BYTES)
+        return option("plugin_api_max_body_bytes", self._plugin_max_body) if _PLUGIN_API.match(path) else body
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or is_internal_bridge():

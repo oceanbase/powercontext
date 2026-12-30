@@ -983,12 +983,13 @@ class TopicMemoryRepository:
         if request is not None and request.fusion is not None:
             params = topic_fusion_parameters(request.fusion)
         elif mode == "hybrid":
+            weights = self.recall_channel_weights.for_operation()
             params = RrfParameters(
                 weights={
-                    "topic_fts": self.recall_channel_weights.fts,
-                    "detail_fts": self.recall_channel_weights.fts,
-                    "topic_vector": self.recall_channel_weights.vector,
-                    "detail_vector": self.recall_channel_weights.vector,
+                    "topic_fts": weights.fts,
+                    "detail_fts": weights.fts,
+                    "topic_vector": weights.vector,
+                    "detail_vector": weights.vector,
                 }
             )
         else:

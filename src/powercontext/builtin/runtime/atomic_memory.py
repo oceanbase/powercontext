@@ -72,6 +72,7 @@ from powercontext.builtin.artifacts.search import (
     RecallChannelWeights,
     unit_l2_cosine_similarity,
 )
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.inference import (
     InferenceError,
     InferenceTimeoutError,
@@ -973,7 +974,7 @@ class ScopedAtomicMemory:
                 artifact_request,
                 application.index.capabilities,
                 embedding_profile=None if model is None else model.profile,
-                channel_weights=application.recall_channel_weights,
+                channel_weights=application.recall_channel_weights.for_operation(),
             )
             query, mode, limit = artifact_request.query, plan.mode, artifact_request.limit
             kind, tag_filter = artifact_request.filters.kind, artifact_request.filters.as_tag_filter()
@@ -1001,7 +1002,7 @@ class ScopedAtomicMemory:
         embedding_wait_seconds = asyncio.get_running_loop().time() - started
         if _on_query_embedding is not None and query_embedding is not None:
             _on_query_embedding(query_embedding)
-        channel_weights = application.recall_channel_weights if mode == "hybrid" else None
+        channel_weights = application.recall_channel_weights.for_operation() if mode == "hybrid" else None
         profile = application.index.capabilities.embedding_profile if vector is not None else None
         # Inference finishes before the business snapshot opens. Builtin policy
         # reads share it; configured providers retain their own read boundary.
@@ -1012,7 +1013,9 @@ class ScopedAtomicMemory:
                 query,
                 replace(filters, kind=kind),
                 mode=cast(AtomicMemorySearchMode, "fts" if mode == "text" else mode),
-                limit=limit if application.reranker is None else max(limit, application.rerank_candidate_limit),
+                limit=limit
+                if application.reranker is None
+                else max(limit, option("memory_rerank_candidate_limit", application.rerank_candidate_limit)),
                 query_vector=vector,
                 embedding_profile=profile,
                 admission=admission,
@@ -1369,7 +1372,8 @@ class ScopedAtomicMemory:
 
     async def restore(self, artifact_id: str, *, operation="restore", revision=None, preview_token=None, context=None):
         application = self.application
-        for attempt in range(application.restore_retry_budget + 1):
+        retry_budget = option("atomic_memory_restore_retry_budget", application.restore_retry_budget)
+        for attempt in range(retry_budget + 1):
             try:
                 async with application.database.transaction() as connection:
                     plan = await application.service.inspect_restore(
@@ -1389,7 +1393,7 @@ class ScopedAtomicMemory:
                     if isinstance(error, AtomicMemoryPreviewStaleError):
                         raise
                     raise AtomicMemoryPreviewStaleError("restoration preview is stale") from error  # noqa: TRY003
-                if attempt == application.restore_retry_budget:
+                if attempt == retry_budget:
                     raise
         raise AssertionError("restoration retry loop ended without a result")  # noqa: TRY003
 

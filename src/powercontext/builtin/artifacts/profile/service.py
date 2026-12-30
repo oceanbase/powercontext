@@ -44,6 +44,7 @@ from powercontext.builtin.artifacts.profile.models import (
     SourceWindow,
     normalize_profile_markdown,
 )
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.persistence.artifacts import ArtifactRepository, with_artifact_content
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -314,7 +315,7 @@ class RelationalProfileService:
             current = await self.latest(connection, scope_id)
             prompt_refs = _profile_prompt_refs()
             reserved_artifacts = (0 if current is None else 1) + len(prompt_refs)
-            limit = min(self.max_sources, 32 - reserved_artifacts)
+            limit = min(option("profile_max_sources_per_window", self.max_sources), 32 - reserved_artifacts)
             window = tuple(
                 item
                 for item in await self.sources.list(connection, scope_id, after=after, limit=limit)

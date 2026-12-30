@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from powercontext.builtin.dynamic import Values
+
 if TYPE_CHECKING:
     from .config import RuntimeConfig
 
@@ -46,6 +48,7 @@ _BACKEND_DEFAULTS = {
 def resolve_vector_backfill_config(
     database_kind: Literal["sqlite", "seekdb", "oceanbase"],
     runtime: RuntimeConfig,
+    values_override: Values | None = None,
 ) -> VectorBackfillConfig:
     """Apply runtime overrides to the backend defaults."""
 
@@ -54,6 +57,8 @@ def resolve_vector_backfill_config(
     values = _BACKEND_DEFAULTS[database_kind].model_dump()
     for name in VectorBackfillConfig.model_fields:
         configured = getattr(runtime, f"vector_backfill_{name}")
+        if values_override is not None:
+            configured = values_override.get(f"vector_backfill_{name}", configured)
         if configured is not None:
             values[name] = configured
     return VectorBackfillConfig.model_validate(values)

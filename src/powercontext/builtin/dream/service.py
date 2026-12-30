@@ -64,6 +64,7 @@ from powercontext.builtin.dream.models import (
     ListDreamRunsRequest,
 )
 from powercontext.builtin.dream.provenance import candidate_audit, proposal_fingerprint
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.evidence.models import (
     EvidenceResolutionError,
     ResolvedEvidence,
@@ -173,7 +174,6 @@ class DreamService:
             await self._authorize(scope_id, principal_id, "read", ref)
 
         resolver = self.evidence(scope_id, authorize)
-        resolver.limits = self.budget
         return resolver
 
     async def create(self, scope_id: str, principal_id: str, request: CreateDreamRunRequest) -> DreamRun:
@@ -188,6 +188,9 @@ class DreamService:
         if request.operation == "revise_prompt" and request.target is not None:
             await self.review(scope_id, None).require_prompt_target(request.target)
         resolver = self._resolver(scope_id, principal_id)
+        limits = option("dream_budget", None)
+        budget = self.budget if limits is None else DreamBudget.model_validate(dict(limits))
+        resolver.limits = budget
         async with self._transaction() as connection:
             # Lock the intent before business rows, matching Worker commit order.
             binding = binding_for_request(request)
@@ -227,7 +230,9 @@ class DreamService:
                 lock_memory=True,
                 expose_catalog_target=request.operation == "revise_tags",
             )
-            if await self.repository.pending_count(connection, scope_id) >= self.max_pending_per_scope:
+            if await self.repository.pending_count(connection, scope_id) >= option(
+                "dream_max_pending_per_scope", self.max_pending_per_scope
+            ):
                 raise DreamError("capacity_exceeded")
             # The Run has its own evidence and budget, so a block of the Family's Source window must not hold it
             # until the recheck time. The block check lets the Dream through and a later check finds the block again.
@@ -241,7 +246,7 @@ class DreamService:
                     target=request.target,
                     tag_target=request.tag_target,
                     accepted_at=await database_now(connection),
-                    budget=self.budget,
+                    budget=budget,
                 ),
                 request=request,
                 principal_id=principal_id,
