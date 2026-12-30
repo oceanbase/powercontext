@@ -228,7 +228,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 
 首次准备结果为空时不注入上下文。没有匹配重放身份的非用户回合跳过召回。判定规则见 [Gateway 调用证据](gateway-evidence.md#回合类型)。
 
-**长时间工具调用。** 这里的续期和恢复规则适用于仍执行 `before_send` 和 `before_release` 两次检查的受管路由。[RFC 3392](https://github.com/oceanbase/powercontext/pull/3392) 描述了另一套生命周期。它在回合结束前保持首次召回结果不变，工具续写未命中缓存时跳过召回。
+**长时间工具调用。** 下述续期和恢复规则依赖当前的受管路由机制。Core 签发有时限的复用绑定，每次发送请求和放行响应都须经 Core 批准。[RFC 3392](https://github.com/oceanbase/powercontext/pull/3392) 的设计取消了复用绑定和逐次审批，仅保留 `before_send` 和 `before_release` 用于内容扫描。在该设计中，首次召回结果保持不变，直到回合结束。工具续写未命中缓存时，网关跳过召回。
 
 受管路由最多重放五分钟，Core 绑定先过期时以绑定为准。对于已获准注入的非空结果，缓存满 60 秒且剩余有效期不超过 125 秒时，携带完整历史的工具续写可以触发续期。该阈值计入了 120 秒的 HTTP 超时和 5 秒的 Core 检查余量。
 
