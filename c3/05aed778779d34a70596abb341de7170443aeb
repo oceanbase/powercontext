@@ -1,0 +1,21 @@
+src/powercontext/server/configuration.py
+  s_0775e71aa8f89c::t_66326c425e9846 26,152-153,156-159
+tests/test_database_migration_cli.py
+  s_0775e71aa8f89c::t_7e9486b21b5c55 162-185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "c305aed778779d34a70596abb341de7170443aeb",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
