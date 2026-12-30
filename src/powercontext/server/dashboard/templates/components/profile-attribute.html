@@ -29,7 +29,7 @@ limitations under the License.
       {% for ref in detail.sources %}
         <li class="small text-break">
           {% if linked and detail.get('origin') in ['manual', 'model'] %}
-            {% set url = link('evidence/' ~ ref.source_id, origin='profile', source_type=ref.source_type, profile_attribute=key) %}
+            {% set url = link('evidence/' ~ ref.source_id, origin='profile', source_type=ref.source_type, profile_attribute=key, profile_ref=loop.index) %}
             <a class="evidence-link" href="{{ url }}" hx-get="{{ url }}" hx-target="#evidence-content" hx-select="unset" hx-swap="innerHTML" hx-push-url="false" hx-indicator="#evidence-loading" data-bs-toggle="modal" data-bs-target="#evidence" data-evidence>{{ t.read_material }} · {{ ref.source_id }}</a>
           {% else %}{{ ref.source_type }} · {{ ref.source_id }}{% endif %}
           <code class="d-block">{{ ref.content_digest }}</code>

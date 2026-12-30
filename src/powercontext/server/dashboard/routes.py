@@ -289,8 +289,10 @@ def reading_link_context(
     if destination == "methods" and "kind" in params and params["kind"] != ctx["method_kind"]:
         for key in ("outcome_operation", "outcome_run", "operation_runs_cursor", "operation_runs_history"):
             query.pop(key, None)
-    if destination.startswith("evidence/") and ctx["page"] == "profile":
-        query["profile_attribute"] = request.query_params.get("profile_attribute")
+    if destination.startswith("evidence/") and ctx.get("profile_attribute") is not None:
+        query["revision"] = request.query_params.get("revision")
+        query["profile_attribute"] = ctx["profile_attribute"]
+        query["profile_ref"] = request.query_params.get("profile_ref")
     if destination.startswith("evidence/") and ctx["page"] == "notes":
         query["lang"] = ctx["language"]
     if (
@@ -534,32 +536,62 @@ async def index(request: Request) -> RedirectResponse:
     return RedirectResponse("/dashboard/home" + ("?" + str(request.query_params) if request.query_params else ""))
 
 
-def _profile_evidence(value, references):
-    for ref in references:
-        if (
-            ref["source_id"] != value["source_id"]
-            or ref["source_type"] != value["source_type"]
-            or ref.get("content_digest") != value["content_digest"]
-        ):
-            continue
-        locator = ref.get("locator")
-        if locator is None or (locator["kind"] == "sequence" and locator["sequence"] == value["position"]):
-            return value
-        if locator["kind"] == "line_range" and isinstance(value["content"], str):
-            lines = value["content"].splitlines(keepends=True)
-            start, end = locator["start_line"], locator["end_line"]
-            if 1 <= start <= end <= len(lines):
-                return {**value, "content": "".join(lines[start - 1 : end])}
+def _selected_source(ctx, selector: str | None) -> tuple[int, dict[str, Any]]:
+    matches = [
+        (number, item)
+        for number, item in enumerate(ctx["related_sources"], 1)
+        if item["source_id"] == ctx["source_id"]
+        and item["source_type"] == ctx["source_type"]
+        and (selector is None or selector == str(number))
+    ]
+    # Older attribute links without a selector are safe only for a unique reference.
+    if not matches or (ctx["profile_attribute"] is not None and len(matches) != 1):
+        raise ReadError(404, "not_found")
+    return matches[-1]
+
+
+def _profile_evidence(value, ref):
+    if (
+        ref["source_id"] != value["source_id"]
+        or ref["source_type"] != value["source_type"]
+        or ref.get("content_digest") != value["content_digest"]
+    ):
+        raise ReadError(404, "not_found")
+    locator = ref.get("locator")
+    if locator is None or (locator["kind"] == "sequence" and locator["sequence"] == value["position"]):
+        return value
+    if locator["kind"] == "line_range" and isinstance(value["content"], str):
+        lines = value["content"].splitlines(keepends=True)
+        start, end = locator["start_line"], locator["end_line"]
+        if 1 <= start <= end <= len(lines):
+            return {**value, "content": "".join(lines[start - 1 : end])}
     raise ReadError(404, "not_found")
 
 
 @router.get("/evidence/{source_id:path}")
 async def evidence(request: Request, source_id: str) -> HTMLResponse:
-    origin = request.query_params.get("origin", "experience")
+    query = request.query_params
+    origin = query.get("origin", "experience")
+    attribute = query.get("profile_attribute")
+    selector = query.get("profile_ref")
     ctx = initial_context(request, origin if origin in RECORDS or origin in {"profile", "notes"} else "experience")
     api = DashboardAPI(request)
-    ctx.update(source_id=source_id, origin=ctx["page"], source_type=request.query_params.get("source_type", ""))
+    ctx.update(
+        source_id=source_id,
+        origin=ctx["page"],
+        source_type=query.get("source_type", ""),
+        profile_attribute=attribute,
+        source_number=None,
+    )
     try:
+        if (attribute is not None or selector is not None) and (
+            origin != "profile"
+            or not attribute
+            or not query.get("scope")
+            or not query.get("revision")
+            or len(query) != len(query.multi_items())
+        ):
+            raise ReadError(422, "invalid_request")  # noqa: TRY301
         descriptor = await default_scope(api, ctx)
         await scope_context(api, ctx, descriptor)
         if ctx["page"] == "profile":
@@ -573,17 +605,12 @@ async def evidence(request: Request, source_id: str) -> HTMLResponse:
             await select_note(api, ctx)
         else:
             await load_record(api, request, ctx, include_history=False)
-        if not any(
-            item["source_id"] == source_id and item["source_type"] == ctx["source_type"]
-            for item in ctx["related_sources"]
-        ):
-            # Association failures use the same HTML boundary as failed content reads.
-            raise ReadError(404, "not_found")  # noqa: TRY301
+        ctx["source_number"], ref = _selected_source(ctx, selector)
         value = await api.read(
             f"/v1/scopes/{segment(ctx['scope'])}/sources/{segment(ctx['source_type'])}/{segment(source_id)}"
         )
-        if ctx["page"] == "profile" and "profile_attribute" in request.query_params:
-            value = _profile_evidence(value, ctx["related_sources"])
+        if attribute is not None:
+            value = _profile_evidence(value, ref)
         ctx["source"] = source_view(value)
     except ReadError as error:
         if error.status == 401:

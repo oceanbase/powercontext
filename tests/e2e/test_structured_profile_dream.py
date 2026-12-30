@@ -15,6 +15,8 @@
 """Structured Profile revisions through the Dream supervisor and review boundary."""
 
 import asyncio
+import re
+from html import unescape
 
 import httpx
 import pytest
@@ -37,6 +39,7 @@ from powercontext.builtin.runtime import (
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.tags import ArtifactTagTarget
 from powercontext.server.app import create_app
+from powercontext.server.dashboard import mount_dashboard
 from powercontext.sources import SourceLineRangeLocator, SourceSequenceLocator
 from tests.e2e.dream_support import open_dream_runtime, process_pending
 from tests.e2e.test_artifact_dreaming import database as database
@@ -212,14 +215,14 @@ def test_dream_profile_preserves_exact_citations_through_review(database):
                 "candidate_id": candidate.candidate_id,
                 "expected_version": candidate.version,
             }
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=create_app(application=runtime)), base_url="http://test/v1/"
-            ) as client:
+            app = create_app(application=runtime)
+            mount_dashboard(app)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
 
                 async def correct(refs):
                     proposal = {"attribute_updates": {"budget": 500000}, "evidence": {"budget": refs}}
                     return await client.post(
-                        "candidates/revise",
+                        "/v1/candidates/revise",
                         json={**decision, "proposal": proposal, "target": initial.as_ref().model_dump()},
                     )
 
@@ -232,9 +235,43 @@ def test_dream_profile_preserves_exact_citations_through_review(database):
                 detail = revised.json()["proposal"]["attribute_details"]["budget"]
                 assert [item["locator"] for item in detail["sources"]] == [ref.locator.model_dump() for ref in spans]
                 decision["expected_version"] = revised.json()["version"]
-                approved = await client.post("candidates/approve", json=decision)
+                approved = await client.post("/v1/candidates/approve", json=decision)
                 assert approved.status_code == 200, approved.text
-                current = await client.get(f"scopes/{scope}/artifacts/profile/profile")
+                current = await client.get(f"/v1/scopes/{scope}/artifacts/profile/profile")
                 assert current.json()["content"]["attribute_details"]["budget"] == detail
+                await _check_dashboard_spans(client, scope)
 
     asyncio.run(scenario())
+
+
+async def _check_dashboard_spans(client, scope):
+    page = await client.get("/dashboard/profile", params={"scope": scope})
+    assert page.status_code == 200
+    first, second = [
+        httpx.URL(unescape(url))
+        for url in re.findall(r'href="(/dashboard/evidence/[^"]+)"', page.text)
+        if "profile_attribute=budget" in url
+    ]
+    modal = await client.get(second, headers={"HX-Request": "true"})
+    assert modal.status_code == 200
+    assert "Correction: 500000" in modal.text and "Budget 450000" not in modal.text and "Thanks" not in modal.text
+    picker = [httpx.URL(unescape(url)) for url in re.findall(r'hx-get="(/dashboard/evidence/[^"]+)"', modal.text)]
+    assert [url.params for url in picker] == [first.params, second.params]
+    previous = await client.get(picker[0])
+    assert previous.status_code == 200
+    assert (
+        "Budget 450000" in previous.text and "Correction: 500000" not in previous.text and "Thanks" not in previous.text
+    )
+    active = re.findall(r'<a href="(/dashboard/evidence/[^"]+)"[^>]*aria-current="true"', previous.text)
+    assert [httpx.URL(unescape(url)).params for url in active] == [first.params]
+    for invalid in (
+        second.copy_remove_param("profile_ref"),
+        second.copy_set_param("profile_ref", "3"),
+        second.copy_add_param("profile_ref", "1"),
+        second.copy_set_param("revision", "1"),
+        second.copy_remove_param("revision"),
+        second.copy_remove_param("profile_attribute"),
+    ):
+        rejected = await client.get(invalid)
+        assert rejected.status_code in {404, 422}
+        assert "Budget 450000" not in rejected.text and "Correction: 500000" not in rejected.text
