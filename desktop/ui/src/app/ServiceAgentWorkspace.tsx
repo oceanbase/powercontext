@@ -39,6 +39,7 @@ import type {
   ModelProtocol,
   OpsCapabilityModelSummary,
   OpsComponents,
+  OpsInspectionReply,
   OpsLocalModelStatusReply,
   OpsReferences,
   ProfileView,
@@ -200,7 +201,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { messages, type Language } from "./messages";
-import { AgentConnections } from "./AgentConnections";
+import { DiscoveredAgents } from "./DiscoveredAgents";
+import {
+  stoppedServiceEndpoint,
+  type AgentDiscovery,
+} from "./useAgentDiscovery";
 import { ConnectAgentDialog } from "./Overview";
 import { useConfirmation } from "./useConfirmation";
 import type { LocalServiceAction } from "./LocalServiceDeploymentDialog";
@@ -545,6 +550,7 @@ const copy = {
 } as const;
 
 type Props = {
+  discovery?: AgentDiscovery;
   state: DesktopState | null;
   language: Language;
   onState: (state: DesktopState) => boolean | void;
@@ -572,6 +578,7 @@ type Props = {
 };
 
 export function ServiceAgentWorkspace({
+  discovery,
   state,
   language,
   onState,
@@ -775,56 +782,65 @@ export function ServiceAgentWorkspace({
     });
   }, []);
 
-  const fetchRealOpsState = useCallback(async () => {
+  // An Agent refresh supersedes the inspection in a pending poll, but the
+  // poll still owns its independent references and model status.
+  const serviceInspection = useRef(0);
+  const [refreshingAgentService, setRefreshingAgentService] = useState(false);
+  const applyInspection = useCallback(
+    (request: number, reply: OpsInspectionReply | null) => {
+      if (request !== serviceInspection.current) return;
+      setRefreshingAgentService(false);
+      const current =
+        reply?.outcome === "succeeded" &&
+        (!reply.components?.installationObservation ||
+          hasPartialRegistration(reply.components));
+      setManagedServiceCurrent(current);
+      if (current) {
+        setOpsComponents(reply.components ?? null);
+      } else if (
+        reply?.bridgeError === "unavailable" ||
+        reply?.bridgeError === "unsupported_platform"
+      ) {
+        setOpsComponents(null);
+      }
+    },
+    [],
+  );
+
+  async function inspectService() {
+    const request = ++serviceInspection.current;
+    const reply = await opsApi.inspect().catch(() => null);
+    applyInspection(request, reply);
+    return reply;
+  }
+
+  const pendingSnapshot = useRef<number | null>(null);
+  const refreshRealOpsState = useCallback(async () => {
+    if (model.simulated) return;
+    const request = ++serviceInspection.current;
+    pendingSnapshot.current = request;
     const [inspectResult, referencesResult, statusResult] =
       await Promise.allSettled([
         opsApi.inspect(),
         opsApi.references(),
         opsApi.localModelStatus(),
       ]);
-    return { inspectResult, referencesResult, statusResult };
-  }, []);
-
-  const applyRealOpsSnapshot = useCallback(
-    ({
-      inspectResult,
-      referencesResult,
-      statusResult,
-    }: Awaited<ReturnType<typeof fetchRealOpsState>>) => {
-      const current =
-        inspectResult.status === "fulfilled" &&
-        inspectResult.value.outcome === "succeeded" &&
-        (!inspectResult.value.components?.installationObservation ||
-          hasPartialRegistration(inspectResult.value.components));
-      setManagedServiceCurrent(current);
-      if (inspectResult.status === "fulfilled") {
-        const reply = inspectResult.value;
-        if (current) {
-          setOpsComponents(reply.components ?? null);
-        } else if (
-          reply.bridgeError === "unavailable" ||
-          reply.bridgeError === "unsupported_platform"
-        ) {
-          setOpsComponents(null);
-        }
-      }
-      if (referencesResult.status === "fulfilled") {
-        setOpsReferences(referencesResult.value);
-      }
-      if (
-        statusResult.status === "fulfilled" &&
-        statusResult.value.outcome === "succeeded"
-      ) {
-        applyModelStatus(statusResult.value);
-      }
-    },
-    [applyModelStatus],
-  );
-
-  async function refreshRealOpsState() {
-    if (model.simulated) return;
-    applyRealOpsSnapshot(await fetchRealOpsState());
-  }
+    if (pendingSnapshot.current !== request) return;
+    pendingSnapshot.current = null;
+    applyInspection(
+      request,
+      inspectResult.status === "fulfilled" ? inspectResult.value : null,
+    );
+    if (referencesResult.status === "fulfilled") {
+      setOpsReferences(referencesResult.value);
+    }
+    if (
+      statusResult.status === "fulfilled" &&
+      statusResult.value.outcome === "succeeded"
+    ) {
+      applyModelStatus(statusResult.value);
+    }
+  }, [model.simulated, applyInspection, applyModelStatus]);
 
   useEffect(() => {
     if (model.simulated) {
@@ -832,21 +848,16 @@ export function ServiceAgentWorkspace({
       setOpsReferences(null);
       return;
     }
-    let cancelled = false;
-    let checking = false;
-    async function check() {
-      if (checking) return;
-      checking = true;
-      const snapshot = await fetchRealOpsState();
-      checking = false;
-      if (!cancelled) applyRealOpsSnapshot(snapshot);
+    function check() {
+      if (pendingSnapshot.current === null) void refreshRealOpsState();
     }
     setManagedServiceCurrent(false);
-    void check();
+    check();
     const timer = window.setInterval(check, 30_000);
     window.addEventListener("focus", check);
     return () => {
-      cancelled = true;
+      ++serviceInspection.current;
+      pendingSnapshot.current = null;
       window.clearInterval(timer);
       window.removeEventListener("focus", check);
     };
@@ -854,8 +865,7 @@ export function ServiceAgentWorkspace({
     model.simulated,
     localServiceRevision,
     state?.generation,
-    fetchRealOpsState,
-    applyRealOpsSnapshot,
+    refreshRealOpsState,
   ]);
 
   useEffect(() => {
@@ -1083,10 +1093,7 @@ export function ServiceAgentWorkspace({
     setLocalCheckResult("checking");
     if (!model.simulated) {
       try {
-        const inspectReply = await opsApi.inspect().catch(() => null);
-        if (inspectReply?.outcome === "succeeded") {
-          setOpsComponents(inspectReply.components ?? null);
-        }
+        const inspectReply = await inspectService();
         if (matchedLocalService) {
           const checked = await desktopApi.check(
             matchedLocalService.profile.id,
@@ -1753,12 +1760,19 @@ export function ServiceAgentWorkspace({
           )}
         </>
       )}
-      <AgentConnections
+      <DiscoveredAgents
         language={language}
-        endpoint={
-          state?.profiles.find(
-            (profile) => profile.id === state.active?.connectionId,
-          )?.endpoint
+        state={state}
+        discovery={discovery}
+        onRefreshService={() => {
+          if (model.simulated) return;
+          setRefreshingAgentService(true);
+          void inspectService();
+        }}
+        stoppedEndpoint={
+          managedServiceCurrent && !refreshingAgentService
+            ? stoppedServiceEndpoint(opsComponents)
+            : undefined
         }
       />
       {model.simulated && agentDialog && (
