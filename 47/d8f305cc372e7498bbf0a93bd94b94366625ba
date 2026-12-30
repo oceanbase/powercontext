@@ -1,0 +1,27 @@
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_b3cfcdf9d1fc6b 42,368-373
+src/powercontext/service/environment.py
+  s_0775e71aa8f89c::t_81a08ebf9bad24 25,30,38-43
+src/powercontext/service/launcher.py
+  s_0775e71aa8f89c::t_9323877a2e9d87 31,87
+src/powercontext/service/startup_progress.py
+  s_0775e71aa8f89c::t_c410681f15134d 34,131-138
+tests/test_service_maintenance.py
+  s_0775e71aa8f89c::t_ef39a56c9ecf2e 175-228
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "47d8f305cc372e7498bbf0a93bd94b94366625ba",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
