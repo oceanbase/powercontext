@@ -409,6 +409,11 @@ impl Gateway {
 
     /// Send one streamed Chat turn; resolves when the gateway answers with response headers.
     fn turn(&self) -> tokio::task::JoinHandle<reqwest::Response> {
+        let request = self.turn_request();
+        tokio::spawn(async move { request.send().await.unwrap() })
+    }
+
+    fn turn_request(&self) -> reqwest::RequestBuilder {
         let request = self
             .client
             .post(format!("{}/chat/completions", self.base))
@@ -418,12 +423,11 @@ impl Gateway {
                 "model": "test-model", "stream": true,
                 "messages": [{"role": "user", "content": "say something"}]
             }));
-        let request = if self.route == Route::Named {
+        if self.route == Route::Named {
             request.header("X-PowerContext-Channel", "selected")
         } else {
             request
-        };
-        tokio::spawn(async move { request.send().await.unwrap() })
+        }
     }
 
     fn captures(&self) -> usize {
@@ -816,6 +820,33 @@ async fn upstream_timeout_applies_to_a_stalled_body_before_managed_release() {
     gateway.provide([Step::Head(200, "text/event-stream"), Step::Chunk(ROLE)]);
     let response = turn.await.unwrap();
     assert_eq!(response.status(), 502);
+    assert_eq!(gateway.release_checks(), 0);
+    assert_eq!(gateway.captures(), 0);
+    assert_eq!(gateway.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn managed_deadline_cancels_a_longer_upstream_wait() {
+    let gateway = Gateway::start_with_env(
+        false,
+        true,
+        Duration::ZERO,
+        Route::Legacy,
+        &[
+            ("PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS", "30"),
+            ("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", "1"),
+        ],
+    )
+    .await;
+    gateway.provide([Step::Head(200, "text/event-stream"), Step::Chunk(ROLE)]);
+    let result = tokio::time::timeout(Duration::from_secs(5), gateway.turn_request().send())
+        .await
+        .expect("the managed deadline must interrupt the upstream wait");
+    // The connection deadline can close the socket before the error response is written.
+    match result {
+        Ok(response) => assert_eq!(response.status(), 504),
+        Err(error) => assert!(error.is_request() && !error.is_timeout(), "{error}"),
+    }
     assert_eq!(gateway.release_checks(), 0);
     assert_eq!(gateway.captures(), 0);
     assert_eq!(gateway.sent.lock().unwrap().len(), 1);
