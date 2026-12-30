@@ -1,0 +1,74 @@
+docs/en/docs/workflows/review-dream-revisions.md
+  s_0775e71aa8f89c::t_fc38b99827ffea 20,22,24-28
+docs/zh/docs/operate/database-backup-recovery.md
+  s_0775e71aa8f89c::t_679996e13f9052 20-21,30-32,47-50
+docs/zh/docs/operate/portable-archive.md
+  s_0775e71aa8f89c::t_c46fafd08e3bb3 49-50
+docs/en/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_fc38b99827ffea 349
+docs/en/docs/operate/managed-local-server.md
+  s_0775e71aa8f89c::t_fc38b99827ffea 122
+docs/en/docs/operate/portable-archive.md
+  s_0775e71aa8f89c::t_c46fafd08e3bb3 73-74
+docs/en/docs/workflows/configure-vector-search.md
+  s_0775e71aa8f89c::t_50b49d17151e2e 12-17,25,27-28,33-39,42
+docs/en/docs/operate/atomic-memory-migration.md
+  s_0775e71aa8f89c::t_5082107bfe4ada 50,277
+docs/en/docs/operate/database-backup-recovery.md
+  s_0775e71aa8f89c::t_679996e13f9052 20-21,30-32,47-50
+docs/zh/docs/workflows/review-dream-revisions.md
+  s_0775e71aa8f89c::t_fc38b99827ffea 26,28-30,36
+docs/en/docs/operate/artifact-processing-migration.md
+  s_0775e71aa8f89c::t_5082107bfe4ada 16-17,20
+docs/en/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_5082107bfe4ada 367-369,372,374,377,381,396-398,403-404,406,418
+docs/zh/docs/operate/configuration.md
+  s_0775e71aa8f89c::t_c46fafd08e3bb3 486
+docs/zh/docs/operate/managed-local-server.md
+  s_0775e71aa8f89c::t_fc38b99827ffea 77
+docs/en/docs/operate/upgrade.md
+  s_0775e71aa8f89c::t_fc38b99827ffea 12-15
+  s_0775e71aa8f89c::t_5082107bfe4ada 58-59
+docs/en/docs/operate/configuration.md
+  s_0775e71aa8f89c::t_c46fafd08e3bb3 877,883
+docs/zh/docs/operate/artifact-processing-migration.md
+  s_0775e71aa8f89c::t_5082107bfe4ada 12
+docs/zh/docs/operate/atomic-memory-migration.md
+  s_0775e71aa8f89c::t_5082107bfe4ada 36,165
+docs/zh/docs/operate/upgrade.md
+  s_0775e71aa8f89c::t_5082107bfe4ada 58-59
+  s_0775e71aa8f89c::t_fc38b99827ffea 12-15
+docs/zh/docs/workflows/configure-vector-search.md
+  s_0775e71aa8f89c::t_50b49d17151e2e 12-17,23,25-26,31-37,40
+docs/zh/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_5082107bfe4ada 219-221,224,226,229,233,239,244-245,247,252,255
+docs/zh/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_fc38b99827ffea 347
+docs/en/docs/operate/troubleshoot.md
+  s_0775e71aa8f89c::t_c46fafd08e3bb3 254-258
+docs/zh/docs/operate/troubleshoot.md
+  s_0775e71aa8f89c::t_c46fafd08e3bb3 192-196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "2741a20b39763fd1ff09746e34251a75347f8fb3",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_5082107bfe4ada": 1,
+    "t_50b49d17151e2e": 1,
+    "t_679996e13f9052": 16,
+    "t_c46fafd08e3bb3": 1,
+    "t_fc38b99827ffea": 1
+  }
+}
