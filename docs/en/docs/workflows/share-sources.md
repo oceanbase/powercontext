@@ -60,7 +60,7 @@ and manual writes still work. To change the setting, send the current Scope fiel
 to `PUT /v1/scopes/{scope_id}`. Omitting the flag preserves it. Re-enabling resumes from the saved cursor,
 subject to the configured models and family policies.
 
-When Dream and Source processing share a queue, the worker checks the request at the front before starting an attempt. While Source processing is paused, a Dream that selects only existing Artifacts can run without advancing the Source cursor. A Dream that selects Sources directly stays queued until processing resumes, without spending an attempt.
+The worker checks each Dream before starting an attempt, including Skill, Handoff, and Prompt Dreams. When processing is paused, a Dream that selects Sources directly stays queued without spending an attempt. A Dream that selects only existing Artifacts can still run. Reviewers can approve an existing Candidate if its inputs remain available. A Profile decision that advances the Source cursor must wait for processing to resume.
 
 ## Deliver one message
 
@@ -169,6 +169,8 @@ material already in the receiving journal through the window's upper bound. It u
 text and model budgets as the rest of the window. It never follows another hop or replays a completed
 window when M1 arrives late.
 
+Suppose a group discusses a Friday deadline, proposes Wednesday development and Thursday testing, then says “Agreed, @Lin.” If only the last message matches `related`, Lin receives only that message. When all three messages are suitable for Lin, capture the decision as one Source and tag Lin on it. For separate messages, deliver the proposal first and link the reply to it with `context_ref`. The worker never browses the group for extra context.
+
 ## Stop delivery or clear a message
 
 When Lin leaves the team, the application can call `stop`. The worker finishes the interval through
@@ -201,6 +203,8 @@ subscriptions store the delivery grant only on the subscription revision. The wo
 batch. If the grant is revoked or expires, the revision stops delivering, including messages still pending
 before the cutoff. Explicitly resubscribe after permission is restored. Revoking a shared binding affects
 all subscription revisions that depend on it.
+
+If an application publishes for the group, revoking Lin’s viewer role on the group does not stop the application’s deliveries. To stop pending deliveries to Lin, revoke the publisher’s contribution binding on Lin’s Scope. Revoking the publisher’s group binding can affect every subscriber using it. Previously delivered references still follow the receiving Scope’s read permissions.
 
 **After delivery, the receiving Scope’s existing permissions apply.** Reading subscriptions and references
 requires only `scope.read` on the receiving Scope. Losing that permission makes reads return 403. References

@@ -349,6 +349,12 @@ release or Git ref before resuming capability reads. This endpoint does not nego
 disabling protection does not restore compatibility. This client requirement is additional to the database upgrade
 gates above.
 
+Upgrade the Python SDK, its adapters, and Desktop to a matching release or Git ref before switching to a
+Server that returns `processing_enabled` on Scopes and storage details on Sources. **This affects installations
+that never use sharing.** The 1.6.4 Python SDK raises `InvalidResponseError` when creating, listing, reading,
+or resolving a Scope. This can interrupt recall and capture in integrations. Desktop 1.6.4 also rejects
+unknown Scope fields.
+
 When upgrading the Server to a build that returns channel scores from
 `POST /v1/atomic-memory/search`, upgrade the Python SDK to a matching release or Git ref
 before resuming calls to `search_atomic_memory()`. The 1.6.4 SDK rejects the new response
