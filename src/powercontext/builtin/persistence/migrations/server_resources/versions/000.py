@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the Dream history index, lease recovery and optional Gateway and vector backfill state."""
+"""Install Dream and access indexes, lease recovery, and optional Gateway and vector backfill state."""
 
 import json
 from pathlib import Path

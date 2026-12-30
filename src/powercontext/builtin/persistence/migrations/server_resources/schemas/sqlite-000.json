@@ -1,6 +1,8 @@
 {
   "statements": [
     "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs (scope_id, operation, accepted_at, run_id)",
+    "CREATE INDEX ix_pc_access_relationships_subject_resource ON pc_access_relationships (subject_type, subject_id, state, resource_type, resource_key_hash)",
+    "CREATE INDEX ix_pc_access_relationships_scope_binding ON pc_access_relationships (scope_id, binding_id)",
     "ALTER TABLE pc_artifact_processing_leases ADD COLUMN recovery_state TEXT"
   ],
   "gateway_state": [

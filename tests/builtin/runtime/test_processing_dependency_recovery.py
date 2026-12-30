@@ -28,7 +28,10 @@ from powercontext.builtin.inference.recovery import DependencyInterrupted, prefl
 from powercontext.builtin.persistence.dependency_recovery import report as report_dependency
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, FailureReport
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository, database_utc_now
-from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
+from powercontext.builtin.runtime.artifact_processing import (
+    ArtifactProcessingBinding,
+    SpawnArtifactProcessingWorkerLauncher,
+)
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkAssignment,
     ArtifactProcessingWorkerOutcome,
@@ -379,9 +382,18 @@ def test_one_free_slot_scans_past_held_work_in_one_page(tmp_path, queue_kind):
 
             launcher = _Launcher(db, on_work=observe)
             queue = DatabaseArtifactProcessingQueue(db) if queue_kind == "database" else None
+            # The shared producer scans independently of the consumer. Let its
+            # empty startup scan finish and isolate the notified pass from periodic rescans.
             async with _supervisor(
-                profile, launcher, queue=queue, intents=meter, queue_limit=1, discovery_page_size=10
+                profile,
+                launcher,
+                queue=queue,
+                intents=meter,
+                queue_limit=1,
+                discovery_page_size=10,
+                scan_interval_seconds=60,
             ) as sup:
+                await _wait(lambda: meter.request_scans > 0)
                 async with db.transaction() as connection:
                     for i in range(10):
                         await meter.request(connection, str(i), BINDING)
@@ -435,6 +447,41 @@ def test_one_free_slot_bounds_schedule_reads_across_held_and_ready_scopes(tmp_pa
                 # Allow a query at each transition, without a round trip per held Scope.
                 assert meter.pages_read <= len(expected) + 2
                 assert len(scopes) <= meter.rows_read <= 2 * len(scopes)
+
+    asyncio.run(scenario())
+
+
+def test_shared_discovery_resumes_on_database_recovery_before_the_next_poll(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "discovery-reconnect") as profile:
+            db = profile.database
+            await _request(db, BINDING, "pending")
+            scans = []
+
+            class InterruptedDiscovery:
+                async def reconcile(self, after_scope_id, limit, *, fence):
+                    scans.append((fence, db.processing_backoff.blocked))
+                    if len(scans) == 1:
+                        raise DisconnectionError
+                    return None
+
+            launcher = _Launcher(db)
+            binding = ArtifactProcessingBinding(BINDING, "memory", launcher, pending_provider=InterruptedDiscovery())
+            # Neither polling nor a new request should be needed to wake the consumer and restart discovery.
+            async with _supervisor(
+                profile,
+                launcher,
+                binding=binding,
+                queue=DatabaseArtifactProcessingQueue(db),
+                lease_mode="oceanbase",
+                oceanbase_tick_seconds=60,
+                oceanbase_lease_seconds=180,
+                scan_interval_seconds=60,
+                pop_interval_seconds=60,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=10)
+                assert scans == [(supervisor.fence, False), (supervisor.fence, False)]
+                assert [work.scope_id for work in launcher.assignments] == ["pending"]
 
     asyncio.run(scenario())
 

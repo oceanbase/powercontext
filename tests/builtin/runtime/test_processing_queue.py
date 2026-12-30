@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.processing_intents import BlockedReport, FailureReport
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import SHARED_TABLES
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_queue import (
@@ -205,6 +206,35 @@ def test_redis_pause_bounds_local_cleanup_and_drains_cluster_holds_despite_new_a
             assert await queue.pop_during_pause("memory", 2, check) == ()
             # Only two aged local holds were removed. The cluster hold could not serve a peer.
             assert await peer.pop("memory", 4) == (QueuedScope("c", 1, NOW), QueuedScope("tail", 1, later))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["local-hint", "durable-hold"])
+def test_skip_locked_consumer_leaves_fresh_held_work_for_a_healthy_peer(tmp_path, held) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            queue = DatabaseArtifactProcessingQueue(profile.database)
+            peer = DatabaseArtifactProcessingQueue(profile.database)
+            # Exercise MySQL's pop selection. SQLite does not implement row locks.
+            queue._skip_locked = True
+            async with profile.database.transaction() as connection:
+                now = await database_utc_now(connection)
+            await queue.put("memory", [QueuedScope("a", 1), QueuedScope("b", 2)], now)
+
+            async def holds(_connection, scopes):
+                return {scope: True for scope in scopes if scope == "a"}
+
+            taken = await queue.pop(
+                "memory",
+                1,
+                held_messages=holds if held else None,
+                yield_to_peer=None if held else lambda scope, _generation: scope == "a",
+                grace_seconds=60,
+            )
+            assert taken == (QueuedScope("b", 2, now),)
+            assert await peer.pop("memory", 1) == (QueuedScope("a", 1, now),)
 
     asyncio.run(scenario())
 
