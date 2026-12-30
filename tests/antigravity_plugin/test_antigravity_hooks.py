@@ -2002,3 +2002,358 @@ def test_bind_tools_import_failure_allows_other_mcp_servers_and_denies_powercont
     )
     assert _run({"toolCall": {"name": "mcp_powercontext_search_memory", "args": {}}})["decision"] == "deny"
     assert _run({})["decision"] == "deny"
+
+
+_QUOTE_META_INTRO = (
+    "The current local time is: 2026-12-27T00:00:00Z.\n\n"
+    "The user has mentioned some items in the form @[ITEM]. Here is extra information about the items "
+    "that were mentioned by the user, in the order that they appear:\n\n"
+)
+
+
+def _wrap_quote_meta(req: str, meta_body: str) -> str:
+    return f"<USER_REQUEST>\n{req}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n{meta_body}\n</ADDITIONAL_METADATA>"
+
+
+def _copy_plugin_and_env(tmp_path: Path, server_port: int, *, auth: str | None = None) -> tuple[Path, dict[str, str]]:
+    plugin_copy = tmp_path / "plugin"
+    shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "PLUGIN_DATA": str(tmp_path / "plugin-data"),
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL": f"http://127.0.0.1:{server_port}",
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS": "true",
+    })
+    if auth is not None:
+        env["POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION"] = auth
+    return plugin_copy, env
+
+
+def _run_pre_invocation_stdlib(
+    plugin_copy: Path, payload: dict[str, object], env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+        input=json.dumps(payload, ensure_ascii=False),
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=plugin_copy,
+        check=True,
+        timeout=15,
+    )
+
+
+def test_stdlib_desktop_quote_fixtures_reach_recall_and_capture_without_dup(tmp_path: Path) -> None:
+    recorded = json.loads(_FIXTURES.read_text(encoding="utf-8"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    plugin_copy, env = _copy_plugin_and_env(tmp_path, server.server_port)
+
+    expected_by_case = {
+        "DesktopQuoteOne": (
+            "Keep this step. \n\n> Install the rename helper and stop gate alongside the rules?\n\n looks good to enable too.",
+            "2026-12-25T23:57:56-08:00",
+        ),
+        "DesktopQuoteTwo": (
+            "First item: \n\n> Issue A: local HTML preview avoids running the frontend bundle step.\n\n can we skip the build step?\n\n"
+            "> Issue B: shard timeout during the 18:01-18:30 window.\n\n also happens often.",
+            "2026-12-25T20:34:39+08:00",
+        ),
+    }
+
+    try:
+        for case_name, (expected_text, timestamp_marker) in expected_by_case.items():
+            case = recorded[case_name]
+            case_dir = tmp_path / case_name
+            case_dir.mkdir()
+            compact = case_dir / "transcript.jsonl"
+            full = case_dir / "transcript_full.jsonl"
+            compact.write_text(
+                json.dumps({
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "truncated_fields": ["content"],
+                })
+                + "\n",
+                encoding="utf-8",
+            )
+            full.write_text(json.dumps(case["transcriptStep"], ensure_ascii=False) + "\n", encoding="utf-8")
+            payload = {
+                **case["preInvocation"],
+                "workspacePaths": [workspace.as_uri()],
+                "transcriptPath": str(compact),
+            }
+
+            requests.clear()
+            first = _run_pre_invocation_stdlib(plugin_copy, payload, env)
+            assert "injectSteps" in json.loads(first.stdout)
+            assert [p for p, _ in requests] == [
+                "/v1/scope-bindings/resolve",
+                "/v1/context/prepare",
+                "/v1/sources/content",
+            ]
+            prepare_body = requests[1][1]
+            capture_body = requests[2][1]
+            assert prepare_body["query"] == expected_text
+            assert capture_body["content"] == expected_text
+            metadata = cast("dict[str, object]", capture_body["metadata"])
+            assert metadata["turn_id"] == f"ag-{payload['conversationId']}:1"
+            assert timestamp_marker not in str(prepare_body["query"])
+            assert timestamp_marker not in str(capture_body["content"])
+
+            requests.clear()
+            repeat = _run_pre_invocation_stdlib(plugin_copy, payload, env)
+            assert json.loads(repeat.stdout) == {}
+            assert requests == []
+
+            with full.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "content": "done"})
+                    + "\n"
+                )
+            wakeup = _run_pre_invocation_stdlib(plugin_copy, {**payload, "initialNumSteps": 2}, env)
+            assert json.loads(wakeup.stdout) == {}
+            assert requests == []
+
+        late_dir = tmp_path / "late-transcript"
+        late_dir.mkdir()
+        late_transcript = late_dir / "transcript_full.jsonl"
+        late_payload = {
+            **recorded["DesktopQuoteOne"]["preInvocation"],
+            "conversationId": "55555555-6666-7777-8888-999999999999",
+            "workspacePaths": [workspace.as_uri()],
+            "transcriptPath": str(late_transcript),
+        }
+        requests.clear()
+        first_late = _run_pre_invocation_stdlib(plugin_copy, late_payload, env)
+        assert "injectSteps" in json.loads(first_late.stdout)
+        assert requests[2][1]["content"] == "Keep this step. @[Quote] looks good to enable too."
+
+        late_transcript.write_text(
+            json.dumps(recorded["DesktopQuoteOne"]["transcriptStep"], ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        requests.clear()
+        repeat_late = _run_pre_invocation_stdlib(plugin_copy, late_payload, env)
+        assert json.loads(repeat_late.stdout) == {}
+        assert requests == []
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def _make_pre_invocation_runner(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path):
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    prompts: list[str] = []
+
+    def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        prompts.append(str(event.prompt))
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+
+    def _run(
+        cid: str,
+        last_user_input: str,
+        *,
+        step: dict[str, object] | None = None,
+        initial_num_steps: int | None = None,
+    ) -> str:
+        prompts.clear()
+        payload: dict[str, object] = {
+            "conversationId": cid,
+            "invocationNum": 0,
+            "lastUserInput": last_user_input,
+            "workspacePaths": [str(tmp_path)],
+        }
+        if step is not None:
+            tpath = tmp_path / f"{cid}.jsonl"
+            tpath.write_text(json.dumps(step, ensure_ascii=False) + "\n", encoding="utf-8")
+            payload["transcriptPath"] = str(tpath)
+        if initial_num_steps is not None:
+            payload["initialNumSteps"] = initial_num_steps
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload, ensure_ascii=False)))
+        assert hook.main() == 0
+        capsys.readouterr()
+        assert len(prompts) == 1
+        return prompts[0]
+
+    return _run
+
+
+def test_quote_resolution_metadata_fallbacks_and_utf8_budgets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from powercontext_lifecycle.prepared_context import bounded_recall_query
+
+    run = _make_pre_invocation_runner(monkeypatch, capsys, tmp_path)
+
+    raw_payload_prompt = (
+        _wrap_quote_meta(
+            "建议先做@[Quote] 即可 /goal 看下 @[Quote]",
+            f"{_QUOTE_META_INTRO}"
+            "/goal is a [Slash Command]:\nSLASH_ONLY_MARKER\n"
+            "@[Quote] is a [Text Block]:\n"
+            "Para 1 mentions @[Quote] and <ADDITIONAL_METADATA> inline\n\n"
+            "Para 2 keeps indentation\n"
+            "@[repo#1:title] is a [Link]:\nLINK_ONLY_MARKER\n"
+            '@[conversation:"old"] is a [Conversation]:\nCONV_ONLY_MARKER\n'
+            "@[/tmp/spec.md] is a [File]:\nFILE_ONLY_MARKER\n"
+            "@[Quote] is a [Text Block]:\nSecond quoted block\r\rStill quoted\n\n"
+            "The user has uploaded 1 image(s):\n- /tmp/UPLOADED_IMAGE_MARKER.png\n\n"
+            "The user's current state is as follows:\nActive Document: ACTIVE_DOC_MARKER",
+        )
+        + "\n<USER_SETTINGS_CHANGE>\nSETTINGS_ONLY_MARKER\n</USER_SETTINGS_CHANGE>"
+    )
+    resolved = run("meta-filter", raw_payload_prompt)
+    assert resolved == (
+        "建议先做\n\n"
+        "> Para 1 mentions @[Quote] and <ADDITIONAL_METADATA> inline\n> \n> Para 2 keeps indentation\n\n"
+        " 即可 /goal 看下 \n\n> Second quoted block\n> \n> Still quoted"
+    )
+    for forbidden in (
+        "2026-12-27T00:00:00Z",
+        "SLASH_ONLY_MARKER",
+        "LINK_ONLY_MARKER",
+        "CONV_ONLY_MARKER",
+        "FILE_ONLY_MARKER",
+        "UPLOADED_IMAGE_MARKER",
+        "ACTIVE_DOC_MARKER",
+        "SETTINGS_ONLY_MARKER",
+    ):
+        assert forbidden not in resolved
+
+    bare_two = "@[Quote] and literal @[Quote]"
+    one_meta = _wrap_quote_meta(bare_two, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nOnly one")
+    assert run("fb-less", one_meta) == bare_two
+
+    bare_one = "@[Quote] check"
+    old_step: dict[str, object] = {
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "content": _wrap_quote_meta("@[Quote] old", f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nOld quote"),
+    }
+    assert run("fb-mismatch", "@[Quote] new", step=old_step, initial_num_steps=1) == "@[Quote] new"
+
+    trunc_step: dict[str, object] = {
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "truncated_fields": ["content"],
+        "content": _wrap_quote_meta(bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nTruncated"),
+    }
+    assert run("fb-trunc", bare_one, step=trunc_step, initial_num_steps=1) == bare_one
+
+    def _budget(cid: str, req: str, quotes: list[str]) -> str:
+        items = "\n".join(f"@[Quote] is a [Text Block]:\n{q}" for q in quotes)
+        return run(cid, _wrap_quote_meta(req, f"{_QUOTE_META_INTRO}{items}"))
+
+    over = _budget("b-single", "@[Quote]", ["a" * 2047])
+    assert over == "> " + "a" * 2043 + "\u2026"
+    assert len(over.encode("utf-8")) == 2048
+
+    unicode_out = _budget("b-utf8", "@[Quote]", ["中文🚀" * 400])
+    assert len(unicode_out.encode("utf-8")) <= 2048
+    assert unicode_out.endswith("\u2026")
+
+    dense = "x\n" * 1023 + "xx"
+    two_dense = _budget("b-total", "USER\n\n@[Quote]\n\n@[Quote]", [dense, dense])
+    blocks = two_dense.split("\n\n")[1:]
+    assert len(blocks) == 2
+    for block in blocks:
+        assert len(block.encode("utf-8")) <= 2048
+        assert block.endswith("\u2026")
+        assert all(line.startswith("> ") for line in block.split("\n"))
+    assert len(two_dense.encode("utf-8")) <= 4096 + len(b"USER\n\n\n\n")
+    assert "USER" in bounded_recall_query(two_dense)
+
+
+def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_path: Path) -> None:
+    corpus_path = Path(__file__).resolve().parents[1] / "fixtures" / "automatic_prompt_privacy.json"
+    cases = {c["id"]: c for c in json.loads(corpus_path.read_text(encoding="utf-8"))["cases"]}
+    known_auth = str(cases["known-server-token"]["authorization"])
+    known_value = known_auth.split(" ", 1)[1]
+    clipped_known_quote = ("z" * 2030) + known_value + "tail"
+
+    log_quote = "\n".join(f"2026-12-28 INFO worker {i} handled request ok" for i in range(600))
+    scenarios = [
+        ("yaml", "@[Quote] explain this config", [cases["yaml-continuation-value"]["prompt"]], "synthetic-value-2084"),
+        ("clipped-known", "@[Quote] explain this config", [clipped_known_quote], known_value[:10]),
+        ("req-key-colon", "Here is the db password: @[Quote]", ["tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("quote-hdr-quote-value", "@[Quote] @[Quote]", ["Authorization: Bearer", "tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("glued-cookie", "see@[Quote] ok", ["Cookie: a=1; sid=tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("long-quote-after-key", "MY QUESTION: why do I get invalid token: @[Quote]", [log_quote], "worker 599 "),
+    ]
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    plugin_copy, env = _copy_plugin_and_env(tmp_path, server.server_port, auth=known_auth)
+
+    try:
+        for cid, user_req, secret_quotes, leak_fragment in scenarios:
+            requests.clear()
+            items = "\n".join(f"@[Quote] is a [Text Block]:\n{q}" for q in secret_quotes)
+            raw = _wrap_quote_meta(user_req, f"{_QUOTE_META_INTRO}{items}")
+            completed = _run_pre_invocation_stdlib(
+                plugin_copy,
+                {
+                    "conversationId": f"c-priv-{cid}",
+                    "invocationNum": 0,
+                    "lastUserInput": raw,
+                    "workspacePaths": [workspace.as_uri()],
+                },
+                env,
+            )
+            assert "injectSteps" in json.loads(completed.stdout)
+            assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve", "/v1/context/prepare"]
+            query = str(requests[1][1]["query"])
+            assert "[REDACTED]" in query
+            assert leak_fragment not in query
+            assert len(query.encode("utf-8")) <= 4096 + len(user_req.encode("utf-8"))
+            diag_lines = [json.loads(line) for line in completed.stderr.splitlines() if line.strip()]
+            sensitive_events = [d for d in diag_lines if d.get("reason") == "sensitive_content"]
+            assert len(sensitive_events) == 1
+            assert sensitive_events[0]["event"] == "capture_source"
+            assert sensitive_events[0]["outcome"] == "skipped"
+
+        requests.clear()
+        no_recall_raw = _wrap_quote_meta(
+            "@[Quote] explain", f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\npassword: hunter2-Zx81"
+        )
+        no_recall = _run_pre_invocation_stdlib(
+            plugin_copy,
+            {
+                "conversationId": "c-priv-no-recall",
+                "invocationNum": 0,
+                "lastUserInput": no_recall_raw,
+                "workspacePaths": [workspace.as_uri()],
+            },
+            {**env, "POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL": "false"},
+        )
+        assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve"]
+        injected = json.loads(no_recall.stdout)["injectSteps"]
+        assert "PowerContext task outcome guidance:" in injected[0]["systemMessage"]["systemMessage"]
+        diag_lines = [json.loads(line) for line in no_recall.stderr.splitlines() if line.strip()]
+        sensitive_events = [d for d in diag_lines if d.get("reason") == "sensitive_content"]
+        assert len(sensitive_events) == 1
+        assert sensitive_events[0]["event"] == "capture_source"
+        assert sensitive_events[0]["outcome"] == "skipped"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
