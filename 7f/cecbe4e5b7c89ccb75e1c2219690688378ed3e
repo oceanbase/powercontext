@@ -1,0 +1,31 @@
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_b641977d17bf44 6-7
+src/powercontext/builtin/persistence/dream_schema.py
+  s_0775e71aa8f89c::t_b607f2fb114668 46-51
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_0775e71aa8f89c::t_cecce87d9d31ff 25,27,29,32-37,42,50,106,109-111,142,154-193,405-407,423-425,430-435,439-440,444-528,552-554,556-562,570,587
+src/powercontext/builtin/persistence/processing_migration.py
+  s_0775e71aa8f89c::t_2ac7bfc8b81c81 34-48,52,258-274,285,287,290,711-720,728-737,740,768,771-773
+tests/builtin/persistence/test_mysql_migration_runner.py
+  s_0775e71aa8f89c::t_563ed06c7c4bb3 1782-1832
+tests/builtin/persistence/test_processing_migration.py
+  s_0775e71aa8f89c::t_f4904811e2b2de 254-281
+tests/builtin/persistence/test_processing_storage_backends.py
+  s_0775e71aa8f89c::t_f73caf6e468634 31,164-169,171-174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "7fcecbe4e5b7c89ccb75e1c2219690688378ed3e",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
