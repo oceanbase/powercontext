@@ -120,6 +120,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数（与用量记账预算独立） |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | 非活动 scope composition 缓存上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 单次处理的 Source 位置上限（Memory 超时自动缩窗） |
+| `POWERCONTEXT_SERVER_RUNTIME_SOURCE_PRECOMPRESS_ENABLED` | `false` | Memory 生成前对 Source 证据视图做确定性压缩：剥离重新注入的 PowerContext prepared 块，折叠超长代码块、长行与连续空行。仅作用于模型输入；持久化 Source 及其证据绑定保留完整原始正文 |
+| `POWERCONTEXT_SERVER_RUNTIME_MEMORY_BATCH_WINDOW_LIMIT` | 未设置 | 后台 Atomic Memory 窗口目标（`1`–`100`）；存在积压时抬高较小的 `SOURCE_WINDOW_LIMIT`。已持久化的恢复缩窗仍会收窄窗口，显式手动 flush 上限不受影响 |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | 单 Artifact 标签上限（`1`–`256`） |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` | `16` | 单次标签查询/过滤上限（`1`–`64`） |
 | `POWERCONTEXT_SERVER_RUNTIME_CONTEXT_ASSEMBLY_MAX_ENTRIES` | `8` | 显式 `assembly.sections[].limit` 之和上限（正整数） |

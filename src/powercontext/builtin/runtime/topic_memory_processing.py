@@ -130,6 +130,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerOutcome,
 )
 from powercontext.builtin.runtime.processing_execution import bounded_map
+from powercontext.builtin.runtime.source_precompress import precompress_source_text, precompress_source_value
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -291,10 +292,12 @@ class TopicMemoryWindowSelector:
         context_window_tokens: int,
         input_tokens_limit: int | None = None,
         probe_fixed_prompt: str | None = None,
+        precompress: bool = False,
     ) -> None:
         self._database = database
         self._sources = sources
         self._estimator = estimator
+        self._precompress = precompress
         # The derived share of the context window is an estimate of the Probe
         # allowance; a configured operation allowance may only narrow it.
         derived_limit = max(1, int(context_window_tokens * 0.80))
@@ -332,7 +335,7 @@ class TopicMemoryWindowSelector:
             if not is_generation_eligible(item.value):
                 continue
             try:
-                projected = await _project_evidence(index, item, self._sources)
+                projected = await _project_evidence(index, item, self._sources, precompress=self._precompress)
             except TopicMemoryGenerationError:
                 # End before it; at the frontier, a singleton Worker persists its rejection.
                 return source_after + max(index - 1, 1)
@@ -520,8 +523,10 @@ class TopicMemoryProcessor:
         id_factory: Callable[[], str] | None = None,
         prompt_refs: Mapping[str, ArtifactRef] | None = None,
         tracing: RuntimeTracing | None = None,
+        precompress: bool = False,
     ) -> None:
         self._tracing = tracing
+        self._precompress = precompress
         self._database = database
         self._sources = sources
         self._topics = topics
@@ -629,7 +634,7 @@ class TopicMemoryProcessor:
                     ):
                         stored = await self._read_window(assignment)
                         evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
-                        projected = await _project_window(stored, self._sources)
+                        projected = await _project_window(stored, self._sources, precompress=self._precompress)
                         proposals, candidates = (
                             await self._generate(assignment.scope_id, projected) if projected else ((), {})
                         )
@@ -1604,12 +1609,14 @@ class TopicMemoryProcessor:
 async def _project_window(
     stored: tuple[StoredSource, ...],
     sources: SourceRepository,
+    *,
+    precompress: bool = False,
 ) -> tuple[TopicMemoryEvidence, ...]:
     result: list[TopicMemoryEvidence] = []
     characters = 0
     for index, item in enumerate(stored, start=1):
         if is_generation_eligible(item.value):
-            projected = await _project_evidence(index, item, sources)
+            projected = await _project_evidence(index, item, sources, precompress=precompress)
             characters += len(projected.content)
             if characters > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS:
                 raise TopicMemoryGenerationError("source_complexity_limit")
@@ -1621,6 +1628,8 @@ async def _project_evidence(
     index: int,
     stored: StoredSource,
     sources: SourceRepository,
+    *,
+    precompress: bool = False,
 ) -> TopicMemoryEvidence:
     materialized = (
         stored.value if isinstance(stored.value, SourceObservation) else await sources.read_value(stored.value)
@@ -1629,6 +1638,7 @@ async def _project_evidence(
         _canonical_source_content,
         stored.ref.source_type,
         materialized,
+        precompress=precompress,
     )
     return TopicMemoryEvidence(
         evidence_id=_evidence_id(index),
@@ -1637,14 +1647,19 @@ async def _project_evidence(
     )
 
 
-def _canonical_source_content(source_type: str, materialized: object) -> str:
+def _canonical_source_content(source_type: str, materialized: object, *, precompress: bool = False) -> str:
     if isinstance(materialized, str):
-        if len(materialized) > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS:
+        text = precompress_source_text(materialized) if precompress else materialized
+        if len(text) > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS:
             raise TopicMemoryGenerationError("source_complexity_limit")
-        if not materialized.strip():
+        if not text.strip():
             raise TopicMemoryGenerationError("unsupported_evidence")
-        return materialized
+        return text
     payload = _source_evidence_payload(source_type, materialized)
+    if precompress and "content" in payload:
+        # Depth-bounded and structure-preserving, so an oversized or cyclic payload
+        # still reaches the bounded-source check below as a handled rejection.
+        payload = {**payload, "content": precompress_source_value(payload["content"])}
     _require_bounded_source_payload(payload)
     content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(content) > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS:
@@ -2312,6 +2327,7 @@ async def _topic_memory_processor(
             history_min_candidates=config.runtime.topic_memory_history_min_candidates,
             prompt_refs=prompt_refs,
             tracing=tracing,
+            precompress=config.runtime.source_precompress_enabled,
         )
         try:
             yield TopicMemoryScopeProcessor(
@@ -2327,6 +2343,7 @@ async def _topic_memory_processor(
                     ).input_tokens_limit,
                     # Size windows against the Scope's selected probe Prompt, not the built-in one.
                     probe_fixed_prompt=fixed_prompts["probe"],
+                    precompress=config.runtime.source_precompress_enabled,
                 ),
                 cursors=contexts.repositories.cursors,
                 commit_authorizer=commit_authorizer,
