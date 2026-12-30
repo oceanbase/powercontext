@@ -269,6 +269,9 @@ def _installed_minimax(home: Path, endpoint: str) -> Path:
 def test_minimax_wal_preserves_private_mcp_and_verifies_only_snapshot(home, npm):
     with _service() as (endpoint, requests):
         root = _installed_minimax(home, endpoint)
+        # Discovery already bound both paths. Unrelated saved client settings cannot invalidate this probe.
+        unrelated = home / "other-clients.json"
+        _write(unrelated, {"version": 2})
         launcher = home / ".local/bin/mcode"
         if npm:
             package = home / ".local/lib/node_modules/@minimax-ai/code"
@@ -302,7 +305,9 @@ print(json.dumps({{"installed":[{{"name":"powercontext","marketplaceName":"local
             before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
             status = agents.discover(["minimax"])["hosts"][0]
             assert status["plugin_enabled"] is None and status["configured_endpoint"] == endpoint
-            result = _launch(home, protocol.canonical(_verify_request("minimax")))
+            result = _launch(
+                home, protocol.canonical(_verify_request("minimax")), POWERCONTEXT_CLIENT_CONFIG_FILE=str(unrelated)
+            )
             assert result["verification_status"] == "verified"
             assert result["checks"][-2] == {"id": "native_snapshot", "code": "snapshot_verified", "status": "ok"}
             assert requests == ["/team-a/health/live"]

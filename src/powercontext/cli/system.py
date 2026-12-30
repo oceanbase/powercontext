@@ -46,10 +46,6 @@ from powercontext.cli.dsh_runtime import DshProfile, resolve_dsh_target
 from powercontext.cli.hosts import stdin_is_tty
 from powercontext.cli.installation import SetupError, codex_cache, setup
 from powercontext.cli.probe_process import PROBE_SECONDS, probe_environment, probe_process
-from powercontext.cli.transport import is_remote_http
-from powercontext.client.settings import normalize_server_url
-from powercontext.client.transport_policy import resolve_client_transport
-from powercontext.http import ErrorResponse, HealthResponse, ReadinessResponse, ReadinessStatus
 from powercontext.paths import powercontext_data_dir
 from powercontext.transport import canonical_loopback_endpoint, is_loopback_host
 
@@ -583,6 +579,9 @@ def server_diagnostics(
 ) -> dict[str, Diagnostic]:
     """Check the selected Server and its optional local service registration."""
     from powercontext.cli.memory_protocol import server_memory_protocol
+    from powercontext.cli.transport import is_remote_http
+    from powercontext.client.settings import normalize_server_url
+    from powercontext.client.transport_policy import resolve_client_transport
 
     service: dict[str, Diagnostic] = {}
     try:
@@ -1173,6 +1172,8 @@ def _codex_status_response(process: subprocess.Popen[str], deadline: float) -> d
 
 
 def _server_liveness_diagnostic(server_url: str) -> Diagnostic:
+    from powercontext.http import HealthResponse
+
     try:
         status_code, payload = _request_json(server_url, "/health/live")
     except OSError:
@@ -1190,6 +1191,8 @@ def _server_liveness_diagnostic(server_url: str) -> Diagnostic:
 
 
 def _server_readiness_diagnostic(server_url: str) -> Diagnostic:
+    from powercontext.http import ErrorResponse, ReadinessResponse, ReadinessStatus
+
     try:
         status_code, payload = _request_json(server_url, "/health/ready", timeout=_DOCTOR_READINESS_TIMEOUT_SECONDS)
     except OSError as error:

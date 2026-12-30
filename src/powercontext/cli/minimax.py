@@ -47,7 +47,6 @@ from powercontext.cli.minimax_config import (
     mcp_entry as _mcp_entry,
 )
 from powercontext.cli.probe_process import PROBE_SECONDS, probe_environment, probe_output
-from powercontext.client.transport_policy import load_client_settings, resolve_client_transport
 from powercontext.paths import powercontext_data_dir
 
 _MANIFEST = ".minimax-plugin/plugin.json"
@@ -247,7 +246,12 @@ class MiniMaxInstaller:
     def __init__(
         self, *, minimax_data_dir: Path | None = None, minimax_command: Path | None = None, read_only: bool = False
     ) -> None:
-        saved = load_client_settings("minimax")
+        # A read-only probe with both paths already bound needs no client configuration.
+        saved: dict[str, Any] = {}
+        if not read_only or minimax_data_dir is None or minimax_command is None:
+            from powercontext.client.transport_policy import load_client_settings
+
+            saved = load_client_settings("minimax")
         override = (
             minimax_data_dir
             or os.environ.get("MINIMAX_DATA_DIR", "").strip()
@@ -580,6 +584,7 @@ class MiniMaxInstaller:
         from powercontext.cli.system import Diagnostic, DiagnosticStatus, server_diagnostics
         from powercontext.client import PowerContextClient
         from powercontext.client.errors import ServerResponseError
+        from powercontext.client.transport_policy import resolve_client_transport
 
         entry = self.native_entry()
         if entry is None:
