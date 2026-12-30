@@ -24,12 +24,17 @@ from uuid import uuid4
 import httpx
 import pytest
 from pydantic import SecretStr
+from sqlalchemy import select
 from starlette.middleware import Middleware
 
+from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING, ProfileAttributePatch
 from powercontext.builtin.authz import AccessControlService, BuiltinAuthorizationProvider, PrincipalRef, ResourceRef
 from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE, SOURCE_JOURNAL_HEADS_TABLE
 from powercontext.builtin.profile_config import ProfileDefaultPolicy
+from powercontext.builtin.records import BaseValueConflictError
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_runtime
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.server.app import ServerApplication, create_app
@@ -216,6 +221,54 @@ def test_denied_patch_keeps_the_decision_audit_after_rollback():
             )
             page = await _request(client, "GET", f"scopes/{scope}/artifacts/profile")
             assert not page["items"]
+
+    asyncio.run(run())
+
+
+def test_subject_capture_waiting_for_processing_leaves_the_policy_available_to_the_worker():
+    async def run():
+        assert _URL
+        config = BuiltinConfig(
+            database=OceanBaseConfig(url=SecretStr(_URL)),
+            runtime=RuntimeConfig(
+                profile_default_policy=ProfileDefaultPolicy(enabled=True, lock_on_set=False),
+                artifact_processing_families=(),
+            ),
+        )
+        async with open_builtin_runtime(config, profile_generator=_Generator()) as runtime:
+            database = runtime.owner_write_database
+            assert database is not None and runtime.subject_sources is not None
+            assert runtime.scopes is not None and runtime.profiles is not None
+            user = uuid4().hex
+            group = await runtime.scopes.create(ScopeDraft(title="Profile", summary="Capture", idempotency_key=user))
+            scope, _ = await runtime.subject_sources.create(group.scope_id, user, "First")
+            heads = SOURCE_JOURNAL_HEADS_TABLE.c
+            journal = select(heads.position).where(heads.scope_id == scope).with_for_update(skip_locked=True)
+            policies = PROFILE_POLICIES_TABLE.c
+            policy = select(policies.version).where(policies.scope_id == scope).with_for_update(skip_locked=True)
+            intents = ArtifactProcessingIntentRepository()
+            # A mismatched subject cannot consume either journal position or schedule work.
+            with pytest.raises(BaseValueConflictError):
+                await runtime.subject_sources.create(group.scope_id, uuid4().hex, "Wrong", subject_scope_id=scope)
+            async with asyncio.timeout(15), asyncio.TaskGroup() as tasks, database.transaction() as worker:
+                intent = await intents.load(worker, scope, PROFILE_SOURCE_WINDOW_BINDING, for_update=True)
+                assert intent is not None and intent.dirty_generation == 1
+                capture = tasks.create_task(runtime.subject_sources.create(group.scope_id, user, "Second"))
+                # Wait for ingestion to hold the journal while the worker owns the intent.
+                while True:
+                    async with database.transaction() as probe:
+                        if await probe.scalar(journal) is None:
+                            break
+                assert await worker.scalar(policy) == 1
+                patch = ProfileAttributePatch(set={"language": "English"})
+                edit = tasks.create_task(runtime.profiles.patch_attributes(scope, patch, caller=user))
+            target, (origin, subject) = capture.result()
+            assert target == scope and origin.source_id == subject.source_id
+            assert origin.position == subject.position == 2
+            assert edit.result().content.attribute_details["language"].evidence_after == subject.position
+            async with database.transaction() as connection:
+                updated = await intents.load(connection, scope, PROFILE_SOURCE_WINDOW_BINDING)
+                assert updated is not None and updated.dirty_generation == intent.dirty_generation + 1
 
     asyncio.run(run())
 

@@ -123,6 +123,13 @@ class SubjectSourceService:
                     title="Subject", summary="Subject evidence", idempotency_key=f"subject-{uuid4().hex}"
                 )
                 await self._scopes.add(connection, target, draft, f"subject-{source.name}")
+            # Source insertion locks each journal and its processing intents. Take the Profile
+            # policy last, like the worker. A subject conflict rolls back both captures.
+            stored = {
+                actual_scope: await self._sources.add(connection, actual_scope, source)
+                for actual_scope in sorted((scope_id, target))
+            }
+            if new_scope:
                 await self._policies.create(
                     connection, target, enabled=True, attributes=True, subject_key=key.external_id
                 )
@@ -130,9 +137,6 @@ class SubjectSourceService:
                 await self._require_subject(connection, target, key.external_id)
             if new_binding:
                 await self._scopes.ensure_binding(connection, key, target)
-            stored = {}
-            for actual_scope in sorted((scope_id, target)):
-                stored[actual_scope] = await self._sources.add(connection, actual_scope, source)
             return target, (_source_record(scope_id, stored[scope_id]), _source_record(target, stored[target]))
 
     async def _require_subject(self, connection: AsyncConnection, target: str, subject_key: str) -> None:

@@ -148,6 +148,8 @@ async def patch_attributes(  # noqa: C901
     name = service.id_factory("source") if key is None else "profile_" + _digest((scope_id, caller, key))
     ref = SourceRef(source_type="content", source_id=name)
     async with service.database.transaction() as connection:
+        # Serialize the evidence cutoff with ingestion in the same journal-before-policy order.
+        high = await _lock_journal_head(connection, scope_id)
         policy = await service.policies.get(connection, scope_id, for_update=True)
         current = await service.latest(connection, scope_id)
         if authorize_snapshot is not None:
@@ -176,8 +178,6 @@ async def patch_attributes(  # noqa: C901
         revision = 0 if current is None else current.revision
         if expected_revision is not None and expected_revision != revision:
             raise ArtifactRevisionPreconditionError(_artifact_etag(expected_revision), _artifact_etag(revision))
-        # Serialize the cutoff with ingestion, even if there is an unprocessed backlog.
-        high = await _lock_journal_head(connection, scope_id)
         payload = json.dumps(
             patch.model_dump(mode="json", by_alias=True, exclude={"idempotency_key"}),
             ensure_ascii=False,
