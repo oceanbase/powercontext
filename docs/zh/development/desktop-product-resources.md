@@ -45,8 +45,10 @@ Tauri 自动应用仓库中的 macOS 平台配置；Windows 使用仓库中的�
 
 ## 运行时部署和恢复
 
+在受支持的 macOS 和 Linux 版本中，随包 Ops helper 必须支持通过 `--host-only` 执行协议 v2 的 `agent_discover`，并支持协议 v1 的 Server 操作。只读 Agent 检测每次启动都按固定摘要完整验证随包 `ops/` 目录，使用 `-I -S -B` 和私有工作目录直接运行。检测无需绑定 Server 或部署副本。验证和执行共用五秒时限。Ops 缺失或不可信时，Agent 管理不可用。执行失败时不会改用其他解释器。
+
 在 Windows 上，NSIS 在安装完成前将固定摘要的 Ops 归档部署到 `%LOCALAPPDATA%\PowerContext\Ops\bundles\<清单 SHA-256>`。部署过程验证归档和解包后的文件，原子发布 helper，并移除安装载荷。Desktop 校验并运行已部署的副本。若副本缺失或损坏，重新运行可信安装程序修复。
 
-在 macOS 上，Desktop 首次使用时校验随包的 `ops/`，并部署到当前用户本地数据目录下的 `PowerContext/Ops/bundles/<清单 SHA-256>`。后续启动会校验随包来源和匹配的已部署副本。配置为外部部署的构建使用固定的 `PowerContext/Ops/bundle` 目录。
+在 macOS 上，Desktop 首次使用 Server Ops 时校验随包的 `ops/`，并部署到当前用户本地数据目录下的 `PowerContext/Ops/bundles/<清单 SHA-256>`。后续启动会校验随包来源和匹配的已部署副本。配置为外部部署的构建使用固定的 `PowerContext/Ops/bundle` 目录。
 
 两种部署均使用私有临时目录和跨进程锁。替换副本通过校验后，损坏的副本才会移到 `damaged-<uuid>`。卸载 Desktop 时保留独立 helper 副本、Ops 操作引用和日志、Server 注册以及用户数据。Server 安装和服务变更仍需在 Desktop 中查看计划并确认。

@@ -7,6 +7,11 @@ on:
         description: Scope already selected by the Main orchestrator
         required: true
         type: string
+      macos:
+        description: Hosted macOS scope selected by the Main orchestrator
+        required: false
+        type: string
+        default: ''
       targets:
         description: JSON array of resource targets to qualify; empty selects every target
         required: false
@@ -54,6 +59,7 @@ jobs:
       - id: select
         env:
           TARGETS: ${{ inputs.targets }}
+          MACOS_SCOPES: ${{ inputs.macos }}
         run: python3 scripts/ci_managed_resource_matrix.py >> "$GITHUB_OUTPUT"
 
   candidate:
