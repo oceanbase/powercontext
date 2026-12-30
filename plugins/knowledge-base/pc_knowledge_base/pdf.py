@@ -460,6 +460,33 @@ def _unicode_characters(textpage, *, allow_unreliable=False):
         yield first, value
 
 
+def _native_glyphs(textpage, *, allow_unreliable):
+    """Keep PDFium's expanded Latin ligatures together for layout and visibility checks."""
+    import ctypes
+
+    import pypdfium2.raw as raw
+
+    def same_glyph(first, index):
+        if textpage.get_charbox(first) != textpage.get_charbox(index):
+            return False
+        if textpage.get_charbox(first, loose=True) != textpage.get_charbox(index, loose=True):
+            return False
+        a = raw.FPDFText_GetTextObject(textpage, first)
+        b = raw.FPDFText_GetTextObject(textpage, index)
+        return bool(a) and ctypes.cast(a, ctypes.c_void_p).value == ctypes.cast(b, ctypes.c_void_p).value
+
+    ligatures = {"ff", "fi", "fl", "ffi", "ffl", "ſt", "st"}  # noqa: RUF001 - U+FB05 expands with a long s
+    glyphs = []
+    for index, value in _unicode_characters(textpage, allow_unreliable=allow_unreliable):
+        if glyphs and value in ("f", "i", "l", "t"):
+            first, prefix = glyphs[-1]
+            if prefix and prefix + value in ligatures and same_glyph(first, index):
+                glyphs[-1] = (first, prefix + value)
+                continue
+        glyphs.append((index, value))
+    return glyphs
+
+
 def _clip_character_box(box, bounds, *, padding=0.0):
     if not all(math.isfinite(v) for v in box):
         raise ValueError("Invalid text geometry")  # noqa: TRY003
@@ -617,12 +644,11 @@ def _group_native_lines(textpage, bounds, chars, word_breaks):
     return result
 
 
-def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None):  # noqa: C901
+def _native_lines(page, geometry, objects, *, allow_unreliable=False, text_pixels=None):  # noqa: C901
     import ctypes
 
     import pypdfium2.raw as raw
 
-    objects = list(page.get_objects())
     pixel_bounds = {}
     if text_pixels is not None:
         height, width = text_pixels.shape
@@ -675,7 +701,7 @@ def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None): 
     glyph_indices = defaultdict(list)
     boxes_to_verify = defaultdict(dict)
     with closing(page.get_textpage()) as textpage:
-        characters = tuple(_unicode_characters(textpage, allow_unreliable=allow_unreliable))
+        characters = _native_glyphs(textpage, allow_unreliable=allow_unreliable)
         # One damaged mapping invalidates its whole text object. Keeping the
         # other characters would let a partial native line suppress complete OCR.
         damaged = set()
@@ -757,8 +783,8 @@ def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None): 
             if region.text_object_id in unreliable:
                 continue
             if (
-                unicodedata.bidirectional(region.text) in {"R", "AL", "AN"}
-                or unicodedata.category(region.text) == "Cc"
+                unicodedata.bidirectional(region.text[0]) in {"R", "AL", "AN"}
+                or unicodedata.category(region.text[0]) == "Cc"
                 or abs(raw.FPDFText_GetCharAngle(textpage, index)) > 0.01
             ):
                 raise ValueError("Unsupported text direction")  # noqa: TRY003
@@ -779,13 +805,21 @@ def _word_spacing(line):
     return {obj: max(0, min(values)) for obj, values in gaps.items() if len(values) > 1}
 
 
-def _aligned_gap_boxes(gaps):
-    if len(gaps) < 2:
-        return set()
+def _gap_support(groups, *, exclude=()):
+    """Count other baselines that share a gutter within each group of gaps."""
     # Gaps on one line are disjoint, so an overlap implies support on another line.
-    starts = sorted(start for start, _, _ in gaps)
-    ends = sorted(end for _, end, _ in gaps)
-    return {box for start, end, box in gaps if bisect_left(starts, end) - bisect_right(ends, start) > 1}
+    support = {}
+    for group in groups:
+        gaps = [gap for gap in group if gap[2] not in exclude]
+        if len(gaps) < 2:
+            continue
+        starts = sorted(start for start, _, _ in gaps)
+        ends = sorted(end for _, end, _ in gaps)
+        for start, end, box in gaps:
+            others = bisect_left(starts, end) - bisect_right(ends, start) - 1
+            if others:
+                support[box] = others
+    return support
 
 
 def _column_starts(lines, *, aspect_ratio=1.0):
@@ -793,6 +827,7 @@ def _column_starts(lines, *, aspect_ratio=1.0):
     gaps = []
     label_gaps = defaultdict(list)
     gaps_by_left_width = defaultdict(list)
+    gaps_by_padding = defaultdict(list)
     for line in lines:
         spacing = _word_spacing(line)
         run_start = 0
@@ -818,16 +853,20 @@ def _column_starts(lines, *, aspect_ratio=1.0):
                 label_gaps[prefix].append(gap)
                 width = round(previous.box[2] - run[0].box[0], 3)
                 gaps_by_left_width[width].append(gap)
-                start = max(start, region.box[0] - 1e-4)
+                start = max(start, region.box[0] - word_space * 0.1)
+                padding_width = round(region.box[0] - previous.box[2], 3)
+                gaps_by_padding[padding_width].append((start, region.box[0], region.box))
             gaps.append((start, region.box[0], region.box))
     # Multi-word labels and values can supply several ordinary word breaks.
     # Exclude aligned padding after a repeated label before testing other gutters.
-    padding = set()
-    for candidates in label_gaps.values():
-        padding.update(_aligned_gap_boxes(candidates))
-    columns = set()
-    for candidates in (gaps, *gaps_by_left_width.values()):
-        columns.update(_aligned_gap_boxes([gap for gap in candidates if gap[2] not in padding]))
+    padding = _gap_support(label_gaps.values())
+
+    # Nearly equal label widths can also place values close together. A stable
+    # right column compensates for differing widths by varying the gap.
+    aligned = _gap_support([gaps], exclude=padding)
+    fixed_padding = _gap_support(gaps_by_padding.values(), exclude=padding)
+    columns = {box for box, count in aligned.items() if count > fixed_padding.get(box, 0)}
+    columns.update(_gap_support(gaps_by_left_width.values(), exclude=padding))
     return columns
 
 
@@ -845,8 +884,8 @@ def _split_line(line, column_starts):
     yield line[start:]
 
 
-def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
-    lines = _native_lines(page, geometry, allow_unreliable=allow_unreliable, text_pixels=text_pixels)
+def native_regions(page, geometry, objects, *, allow_unreliable=False, text_pixels=None):
+    lines = _native_lines(page, geometry, objects, allow_unreliable=allow_unreliable, text_pixels=text_pixels)
     # PDFium supplies glyph positions on the unrotated page. Keep that frame
     # for sorting lines and grouping paragraphs, including the ink-band retry.
     layout = geometry.unrotated
@@ -1087,7 +1126,7 @@ class PdfSession:
             raise self.fail("pdf_invalid", "native", page=index)
         return PageGeometry(bounds, rotation, unit)
 
-    def parse_page(self, index: int) -> PageParseResult:  # noqa: C901
+    def parse_page(self, index: int) -> PageParseResult:
         self.preflight()
         if self.document is None or self.metadata is None or self.assembly is None:
             raise self.fail("pdf_invalid", "native", page=index)
@@ -1107,47 +1146,32 @@ class PdfSession:
                     page = resources.enter_context(closing(self.document[index]))
                     if self.geometry(page, index) != geometry:
                         raise self.fail("pdf_render_failed", "render", page=index)  # noqa: TRY301
-                text_bounds = [obj.get_bounds() for obj in page.get_objects(filter=[1])]
+                objects = list(page.get_objects())
+                text_bounds = [obj.get_bounds() for obj in objects if obj.type == 1]
                 visual = (
-                    any(_requires_visual(obj, text_bounds) for obj in page.get_objects())
+                    any(_requires_visual(obj, text_bounds) for obj in objects)
                     or annotations
                     or self.metadata.optional_content
                 )
                 regions = None
-                if visual:
-                    # A painted vector obscuring existing visible text is not a
-                    # reliable native/OCR correspondence, even if OCR finds labels.
-                    objects = list(page.get_objects())
-                    for ordinal, obj in enumerate(objects):
-                        if obj.type != 1:
-                            continue
-                        left, bottom, right, top = obj.get_bounds()
-                        if any(
-                            other.type == 2
-                            and _requires_visual(other, [obj.get_bounds()])
-                            and left < other.get_bounds()[2]
-                            and right > other.get_bounds()[0]
-                            and bottom < other.get_bounds()[3]
-                            and top > other.get_bounds()[1]
-                            for other in objects[ordinal + 1 :]
-                        ):
-                            raise self.fail("pdf_fusion_ambiguous", "fusion", page=index)  # noqa: TRY301
-                else:
+                if not visual:
                     with suppress(NativeOcrRequired):
-                        regions = native_regions(page, geometry)
+                        regions = native_regions(page, geometry, objects)
                 if regions is None:
                     image, size = self.render(page, geometry, index)
                     # A crop can touch conservative stroke bounds without any
                     # paint. Only a text-only page can be confirmed blank here.
                     if visual or image.min() < 255:
-                        result = self.ocr_page(page, geometry, index, image, size, include_native=bool(native_count))
+                        result = self.ocr_page(
+                            page, geometry, index, image, size, objects, include_native=bool(native_count)
+                        )
                         self.assembly.add(result)
                         return result
                     regions = []
                 blocks = paragraph_blocks(regions, geometry, index)
                 from pc_knowledge_base.pdf_coverage import structural_warnings, unique_warnings
 
-                warnings = unique_warnings(structural_warnings(page, geometry, index, regions))
+                warnings = unique_warnings(structural_warnings(objects, geometry, index, regions))
                 result = PageParseResult(
                     source_digest=self.digest,
                     profile=self.profile,
@@ -1272,13 +1296,62 @@ class PdfSession:
         except Exception:
             raise self.fail("pdf_render_failed", "render", page=index) from None
 
-    def ocr_page(self, page, geometry, index, image, size, *, include_native=False):
+    def _hidden_paths(self, page, geometry, index, image, objects):
+        """Keep ordinary page decorations from supplying pixels for a hidden layer."""
+        import numpy as np
+        import pypdfium2.raw as raw
+
+        groups = defaultdict(list)
+        for obj in objects:
+            if obj.type == raw.FPDF_PAGEOBJ_PATH:
+                marked = obj.container is not None or raw.FPDFPageObj_CountMarks(obj) > 0
+                groups[marked].append(obj)
+        height, width = image.shape[:2]
+        hidden = set()
+        for paths in groups.values():
+            # On a path-only page the background without paths is the white canvas.
+            if len(paths) == len(objects):
+                path_pixels = np.any(image != 255, axis=2)
+            else:
+                path_pixels = self._object_pixels(page, geometry, index, image, paths)
+            for obj in paths:
+                left, bottom, right, top = obj.get_bounds()
+                x1, y1, x2, y2 = geometry.raster_bounds(((left, bottom), (right, top)), width, height)
+                if x1 >= x2 or y1 >= y2 or not path_pixels[y1:y2, x1:x2].any():
+                    hidden.add(obj)
+        return hidden
+
+    def _check_text_occlusion(self, objects, index):
+        """A visible vector painted over earlier text prevents reliable OCR fusion."""
+        import pypdfium2.raw as raw
+
+        text_bounds = []
+        for obj in objects:
+            if obj.type == raw.FPDF_PAGEOBJ_TEXT:
+                text_bounds.append(obj.get_bounds())
+            elif obj.type == raw.FPDF_PAGEOBJ_PATH and _requires_visual(obj, text_bounds):
+                left, bottom, right, top = obj.get_bounds()
+                if any(
+                    left < text_right and right > text_left and bottom < text_top and top > text_bottom
+                    for text_left, text_bottom, text_right, text_top in text_bounds
+                ):
+                    raise self.fail("pdf_fusion_ambiguous", "fusion", page=index)
+
+    def ocr_page(self, page, geometry, index, image, size, objects, *, include_native=False):
+        import pypdfium2.raw as raw
+
         from pc_knowledge_base.pdf_ocr import OcrError
 
-        text_pixels = self.text_visibility(page, geometry, index, image)
+        hidden = self._hidden_paths(page, geometry, index, image, objects)
+        objects = [obj for obj in objects if obj not in hidden]
+        self._check_text_occlusion(objects, index)
+        text_objects = [obj for obj in objects if obj.type == raw.FPDF_PAGEOBJ_TEXT]
+        text_pixels = self._object_pixels(page, geometry, index, image, text_objects)
         try:
             native = (
-                native_regions(page, geometry, allow_unreliable=True, text_pixels=text_pixels) if include_native else []
+                native_regions(page, geometry, objects, allow_unreliable=True, text_pixels=text_pixels)
+                if include_native
+                else []
             )
         except NativeOcrRequired:
             native = []
@@ -1296,8 +1369,8 @@ class PdfSession:
         )
         from pc_knowledge_base.pdf_fusion import fuse_regions
 
-        facts = ocr_text_candidates(page, geometry, image, facts)
-        obligations = visual_warnings(page, geometry, image, facts, native, index, text_pixels=text_pixels)
+        facts = ocr_text_candidates(objects, geometry, image, facts)
+        obligations = visual_warnings(objects, geometry, image, facts, native, index, text_pixels=text_pixels)
         del image, text_pixels
 
         try:
@@ -1329,7 +1402,7 @@ class PdfSession:
         )
         if not regions:
             warnings.append(ParseWarning(code="no_text", feature="pdf_ocr_no_text", locator=PageLocator(page=index)))
-        obligations.extend(structural_warnings(page, geometry, index, regions))
+        obligations.extend(structural_warnings(objects, geometry, index, regions))
         warnings = unique_warnings([*warnings, *obligations])
         if len(warnings) > 64:
             raise self.fail("pdf_output_limit", "ocr", page=index)
@@ -1353,14 +1426,13 @@ class PdfSession:
             ),
         )
 
-    def text_visibility(self, page, geometry, index, image):
-        """Measure text's contribution to the composed page, including clipping/OCG."""
+    def _object_pixels(self, page, geometry, index, image, objects):
+        """Measure the group's contribution to the composed page, including clipping/OCG."""
         import ctypes
 
         import numpy as np
         import pypdfium2.raw as raw
 
-        objects = list(page.get_objects(filter=[raw.FPDF_PAGEOBJ_TEXT]))
         if not objects:
             return None
         disabled = []

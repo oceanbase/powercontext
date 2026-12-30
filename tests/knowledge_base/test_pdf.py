@@ -121,9 +121,11 @@ def test_native_columns_keep_tj_offsets_after_trailing_spaces(offset, left, righ
     assert document.pages[0].method == "native" and document.coverage.covered == 1
 
 
-@pytest.mark.parametrize(("left", "indent", "offset"), [("L2", 0, 1001), ("L2", 0.1, 1000), ("LL2", 0, 444)])
+@pytest.mark.parametrize(
+    ("left", "indent", "offset"), [("L2", 0, 1001), ("L2", 0.1, 1000), ("LL2", 0, 444), ("LL2", 0, 445)]
+)
 def test_short_native_columns_tolerate_position_and_width_changes(left, indent, offset):
-    # The extra Helvetica L advances by 556 units, so -444 keeps the right column aligned.
+    # The extra Helvetica L advances by 556 units. -444 aligns the right column and -445 shifts it by 0.012 pt.
     commands = f"BT /F1 12 Tf 30 370 Td [(L1 ) -1000 (R1)] TJ {indent} -20 Td [({left} ) -{offset} (R2)] TJ ET"
     document = parse_pdf(pdf_bytes([commands]))
 
@@ -595,6 +597,23 @@ def test_deterministic_failures_are_structured(case):
     assert caught.value.report.source_digest
     assert caught.value.report is not None
     assert "private-password" not in caught.value.report.model_dump_json()
+
+
+def test_native_ligatures_preserve_all_characters_in_reading_order():
+    # Helvetica StandardEncoding uses octal 256 and 257 for the fi and fl ligatures.
+    source = pdf_bytes([r"BT /F1 12 Tf 30 450 Td (\256le \257ow) Tj ET"])
+    document = read_parsed_document(serialize_parsed_document(parse_pdf(source)))
+
+    assert [block.text for block in document.blocks] == ["file flow"]
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+
+
+def test_separate_overprinted_letters_are_not_a_ligature():
+    # Move back by the advance of f and paint a separate i at the same origin.
+    source = pdf_bytes(["BT /F1 12 Tf 30 450 Td [(f) 278 (i)] TJ ET"])
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(source)
+    assert caught.value.report is not None and caught.value.report.code == "pdf_layout_ambiguous"
 
 
 def test_native_line_end_hyphen_preserves_visible_punctuation_and_line_break():
@@ -1549,21 +1568,50 @@ def test_clipped_page_retains_coverage_obligation_for_visible_text_missed_by_rea
     assert read_parsed_document(serialize_parsed_document(document)) == document
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_optional_content_text_follows_rendered_layer_visibility(enabled):
+def optional_content_pdf(commands, enabled, *, decoration=""):
     builder = PdfBuilder()
     group = builder.add(b"<< /Type /OCG /Name (Layer) >>")
     builder.page(
-        text("Visible heading", 30, 450) + "/OC /Layer BDC\n" + text("Layer body", 30, 360) + "EMC",
+        text("Visible heading", 30, 450) + decoration + "/OC /Layer BDC\n" + commands + "\nEMC",
         resources=b"<< /Font << /F1 %d 0 R >> /Properties << /Layer %d 0 R >> >>" % (builder.font, group),
     )
     hidden = b"" if enabled else b"%d 0 R" % group
     catalog = b"/OCProperties << /OCGs [%d 0 R] /D << /BaseState /ON /OFF [%s] >> >> " % (group, hidden)
-    document = parse_pdf(builder.build(root_extra=catalog))
+    return builder.build(root_extra=catalog)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_optional_content_text_follows_rendered_layer_visibility(enabled):
+    document = parse_pdf(optional_content_pdf(text("Layer body", 30, 360), enabled))
     assert "\n".join(block.text for block in document.blocks) == (
         "Visible heading\nLayer body" if enabled else "Visible heading"
     )
     assert document.coverage.covered == 1 and not document.pages[0].warnings
+
+
+@pytest.mark.parametrize(
+    ("commands", "decoration"),
+    [
+        ("0 g 25 350 200 40 re f", ""),
+        # A visible underline cannot establish that the overlapping rectangle was painted.
+        ("0 g 25 430 200 40 re f", "30 442 m 120 442 l S\n"),
+        ("20 380 350 90 re S 20 400 m 370 400 l S 195 380 m 195 470 l S", ""),
+    ],
+    ids=["rectangle", "over-heading", "grid"],
+)
+def test_hidden_paths_do_not_obscure_text_or_leave_coverage_gaps(commands, decoration):
+    source = optional_content_pdf(commands, enabled=False, decoration=decoration)
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == ["Visible heading"]
+    assert document.coverage.covered == 1 and not document.pages[0].warnings
+
+
+def test_visible_optional_path_leaves_a_coverage_gap():
+    document = parse_pdf(optional_content_pdf("0 g 25 350 200 40 re f", enabled=True))
+
+    assert document.coverage.covered == 0
+    assert "pdf_visual_content" in {warning.feature for warning in document.pages[0].warnings}
 
 
 @pytest.mark.parametrize("color", ["0 0 0", "0.2 0.6 0.2"])

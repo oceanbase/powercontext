@@ -22,13 +22,12 @@ import numpy as np
 from pc_knowledge_base.parser_contract import ParseWarning
 
 
-def ocr_text_candidates(page, geometry, image, facts):
+def ocr_text_candidates(objects, geometry, image, facts):
     """Keep a solid vector that triggered OCR as a graphics coverage obligation."""
     import pypdfium2.raw as raw
 
     if not any(fact.state == "recognized" for fact in facts):
         return facts
-    objects = list(page.get_objects())
     if not any(obj.type == raw.FPDF_PAGEOBJ_PATH for obj in objects):
         return facts
     height, width = image.shape[:2]
@@ -60,7 +59,7 @@ def ocr_text_candidates(page, geometry, image, facts):
     return tuple(fact for fact in facts if fact.state != "recognized" or not covers_solid_path(fact.polygon))
 
 
-def visual_warnings(page, geometry, image, facts, native, index, *, text_pixels=None):
+def visual_warnings(objects, geometry, image, facts, native, index, *, text_pixels=None):
     from pc_knowledge_base.pdf import _requires_visual
 
     height, width = image.shape[:2]
@@ -79,9 +78,9 @@ def visual_warnings(page, geometry, image, facts, native, index, *, text_pixels=
         mask = cv2.dilate(mask, np.ones((pad * 2 + 1, pad * 2 + 1), np.uint8))
         residual[mask != 0] = 0
         text_residual[mask != 0] = 0
-    text_bounds = [obj.get_bounds() for obj in page.get_objects(filter=[1])]
+    text_bounds = [obj.get_bounds() for obj in objects if obj.type == 1]
     warnings = []
-    for obj in page.get_objects():
+    for obj in objects:
         if obj.type != 1 and not _requires_visual(obj, text_bounds):
             continue
         left, bottom, right, top = obj.get_bounds()
@@ -128,14 +127,16 @@ def _add_grid_segment(segments, start, end, position, *, along, across):
         segments.append((low, high, position))
 
 
-def structural_warnings(page, geometry, index, native):
+def structural_warnings(objects, geometry, index, native):
     import pypdfium2.raw as raw
 
     warnings = []
     # A grid has interior separators, unlike an isolated border or underline.
     horizontal, vertical = [], []
     x_bounds, y_bounds = geometry.bounds[::2], geometry.bounds[1::2]
-    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH]):
+    for obj in objects:
+        if obj.type != raw.FPDF_PAGEOBJ_PATH:
+            continue
         matrix = obj.get_matrix()
         previous = None
         for ordinal in range(raw.FPDFPath_CountSegments(obj)):
