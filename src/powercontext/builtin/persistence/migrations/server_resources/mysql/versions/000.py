@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Index Dream history, migrate references and comments, and add optional Gateway and vector backfill state."""
+"""Index Dream and access queries, annotate tables and apply optional Gateway, vector and reference changes."""
 
 from alembic import context
 

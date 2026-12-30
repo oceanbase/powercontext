@@ -248,18 +248,30 @@ def test_optional_creates_match_reviewed_upgrade_and_fresh_storage():
     schema = MySQLSchema(bundle)
     tables = initialization_sql(schema)
     added = {"pc_vector_backfill_state", "pc_gateway_epoch_admission", "pc_gateway_conversations"}
-    # Resume immediately before the optional CREATEs, with earlier DDL already committed.
+    # Resume before the first optional CREATE. The two access indexes
+    # follow that operation, so use the released table at this checkpoint.
     previous = {name: sql for name, sql in tables.items() if name not in added}
+    access = "pc_access_relationships"
+    previous[access] = next(
+        sql
+        for revision in bundle.revisions[:-1]
+        for sql in schema.statements(revision)
+        if sql.startswith(f"CREATE TABLE `{access}`")
+    )
     recovery = schema.recovery(
         {"tables": {name: Table.reflect(sql).layout for name, sql in previous.items()}, "views": [], "triggers": []},
         bundle.revisions[-2],
     )
     start = len(schema.statements(bundle.head)) - len(recovery.pending_statements)
     operations = upgrade_operations(schema, bundle.head, previous, "sample", start)
-    assert {op.table for op in operations} == added
-    for op in operations:
+    creates = [op for op in operations if op.before is None]
+    assert {op.table for op in creates} == added
+    for op in creates:
         assert op.sql == tables[op.table]
         assert all(Table.reflect(op.sql).comments.values())
+    changes = [op for op in operations if op.table == access]
+    assert sum(op.sql.startswith("CREATE INDEX") for op in changes) == 2
+    assert changes[-1].after == Table.reflect(tables[access]).fingerprint()
     reviewed = [op.sql for op in operations]
     assert upgrade_operations(schema, bundle.head, previous, "sample", start, reviewed=reviewed) == operations
 

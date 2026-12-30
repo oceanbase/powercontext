@@ -35,7 +35,7 @@ from datetime import datetime
 from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
-from sqlalchemy import ColumnElement, bindparam, false, func, insert, or_, select, true, update
+from sqlalchemy import ColumnElement, and_, bindparam, case, false, func, insert, or_, select, true, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -46,7 +46,6 @@ from powercontext.builtin.persistence.errors import (
     InvalidRepositoryArgumentError,
 )
 from powercontext.builtin.persistence.tables import (
-    ARTIFACT_PROCESSING_BINDING_STATES_TABLE,
     ARTIFACT_PROCESSING_INTENTS_TABLE,
     ARTIFACT_PROCESSING_SEQUENCES_TABLE,
 )
@@ -679,52 +678,58 @@ class ArtifactProcessingIntentRepository:
         scan_generation: int,
         /,
     ) -> StoredArtifactProcessingIntent:
-        """Idempotently accept one member of the current frozen scan.
+        """Admit one member of the current frozen scan and return its counters."""
 
-        The caller checks ready/running/retry exclusion and validates its fence
-        in this transaction before calling. Existing accepted work is reused.
-        """
-
-        _require_nonnegative("scan_generation", scan_generation)
-        state_table = ARTIFACT_PROCESSING_BINDING_STATES_TABLE
-        state = (
-            (
-                await connection.execute(
-                    select(
-                        state_table.c.scan_in_progress,
-                        state_table.c.scan_generation,
-                        state_table.c.scan_upper_pending_sequence,
-                    )
-                    .where(state_table.c.binding_name == binding_name)
-                    .with_for_update()
-                )
-            )
-            .mappings()
-            .one_or_none()
+        await self.admit_many(connection, (scope_id,), binding_name, scan_generation)
+        return cast(
+            StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name, for_update=True)
         )
-        if state is None or not state["scan_in_progress"] or state["scan_generation"] != scan_generation:
+
+    async def admit_many(
+        self,
+        connection: AsyncConnection,
+        scope_ids: Sequence[str],
+        binding_name: str,
+        scan_generation: int,
+        /,
+    ) -> None:
+        """Admit one qualified page while the caller holds the Supervisor fence."""
+
+        from powercontext.builtin.persistence.supervision import ArtifactProcessingBindingStateRepository
+
+        members = tuple(dict.fromkeys(scope_ids))
+        if not members:
+            return
+        _require_nonnegative("scan_generation", scan_generation)
+        for scope_id in members:
+            _require_key(scope_id, binding_name)
+        state = await ArtifactProcessingBindingStateRepository().load(connection, binding_name, for_update=True)
+        if state is None or not state.scan_in_progress or state.scan_generation != scan_generation:
             raise InvalidRepositoryArgumentError("scan_generation", "automatic scan is not current")
-        current = await self.load(connection, scope_id, binding_name, for_update=True)
-        if current is None:
-            raise InvalidRepositoryArgumentError("scope_id", "automatic member is not registered")
-        if current.pending_sequence > int(state["scan_upper_pending_sequence"] or 0):
-            raise InvalidRepositoryArgumentError("scope_id", "automatic member is outside the frozen scan")
-        if current.last_auto_scan_generation >= scan_generation:
-            return current
-        requested = current.requested_generation
-        if current.dirty_generation > current.clean_generation and requested == current.handled_generation:
-            requested += 1
+
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        page = and_(table.c.binding_name == binding_name, table.c.scope_id.in_(members))
+        sequences = (await connection.scalars(select(table.c.pending_sequence).where(page).with_for_update())).all()
+        if len(sequences) != len(members):
+            raise InvalidRepositoryArgumentError("scope_id", "automatic member is not registered")
+        if max(sequences) > (state.scan_upper_pending_sequence or 0):
+            raise InvalidRepositoryArgumentError("scope_id", "automatic member is outside the frozen scan")
+
+        # Workers may have acknowledged or received a request since discovery. Use the
+        # locked counters and reuse any pending request, leaving claims and reports intact.
+        dirty = table.c.dirty_generation > table.c.clean_generation
+        requested = table.c.requested_generation
+        handled = table.c.handled_generation
         await connection.execute(
             update(table)
-            .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
+            .where(page, table.c.last_auto_scan_generation < scan_generation)
             .values(
-                requested_generation=requested,
+                requested_generation=case((and_(dirty, requested == handled), requested + 1), else_=requested),
                 last_auto_scan_generation=scan_generation,
-                is_requested=requested > current.handled_generation,
+                # Valid before and after the assignment above (MySQL evaluates SET left to right).
+                is_requested=or_(dirty, requested > handled),
             )
         )
-        return cast(StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name))
 
 
 async def _open_sqlite_write(connection: AsyncConnection, condition: ColumnElement[bool]) -> None:
