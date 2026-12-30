@@ -411,6 +411,19 @@ async def test_multiple_retained_blocks_require_every_exact_ordered_utf8_locatio
 
 
 @pytest.mark.anyio
+async def test_default_context_budget_preserves_model_window_and_counts_utf8_bytes():
+    payload = _send().payload
+    limit = 16 * 1024 * 1024
+    padded = ModelJsonPayload(headers=payload.headers, body=payload.body.ljust(limit))
+    result = await _check(_send(payload=padded), BindingCodec())
+    # The complete body reaches policy, where the smaller model context window still applies.
+    assert result.decision == "withhold" and result.binding is None
+    oversized = ModelJsonPayload(headers=payload.headers, body=payload.body.replace("safe", "界" * (limit // 3)))
+    with pytest.raises(ContextCheckTooLargeError):
+        await _check(_send(payload=oversized), BindingCodec())
+
+
+@pytest.mark.anyio
 async def test_total_utf8_budget_is_enforced_before_policy():
     with pytest.raises(ContextCheckTooLargeError):
         await _check(_send("数据" * 90), BindingCodec(), config=_config(max_payload_bytes=256))

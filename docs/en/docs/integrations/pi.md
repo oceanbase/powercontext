@@ -171,7 +171,7 @@ the gateway key as its `apiKey`; Pi sends it as the bearer token:
 Export the gateway's `PC_GATEWAY_API_KEY` value as `PC_GATEWAY_KEY` where Pi starts, then select the model with
 `/model` or `pi --provider powercontext-gateway --model approved-model`.
 
-The gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost guidance,
+The gateway accepts a model request of at most 16 MiB, measured after it injects context and adds its cost guidance,
 and configuration cannot raise this ceiling; see
 [Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails with
 HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
@@ -186,7 +186,7 @@ definitions and system prompt, exceeds `contextWindow` minus `compaction.reserve
 after each prompt's run ends and before the next prompt, not between the model requests of a tool loop. The example's
 `80000` therefore compacts above 63,616 tokens, about 254 KB at four UTF-8 bytes per token, and leaves the rest of the
 example target's limit for injected context, cost guidance, JSON overhead, and the tool results of one prompt. With a
-non-enforcing Core, only the 1 MiB ceiling applies, and `128000` compacts above 111,616 tokens, about 446 KB. These
+non-enforcing Core, only the 16 MiB ceiling applies, and `128000` compacts above 111,616 tokens, about 446 KB. These
 values are derived from Pi's source and the limits; they were not measured. A much smaller value makes Pi compact
 often, because after compaction a request still carries the tool definitions, system prompt, summary, and about 20000
 recent tokens (`compaction.keepRecentTokens`).
