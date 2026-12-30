@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import cast
 
 import httpx
@@ -40,7 +41,11 @@ from powercontext.server.app import ServerApplication, create_app
 
 
 class _ExperienceGenerator:
-    async def generate(self, _value: ArtifactGenerationInput, /) -> ExperienceContent:
+    def __init__(self) -> None:
+        self.inputs: list[ArtifactGenerationInput] = []
+
+    async def generate(self, value: ArtifactGenerationInput, /) -> ExperienceContent:
+        self.inputs.append(value)
         return ExperienceContent(
             situation="The public OpenAPI contract changes.",
             action="Regenerate checked-in clients and run contract tests.",
@@ -75,9 +80,10 @@ def test_http_sdk_generates_reviewed_experience_and_managed_skill_candidates(
             experience_auto_approve_scopes=(scope,) if auto_experience else (),
             skill_auto_approve_scopes=(scope,) if auto_skill else (),
         )
+        experience_generator = _ExperienceGenerator()
         async with open_builtin_runtime(
             BuiltinConfig(database=database, runtime=settings),
-            experience_generator=_ExperienceGenerator(),
+            experience_generator=experience_generator,
             skill_generator=_SkillGenerator(),
         ) as runtime:
             app = create_app(application=cast(ServerApplication, runtime))
@@ -87,11 +93,12 @@ def test_http_sdk_generates_reviewed_experience_and_managed_skill_candidates(
             ) as transport:
                 client = PowerContextClient("http://testserver", http_client=transport, trust_transport_security=True)
                 scope_id = (await client.get_default_scope()).scope_id
+                content = "Verified observation. " * 4_000 + "The final check passed."
                 captured = await client.capture_content_source(
                     CaptureContentSourceRequest(
                         scope_id=scope_id,
                         source_id="task-1",
-                        content="The contract checks passed.",
+                        content=content,
                     )
                 )
                 generated_experience = await client.generate_experience(
@@ -103,6 +110,8 @@ def test_http_sdk_generates_reviewed_experience_and_managed_skill_candidates(
                 )
                 assert generated_experience.status == ("approved" if auto_experience else "pending")
                 assert generated_experience.candidate is not None
+                assert generated_experience.candidate.source_refs == [captured.source]
+                assert json.loads(experience_generator.inputs[0].evidence[0].content)["content"] == content
                 approved_experience = await client.approve_candidate(
                     ApproveCandidateRequest(
                         scope_id=scope_id,

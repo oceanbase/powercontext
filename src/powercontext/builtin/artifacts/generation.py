@@ -22,7 +22,6 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 MAX_GENERATION_EVIDENCE = 32
-MAX_GENERATION_EVIDENCE_CHARS = 64_000
 
 
 def require_candidate_citations(schema: dict[str, Any]) -> None:
@@ -42,13 +41,13 @@ class GenerationEvidenceKind(StrEnum):
 class GenerationEvidence(BaseModel):
     """One exact evidence projection.
 
-    Evidence that does not fit the contract bound is rejected before generation
-    instead of being shortened, so a Candidate never reflects partial evidence.
+    Evidence is preserved in full; the complete model request must fit its
+    inference budget instead of being shortened to fit a character bound.
     """
 
     evidence_id: str
     kind: GenerationEvidenceKind
-    content: str = Field(min_length=1, max_length=MAX_GENERATION_EVIDENCE_CHARS)
+    content: str = Field(min_length=1)
 
 
 class ArtifactGenerationInput(BaseModel):
@@ -60,7 +59,6 @@ class ArtifactGenerationInput(BaseModel):
 
 __all__ = [
     "MAX_GENERATION_EVIDENCE",
-    "MAX_GENERATION_EVIDENCE_CHARS",
     "ArtifactGenerationInput",
     "GenerationEvidence",
     "GenerationEvidenceKind",

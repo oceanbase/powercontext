@@ -38,6 +38,8 @@ powercontext experience generate \
   --reason "Extract a reusable lesson from the completed task."
 ```
 
+Selected Source and Artifact evidence is serialized in full, without a 64,000-character cap per item. The complete model request must fit the configured token budget; otherwise generation is rejected before dispatch, without shortening or dropping evidence or creating a Candidate.
+
 Repeat `--source-ref` or `--artifact-ref` when the proposal needs more evidence. The response is one of:
 
 - `status: approved`, with the new revision published under the Scope configuration;

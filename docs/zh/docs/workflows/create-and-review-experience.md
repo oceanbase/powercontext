@@ -42,6 +42,8 @@ powercontext experience generate \
   --reason "从已完成任务中提取可复用经验。"
 ```
 
+选中的 Source 和 Artifact 证据会完整序列化，不设单条 64,000 字符上限。完整模型请求必须符合配置的令牌预算；否则生成会在发送请求前被拒绝，不截短、不丢弃证据，也不创建 Candidate。
+
 Proposal 需要更多证据时，可以重复使用 `--source-ref` 或 `--artifact-ref`。响应有以下结果：
 
 - `status: approved`，表示 Scope 配置已自动批准新版本；

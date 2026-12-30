@@ -15,14 +15,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import cast
 
 import pytest
 
+from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.experience import ExperienceContent
-from powercontext.builtin.artifacts.generation import MAX_GENERATION_EVIDENCE_CHARS, ArtifactGenerationInput
+from powercontext.builtin.artifacts.generation import ArtifactGenerationInput
 from powercontext.builtin.artifacts.skill import SkillContent
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.review import InvalidCandidateError
@@ -353,30 +354,65 @@ def test_managed_skill_generation_enforces_origin_specific_lineage() -> None:
     asyncio.run(scenario())
 
 
-def test_oversized_explicit_generation_evidence_never_becomes_a_candidate() -> None:
+@pytest.mark.parametrize("family", ["experience", "skill"])
+@pytest.mark.parametrize(
+    "content",
+    ["x" * 64_000, "x" * 64_001, "Verified observation. " * 4_000, "已验证的观察。" * 10_000],
+    ids=["serialized-overhead", "former-boundary", "english", "chinese"],
+)
+def test_explicit_generation_preserves_large_source_evidence(family, content) -> None:
+    async def scenario() -> None:
+        experience_generator = _ExperienceGenerator(_experience())
+        skill_generator = _SkillGenerator(_skill())
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()),
+            experience_generator=experience_generator,
+            skill_generator=skill_generator,
+        ) as runtime:
+            scope_id = await _create_scope(runtime)
+            captured = await runtime.sources.for_scope(scope_id).capture(
+                CaptureSource(source_id="huge", content=content, metadata={"kind": "task-outcome"})
+            )
+
+            if family == "experience":
+                result = await runtime.experience.for_scope(scope_id).generate(
+                    GenerateExperienceRequest(sources=(captured.source_ref,))
+                )
+                generator = experience_generator
+            else:
+                result = await runtime.skill.for_scope(scope_id).generate(
+                    GenerateSkillRequest(origin=SkillGenerationOrigin.SOURCE, sources=(captured.source_ref,))
+                )
+                generator = skill_generator
+
+            assert result.candidate is not None
+            assert result.candidate.sources == (captured.source_ref,)
+            assert json.loads(generator.inputs[0].evidence[0].content)["content"] == content
+            inbox = await runtime.review.for_scope(scope_id).list(ListCandidatesRequest())
+            assert inbox.candidates == (result.candidate,)
+
+    asyncio.run(scenario())
+
+
+def test_experience_generation_preserves_large_artifact_evidence() -> None:
     async def scenario() -> None:
         generator = _ExperienceGenerator(_experience())
         async with open_builtin_runtime(
-            BuiltinConfig(database=SQLiteConfig()),
-            experience_generator=generator,
+            BuiltinConfig(database=SQLiteConfig()), experience_generator=generator
         ) as runtime:
             scope_id = await _create_scope(runtime)
-            oversized = "x" * (MAX_GENERATION_EVIDENCE_CHARS + 1)
-            captured = await runtime.sources.for_scope(scope_id).capture(
-                CaptureSource(source_id="huge", content=oversized, metadata={})
+            content = "Verified observation. " * 4_000
+            artifact = await runtime.records.for_scope(scope_id).create_artifact(
+                "profile", ArtifactWrite(content={"content": content})
             )
+            ref = ArtifactRef(family="profile", artifact_id=artifact.artifact_id, revision=artifact.revision)
 
-            with pytest.raises(InferenceBudgetExceededError) as rejected:
-                await runtime.experience.for_scope(scope_id).generate(
-                    GenerateExperienceRequest(sources=(captured.source_ref,))
-                )
+            result = await runtime.experience.for_scope(scope_id).generate(GenerateExperienceRequest(artifacts=(ref,)))
 
-            decision = rejected.value.decision
-            assert decision.operation == "experience.generate"
-            assert decision.dimension == "input_bytes"
-            assert decision.unit == "characters"
-            assert generator.inputs == []
+            assert result.candidate is not None
+            assert result.candidate.artifacts == (ref,)
+            assert json.loads(generator.inputs[0].evidence[0].content)["content"]["content"] == content + "\n"
             inbox = await runtime.review.for_scope(scope_id).list(ListCandidatesRequest())
-            assert inbox.candidates == ()
+            assert inbox.candidates == (result.candidate,)
 
     asyncio.run(scenario())
