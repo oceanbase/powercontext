@@ -213,6 +213,8 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["evaluation/memory/locomo/tests/test_locomo_benchmark.py"], {"evaluation"}),
         (["evaluation/memory/write_gate/tests/test_memory_write_gate_evaluation.py"], {"evaluation"}),
         (["tests/e2e/real_experience_skill/harness.py"], {"tests", "evaluation"}),
+        (["examples/systemone/adapter.py"], {"tests", "evaluation"}),
+        (["examples/systemone/laya.py"], {"tests", "evaluation"}),
     ],
 )
 def test_pr_selects_affected_suites(paths: list[str], expected: set[str]) -> None:

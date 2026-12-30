@@ -81,6 +81,7 @@ tests = [
 ]
 evaluation = [
   "evaluation/**", "plugins/knowledge-base/**",
+  "examples/systemone/adapter.py", "examples/systemone/laya.py",
   "scripts/integration_guidance*", "scripts/evaluate_integration_guidance.py", "integrations/agent-plugin/**",
   "tests/e2e/dream_support.py", "tests/e2e/rfc2086_real_acceptance.py", "tests/e2e/server_startup.py",
   "tests/e2e/real_experience_skill/harness.py", "tests/e2e/topic_memory_product/**",
