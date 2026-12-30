@@ -609,6 +609,71 @@ def test_invocation_without_the_claim_cannot_commit(tmp_path):
     asyncio.run(scenario())
 
 
+def test_dream_admitted_during_worker_execution_preserves_failure_backoff(tmp_path):
+    from powercontext.builtin.dream.models import CreateDreamRunRequest
+    from powercontext.builtin.persistence.processing_intents import FailureReport
+    from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
+    from powercontext.builtin.runtime.processing_schedule import next_attempt_at
+    from tests.builtin.runtime.test_processing_scheduler import _Launcher, _ObservedIntents, _wait
+
+    async def fail(_assignment):
+        raise RuntimeError("worker-failed")
+
+    async def scenario():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'dream-failure.db'}"))
+        async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
+            contexts, assignment = await prepare(profile, "memory")
+            await process_family_invocation(contexts, assignment, config=config)
+            target = (await contexts.atomic_memory.for_scope(assignment.scope_id).list()).items[0].ref
+            intents = _ObservedIntents()
+            async with profile.database.transaction() as connection:
+                await intents.request(connection, assignment.scope_id, assignment.binding_name)
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={assignment.scope_id: gate}, on_work=fail)
+            binding = ArtifactProcessingBinding(assignment.binding_name, "memory", launcher, max_workers=1)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(binding,),
+                intents=intents,
+                lease_mode="single-process",
+                scan_interval_seconds=0.01,
+                pop_interval_seconds=0.01,
+                retry_base_seconds=3600,
+                retry_cap_seconds=3600,
+            ) as supervisor:
+                await _wait(lambda: len(launcher.assignments) == 1)
+                work = launcher.assignments[0]
+                service = contexts.dream(
+                    ProfileGenerator(),
+                    budget=config.runtime.dream_budget,
+                    max_pending_per_scope=32,
+                    operations=("revise_memory",),
+                )
+                run = await service.create(
+                    assignment.scope_id,
+                    "runtime",
+                    CreateDreamRunRequest(
+                        operation="revise_memory", target=target, artifacts=(target,), idempotency_key="during-worker"
+                    ),
+                )
+                assert not run.terminal
+                gate.set()
+                await _wait(lambda: supervisor.family_status["memory"]["failed"] == 1)
+                await intents.more_request_scans()
+                async with profile.database.transaction() as connection:
+                    row = await intents.schedule(connection, assignment.scope_id, assignment.binding_name)
+                assert row is not None and isinstance(row.report, FailureReport)
+                assert row.report.failures == 1
+                assert row.report.request_generation == work.claimed_request_generation
+                assert row.claim_token is row.claim_expires_at is None
+                assert row.requested_generation > row.report.request_generation
+                assert next_attempt_at(row.report, assignment.scope_id) > row.report.failed_at
+                assert len(launcher.assignments) == 1
+                assert supervisor.family_status["memory"]["retry_wait"] == 1
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("source_blocked", [False, True])
 def test_memory_dream_fairness_after_restart_only_yields_to_runnable_sources(tmp_path, source_blocked):
     from sqlalchemy import update

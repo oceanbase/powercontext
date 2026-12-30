@@ -211,6 +211,72 @@ def test_markers_follow_the_counters_through_every_write_and_drive_discovery() -
     asyncio.run(scenario())
 
 
+def test_automatic_page_rechecks_counters_without_replacing_claims_or_replaying_accepted_work() -> None:
+    async def scenario() -> None:
+        intents, states = ArtifactProcessingIntentRepository(), ArtifactProcessingBindingStateRepository()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            for scope in ("fresh", "claimed", "finished", "pending"):
+                await intents.mark_dirty(connection, scope, BINDING)
+            await intents.mark_dirty(connection, "fresh", "another-binding")
+            scan = await states.start_scan(connection, BINDING)
+            page = await intents.scan(connection, BINDING, dirty_only=True)
+            scopes = tuple(row.scope_id for row in page)
+
+            # Another node can accept or finish work after the initial page read.
+            for scope in ("claimed", "finished", "pending"):
+                await intents.request(connection, scope, BINDING)
+            await intents.request(connection, "pending", BINDING)
+            await intents.schedule(connection, "claimed", BINDING, for_update=True)
+            expires_at = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+            await intents.claim(connection, "claimed", BINDING, "holder", expires_at)
+            await intents.acknowledge(connection, "finished", BINDING, 1, clean_generation=1)
+            await intents.admit_many(connection, scopes, BINDING, scan.scan_generation)
+            claimed = await intents.require_claim(connection, "claimed", BINDING, "holder")
+            assert claimed.requested_generation == 1
+            assert [(r.scope_id, r.requested_generation) for r in await intents.scan_schedule(connection, BINDING)] == [
+                ("fresh", 1),
+                ("claimed", 1),
+                ("pending", 2),
+            ]
+            assert all(
+                r.last_auto_scan_generation == scan.scan_generation for r in await intents.scan(connection, BINDING)
+            )
+            assert not await intents.scan_schedule(connection, "another-binding")
+
+            # A repeated page cannot re-request already acknowledged but still dirty input.
+            await intents.acknowledge(connection, "fresh", BINDING, 1)
+            await intents.admit_many(connection, scopes, BINDING, scan.scan_generation)
+            assert [r.scope_id for r in await intents.scan_schedule(connection, BINDING)] == ["claimed", "pending"]
+
+    asyncio.run(scenario())
+
+
+def test_automatic_page_rejects_stale_scans_and_out_of_range_members_before_admitting_any() -> None:
+    async def scenario() -> None:
+        intents, states = ArtifactProcessingIntentRepository(), ArtifactProcessingBindingStateRepository()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            original = await intents.mark_dirty(connection, "early", BINDING)
+            scan = await states.start_scan(connection, BINDING)
+            await intents.mark_dirty(connection, "late", BINDING)
+            for invalid in ("late", "absent"):
+                with pytest.raises(InvalidRepositoryArgumentError):
+                    await intents.admit_many(connection, ("early", invalid), BINDING, scan.scan_generation)
+            await states.finish_scan(connection, BINDING)
+            await states.start_scan(connection, BINDING)
+            with pytest.raises(InvalidRepositoryArgumentError):
+                await intents.admit_many(connection, ("early", "late"), BINDING, scan.scan_generation)
+            assert await intents.load(connection, "early", BINDING) == original
+            assert not await intents.scan_schedule(connection, BINDING)
+
+    asyncio.run(scenario())
+
+
 def test_resumed_scan_deduplicates_completed_front_pages_and_freezes_upper_bound() -> None:
     async def scenario() -> None:
         intents, states = ArtifactProcessingIntentRepository(), ArtifactProcessingBindingStateRepository()
@@ -378,6 +444,56 @@ def _failure(failures: int, generation: int, worker_id: str) -> FailureReport:
         stage="worker",
         worker_id=worker_id,
     )
+
+
+@pytest.mark.parametrize("retained_failure", [False, True], ids=["no-report", "retained-failure"])
+@pytest.mark.parametrize("lift_during_claim", [False, True], ids=["unchanged", "lifted"])
+def test_valid_claim_failure_keeps_its_count_and_backoff(retained_failure: bool, lift_during_claim: bool) -> None:
+    from powercontext.builtin.runtime.processing_schedule import next_attempt_at
+
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        expires = datetime(2026, 1, 1, 13, tzinfo=UTC).replace(tzinfo=None)
+        async with SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile:
+            async with profile.database.transaction() as connection:
+                first = await intents.request(connection, "a", BINDING)
+                previous = _failure(3, first.requested_generation, "previous") if retained_failure else None
+                if previous is not None:
+                    await intents.claim(connection, "a", BINDING, "previous", expires)
+                    await intents.release(connection, "a", BINDING, "previous", report=previous)
+                await intents.claim(connection, "a", BINDING, "worker", expires)
+                claimed = await intents.schedule(connection, "a", BINDING)
+                assert claimed is not None
+            # Dream admission and Worker completion commit in separate transactions.
+            if lift_during_claim:
+                async with profile.database.transaction() as connection:
+                    await intents.lift_block(connection, "a", BINDING)
+                    await intents.request(connection, "a", BINDING)
+            failure = _failure(1 if previous is None else previous.failures + 1, first.requested_generation, "worker")
+            failure = failure.model_copy(
+                update={"failed_at": datetime(2026, 1, 1, 12, 30, tzinfo=UTC).replace(tzinfo=None)}
+            )
+            async with profile.database.transaction() as connection:
+                await intents.release(
+                    connection,
+                    "a",
+                    BINDING,
+                    "worker",
+                    report=failure,
+                    claimed_report_generation=claimed.report_generation,
+                )
+            async with profile.database.transaction() as connection:
+                stored = await intents.schedule(connection, "a", BINDING)
+                assert stored is not None
+                assert isinstance(stored.report, FailureReport)
+                assert stored.report == failure
+                assert stored.claim_token is stored.claim_expires_at is None
+                assert stored.handled_generation < stored.requested_generation
+                assert next_attempt_at(stored.report, "a") > failure.failed_at
+                if previous is not None:
+                    assert next_attempt_at(stored.report, "a") > next_attempt_at(previous, "a")
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("retained_failure", [False, True], ids=["no-report", "retained-failure"])

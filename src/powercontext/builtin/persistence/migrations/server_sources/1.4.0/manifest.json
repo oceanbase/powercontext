@@ -78,7 +78,7 @@
   ],
   "gateway_state": {
     "revision": "000",
-    "sqlite_fingerprint": "6601b4c16ca1530d10ea7793869830e7259354936e7e8708c651d2ca531c089e"
+    "sqlite_fingerprint": "265ed8cf01ddb92be787a98fb05d6c0aeb4c8af3044b17b59fc903d455a18112"
   },
   "sqlite_baselines": {
     "374ad3217e4dc286c3942708da52cc8262e30581e2b836bedd0c4e693f1b75bc": "r1400"
@@ -133,7 +133,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "6ca4f92c421a3afcc08b4a75234e203bf54f37635ad86d5a64a7b6a637c9e316"
+      "107fa266966c9c0c722fece674d682c4b143a696759f26a8b5ceee119aaae685"
     ]
   },
   "affected_objects": [

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Register Dream history, Atomic Memory recovery, optional Gateway and vector backfill state."""
+"""Register Dream, access indexes, Atomic Memory recovery, optional Gateway and vector backfill state."""
 
 import json
 from pathlib import Path
