@@ -1,0 +1,30 @@
+tests/test_database_migration_cli.py
+  s_0775e71aa8f89c::t_43fb8ecd984c7a 30,118-121
+tests/e2e/test_source_citation_locators.py
+  s_0775e71aa8f89c::t_43fb8ecd984c7a 98,102
+tests/builtin/runtime/test_processing_consumption.py
+  s_0775e71aa8f89c::t_43fb8ecd984c7a 103-108,933,1613-1615
+tests/e2e/test_managed_worker_startup.py
+  s_0775e71aa8f89c::t_43fb8ecd984c7a 214,218-223,225,227-232,236
+tests/test_service_maintenance.py
+  s_0775e71aa8f89c::t_43fb8ecd984c7a 54-55,59-60,131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "5e0f46a66506a015207a4b3e0822532efe27e352",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_43fb8ecd984c7a": 23
+  }
+}
