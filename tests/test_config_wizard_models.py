@@ -278,6 +278,36 @@ def test_openrouter_uses_a_runtime_supported_adapter_for_workload_overrides() ->
     assert updates[PREFIX + "GENERATION_BASE_URL"] == "https://openrouter.ai/api/v1"
 
 
+def test_atlascloud_is_a_generation_only_openai_chat_provider() -> None:
+    ui = Answers("atlascloud", "", "deepseek-ai/deepseek-v4-flash", "atlas-key")
+
+    updates = collect_models(ui, {}, generation=True, embedding=False)
+
+    assert updates[PREFIX + "GENERATION_MODEL"] == "openai-chat:deepseek-ai/deepseek-v4-flash"
+    assert updates[PREFIX + "GENERATION_BASE_URL"] == "https://api.atlascloud.ai/v1"
+    assert json.loads(updates[PREFIX + "GENERATION_HEADERS"] or "") == {"Authorization": "Bearer atlas-key"}
+
+
+def test_atlascloud_generation_connection_is_not_reused_for_embedding() -> None:
+    ui = Answers(
+        "atlascloud",
+        "",
+        "deepseek-ai/deepseek-v4-flash",
+        "atlas-key",
+        "bailian",
+        "",
+        "text-embedding-v4",
+        "embedding-key",
+    )
+
+    updates = collect_models(ui, {}, generation=True, embedding=True)
+
+    assert updates[PREFIX + "GENERATION_BASE_URL"] == "https://api.atlascloud.ai/v1"
+    assert updates[PREFIX + "EMBEDDING_BASE_URL"] == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    assert json.loads(updates[PREFIX + "EMBEDDING_HEADERS"] or "") == {"Authorization": "Bearer embedding-key"}
+    assert not any("same API" in prompt for prompt in ui.prompts)
+
+
 def test_custom_service_collects_protocol_in_addition_to_endpoint_model_and_key() -> None:
     ui = Answers("custom", "openai-responses", "https://custom.example/v1", "custom-model", "custom-key")
 

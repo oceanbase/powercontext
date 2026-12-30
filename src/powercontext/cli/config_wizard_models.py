@@ -43,6 +43,7 @@ class _Provider:
     endpoint: str
     generation_model: str
     embedding_model: str = ""
+    generation_only: bool = False
 
 
 _PROVIDERS = (
@@ -90,6 +91,15 @@ _PROVIDERS = (
         "deepseek/deepseek-v4-pro",
         "qwen/qwen3-embedding-4b",
     ),
+    _Provider(
+        "atlascloud",
+        "Atlas Cloud",
+        "Atlas Cloud",
+        "openai-chat",
+        "https://api.atlascloud.ai/v1",
+        "deepseek-ai/deepseek-v4-flash",
+        generation_only=True,
+    ),
     _Provider("custom", "Custom API-compatible service", "自定义 API 兼容服务", "", "", ""),
 )
 _PROVIDER_BY_ID = {provider.identifier: provider for provider in _PROVIDERS}
@@ -101,6 +111,7 @@ class _Connection:
     endpoint: str
     headers: str
     embedding_default: str = ""
+    embedding_supported: bool = True
 
 
 def collect_models(
@@ -155,6 +166,7 @@ def _collect_role(
         role == "EMBEDDING"
         and shared is not None
         and shared.protocol != "anthropic"
+        and shared.embedding_supported
         and ui.confirm(
             "Reuse the same API address and API key as Generation for Embedding? "
             "Choose No to configure a separate Embedding model.",
@@ -178,7 +190,11 @@ def _collect_role(
 
 def _new_connection(ui: WizardUI, role: str) -> tuple[_Connection, str]:
     en, zh = _LABELS[role]
-    providers = [provider for provider in _PROVIDERS if role != "EMBEDDING" or provider.identifier != "anthropic"]
+    providers = [
+        provider
+        for provider in _PROVIDERS
+        if role != "EMBEDDING" or (provider.identifier != "anthropic" and not provider.generation_only)
+    ]
     identifier = ui.search(
         f"{en} service",
         f"{zh}服务商",
@@ -201,6 +217,13 @@ def _new_connection(ui: WizardUI, role: str) -> tuple[_Connection, str]:
             "The default is Bailian's China standard API endpoint. Change it for another region or plan.",
             "默认地址是百炼中国区标准 API；其他地域或套餐请改为对应地址。",
         )
+    if identifier == "atlascloud":
+        ui.say(
+            "Create an API key at https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=powercontext. "
+            "Atlas Cloud is offered for Generation only.",
+            "请在 https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=powercontext 创建 API Key。"
+            "Atlas Cloud 仅用于后台整理模型。",
+        )
     ui.say(
         "Use API service credentials; a ChatGPT or Claude subscription is not an API key. No model request is sent here.",
         "请使用模型 API 服务凭据；ChatGPT 或 Claude 订阅不是 API Key。本步骤不会调用模型。",
@@ -214,7 +237,13 @@ def _new_connection(ui: WizardUI, role: str) -> tuple[_Connection, str]:
     )
     key = _api_key(ui)
     headers = {"x-api-key": key} if protocol == "anthropic" else {"Authorization": "Bearer " + key}
-    return _Connection(protocol, endpoint, json.dumps(headers, ensure_ascii=False), provider.embedding_model), model
+    return _Connection(
+        protocol,
+        endpoint,
+        json.dumps(headers, ensure_ascii=False),
+        provider.embedding_model,
+        not provider.generation_only,
+    ), model
 
 
 def _endpoint(ui: WizardUI, default: str) -> str:

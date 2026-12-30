@@ -181,6 +181,7 @@ _MODEL_ENVIRONMENT_HINTS: dict[str, tuple[str, ...]] = {
     "openai-chat": ("OPENAI_BASE_URL", "OPENAI_API_KEY"),
     "anthropic": ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"),
     "openrouter": ("OPENROUTER_API_KEY",),
+    "atlascloud": ("ATLASCLOUD_API_KEY",),
 }
 
 _BASE_ENVIRONMENT: dict[str, str] = {
