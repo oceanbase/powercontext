@@ -149,9 +149,9 @@ A new Artifact family consuming Content reuses the consuming Scope's window read
 
 Add `processing_enabled` to `pc_scopes`. Creation defaults to `true`. Updates use `expected_version` and preserve the current value when omitted. Reads and recovery preserve this setting. Global configuration and family policies still apply when enabled.
 
-With `false`, storage, reads, one-time sharing, incoming and outgoing subscriptions, manual Artifact writes, and reads of existing Artifacts remain available. Automatic scheduling, startup backlog discovery, explicit generation, and flush skip or reject Source-driven processing without marking it successful or advancing cursors.
+With `false`, storage, reads, one-time sharing, incoming and outgoing subscriptions, and manual Artifact writes remain available. Startup reconciliation records pending work even for paused Scopes, including after a portable restore. Automatic scheduling, explicit generation, and flush cannot process Sources or advance cursors until reenabled.
 
-When Dream and Source processing share a queue, the worker checks the request at the front before starting an attempt. While Source processing is paused, a Dream that selects only existing Artifacts can run without advancing the Source cursor. A Dream that selects Sources directly stays queued until processing resumes, without spending an attempt.
+The worker checks each Dream before starting an attempt, including Skill, Handoff, and Prompt Dreams. When processing is paused, a Dream that selects Sources directly stays queued without spending an attempt. A Dream that selects only existing Artifacts can still run. Reviewers can approve an existing Candidate if its inputs remain available. A Profile decision that advances the Source cursor must wait for processing to resume.
 
 Serialize processing admission, commits, and switch changes against the Scope version. If disabling wins, discard in-flight output and retain pending work. Committed results remain, and already dispatched model requests may still run. Reenabling resumes from existing cursors and dirty intents without redelivery.
 
@@ -214,7 +214,7 @@ On first subscription, omitted `rule` and `expected_revision` mean `all` and `0`
 | Change the rule | End the old revision at H and start the new one after H. Drain the old interval first |
 | Stop voluntarily | End the old revision at H and add a `stopped` revision recording the empty interval `(H, H]`. Drain the old interval while authorized. The worker never scans the stop revision |
 
-Compare retries by the same principal for the same Scope pair after applying defaults. If the current revision still represents that change, return its original boundary and retain its grant and watermark. For example, stopping revision 7 makes 8 current. A late initial subscription or update returns `failed/revision_conflict` for that target. Resubscribing requires 8. A stale stop returns HTTP 409 and cannot stop a new subscription.
+Compare retries by the same principal for the same Scope pair after applying defaults. If the current revision still represents that change, return its original boundary and retain its grant and watermark. For example, stopping revision 7 makes 8 current. A late initial subscription or update returns `failed/revision_conflict` for that target. Resubscribing requires 8. A stale stop returns HTTP 409 and cannot stop a new subscription. A missing Scope pair returns the same conflict to avoid disclosing the other Scope’s existence.
 
 The worker scans the internal journal in origin order after the watermark, bounded by the revision interval and the current scan ceiling. Public lists hide unavailable material and cannot drive distribution.
 
@@ -237,6 +237,8 @@ With access control enforced, an application calling `POST /v1/source-subscripti
 - **After delivery**, anyone with `scope.read` on the consuming Scope can read the full body and metadata through the reference. They need no access to the originating Scope and gain no access to other originals there. Processing, commit, and review follow the consuming Scope’s permissions and still verify the original state and evidence, without rechecking the delivery grant.
 
 The application verifies group membership and can call `stop` for a departing member’s consuming Scope. Revoking a shared role binding affects all subscription revisions that depend on it. Neither `subject_id` nor the distribution marker confers access. Deployments with access control disabled retain the trust boundary of their environment and do not provide per-member revocation. Deployment or authorization mode changes must never silently adopt old subscription grants.
+
+If an application publishes for the group, revoking Lin’s viewer role on the group does not stop the application’s deliveries. To stop pending deliveries to Lin, revoke the publisher’s contribution binding on Lin’s Scope. Revoking the publisher’s group binding can affect every subscriber using it. Previously delivered references still follow the receiving Scope’s read permissions.
 
 Suppose the group journal reaches 110. Lin’s subscription has examined through 101 and delivered M1. Consider each event independently.
 
@@ -292,6 +294,8 @@ The application writes a confirmed SourceRef from the same originating Scope int
 
 Count the predecessor against the same window's item, text, and model budgets. Deduplicate by original identity without recursion, automatic sharing, or new journal entries. With no eligible predecessor or insufficient budget, infer no commitment from an isolated “yes”. Retry temporary failures or corruption. Follow existing family rules for progress without a conclusion. A late predecessor never triggers replay of a consumed window.
 
+Suppose a group discusses a Friday deadline, proposes Wednesday development and Thursday testing, then says “Agreed, @Lin.” If only the last message matches `related`, Lin receives only that message. When all three messages are suitable for Lin, capture the decision as one Source and tag Lin on it. For separate messages, deliver the proposal first and link the reply to it with `context_ref`. The worker never browses the group for extra context.
+
 ## Commit, review, and concurrent purge
 
 An [Atomic Memory recheck](https://github.com/oceanbase/powercontext/blob/95e8664fcb365a2958b52670d6a3ffa39f304c29/src/powercontext/builtin/artifacts/atomic_memory/one_pass.py#L302) can cite other evidence from the initial window. Before each model call, revalidate every Source the turn will send or reuse, including conversation history and explicit predecessors. If any original has been purged, discard the old conversation and gather evidence again from the original cursor. Hold no locks during model calls.
@@ -306,6 +310,8 @@ Suppose the model saw predecessor Q and reply R but the candidate cites only R. 
 
 Purge clears only the original body, retaining identity, digest, and body-free Definition and declaration evidence. Reject purge through a reference. If purge commits first, subsequent delivery fails. If delivery commits first, the reference then becomes unavailable. Retried writes cannot resurrect tombstones. Use the reverse index to notify affected Scopes. Notifications cannot replace commit-time checks.
 
+A committed Handoff remains readable. Continuation marks only the affected citations as `unavailable_evidence`. A hint that depends on unavailable evidence returns `empty`.
+
 Evidence capture, [batch verification](https://github.com/oceanbase/powercontext/blob/95e8664fcb365a2958b52670d6a3ffa39f304c29/src/powercontext/builtin/persistence/atomic_memory_evidence.py#L302), and rebuild follow the same resolution rules. A batch may reuse material by complete original identity. Each Artifact revision retains its own SourceRefs in the consuming Scope and its citation order. Read-only verification uses a consistent snapshot or an exclusive maintenance transaction without locking business rows. For a tombstone, report the body as purged and check only the historical binding. Verify all other evidence normally. Missing or corrupt records remain errors.
 
 ## Retention, migration, and recovery
@@ -314,7 +320,7 @@ The first release clears bodies only through purge, retaining the original ident
 
 Any future physical deletion operation must reject deletion with `source_in_use` while an original or tombstone is still referenced, or while the Scope being deleted owns referenced originals or has associated subscriptions. Cleanup of a consuming Scope must first handle its subscriptions, references, evidence, and processing progress while retaining originals in other Scopes.
 
-Existing `pc_sources` rows have null origin columns and `origin_key`. Existing bodies, SourceRefs, journal positions, and historical evidence remain unchanged. At implementation, follow the [migration guide](../docs/operate/database-migrations.md) and fold changes into unpublished cumulative revision `000`. Update SQL, snapshots, native recovery layouts, and registrations together. Upgrade all read, write, evidence, and recovery paths before enabling sharing. Once references or tombstones exist, neither mix old readers nor downgrade directly.
+Existing `pc_sources` rows have null origin columns and `origin_key`. Existing bodies, SourceRefs, journal positions, and historical evidence remain unchanged. At implementation, follow the [migration guide](../docs/operate/database-migrations.md) and fold changes into unpublished cumulative revision `000`. Update SQL, snapshots, native recovery layouts, and registrations together. Upgrade all read, write, evidence, and recovery paths before enabling sharing. Once references or tombstones exist, neither mix old readers nor downgrade directly. Upgrade strict clients with the Server even when sharing is unused. Scope responses include `processing_enabled` and Source responses include storage information.
 
 [Recovery bundles](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/portability/bundle.py) must include all dependencies. Restore Scopes, processing settings, originals, and tombstones first. Then restore references, evidence, candidate inputs, original journal positions, heads, processing cursors, and subscription revisions and watermarks. Preserve undrained origin intervals and revalidate subscription grants before resuming delivery. Delivered references follow the restored consuming Scope’s permissions. Never redeliver to allocate new positions. In the first release, reject single-Scope imports or exports with missing dependencies and Scope renames affecting shared identities before writing.
 
