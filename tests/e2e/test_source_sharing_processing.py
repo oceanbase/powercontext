@@ -55,11 +55,11 @@ async def _set_processing(runtime, scope, enabled):
     )
 
 
-async def _shared(runtime, origin, target, name, text, *, previous=None):
+async def _shared(runtime, origin, target, name, text, *, previous=None, subject_id="lin"):
     metadata = {} if previous is None else {"context_ref": {"source_type": "content", "source_id": previous}}
     await runtime.sources.for_scope(origin).capture(CaptureSource(source_id=name, content=text, metadata=metadata))
     response = await runtime.source_sharing.subscribe(
-        origin, [{"scope_id": target, "subject_id": "lin", "purpose": "deliveries"}], source_id=name
+        origin, [{"scope_id": target, "subject_id": subject_id, "purpose": "deliveries"}], source_id=name
     )
     result = response["results"][0]
     assert result["status"] == "delivered"
@@ -547,6 +547,150 @@ def test_disabling_scope_during_generation_discards_the_output_even_if_immediate
             result = await runtime.profiles.flush(user)
             assert result.previous_cursor == 0 and result.current_cursor == 1
             assert result.artifact is not None and result.artifact.revision == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("other", ["group", "private"])
+def test_shared_task_completion_can_only_revise_atomic_memory_from_its_group(other):
+    from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
+    from powercontext.builtin.inference import character_token_estimator
+    from powercontext.builtin.runtime import RuntimeConfig
+    from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor, _RevisionReconciler
+
+    async def run():
+        reconciler = _RevisionReconciler()
+        pipeline = AtomicMemoryGenerationPipeline(
+            extractor=_RevisionExtractor(), reconciler=reconciler, estimator=character_token_estimator()
+        )
+        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(atomic_memory_related_mode="fts"))
+        async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            origin, user = await _scopes(runtime)
+            memory = runtime.atomic_memory.for_scope(user)
+            pending = "Lin's delivery report is pending."
+            completed = "Lin's delivery report is complete."
+            if other == "group":
+                group = await runtime.scopes.create(
+                    ScopeDraft(
+                        title="Other group", summary="Deliveries", idempotency_key="other", processing_enabled=False
+                    )
+                )
+                other_ref = await _shared(runtime, group.scope_id, user, "task", pending)
+            else:
+                receipt = await runtime.sources.for_scope(user).capture(
+                    CaptureSource(source_id="task", content=pending, metadata={})
+                )
+                other_ref = receipt.source_ref
+            task = await _shared(runtime, origin, user, "task", pending)
+            first = await memory.flush()
+            assert (first.previous_cursor, first.current_cursor, first.source_count) == (0, 2, 2)
+            assert [item.text for request in reconciler.requests for item in request.related] == []
+            before = {}
+            for item in (await memory.list()).items:
+                (source,) = item.artifact.lineage.sources
+                assert item.artifact.content.text == pending
+                before[source.source_id] = item
+            assert set(before) == {other_ref.source_id, task.source_id}
+            target, untouched = before[task.source_id], before[other_ref.source_id]
+
+            done = await _shared(runtime, origin, user, "done", completed)
+            second = await memory.flush()
+            assert (second.previous_cursor, second.current_cursor, second.source_count) == (2, 3, 1)
+            assert (await memory.cursor()).sequence == 3
+            writable = [
+                read.ref for request in reconciler.requests for item in request.related for read in item.original_refs
+            ]
+            assert writable and all(ref == target.ref for ref in writable)
+            updates = [request for request in reconciler.requests if request.related]
+            assert any(request.read_only_context == (pending,) for request in updates)
+            assert all(untouched.ref.artifact_id not in request.model_dump_json() for request in updates)
+            after = {item.ref.artifact_id: item for item in (await memory.list()).items}
+            assert set(after) == {target.ref.artifact_id, untouched.ref.artifact_id}
+            assert after[untouched.ref.artifact_id] == untouched
+            revised = after[target.ref.artifact_id]
+            assert revised.ref.revision == target.ref.revision + 1
+            assert revised.artifact.content.text == completed
+            assert [source.source_id for source in revised.artifact.lineage.sources] == [done.source_id]
+
+            if other == "private":
+                # A later private-only window still must not be able to consume the shared identity.
+                reconciler.requests.clear()
+                await runtime.sources.for_scope(user).capture(
+                    CaptureSource(source_id="private-done", content=completed, metadata={})
+                )
+                assert (await memory.flush()).current_cursor == 4
+                assert all(not request.read_only_context for request in reconciler.requests)
+                records = {item.ref.artifact_id: item for item in (await memory.list()).items}
+                assert records[target.ref.artifact_id] == revised
+                assert records[untouched.ref.artifact_id].ref.revision == untouched.ref.revision + 1
+
+    asyncio.run(run())
+
+
+def test_atomic_memory_uses_only_earlier_deliveries_for_the_same_group_and_subject_as_context():
+    from powercontext.builtin.artifacts.atomic_memory.extraction import (
+        AtomicMemoryExtractionOutput,
+        AtomicMemoryGenerationPipeline,
+    )
+    from powercontext.builtin.inference import GenerationResult, character_token_estimator
+    from powercontext.builtin.runtime import RuntimeConfig
+    from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor, _RevisionReconciler
+
+    requests = []
+
+    class Extractor(_RevisionExtractor):
+        async def generate(self, request, /):
+            requests.append(request.model_dump(mode="json"))
+            if not any(item["content"]["content"] == "Tests passed." for item in requests[-1]["evidence"]):
+                return GenerationResult(output=AtomicMemoryExtractionOutput())
+            return await super().generate(request)
+
+    async def run():
+        pipeline = AtomicMemoryGenerationPipeline(
+            extractor=Extractor(), reconciler=_RevisionReconciler(), estimator=character_token_estimator()
+        )
+        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(atomic_memory_related_mode="fts"))
+        async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+            assert (
+                runtime.scopes is not None and runtime.atomic_memory is not None and runtime.source_sharing is not None
+            )
+            origin, user = await _scopes(runtime)
+            group = runtime.sources.for_scope(origin)
+            memory = runtime.atomic_memory.for_scope(user)
+            other = await runtime.scopes.create(
+                ScopeDraft(title="Other group", summary="Other", idempotency_key="other")
+            )
+            earlier = ["Old issue.", "Release blocked.", "Patch ready.", "Please test.", "Check the release."]
+            roles = {"sender_id": "chen", "mention_ids": ["lin"], "reply_to_sender_id": "lin"}
+            history = {str(i): body for i, body in enumerate(earlier)}
+            history.update(skipped="Undelivered.", jo="For Jo.", done="Tests passed.", later="Later update.")
+            for name, body in history.items():
+                metadata = roles if name == "done" else {"sender_id": "lin"}
+                await group.capture(CaptureSource(source_id=name, content=body, metadata=metadata))
+
+            # Delivery order differs from the original conversation. The completion arrives last.
+            lin = {"scope_id": user, "subject_id": "lin"}
+            for name in ("0", "1", "3", "2", "4", "later"):
+                await runtime.source_sharing.subscribe(origin, [lin], source_id=name)
+            await runtime.source_sharing.subscribe(origin, [{**lin, "subject_id": "jo"}], source_id="jo")
+            await _shared(runtime, other.scope_id, user, "task", "Other release.")
+            await runtime.sources.for_scope(user).capture(
+                CaptureSource(source_id="note", content="Private note.", metadata={"sender_id": "lin"})
+            )
+            assert (await memory.flush()).current_cursor == 9
+            done = await runtime.source_sharing.subscribe(origin, [lin], source_id="done")
+            result = await memory.flush()
+            assert (result.previous_cursor, result.current_cursor, result.source_count) == (9, 10, 1)
+            (evidence,) = requests[-1]["evidence"]
+            assert evidence["source_ref"]["source_id"] == done["results"][0]["source_ref"]["source_id"]
+            ref = evidence["content"]["metadata"]["scope_reference"]
+            assert ref["represented_subject"] == "lin"
+            assert ref["roles"] == roles
+            assert ref["recent_context"] == [{"sender_id": "lin", "body": text} for text in earlier[-4:]]
+            (record,) = (await memory.list()).items
+            (source,) = record.artifact.lineage.sources
+            assert source.source_id == evidence["source_ref"]["source_id"]
 
     asyncio.run(run())
 

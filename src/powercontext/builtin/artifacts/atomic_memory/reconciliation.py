@@ -26,7 +26,12 @@ from pydantic.json_schema import SkipJsonSchema
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
-from powercontext.builtin.artifacts.atomic_memory.extraction import LANGUAGE_RULES, TIME_RULES, AtomicMemoryEvidence
+from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    LANGUAGE_RULES,
+    TIME_RULES,
+    AtomicMemoryEvidence,
+    atomic_origin_rule,
+)
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent, AtomicMemoryRead
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import (
@@ -127,6 +132,7 @@ class AtomicMemoryArtifactEvidence(BaseModel):
     source_chronology: SkipJsonSchema[tuple[dict[str, str | int | None], ...]] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    source_origins: SkipJsonSchema[frozenset[str | None]] = Field(default=frozenset({None}), exclude=True)
     chronology_refs: SkipJsonSchema[tuple[SourceRef, ...]] = Field(default=(), exclude=True)
 
 
@@ -140,8 +146,10 @@ class AtomicMemoryReconciliationInput(BaseModel):
     # related items change with each request and follow.
     evidence: tuple[AtomicMemoryReconciliationEvidence, ...]
     shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
+    origin_rule: SkipJsonSchema[str | None] = Field(default_factory=atomic_origin_rule, exclude_if=lambda v: v is None)
     proposal: AtomicMemoryComparisonItem
     related: tuple[AtomicMemoryComparisonItem, ...]
+    read_only_context: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude_if=lambda v: not v)
     backfill_rule: SkipJsonSchema[str | None] = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -205,6 +213,17 @@ class AtomicMemoryRevisionIdentityError(InvalidInferenceOutputError):
         )
 
 
+def evidence_origins(evidence: Iterable[AtomicMemoryReconciliationEvidence]) -> frozenset[str | None]:
+    """Only trusted recording and lineage metadata identify an origin. None denotes private evidence."""
+    origins: set[str | None] = set()
+    for item in evidence:
+        if isinstance(item, AtomicMemoryArtifactEvidence):
+            origins.update(item.source_origins)
+        else:
+            origins.add(item.origin_scope_id)
+    return frozenset(origins)
+
+
 @dataclass(frozen=True)
 class AtomicMemoryWorkingItem:
     """An unpublished final candidate or one coordinated set of published identities."""
@@ -217,6 +236,13 @@ class AtomicMemoryWorkingItem:
     artifacts: tuple[ArtifactRef, ...] = ()
     changed: bool = False
     retain: bool = True
+
+    @cached_property
+    def source_origins(self) -> frozenset[str | None]:
+        return evidence_origins(self.evidence)
+
+    def can_update(self, other: AtomicMemoryWorkingItem) -> bool:
+        return len(self.source_origins) == 1 and self.source_origins == other.source_origins
 
     @cached_property
     def lexical_terms_and_count(self) -> tuple[frozenset[str], int]:

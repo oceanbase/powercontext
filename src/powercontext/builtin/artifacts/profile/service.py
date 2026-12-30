@@ -22,7 +22,6 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime
-from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import uuid4
 
@@ -30,13 +29,16 @@ from pydantic import BaseModel
 from sqlalchemy import bindparam, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
+from typing_extensions import override
 
 from powercontext.builtin.artifacts.generation import (
     MAX_GENERATION_EVIDENCE,
+    SHARED_CONTEXT_TOKENS,
     SharedSourceGuide,
     SourceGuide,
     has_explicit_time,
     recorded_before,
+    shared_context_options,
     source_chronology,
 )
 from powercontext.builtin.artifacts.profile.models import (
@@ -53,13 +55,13 @@ from powercontext.builtin.artifacts.profile.models import (
     SourceWindow,
     normalize_profile_markdown,
 )
-from powercontext.builtin.inference.input_guard import recheck_model_retries
+from powercontext.builtin.inference.tokens import character_token_estimator
 from powercontext.builtin.persistence.artifacts import ArtifactRepository, with_artifact_content
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase, is_transaction_contention
 from powercontext.builtin.persistence.errors import GenerationConflictError, RepositoryNotFoundError
-from powercontext.builtin.persistence.generation_sources import check_processing_inputs, require_processing_enabled
+from powercontext.builtin.persistence.generation_sources import guard_generation, require_processing_enabled
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
@@ -104,6 +106,18 @@ class ProfileGenerator(Protocol):
     async def generate(self, value: ProfileGenerationInput, /) -> str | None: ...
 
 
+class _ProfileSourceGuide(SharedSourceGuide, frozen=True):
+    @property
+    @override
+    def rules(self) -> str:
+        return super().rules + (
+            " Assess claims independently. Keep explicit personal attributes, including current possessions."
+            " When a named speaker addresses the subject with 'your X', record that the subject has X, even if this"
+            " is the only personal fact. Omit the item's temporary location. A mention alone proves nothing."
+            " Skip individual tasks and project updates. Never infer occupation, skills or preferences from them."
+        )
+
+
 def _profile_prompt_refs():
     # Import locally because Prompt Definitions import the Profile generation contract.
     from powercontext.builtin.artifacts.prompt.service import current_prompt
@@ -116,7 +130,7 @@ async def _generate_within_budget(
     generator: ProfileGenerator,
     window: tuple[Any, ...],
     previous_content: str | None,
-    prepare: Callable[[tuple[Any, ...], int, bool], Awaitable[tuple[Any, ...]]] | None = None,
+    prepare: Callable[[tuple[Any, ...], int, bool, bool], Awaitable[tuple[Any, ...]]] | None = None,
     *,
     previous_shared: tuple[StoredSource, ...] = (),
     fully_shared: bool = False,
@@ -179,7 +193,7 @@ def _profile_guide(
             for number, line in enumerate(previous_content.splitlines(), 1)
             if line.strip() and (whole or line.strip() in newer)
         )
-    return SharedSourceGuide(
+    return _ProfileSourceGuide(
         ids=tuple(shared),
         previous_content_sources=history,
         older_recording_ids=older,
@@ -193,28 +207,48 @@ def _preserves_newer_facts(guide: SharedSourceGuide, previous: str, proposed: st
     return all(lines[number - 1].strip() in retained for number in guide.preserve_lines)
 
 
+def _profile_context(
+    primary: tuple[StoredSource, ...], inputs: tuple[StoredSource, ...], history: tuple[StoredSource, ...]
+) -> tuple[tuple[str, ...] | None, tuple[StoredSource, ...]]:
+    # Profile embeds JSON strings. Count their escaping in the outer request too.
+    estimator = character_token_estimator()
+    plain = tuple(row.value.model_dump_json() for row in inputs)
+    base = ProfileGenerationInput(previous_content=None, sources=plain)
+    limit = estimator.estimate(base.model_dump_json()) + SHARED_CONTEXT_TOKENS
+    for views, used in shared_context_options(primary, inputs, history):
+        sources = list(plain)
+        for index, row in enumerate(primary):
+            view = views.get(row.journal_position)
+            if view is not None and isinstance(row.value, ContentSource):
+                metadata = {**row.value.metadata, "scope_reference": view}
+                sources[index] = row.value.model_copy(update={"metadata": metadata}).model_dump_json()
+        request = ProfileGenerationInput(previous_content=None, sources=tuple(sources))
+        if estimator.estimate(request.model_dump_json()) <= limit:
+            return request.sources, used
+    return None, ()
+
+
 async def _generate_profile_prefix(generator, window, previous_content, prepare, previous_shared, fully_shared):
     from powercontext.builtin.inference import InferenceBudgetExceededError
 
     candidates = window
     supplement = True
+    enrich = True
     while True:
         eligible = tuple(item for item in candidates if is_generation_eligible(item.value))
         if not eligible:
             return (), candidates[-1].journal_position, None
-        inputs = eligible if prepare is None else await prepare(eligible, candidates[-1].journal_position, supplement)
+        if prepare is None:
+            inputs, projected, guard = eligible, None, nullcontext()
+        else:
+            inputs, projected, guard = await prepare(eligible, candidates[-1].journal_position, supplement, enrich)
         try:
-            guard = (
-                nullcontext()
-                if prepare is None
-                else recheck_model_retries(partial(prepare, inputs, candidates[-1].journal_position, False))
-            )
             guide = _profile_guide(inputs, previous_shared, len(eligible), previous_content, fully_shared)
-            with guard:
+            async with guard:
                 markdown = await generator.generate(
                     ProfileGenerationInput(
                         previous_content=previous_content,
-                        sources=tuple(item.value.model_dump_json() for item in inputs),
+                        sources=projected or tuple(item.value.model_dump_json() for item in inputs),
                         shared_sources=guide,
                     )
                 )
@@ -225,6 +259,9 @@ async def _generate_profile_prefix(generator, window, previous_content, prepare,
                 or error.decision.dimension not in {"input_tokens", "context_tokens"}
             ):
                 raise
+            if projected:
+                enrich = False
+                continue
             if len(inputs) > len(eligible):
                 supplement = False
                 continue
@@ -457,10 +494,11 @@ class RelationalProfileService:
         evidence = tuple(item for item in window if is_generation_eligible(item.value))
         markdown = None
         previous_shared: tuple[StoredSource, ...] = ()
+        background: tuple[StoredSource, ...] = ()
 
         def model_refs(rows):
-            # Prior times affect a decision, but never count as newly processed or cited Sources.
-            prior = previous_shared if any(item.origin_ref is not None for item in rows) else ()
+            # Previous timing and read-only background affect decisions without adding citations or cursor positions.
+            prior = (*previous_shared, *background) if any(item.origin_ref is not None for item in rows) else ()
             return tuple({(item.ref.source_type, item.ref.source_id): item.ref for item in (*rows, *prior)}.values())
 
         if evidence:
@@ -476,20 +514,21 @@ class RelationalProfileService:
             if current is not None and any(item.origin_ref for item in evidence):
                 previous_shared = await self._comparison_sources(scope_id, current)
 
-            async def prepare(rows, upper, supplement):
-                async with self.database.transaction() as connection:
-                    if supplement:
+            async def prepare(primary, upper, supplement, enrich):
+                nonlocal background
+                rows, projected, background = primary, None, ()
+                if supplement:
+                    history = None
+                    async with self.database.transaction() as connection:
                         rows = await self.sources.with_predecessors(
                             connection, scope_id, rows, through=upper, limit=limit
                         )
-                    await check_processing_inputs(
-                        connection,
-                        scope_id,
-                        self.sources,
-                        model_refs(rows),
-                        expected_version=scope_version,
-                    )
-                    return rows
+                        if enrich and any(row.origin_ref is not None for row in primary):
+                            history = await self.sources.recent_history(connection, scope_id, primary, through=after)
+                    if history is not None:
+                        projected, background = _profile_context(primary, rows, history)
+                guard = guard_generation(self.database, scope_id, self.sources, model_refs(rows), scope_version)
+                return rows, projected, guard
 
             evidence, through, markdown = await _generate_within_budget(
                 generator,

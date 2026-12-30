@@ -68,6 +68,7 @@ from powercontext.builtin.persistence.source_references import (
     shareable,
 )
 from powercontext.builtin.persistence.tables import (
+    ARTIFACT_LINEAGE_ARTIFACTS_TABLE,
     ARTIFACT_LINEAGE_SOURCES_TABLE,
     SOURCE_JOURNAL_HEADS_TABLE,
     SOURCE_SHARING_COLUMNS,
@@ -102,6 +103,7 @@ SOURCE_PROCESSING_BINDINGS = (
     PROFILE_SOURCE_WINDOW_BINDING,
 )
 _SOURCE_LOOKUP_KEYS_PER_STATEMENT = 400  # Two bind values per key, including SQLite's 999-variable builds.
+_COMPARISON_PARENT_DEPTH = 4
 _BOUND_KEYS_PER_STATEMENT = 300  # Up to three bind values per key across Scopes.
 _VALIDATORS: dict[str, Any] = {}
 
@@ -120,6 +122,30 @@ _JOURNAL_HEAD_ADVANCE = (
     .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == bindparam("requested_scope_id"))
     .values(position=bindparam("next_position"))
 )
+
+
+def _lineage_queries(scope_id: str, refs: Sequence[ArtifactRef], projection):
+    """Read only the requested revisions, in batches bounded by the backend parameter limit."""
+    lineage = ARTIFACT_LINEAGE_SOURCES_TABLE.c
+    source = SOURCES_TABLE.c
+    identity = (lineage.family, lineage.artifact_id, lineage.revision)
+    keys = tuple(dict.fromkeys((ref.family, ref.artifact_id, ref.revision) for ref in refs))
+    for offset in range(0, len(keys), _BOUND_KEYS_PER_STATEMENT):
+        yield (
+            select(*identity, projection)
+            .select_from(ARTIFACT_LINEAGE_SOURCES_TABLE)
+            .join(
+                SOURCES_TABLE,
+                and_(
+                    lineage.scope_id == source.scope_id,
+                    lineage.source_type == source.source_type,
+                    lineage.source_id == source.source_id,
+                ),
+            )
+            .where(
+                lineage.scope_id == scope_id, tuple_(*identity).in_(keys[offset : offset + _BOUND_KEYS_PER_STATEMENT])
+            )
+        )
 
 
 def _sources_with_bindings(*conditions: ColumnElement[bool]):
@@ -585,33 +611,87 @@ class SourceRepository:
             })
         return dependencies
 
+    async def lineage_origins(
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[ArtifactRef], /
+    ) -> dict[tuple[str, str, int], set[str | None]]:
+        """Identify private and shared evidence even when a shared body is no longer readable."""
+        origins: dict[tuple[str, str, int], set[str | None]] = {}
+        for query in _lineage_queries(scope_id, refs, SOURCES_TABLE.c.origin_scope_id):
+            for family, artifact_id, revision, origin in await connection.execute(query.distinct()):
+                origins.setdefault((family, artifact_id, revision), set()).add(origin)
+        return origins
+
+    async def comparison_lineage(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        refs: Sequence[ArtifactRef],
+        /,
+        *,
+        include_chronology: bool,
+        remaining: int = _COMPARISON_PARENT_DEPTH,
+    ) -> tuple[dict[tuple[str, str, int], set[str | None]], dict[tuple[str, str, int], tuple[StoredSource, ...]]]:
+        """A merge may cite only prior revisions. Inherit their origins without replaying their bodies."""
+        if remaining == _COMPARISON_PARENT_DEPTH:
+            # The (scope_id, origin_key) index covers even unavailable references. Without
+            # deliveries every revision is private, including arbitrarily long manual edit chains.
+            source = SOURCES_TABLE.c
+            delivered = select(source.origin_key).where(source.scope_id == scope_id, source.origin_key.is_not(None))
+            if not refs or await connection.scalar(delivered.limit(1)) is None:
+                return {}, {}
+        origins = await self.lineage_origins(connection, scope_id, refs)
+        chronology = await self.shared_lineage(connection, scope_id, refs) if include_chronology else {}
+        missing = sorted({(ref.family, ref.artifact_id, ref.revision) for ref in refs} - origins.keys())
+        links = ARTIFACT_LINEAGE_ARTIFACTS_TABLE.c
+        identity = (links.family, links.artifact_id, links.revision)
+        for offset in range(0, len(missing), _BOUND_KEYS_PER_STATEMENT):
+            keys = missing[offset : offset + _BOUND_KEYS_PER_STATEMENT]
+            query = (
+                select(*identity, links.upstream_artifact_id, links.upstream_revision)
+                .where(links.scope_id == scope_id, links.upstream_family == links.family, tuple_(*identity).in_(keys))
+                .order_by(*identity, links.ordinal)
+                .limit(_BOUND_KEYS_PER_STATEMENT + 1)
+            )
+            rows = (await connection.execute(query)).all()
+            # Manual memories without predecessors remain private. Unknown ancestry stays read-only.
+            if len(rows) > _BOUND_KEYS_PER_STATEMENT:
+                origins.update({key: set() for key in keys})
+                continue
+            parents: dict[tuple[str, str, int], builtins.list[tuple[str, str, int]]] = {}
+            for family, artifact_id, revision, parent_id, parent_revision in rows:
+                parents.setdefault((family, artifact_id, revision), []).append((family, parent_id, parent_revision))
+            if not parents:
+                continue
+            if not remaining:
+                origins.update({key: set() for key in parents})
+                continue
+            upstream = tuple(
+                ArtifactRef(family=family, artifact_id=identifier, revision=revision)
+                for family, identifier, revision in {p for group in parents.values() for p in group}
+            )
+            prior, history = await self.comparison_lineage(
+                connection, scope_id, upstream, include_chronology=include_chronology, remaining=remaining - 1
+            )
+            for key, group in parents.items():
+                inherited = [prior.get(parent, {None}) for parent in group]
+                origins[key] = set().union(*inherited) if all(inherited) else set()
+                if include_chronology:
+                    chronology[key] = tuple(
+                        {item.ref.source_id: item for parent in group for item in history.get(parent, ())}.values()
+                    )
+        return origins, chronology
+
     async def shared_lineage(
         self, connection: AsyncConnection, scope_id: str, refs: Sequence[ArtifactRef], /, *, limit: int | None = None
     ) -> dict[tuple[str, str, int], tuple[StoredSource, ...]]:
         """Resolve current, readable shared evidence for the exact revisions being compared."""
-        lineage = ARTIFACT_LINEAGE_SOURCES_TABLE.c
-        source = SOURCES_TABLE.c
-        identity = (lineage.family, lineage.artifact_id, lineage.revision)
-        keys = tuple(dict.fromkeys((ref.family, ref.artifact_id, ref.revision) for ref in refs))
         by_revision: dict[tuple[str, str, int], builtins.list[str]] = {}
         records: dict[str, Row] = {}
-        for offset in range(0, len(keys), _BOUND_KEYS_PER_STATEMENT):
+        lineage = ARTIFACT_LINEAGE_SOURCES_TABLE.c
+        for selection in _lineage_queries(scope_id, refs, SOURCES_TABLE):
             query = (
-                select(*identity, SOURCES_TABLE)
-                .select_from(ARTIFACT_LINEAGE_SOURCES_TABLE)
-                .join(
-                    SOURCES_TABLE,
-                    and_(
-                        lineage.scope_id == source.scope_id,
-                        lineage.source_type == source.source_type,
-                        lineage.source_id == source.source_id,
-                    ),
-                )
-                .where(
-                    lineage.scope_id == scope_id,
-                    tuple_(*identity).in_(keys[offset : offset + _BOUND_KEYS_PER_STATEMENT]),
-                    source.origin_scope_id.is_not(None),
-                )
+                selection
+                .where(SOURCES_TABLE.c.origin_scope_id.is_not(None))
                 .order_by(lineage.family, lineage.artifact_id, lineage.revision.desc(), lineage.ordinal)
                 .limit(limit)
             )
@@ -622,6 +702,22 @@ class SourceRepository:
         resolved = await self.resolve_rows(connection, scope_id, tuple(records.values()))
         readable = {item.ref.source_id: item for item in resolved if not item.unavailable}
         return {key: tuple(readable[i] for i in ids if i in readable) for key, ids in by_revision.items()}
+
+    async def recent_history(
+        self, connection: AsyncConnection, scope_id: str, primary: Sequence[StoredSource], /, *, through: int
+    ) -> tuple[StoredSource, ...]:
+        """Bound optional background reads to an already consumed interval in the receiving Scope."""
+        origins = {row.origin_scope_id for row in primary if row.origin_scope_id is not None}
+        if not through or not origins:
+            return ()
+        # Bound the journal range before filtering. Do not fetch private bodies or resolve unrelated origins.
+        source = SOURCES_TABLE.c
+        query = select(SOURCES_TABLE).where(
+            source.scope_id == scope_id,
+            source.journal_position.between(max(1, through - 9), through),
+            source.origin_scope_id.in_(origins),
+        )
+        return await self.resolve_rows(connection, scope_id, (await connection.execute(query)).mappings().all())
 
     async def with_predecessors(
         self, connection: AsyncConnection, scope_id: str, rows: Sequence[StoredSource], /, *, through: int, limit: int

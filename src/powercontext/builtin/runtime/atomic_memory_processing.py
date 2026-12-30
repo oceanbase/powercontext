@@ -40,6 +40,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     log_prefixed_extraction,
     project_atomic_memory_evidence,
     require_atomic_memory_pipeline,
+    with_shared_context,
 )
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.one_pass import (
@@ -67,8 +68,9 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryWindowWorkset,
     AtomicMemoryWorkingItem,
     RedundantAtomicMemoryRevisionError,
+    evidence_origins,
 )
-from powercontext.builtin.artifacts.generation import source_chronology
+from powercontext.builtin.artifacts.generation import SHARED_CONTEXT_TOKENS, shared_context_options, source_chronology
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.memory.protocols import (
@@ -91,7 +93,7 @@ from powercontext.builtin.inference import (
 )
 from powercontext.builtin.inference.budget import AdmissionDecision
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
-from powercontext.builtin.inference.input_guard import recheck_model_retries
+from powercontext.builtin.inference.input_guard import check_retry_inputs, recheck_model_retries
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.inference.protocols import StructuredGenerator
 from powercontext.builtin.persistence.atomic_memory_index import (
@@ -181,6 +183,25 @@ class AtomicMemoryProcessingConfig:
             processing_mode=runtime.atomic_memory_processing_mode,
             generation_concurrency=runtime.generation_concurrency,
         )
+
+
+def _input_rejected_before_send(error: InferenceBudgetExceededError) -> bool:
+    return (
+        error.requests_sent == 0
+        and error.decision.phase in {"selection", "initial_dispatch"}
+        and error.decision.dimension in {"input_tokens", "context_tokens"}
+    )
+
+
+async def _generate_with_optional_context(generate, value, fallback):
+    """The serialized request can exceed the estimate. Drop optional context only before the first send."""
+    try:
+        return await generate(value)
+    except InferenceBudgetExceededError as error:
+        if value is fallback or not _input_rejected_before_send(error):
+            raise
+    await check_retry_inputs()
+    return await generate(fallback)
 
 
 class AtomicMemorySourceWindowProcessor:
@@ -289,6 +310,7 @@ class AtomicMemorySourceWindowProcessor:
             eligible = await self.sources.with_predecessors(
                 connection, scope_id, primary, through=action.through, limit=limit
             )
+            history = await self.sources.recent_history(connection, scope_id, primary, through=action.after)
             if span is not None:
                 span.set_attributes({"powercontext.memory.flush.source_count": len(eligible)})
             await application.security.authorize_sources(
@@ -310,7 +332,7 @@ class AtomicMemorySourceWindowProcessor:
             with application.publisher.document_window():
                 async with policy_batch:
                     workset, consulted_artifacts, eligible = await self._prepare(
-                        scope_id, eligible, pipeline, context, primary_count=len(primary)
+                        scope_id, eligible, pipeline, context, primary_count=len(primary), history=history
                     )
                 prepared, decision, observation = await self._inspect_decisions(scope_id, workset, context)
         except (InferenceTimeoutError, InvalidInferenceOutputError, InferenceBudgetExceededError) as error:
@@ -318,11 +340,7 @@ class AtomicMemorySourceWindowProcessor:
                 isinstance(error, InvalidInferenceOutputError) and error.operation == "atomic-memory-input-budget"
             )
             if isinstance(error, InferenceBudgetExceededError):
-                reducible = (
-                    error.requests_sent == 0
-                    and error.decision.phase in {"selection", "initial_dispatch"}
-                    and error.decision.dimension in {"input_tokens", "context_tokens"}
-                )
+                reducible = _input_rejected_before_send(error)
             if reducible and action.through - action.after > 1:
                 await self._reduce_window(scope_id, context, processing, cursor, state, action, high_watermark)
             raise
@@ -557,7 +575,7 @@ class AtomicMemorySourceWindowProcessor:
                     await processing.complete(connection, remaining_work=action.through < high_watermark)
         return finalized
 
-    async def _prepare(self, scope_id, eligible, pipeline, context, *, primary_count):  # noqa: C901
+    async def _prepare(self, scope_id, eligible, pipeline, context, *, primary_count, history):  # noqa: C901
         artifacts: dict[tuple[str, str, int], ArtifactRef] = {}
         compared_keys: set[str] = set()
         admissions: dict[tuple[str, str, int, int], bool] = {}
@@ -575,7 +593,25 @@ class AtomicMemorySourceWindowProcessor:
             eligible = eligible[:primary_count]
             evidence = evidence[:primary_count]
             extraction_input = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
-        self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
+        size = self._estimate(pipeline, extraction_input, "atomic_memory.extract")
+        self._require_budget(pipeline, extraction_input, "atomic_memory.extract", estimated=size)
+        model_input = extraction_input
+        if extraction_input.shared_sources is not None:
+            # Reserve primary and explicit evidence first. Recheck every additional input through publication,
+            # but keep the original evidence for reconciliation, citations and the write gate.
+            limit = min(size + SHARED_CONTEXT_TOKENS, self._input_limit(pipeline, "atomic_memory.extract"))
+            labelled = extraction_input.with_reply_labels(primary_count)
+            if (
+                labelled is not extraction_input
+                and self._estimate(pipeline, labelled, "atomic_memory.extract") <= limit
+            ):
+                model_input = labelled
+            for views, background in shared_context_options(eligible[:primary_count], eligible, history):
+                enriched = with_shared_context(model_input, views)
+                if self._estimate(pipeline, enriched, "atomic_memory.extract") <= limit:
+                    model_input = enriched
+                    eligible = (*eligible, *background)
+                    break
         workset = AtomicMemoryWindowWorkset(compare_shared=extraction_input.shared_sources is not None)
         extraction_prompt = current_prompt("atomic_memory.extract")
         prompt_refs = (
@@ -588,9 +624,19 @@ class AtomicMemorySourceWindowProcessor:
         )
         if self.config.processing_mode == "one_pass":
             with recheck_model_retries(partial(self._authorize_model_input, scope_id, context, eligible, prompt_refs)):
-                prepared = await self._prepare_one_pass(
-                    scope_id, eligible, pipeline, context, extraction_input, local_policy=local_policy
-                )
+                try:
+                    prepared = await self._prepare_one_pass(
+                        scope_id, eligible, pipeline, context, extraction_input, model_input, local_policy=local_policy
+                    )
+                except InferenceBudgetExceededError as error:
+                    # A later turn can exceed the wire budget once the conversation includes background.
+                    if (
+                        not _input_rejected_before_send(error)
+                        or error.decision.operation not in {"atomic_memory.extract", "atomic_memory.reconcile"}
+                        or (model_input is extraction_input and len(evidence) == primary_count)
+                    ):
+                        raise
+                    prepared = None
             if prepared is not None:
                 return *prepared, eligible
         await self._authorize_model_input(
@@ -600,7 +646,16 @@ class AtomicMemorySourceWindowProcessor:
             prompt_refs,
         )
         with recheck_model_retries(partial(self._authorize_model_input, scope_id, context, eligible, prompt_refs)):
-            candidates = await pipeline.extract(extraction_input)
+            try:
+                candidates = await _generate_with_optional_context(pipeline.extract, model_input, extraction_input)
+            except InferenceBudgetExceededError as error:
+                # The wire format may not fit even after removing role hints and recent messages.
+                if len(evidence) == primary_count or not _input_rejected_before_send(error):
+                    raise
+                evidence = evidence[:primary_count]
+                eligible = eligible[:primary_count]
+                await check_retry_inputs()
+                candidates = await pipeline.extract(AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id))
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
         admitted_prompts = {(ref.family, ref.artifact_id, ref.revision) for ref in prompt_refs}
         for ref in prompt_refs:
@@ -678,22 +733,11 @@ class AtomicMemorySourceWindowProcessor:
                     pending = pending_comparisons(pending, key)
                     if not pending and (reconciled or not required):
                         return reconciled
-                    batch = pending[: self.config.comparison_batch_size]
-                    related = workset.related(key, batch)
-                    selected_count = len(batch)
-                    value = workset.request(key, related)
-                    estimated = self._estimate(pipeline, value, "atomic_memory.reconcile")
-                    while (
-                        related
-                        and estimated > self._input_limit(pipeline, "atomic_memory.reconcile")
-                        and selected_count > 1
-                    ):
-                        selected_count = max(1, selected_count // 2)
-                        related = workset.related(key, pending[:selected_count])
-                        value = workset.request(key, related)
-                        estimated = self._estimate(pipeline, value, "atomic_memory.reconcile")
-                    self._require_budget(pipeline, value, "atomic_memory.reconcile", estimated=estimated)
-                    looked = pending[:selected_count]
+                    looked, related, value, basis = self._comparison_batch(workset, key, pending, pipeline)
+                    del pending[: len(looked)]
+                    if value is None:
+                        compared_keys.update(workset.resolve(item) for item in looked)
+                        continue
                     reconciliation_prompt = current_prompt("atomic_memory.reconcile")
                     if reconciliation_prompt is not None and reconciliation_prompt.artifact is not None:
                         ref = reconciliation_prompt.artifact
@@ -708,10 +752,12 @@ class AtomicMemorySourceWindowProcessor:
                             }.values()
                         )
                         artifacts[(ref.family, ref.artifact_id, ref.revision)] = ref
-                    basis = (workset.items[workset.resolve(key)], *related)
                     try:
                         async with self._comparison_inputs(scope_id, context, workset, basis, eligible, prompt_refs):
-                            result = await pipeline.reconciler.generate(value)
+                            bare = (
+                                value.model_copy(update={"read_only_context": ()}) if value.read_only_context else value
+                            )
+                            result = await _generate_with_optional_context(pipeline.reconciler.generate, value, bare)
                         key = workset.apply(
                             key, related, AtomicMemoryReconciliationOutput.model_validate(result.output)
                         )
@@ -721,7 +767,6 @@ class AtomicMemorySourceWindowProcessor:
                         # Correction could not label the combination. Keeping the proposal's current content,
                         # identities and evidence equals create; the batch's items stay unchanged and compared.
                         pass
-                    del pending[:selected_count]
                     compared_keys.update(workset.resolve(item) for item in looked)
                     reconciled = True
 
@@ -753,7 +798,36 @@ class AtomicMemorySourceWindowProcessor:
             artifacts.update(refs)
         return workset, tuple(artifacts.values())
 
-    async def _prepare_one_pass(self, scope_id, eligible, pipeline, context, extraction_input, *, local_policy):
+    def _comparison_batch(self, workset, key, pending, pipeline):
+        """Only expose writable identities from the proposal's single origin, then fit optional background."""
+        proposal = workset.items[workset.resolve(key)]
+        selected_count = min(len(pending), self.config.comparison_batch_size)
+        limit = self._input_limit(pipeline, "atomic_memory.reconcile")
+        while True:
+            looked = pending[:selected_count]
+            batch = workset.related(key, looked)
+            related = tuple(item for item in batch if proposal.can_update(item))
+            value = workset.request(key, related)
+            estimated = self._estimate(pipeline, value, "atomic_memory.reconcile")
+            if estimated <= limit or selected_count <= 1 or not related:
+                break
+            selected_count //= 2
+        if not related and looked:
+            return looked, related, None, ()
+        # Never spend the comparison budget on background at the expense of a writable target.
+        basis = (proposal, *related)
+        if value.origin_rule and len(related) < len(batch):
+            background = tuple(item.content.text for item in batch if not proposal.can_update(item))
+            enriched = value.model_copy(update={"read_only_context": background})
+            size = self._estimate(pipeline, enriched, "atomic_memory.reconcile")
+            if size <= limit:
+                value, estimated, basis = enriched, size, (proposal, *batch)
+        self._require_budget(pipeline, value, "atomic_memory.reconcile", estimated=estimated)
+        return looked, related, value, basis
+
+    async def _prepare_one_pass(
+        self, scope_id, eligible, pipeline, context, extraction_input, model_input, *, local_policy
+    ):
         """Prepare the window in one conversation, or return ``None`` when its input exceeds the budget.
 
         The caller then prepares the window per candidate, which compares within the same budget in smaller batches.
@@ -791,20 +865,18 @@ class AtomicMemorySourceWindowProcessor:
             reconciler=pipeline.reconciliation_conversation,
             reconciliation_metadata=reconciliation_metadata,
         )
-        evidence = (
-            extraction_input.model_dump_json()
-            if pipeline.input_renderer is None
-            else pipeline.input_renderer(extraction_input)
-        )
+        # The conversation sees the extra context. Build the workset from the original Sources.
+        render = pipeline.input_renderer or AtomicMemoryExtractionInput.model_dump_json
+        bare = render(extraction_input)
+        message = bare if model_input is extraction_input else render(model_input)
+        evidence = message if message is bare or conversation.fits(message) else bare
         if not conversation.fits(evidence):
             _log_one_pass("fallback", conversation, "entries_input_over_budget", conversation.estimate(evidence))
             return None
 
-        async def converse(conversation: _OnePassConversation, first: str):
-            return await self._converse_one_pass(
-                scope_id, eligible, context, conversation, first, extraction_input, prompt_refs, local_policy
-            )
-
+        converse = partial(
+            self._converse_one_pass, scope_id, eligible, context, extraction_input, prompt_refs, local_policy
+        )
         if pipeline.prefixed_conversation is not None and prefix_handle(extraction_input) is not None:
             # The agent's conversation already holds the evidence, so the first message only lists the Sources.
             try:
@@ -823,7 +895,8 @@ class AtomicMemorySourceWindowProcessor:
                     reconciliation_metadata=reconciliation_metadata,
                     prefix_tracing=self.tracing,
                 )
-                prepared = await converse(prefixed, source_records(extraction_input.evidence))
+                records = source_records(extraction_input.evidence)
+                prepared = await converse(prefixed, records, records)
             except PrefixedExtractionUnavailable as error:
                 reason = error.reason
             except InvalidInferenceOutputError as error:
@@ -838,16 +911,18 @@ class AtomicMemorySourceWindowProcessor:
                 return prepared
             # Nothing from the prefixed conversation was kept; the window starts again with its evidence sent by Core.
             log_prefixed_extraction("fallback", reason, operation="atomic_memory.one_pass")
-        return await converse(conversation, evidence)
+        return await converse(conversation, evidence, bare)
 
     async def _converse_one_pass(
-        self, scope_id, eligible, context, conversation, first, extraction_input, prompt_refs, local_policy
+        self, scope_id, eligible, context, extraction_input, prompt_refs, local_policy, conversation, first, fallback
     ):
-        """Run the steps of one conversation whose first message is ``first``; ``None`` when step 2 is over budget."""
+        """Run one conversation, returning None when a smaller, per-candidate input is needed."""
+        await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
+        entries = await _generate_with_optional_context(
+            partial(conversation.turn, check=parse_one_pass_entries), first, fallback
+        )
         workset = AtomicMemoryWindowWorkset(compare_shared=extraction_input.shared_sources is not None)
         admissions: dict[tuple[str, str, int, int], bool] = {}
-        await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
-        entries = await conversation.turn(first, parse_one_pass_entries)
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
 
         async def recall(queries: tuple[str, ...], *, capped: bool = False) -> list[tuple[str, ...]]:
@@ -855,9 +930,13 @@ class AtomicMemorySourceWindowProcessor:
                 scope_id, context, workset, admissions, queries, local_policy=local_policy, capped=capped
             )
 
+        # Step 2 shares a target list across the window. In a mixed window defer updates to per-item recheck.
+        origins = evidence_origins(extraction_input.evidence)
         shown: dict[str, str] = {}
         for keys in await recall(tuple(entry.query for entry in entries.output), capped=True):
             for key in keys:
+                if len(origins) != 1 or workset.items[key].source_origins != origins:
+                    continue
                 if len(shown) < ONE_PASS_MAX_MEMORIES and key not in shown.values():
                     shown[f"M{len(shown) + 1}"] = key
         message = render_existing_memories(
@@ -890,6 +969,8 @@ class AtomicMemorySourceWindowProcessor:
             eligible,
             prompt_refs,
         )
+        if workset is None:
+            return None
         _log_one_pass("success", conversation)
         return self._with_prompt_refs(workset, {}, prompt_refs)
 
@@ -961,7 +1042,8 @@ class AtomicMemorySourceWindowProcessor:
             found = tuple(
                 item
                 for item in dict.fromkeys(keys)
-                if not any(read.ref.artifact_id in compared for read in workset.items[item].origins)
+                if workset.items[key].can_update(workset.items[item])
+                and not any(read.ref.artifact_id in compared for read in workset.items[item].origins)
             )
             if found:
                 label = f"C{len(pending) + 1}"
@@ -981,9 +1063,13 @@ class AtomicMemorySourceWindowProcessor:
                     },
                     extraction_input.evidence,
                 )
-                if conversation.fits(message, operations) or len(batch) == 1:
+                fits = conversation.fits(message, operations)
+                if fits or len(batch) == 1:
                     break
                 batch = dict(list(batch.items())[: len(batch) // 2])
+            # The transcript retains shared context. Fall back before sending an oversized recheck.
+            if not fits and extraction_input.shared_sources is not None:
+                return None
             self._require_budget(
                 conversation.pipeline,
                 extraction_input,
@@ -1071,18 +1157,19 @@ class AtomicMemorySourceWindowProcessor:
                 # Only full read+write comparison authorization may populate True for reuse.
                 admissions[key] = True
             accepted.append((read, content))
-        chronology = {}
-        if workset.compare_shared and accepted:
-            chronology = await self.sources.shared_lineage(
-                connection, scope_id, tuple(read.ref for read, _ in accepted)
-            )
+        refs = tuple(read.ref for read, _ in accepted)
+        origins, chronology = await self.sources.comparison_lineage(
+            connection, scope_id, refs, include_chronology=workset.compare_shared
+        )
         recalled = []
         for read, content in accepted:
-            previous = chronology.get((read.ref.family, read.ref.artifact_id, read.ref.revision), ())
+            identity = (read.ref.family, read.ref.artifact_id, read.ref.revision)
+            previous = chronology.get(identity, ())
             supported = AtomicMemoryArtifactEvidence(
                 evidence_id=f"artifact:{read.ref.artifact_id}@{read.ref.revision}",
                 artifact_ref=read.ref,
                 content=content,
+                source_origins=frozenset(origins.get(identity, {None})),
                 source_chronology=tuple(source_chronology(item) for item in previous),
                 chronology_refs=tuple(item.ref for item in previous),
             )

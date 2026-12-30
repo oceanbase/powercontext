@@ -164,10 +164,38 @@ rolls back, that recipient keeps its last committed watermark and other recipien
 
 For a reply such as “Yes”, set `metadata.context_ref` to the earlier message in the same original Scope,
 for example `{"source_type":"content","source_id":"M1"}`. If the recipient needs M1, deliver it separately
-before the reply. Generation can add at most one earlier message per input, using only readable, eligible
+before the reply. Generation can add at most one explicitly linked message per input, using only readable, eligible
 material already in the receiving journal through the window's upper bound. It uses spare slots and the same
 text and model budgets as the rest of the window. It never follows another hop or replays a completed
 window when M1 arrives late.
+
+Atomic Memory, Topic Memory and Profile each consume the receiving journal, prioritizing current messages
+and explicit links. When space permits, Atomic Memory labels the evidence IDs of current shared messages
+and linked predecessors, even without role information. When several people reply to the same message,
+the model should record each speaker's action separately.
+
+To interpret short replies such as “Done”, each family can look back over its last 10 consumed positions,
+including the cursor. For each origin and subject, select up to four earlier messages in original order.
+Skip messages already cited, unavailable messages and bodies over 2,048 characters. This read-only
+background takes no new-message slots, cannot be cited independently and never advances the cursor.
+Use `context_ref` for messages far apart.
+
+The delivery's `subject_id` identifies the person of interest. Optional `sender_id`, `mention_ids`
+and `reply_to_sender_id` help distinguish the speaker, people mentioned and reply recipient.
+Read-only background and role hints share the family's input budget, add at most 2,048 estimated
+input tokens and shrink or drop out when space is tight.
+
+Lin has an indexing task in both the inventory and orders project groups. Only the inventory group
+reports that the index is ready.
+
+- Atomic Memory records facts from a single origin and automatically updates only memories from that
+  same origin. The orders task stays open. The recipient's private material counts as one origin.
+- Topic Memory can combine origins. An update must cite at least one item from an origin supporting the
+  existing topic. Inventory feedback alone cannot revise an orders-only topic. Within an origin the
+  model still needs to identify the specific matter.
+- Profile can combine current facts and enduring traits clearly attributed to the same person across
+  sources. For example, “Your adapter is at reception” can establish ownership. Omit the temporary
+  location. A single assignment does not establish a profession, skill or preference.
 
 Suppose a group discusses a Friday deadline, proposes Wednesday development and Thursday testing, then says “Agreed, @Lin.” If only the last message matches `related`, Lin receives only that message. When all three messages are suitable for Lin, capture the decision as one Source and tag Lin on it. For separate messages, deliver the proposal first and link the reply to it with `context_ref`. The worker never browses the group for extra context.
 

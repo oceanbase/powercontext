@@ -409,8 +409,7 @@ def apply_one_pass_recheck(
         if writes and written.intersection(resolved):
             _invalid(_SHARED_TARGET)
         cited = operation.evidence_ids if writes else ()
-        if not set(cited) <= evidence.keys():
-            _invalid("evidence_ids may contain only the evidence_id values supplied in the first message")
+        _validate_window_ids(cited, evidence)
         if cited:
             # The decision checks evidence against the proposal's own, so the cited window evidence joins it first.
             supporting = unique_evidence((*proposal.evidence, *(evidence[identifier] for identifier in cited)))
@@ -425,6 +424,11 @@ def apply_one_pass_recheck(
                     }.values()
                 ),
             )
+            # Recheck may add evidence from anywhere in the window, even when creating a new item.
+            if operation.action == "create" and len(proposal.source_origins) != 1:
+                _invalid("cite only evidence from the same origin as the proposed memory")
+            if any(not proposal.can_update(result.items[target]) for target in resolved):
+                continue
             result.items[key] = proposal
         output = AtomicMemoryReconciliationOutput(
             action=operation.action,
@@ -458,14 +462,18 @@ def _targets(operation: OnePassOperation, labels: Mapping[str, str]) -> tuple[st
     return tuple(labels[label] for label in operation.target_ids)
 
 
+def _validate_window_ids(ids: Sequence[str], evidence: Mapping[str, AtomicMemoryEvidence]) -> None:
+    if not set(ids) <= evidence.keys():
+        _invalid("evidence_ids may contain only the evidence_id values supplied in the first message")
+
+
 def _selected(
     operation: OnePassOperation,
     evidence: Mapping[str, AtomicMemoryEvidence],
     related: Sequence[AtomicMemoryWorkingItem],
 ) -> tuple[str, ...]:
     selected = operation.evidence_ids
-    if not set(selected) <= evidence.keys():
-        _invalid("evidence_ids may contain only the evidence_id values supplied in the first message")
+    _validate_window_ids(selected, evidence)
     if selected:
         return selected
     if len(evidence) == 1:

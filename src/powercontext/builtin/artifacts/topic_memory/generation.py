@@ -338,6 +338,7 @@ class TopicMemoryHistoricalSlot(_TopicMemoryStageModel):
     title: str
     summary: str
     detail: str
+    update_requires_any_of: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude_if=lambda ids: not ids)
 
 
 class TopicMemoryHistoricalPreview(_TopicMemoryStageModel):
@@ -347,6 +348,7 @@ class TopicMemoryHistoricalPreview(_TopicMemoryStageModel):
     title: str
     summary: str
     snippet: str | None = None
+    update_requires_any_of: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude_if=lambda ids: not ids)
 
 
 class TopicMemoryProbeCandidates(_TopicMemoryStageModel):

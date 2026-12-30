@@ -34,6 +34,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
 from powercontext.artifacts import ArtifactRef
+from powercontext.builtin.artifacts.generation import (
+    SHARED_CONTEXT_TOKENS,
+    has_explicit_time,
+    recorded_before,
+    shared_context_options,
+    source_chronology,
+)
 from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.artifacts.topic_memory import (
     MAX_TOPIC_MEMORY_QUERY_LENGTH,
@@ -383,6 +390,7 @@ class TopicMemoryAtomicPublisher:
         *,
         work_budget: TopicMemoryWorkBudget | None = None,
         scope_version: int | None = None,
+        context_refs: tuple[SourceRef, ...] = (),
         commit_hook: TopicMemoryCommitHook | None = None,
     ) -> None:
         if (
@@ -452,7 +460,7 @@ class TopicMemoryAtomicPublisher:
                 connection,
                 assignment.scope_id,
                 self._sources,
-                inputs,
+                inputs + context_refs,
                 expected_version=scope_version,
                 for_update=True,
             )
@@ -509,6 +517,34 @@ class TopicMemoryAtomicPublisher:
             )
             if commit_hook is not None:
                 await commit_hook(connection)
+
+
+class _OriginBoundTopic(PublishedTopicMemory):
+    """A transient match against this window. An update must cite at least one matching source."""
+
+    matching_ids: tuple[str, ...]
+
+
+def _matches(publication: PublishedTopicMemory, ids: tuple[str, ...]) -> bool:
+    return not isinstance(publication, _OriginBoundTopic) or not set(ids).isdisjoint(publication.matching_ids)
+
+
+def _only_older_evidence(incoming: tuple[StoredSource, ...], previous: tuple[StoredSource, ...]) -> bool:
+    """An undated backfill alone cannot replace a newer fact from the same origin."""
+    if not previous:
+        return False
+    for item in incoming:
+        if item.origin_ref is None:
+            return False
+        timing = source_chronology(item)
+        same = [row for row in previous if row.origin_scope_id == item.origin_scope_id]
+        if (
+            not same
+            or has_explicit_time(timing)
+            or not all(recorded_before(timing, source_chronology(row)) for row in same)
+        ):
+            return False
+    return True
 
 
 class TopicMemoryProcessor:
@@ -644,14 +680,15 @@ class TopicMemoryProcessor:
                         if self._tracing is None
                         else self._tracing.stage("topic_memory.prepare", attributes={})
                     ):
-                        stored, scope_version = await self._read_window(assignment)
+                        stored, scope_version, history = await self._read_window(assignment)
                         primary_count = assignment.source_through - assignment.source_after
                         projected = await _project_window(stored[:primary_count], self._sources)
                         projected, stored = await self._supplement(projected, stored, primary_count)
+                        projected, context_refs = self._with_context(projected, stored, primary_count, history)
                         evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
                         self._window_inputs.set((
                             scope_version,
-                            tuple(item.ref for item in stored if is_generation_eligible(item.value)),
+                            tuple(item.ref for item in stored if is_generation_eligible(item.value)) + context_refs,
                         ))
                         with recheck_model_retries(self._check_window_inputs):
                             proposals, candidates = (
@@ -672,6 +709,7 @@ class TopicMemoryProcessor:
                                 operations,
                                 work_budget=budget,
                                 scope_version=scope_version,
+                                context_refs=context_refs,
                                 commit_hook=commit_hook,
                             )
                     except RevisionConflictError:
@@ -841,7 +879,44 @@ class TopicMemoryProcessor:
             count = index
         return projected, stored[:count]
 
-    async def _read_window(self, assignment: TopicMemoryWindowAssignment) -> tuple[tuple[StoredSource, ...], int]:
+    def _with_context(
+        self,
+        evidence: tuple[TopicMemoryEvidence, ...],
+        stored: tuple[StoredSource, ...],
+        primary_count: int,
+        history: tuple[StoredSource, ...],
+    ) -> tuple[tuple[TopicMemoryEvidence, ...], tuple[SourceRef, ...]]:
+        # Select the actual window and explicit references first. Background has no citable identity.
+        ceiling = None
+        for views, used in shared_context_options(stored[:primary_count], stored, history):
+            if ceiling is None:
+                baseline = self._estimate_stage_input(TopicMemoryProbeInput(evidence=evidence), "probe")
+                ceiling = min(self._stages.input_limit("probe"), baseline + SHARED_CONTEXT_TOKENS)
+                if baseline >= ceiling:
+                    break
+            enhanced = []
+            for item in evidence:
+                row = stored[_opaque_ordinal(item.evidence_id) - 1]
+                view = views.get(row.journal_position)
+                if view is not None:
+                    payload = json.loads(item.content)
+                    payload["metadata"]["scope_reference"] = view
+                    content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                    item = item.model_copy(update={"content": content, "scope_reference": view})
+                enhanced.append(item)
+            if sum(len(item.content) for item in enhanced) > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS:
+                continue
+            request = TopicMemoryProbeInput(evidence=tuple(enhanced))
+            # The fallback stage can have a lower limit and repeats reference metadata on every fragment.
+            if self._estimate_stage_input(request, "probe") <= ceiling and self._evidence_batch_fits(
+                request.evidence, "temporary"
+            ):
+                return request.evidence, tuple(item.ref for item in used)
+        return evidence, ()
+
+    async def _read_window(
+        self, assignment: TopicMemoryWindowAssignment
+    ) -> tuple[tuple[StoredSource, ...], int, tuple[StoredSource, ...]]:
         if assignment.source_through - assignment.source_after > MAX_TOPIC_MEMORY_WINDOW_SOURCES:
             raise TopicMemoryGenerationError("source_complexity_limit")
         count = assignment.source_through - assignment.source_after
@@ -861,7 +936,10 @@ class TopicMemoryProcessor:
                 through=assignment.source_through,
                 limit=MAX_TOPIC_MEMORY_WINDOW_SOURCES,
             )
-        return stored, version
+            history = await self._sources.recent_history(
+                connection, assignment.scope_id, stored[:count], through=assignment.source_after
+            )
+        return stored, version, history
 
     async def _generate(
         self,
@@ -871,7 +949,7 @@ class TopicMemoryProcessor:
         probes = await self._probe(evidence)
         if not probes:
             return (), {}
-        probe_candidates, candidates, planner_history = await self._history(scope_id, probes)
+        probe_candidates, candidates, planner_history = await self._history(scope_id, probes, evidence)
         # Keep stage identities local to this generation, including inputs later compacted away.
         internal_ids = {item.probe_id for item in probe_candidates}
         global_input = TopicMemoryGlobalInput(
@@ -1093,10 +1171,42 @@ class TopicMemoryProcessor:
         targets = [proposal.candidate_id for proposal in proposals if proposal.candidate_id is not None]
         return len(targets) == len(set(targets)) and all(target in candidates for target in targets)
 
+    async def _matching_history(
+        self, scope_id: str, refs: tuple[ArtifactRef, ...], evidence: tuple[TopicMemoryEvidence, ...]
+    ) -> dict[tuple[str, int], PublishedTopicMemory]:
+        """Bind exact revisions in both retrieval passes to evidence from a matching origin."""
+        async with self._database.transaction(consistent_snapshot=True) as connection:
+            publications = await self._topics.get_exact_many(connection, scope_id, refs)
+            origins, _ = await self._sources.comparison_lineage(connection, scope_id, refs, include_chronology=False)
+        # Only the server projection sets scope_reference. Never trust a private Source's metadata.
+        incoming = {
+            item.evidence_id: item.scope_reference.get("origin_scope_id")
+            if isinstance(item.scope_reference, dict)
+            else None
+            for item in evidence
+        }
+        matched = {}
+        for ref, publication in zip(refs, publications, strict=True):
+            previous = origins.get((ref.family, ref.artifact_id, ref.revision), {None})
+            ids = tuple(key for key, origin in incoming.items() if origin in previous)
+            if incoming and not ids:
+                continue
+            if len(ids) < len(incoming):
+                publication = _OriginBoundTopic(
+                    topic=publication.topic,
+                    published_at=publication.published_at,
+                    is_current=publication.is_current,
+                    current_artifact=publication.current_artifact,
+                    matching_ids=ids,
+                )
+            matched[_artifact_key(ref)] = publication
+        return matched
+
     async def _history(
         self,
         scope_id: str,
         probes: tuple[TopicMemoryProbe, ...],
+        evidence: tuple[TopicMemoryEvidence, ...] = (),
     ) -> tuple[
         tuple[TopicMemoryProbeCandidates, ...],
         dict[str, PublishedTopicMemory],
@@ -1150,11 +1260,10 @@ class TopicMemoryProcessor:
         id_by_key = {key: f"candidate-{index:04d}" for index, key in enumerate(ordered_keys, start=1)}
         candidates: dict[str, PublishedTopicMemory] = {}
         if ordered_keys:
-            async with self._database.transaction(consistent_snapshot=True) as connection:
-                publications = await self._topics.get_exact_many(
-                    connection, scope_id, tuple(ranked[key][2].artifact_ref for key in ordered_keys)
-                )
-            candidates = {id_by_key[key]: value for key, value in zip(ordered_keys, publications, strict=True)}
+            publications = await self._matching_history(
+                scope_id, tuple(ranked[key][2].artifact_ref for key in ordered_keys), evidence
+            )
+            candidates = {id_by_key[key]: value for key, value in publications.items()}
         projected = tuple(
             TopicMemoryProbeCandidates(
                 probe_id=f"probe-{index:04d}",
@@ -1162,9 +1271,10 @@ class TopicMemoryProcessor:
                 keywords=probe.keywords,
                 evidence_ids=probe.evidence_ids,
                 candidate_ids=tuple(
-                    id_by_key[_artifact_key(hit.artifact_ref)]
+                    cid
                     for hit in hits
-                    if _artifact_key(hit.artifact_ref) in id_by_key
+                    if (cid := id_by_key.get(_artifact_key(hit.artifact_ref))) in candidates
+                    and _matches(candidates[cid], probe.evidence_ids)
                 ),
             )
             for index, (probe, hits) in enumerate(zip(probes, hits_by_probe, strict=True), start=1)
@@ -1175,8 +1285,10 @@ class TopicMemoryProcessor:
                 title=ranked[key][2].title,
                 summary=ranked[key][2].summary,
                 snippet=ranked[key][2].snippet,
+                update_requires_any_of=publication.matching_ids if isinstance(publication, _OriginBoundTopic) else (),
             )
             for key in ordered_keys
+            if (publication := candidates.get(id_by_key[key])) is not None
         )
         return projected, candidates, planner_history
 
@@ -1406,21 +1518,17 @@ class TopicMemoryProcessor:
             next_index += 1
             known[key] = candidate_id
         if added:
-            async with self._database.transaction(consistent_snapshot=True) as connection:
-                publications = await self._topics.get_exact_many(
-                    connection,
-                    scope_id,
-                    tuple(discovered[key][1] for key in added),
-                )
-            for key, publication in zip(added, publications, strict=True):
+            publications = await self._matching_history(scope_id, tuple(discovered[key][1] for key in added), evidence)
+            for key, publication in publications.items():
                 candidates[known[key]] = publication
         known_ids.update(candidates)
         secondary_candidates: list[frozenset[str]] = []
         for hits, proposal in zip(searches, proposals, strict=True):
             scored = {
-                known[_artifact_key(hit.artifact_ref)]: hit.score
+                cid: hit.score
                 for hit in hits
-                if _artifact_key(hit.artifact_ref) in known and known[_artifact_key(hit.artifact_ref)] in candidates
+                if (cid := known[_artifact_key(hit.artifact_ref)]) in candidates
+                and _matches(candidates[cid], proposal.evidence_ids)
             }
             for candidate_id, score in scored.items():
                 related_scores[candidate_id] = max(related_scores.get(candidate_id, 0.0), score)
@@ -1562,12 +1670,25 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         evidence: Mapping[str, StoredSource],
     ) -> tuple[PreparedTopicMemoryOperation, ...]:
+        # Only resolve timing for actual shared updates, never for every retrieval hit.
+        updates = tuple(
+            candidates[item.candidate_id].topic.as_ref()
+            for item in proposals
+            if item.candidate_id is not None and all(evidence[i].origin_ref is not None for i in item.evidence_ids)
+        )
+        history = {}
+        if updates:
+            async with self._database.transaction(consistent_snapshot=True) as connection:
+                _, history = await self._sources.comparison_lineage(
+                    connection, scope_id, updates, include_chronology=True
+                )
         drafts: list[tuple[str, str, TopicMemory | None, TopicMemoryDraft]] = []
         used_targets: set[str] = set()
         for proposal in proposals:
             proposal_id = proposal.proposal_id
             if proposal_id is None:
                 raise TopicMemoryGenerationError("invalid_proposal")
+            cited = tuple(evidence[i] for i in proposal.evidence_ids)
             current = None
             artifact_id = ""
             artifact_lineage: tuple[ArtifactRef, ...] = ()
@@ -1578,10 +1699,13 @@ class TopicMemoryProcessor:
                 published = candidates[proposal.candidate_id]
                 current = published.topic
                 artifact_id = current.artifact_id
-                artifact_lineage = (current.as_ref(),)
+                ref = current.as_ref()
+                if _only_older_evidence(cited, history.get((ref.family, ref.artifact_id, ref.revision), ())):
+                    continue
+                artifact_lineage = (ref,)
             else:
                 artifact_id = self._id_factory()
-            source_refs = tuple(evidence[evidence_id].ref for evidence_id in proposal.evidence_ids)
+            source_refs = tuple(item.ref for item in cited)
             content = TopicMemoryContent.model_validate(proposal.content.model_dump())
             draft = TopicMemoryDraft(
                 content=content,
@@ -1654,7 +1778,11 @@ class TopicMemoryProcessor:
             if not proposal.evidence_ids or not set(proposal.evidence_ids) <= allowed:
                 raise TopicMemoryGenerationError("invalid_evidence")
             if proposal.candidate_id is not None:
-                if proposal.candidate_id not in candidates or proposal.candidate_id in targets:
+                if (
+                    proposal.candidate_id not in candidates
+                    or proposal.candidate_id in targets
+                    or not _matches(candidates[proposal.candidate_id], proposal.evidence_ids)
+                ):
                     raise TopicMemoryGenerationError("invalid_target")
                 targets.add(proposal.candidate_id)
             rejection = admission.rejection(proposal.content, proposal.evidence_ids, proposal.candidate_id)
@@ -1821,7 +1949,11 @@ def _opaque_ordinal(value: str) -> int:
 
 
 def _historical_slot(candidate_id: str, published: PublishedTopicMemory) -> TopicMemoryHistoricalSlot:
-    return TopicMemoryHistoricalSlot(candidate_id=candidate_id, **published.topic.content.model_dump())
+    return TopicMemoryHistoricalSlot(
+        candidate_id=candidate_id,
+        update_requires_any_of=published.matching_ids if isinstance(published, _OriginBoundTopic) else (),
+        **published.topic.content.model_dump(),
+    )
 
 
 def _bounded_planner_input(
