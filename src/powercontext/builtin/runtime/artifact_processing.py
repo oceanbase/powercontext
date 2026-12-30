@@ -890,6 +890,7 @@ class _FamilyState:
     requested_after: int = 0
     scan_after: int = 0
     scan_generation: int = 0
+    scan_admitted: bool = False
     scan_in_progress: bool = False
     reconcile_after: str | None = None
     reconcile_complete: bool = False
@@ -1640,6 +1641,7 @@ class ArtifactProcessingSupervisor:
         # rows on the next discovery pass of this same persisted generation.
         scan_after = state.scan_after
         scan_generation = state.scan_generation
+        scan_admitted = state.scan_admitted
         scan_in_progress = False
         next_schedule_at = state.next_schedule_at
         next_discovery_at = state.next_discovery_at
@@ -1665,6 +1667,7 @@ class ArtifactProcessingSupervisor:
                     scan_in_progress = True
                     if scan_generation != persisted.scan_generation:
                         scan_generation = persisted.scan_generation
+                        scan_admitted = False
                         scan_after = 0
                     rows = await self._intents.scan(
                         connection,
@@ -1678,6 +1681,7 @@ class ArtifactProcessingSupervisor:
                         row.scope_id
                         for row in rows
                         if row.scope_id not in state.running
+                        and (binding.catchup_interval is None or row.requested_generation == row.handled_generation)
                         and row.last_auto_scan_generation != persisted.scan_generation
                     )
                     if candidates and binding.automatic_scope_filter is not None:
@@ -1685,6 +1689,7 @@ class ArtifactProcessingSupervisor:
                         candidates = tuple(scope for scope in candidates if scope in eligible)
                     if candidates:
                         await self._intents.admit_many(connection, candidates, binding.binding_name, scan_generation)
+                        scan_admitted = True
                     # Advance past the whole page even when no Scope qualified.
                     if rows:
                         scan_after = rows[-1].pending_sequence
@@ -1692,7 +1697,7 @@ class ArtifactProcessingSupervisor:
                     if not scan_in_progress:
                         await self._binding_states.finish_scan(connection, binding.binding_name)
                         scan_after = 0
-                        if not candidates:
+                        if not scan_admitted:
                             state.catchup_active = False
                         # Starting a scan established its checkpoint, so a
                         # completed page must not restart the interval here.
@@ -1704,6 +1709,7 @@ class ArtifactProcessingSupervisor:
                         next_discovery_at = asyncio.get_running_loop().time() + self._discovery_page_delay_seconds
         state.scan_after = scan_after
         state.scan_generation = scan_generation
+        state.scan_admitted = scan_admitted
         state.scan_in_progress = scan_in_progress
         if state.catchup_active and next_schedule_at is not None and not scan_in_progress:
             next_discovery_at = min(next_discovery_at, next_schedule_at)
