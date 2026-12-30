@@ -4223,3 +4223,131 @@ def test_topic_worker_generation_concurrency_defaults_to_serial_and_honors_opt_i
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_joint_context_window_overflow_bisects_and_reaches_tail(tmp_path) -> None:
+    """An initial unsent context_tokens overflow against the default shared window bisects to the tail."""
+    seen_evidence_ids: list[str] = []
+
+    class JointWindowServer(ThreadingHTTPServer):
+        pass
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers["Content-Length"])
+            body = json.loads(self.rfile.read(length))
+            user_message = next(msg["content"] for msg in body["messages"] if msg["role"] == "user")
+            payload_input = json.loads(user_message)
+            if "work_id" in payload_input and "historical" not in payload_input:
+                evidence = payload_input["evidence"]
+                proposal = {
+                    "content": {
+                        "title": "jsonl log fragment",
+                        "summary": "jsonl log summary",
+                        "detail": "jsonl log detail",
+                    },
+                    "evidence_ids": [evidence[0]["evidence_id"]],
+                }
+                content_json = json.dumps({"proposals": [proposal]})
+            elif "work_id" in payload_input:
+                evidence = payload_input.get("evidence", [])
+                refs = [evidence[0]["evidence_id"]] if evidence else payload_input["temporary"][0]["evidence_ids"]
+                content_json = json.dumps({
+                    "proposal": {
+                        "content": {
+                            "title": "jsonl log fragment",
+                            "summary": "jsonl log summary",
+                            "detail": "jsonl log detail",
+                        },
+                        "evidence_ids": refs,
+                    }
+                })
+            elif "component_id" in payload_input:
+                content_json = json.dumps({
+                    "proposals": [
+                        {"content": proposal["content"], "evidence_ids": proposal["evidence_ids"]}
+                        for proposal in payload_input["proposals"]
+                    ]
+                })
+            elif "probes" in payload_input and "evidence" in payload_input:
+                content_json = json.dumps({"ambiguous": True, "proposals": []})
+            elif "probes" in payload_input:
+                content_json = json.dumps({
+                    "items": [{"probe_ids": [probe["probe_id"]]} for probe in payload_input["probes"]]
+                })
+            else:
+                evidence = payload_input["evidence"]
+                seen_evidence_ids.extend(item["evidence_id"] for item in evidence)
+                content_json = json.dumps({
+                    "probes": [
+                        {
+                            "query": "jsonl log decision",
+                            "evidence_ids": [evidence[0]["evidence_id"]],
+                        }
+                    ]
+                })
+            response = json.dumps({
+                "id": "chatcmpl-joint-window",
+                "object": "chat.completion",
+                "created": 0,
+                "model": body["model"],
+                "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content_json}}
+                ],
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = JointWindowServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        jsonl_log = '{"ts":1716805220,"n":10,"ok":true,"p":"log"}\n' * 6_000
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'joint-window.db'}"),
+            inference=InferenceConfig(
+                generation_model="openai-chat:joint-window-fixture",
+                generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{server.server_address[1]}/v1"),
+            ),
+        )
+
+        async def prepare() -> ScopeAssignment:
+            async with open_builtin_contexts(config) as contexts:
+                scope = await contexts.get("scope-a")
+                await scope.sources.capture(ContentCapture(source_id="log-1", content=jsonl_log))
+                await scope.sources.capture(ContentCapture(source_id="log-2", content=jsonl_log))
+                await scope.sources.capture(ContentCapture(source_id="decision-3", content="Final short decision."))
+                async with contexts.database.transaction() as connection:
+                    await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+                    await ArtifactProcessingIntentRepository().request(
+                        connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+                    )
+            return ScopeAssignment(
+                binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
+                scope_id="scope-a",
+                artifact_family="topic-memory",
+                claimed_request_generation=1,
+                worker_id="worker-a",
+            )
+
+        assignment = asyncio.run(prepare())
+        completion = run_topic_memory_worker(TopicMemoryWorkerSpec(config=config), assignment)
+        assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+
+        async def processed_through() -> int | None:
+            async with open_builtin_contexts(config) as contexts, contexts.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+            return None if cursor is None else cursor.cursor.sequence
+
+        assert asyncio.run(processed_through()) == 3
+        assert seen_evidence_ids
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

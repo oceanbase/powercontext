@@ -2012,7 +2012,7 @@ def _can_retry_input(error: InferenceBudgetExceededError) -> bool:
     return (
         error.requests_sent == 0
         and error.decision.phase == "initial_dispatch"
-        and error.decision.dimension == "input_tokens"
+        and error.decision.dimension in {"input_tokens", "context_tokens"}
     )
 
 
