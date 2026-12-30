@@ -44,6 +44,7 @@ import {
 } from "./desktop-preferences";
 import { diagnosticsMessages } from "./diagnostics-messages";
 import { messages } from "./messages";
+import { ServerConfiguration } from "./ServerConfiguration";
 import { RuntimeDiagnostics } from "./RuntimeDiagnostics";
 
 const docs = {
@@ -62,6 +63,7 @@ export function SettingsPage({
   zoomFailed = false,
   preview = false,
   active = null,
+  endpoint,
   contextPending = false,
   diagnosticsOpen,
   onDiagnosticsOpenChange,
@@ -72,6 +74,7 @@ export function SettingsPage({
   zoomFailed?: boolean;
   preview?: boolean;
   active?: ActiveView | null;
+  endpoint?: string;
   contextPending?: boolean;
   diagnosticsOpen?: boolean;
   onDiagnosticsOpenChange?: (open: boolean) => void;
@@ -314,6 +317,14 @@ export function SettingsPage({
         </div>
       </section>
 
+      {active && !preview && !contextPending && isTauri() && (
+        <ServerConfiguration
+          key={active.generation}
+          endpoint={endpoint}
+          generation={active.generation}
+          zh={zh}
+        />
+      )}
       <section className="settings-section" aria-labelledby="desktop-settings">
         <h3 id="desktop-settings">Desktop</h3>
         <div className="settings-list settings-panel">

@@ -23,7 +23,7 @@ from httpx import ASGITransport, AsyncClient
 from starlette.responses import JSONResponse
 
 from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
-from powercontext.builtin.runtime.config import BuiltinConfig
+from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkAssignment,
     ArtifactProcessingWorkerCompletion,
@@ -64,12 +64,13 @@ def test_request_keeps_one_snapshot_and_lower_limit_only_affects_new_requests():
 
 def _report(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
     assert assignment.parameters is not None
-    settings = assignment.parameters.apply(BuiltinConfig())
+    settings = assignment.parameters.apply(BuiltinConfig(runtime=RuntimeConfig(decision_observation_retention_days=90)))
     return ArtifactProcessingWorkerCompletion(
         held_count=os.getpid(),
         hold_codes=(
             str(settings.runtime.recall_vector_weight),
             str(settings.runtime.topic_memory_generation_concurrency),
+            str(settings.runtime.decision_observation_retention_days),
         ),
     )
 
@@ -77,7 +78,18 @@ def _report(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingW
 @pytest.mark.parametrize("reuse", [False, True])
 def test_dispatched_values_follow_the_assignment_across_real_spawns(reuse):
     async def scenario():
-        parameters = WorkerParameters(1, 1.0, 2)
+        def parameters_for(weight, concurrency, days):
+            settings = resolve_settings(
+                {},
+                {
+                    "recall_vector_weight": weight,
+                    "topic_memory_generation_concurrency": concurrency,
+                    "decision_observation_retention_days": days,
+                },
+            )
+            return WorkerParameters.from_values(ConfigSnapshot.fixed(settings).values)
+
+        parameters = parameters_for(1.0, 2, 7)
         launcher = SpawnArtifactProcessingWorkerLauncher(_report, reuse=reuse, dispatch_parameters=lambda: parameters)
         assignment = ArtifactProcessingWorkAssignment(
             "topic-memory-source-window", "project", "topic-memory", 1, "first"
@@ -85,14 +97,14 @@ def test_dispatched_values_follow_the_assignment_across_real_spawns(reuse):
         try:
             async with asyncio.timeout(60):
                 first = await launcher.start(assignment)
-                parameters = WorkerParameters(1, 2.0, 4)
+                parameters = parameters_for(2.0, 4, None)
                 one = await first.wait()
                 await first.terminate()
                 second = await launcher.start(assignment)
                 two = await second.wait()
                 await second.terminate()
-            assert one.hold_codes == ("1.0", "2")
-            assert two.hold_codes == ("2.0", "4")
+            assert one.hold_codes == ("1.0", "2", "7")
+            assert two.hold_codes == ("2.0", "4", "None")
             if reuse and sys.platform == "linux":
                 assert one.held_count == two.held_count
         finally:

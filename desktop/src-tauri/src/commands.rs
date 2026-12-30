@@ -285,6 +285,25 @@ pub async fn observe_runtime_capabilities<R: tauri::Runtime>(
         .await
 }
 #[tauri::command]
+pub async fn read_server_configuration<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+) -> Result<crate::transport::wire::ServerConfigurationResponse, ApiFailure> {
+    manager(&window, &state)?.configuration(generation).await
+}
+#[tauri::command]
+pub async fn update_server_configuration<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    request: crate::transport::wire::UpdateConfigRequest,
+) -> Result<crate::transport::wire::UpdateConfigResponse, ApiFailure> {
+    manager(&window, &state)?
+        .update_configuration(generation, request)
+        .await
+}
+#[tauri::command]
 pub async fn probe_runtime_readiness<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,

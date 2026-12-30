@@ -31,6 +31,8 @@ export const OPERATIONS = {
   flush_profile: { method: 'POST', path: '/v1/profile/flush', location: "body", scopeMode: 'none', pathParameters: [], queryParams: [], headerParams: [], successStatuses: [200], emptyStatuses: [] },
   get_liveness: { method: 'GET', path: '/health/live', location: null, scopeMode: 'none', pathParameters: [], queryParams: [], headerParams: [], successStatuses: [200], emptyStatuses: [] },
   get_readiness: { method: 'GET', path: '/health/ready', location: null, scopeMode: 'none', pathParameters: [], queryParams: [], headerParams: [], successStatuses: [200], emptyStatuses: [] },
+  get_config: { method: 'GET', path: '/v1/config', location: "query", scopeMode: 'none', pathParameters: [], queryParams: ['name','section','level','config_id'], headerParams: [], successStatuses: [200], emptyStatuses: [] },
+  update_config: { method: 'PUT', path: '/v1/config', location: "body", scopeMode: 'none', pathParameters: [], queryParams: [], headerParams: [], successStatuses: [200], emptyStatuses: [] },
   get_server_info: { method: 'GET', path: '/v1/server-info', location: null, scopeMode: 'none', pathParameters: [], queryParams: [], headerParams: [], successStatuses: [200], emptyStatuses: [] },
   get_capabilities: { method: 'GET', path: '/v1/capabilities', location: "query", scopeMode: 'none', pathParameters: [], queryParams: ['include_vector_backfill'], headerParams: [], successStatuses: [200], emptyStatuses: [] },
   get_source_limits: { method: 'GET', path: '/v1/source-limits', location: null, scopeMode: 'none', pathParameters: [], queryParams: [], headerParams: [], successStatuses: [200], emptyStatuses: [] },

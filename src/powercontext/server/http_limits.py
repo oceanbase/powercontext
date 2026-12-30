@@ -42,7 +42,7 @@ class HttpAdmissionMiddleware:
     """Bound concurrent external response lifetimes."""
 
     def __init__(
-        self, app: ASGIApp, *, max_concurrent_requests: int, snapshot: Callable[[], ConfigSnapshot] | None = None
+        self, app: ASGIApp, *, max_concurrent_requests: int, snapshot: Callable[[], ConfigSnapshot | None] | None = None
     ) -> None:
         self.app = app
         self._snapshot = snapshot
@@ -56,8 +56,7 @@ class HttpAdmissionMiddleware:
             return
         context = nullcontext()
         limit = self._max_requests
-        if self._snapshot is not None:
-            current = self._snapshot()
+        if self._snapshot is not None and (current := self._snapshot()) is not None:
             scope.setdefault("state", {})["config_snapshot"] = current
             context = pin_configuration(current.values)
             limit = current.values["max_concurrent_requests"]

@@ -31,6 +31,8 @@ const contract = YAML.parse(raw);
 const wanted = [
   "get_connection_identity",
   "get_server_info",
+  "get_config",
+  "update_config",
   "get_liveness",
   "get_readiness",
   "get_capabilities",

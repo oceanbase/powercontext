@@ -32,6 +32,7 @@ from powercontext.builtin.dream.bindings import (
     PROMPT_DREAM_BINDING,
     SKILL_DREAM_BINDING,
 )
+from powercontext.builtin.dynamic import RetentionReader
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
 from powercontext.builtin.runtime.config import BuiltinConfig
@@ -77,11 +78,15 @@ class FamilyWorkerSpec(BaseModel):
 
 
 def run_family_worker(
-    spec: FamilyWorkerSpec, assignment: ArtifactProcessingWorkAssignment, /
+    spec: FamilyWorkerSpec,
+    assignment: ArtifactProcessingWorkAssignment,
+    /,
+    *,
+    read_retention_days: RetentionReader | None = None,
 ) -> ArtifactProcessingWorkerCompletion:
     if assignment.parameters is not None:
         spec = spec.model_copy(update={"config": assignment.parameters.apply(spec.config)})
-    return asyncio.run(_run_family_worker(spec, assignment))
+    return asyncio.run(_run_family_worker(spec, assignment, read_retention_days=read_retention_days))
 
 
 class _LazyExperienceIncubation:
@@ -98,7 +103,10 @@ class _LazyExperienceIncubation:
 
 
 async def _run_family_worker(  # noqa: C901 - assign resources to one child lifecycle
-    spec: FamilyWorkerSpec, assignment: ArtifactProcessingWorkAssignment
+    spec: FamilyWorkerSpec,
+    assignment: ArtifactProcessingWorkAssignment,
+    *,
+    read_retention_days: RetentionReader | None = None,
 ) -> ArtifactProcessingWorkerCompletion:
     from powercontext.builtin.dream.bindings import operations_for_binding
     from powercontext.builtin.runtime.composition import (
@@ -192,6 +200,7 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
             open_builtin_contexts(
                 config,
                 candidate_pipeline=memory,
+                read_retention_days=read_retention_days,
                 experience_pipeline=experience,
                 embedding_model=_usage_reporting_embedding_model(embedding),
                 decision_model=decision_model,

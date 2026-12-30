@@ -1664,6 +1664,7 @@ export function App() {
           )}
           {page === "settings" && (
             <SettingsPage
+              endpoint={activeProfile?.endpoint}
               preferences={preferences}
               onPreferenceChange={updatePreference}
               systemNotifications={systemNotifications}

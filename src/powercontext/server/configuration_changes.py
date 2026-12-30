@@ -37,6 +37,7 @@ from powercontext.server.configuration_store import (
     update_scope,
 )
 from powercontext.server.configuration_values import parameter_value, resolve_settings
+from powercontext.server.settings import ServerSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,12 +113,28 @@ async def _check_addresses(connection: AsyncConnection, shared: Mapping[str, Any
                 raise ValueError("Clear all independent service addresses before removing the model")  # noqa: TRY003
 
 
+def _check_processing(settings: ServerSettings, available: set[str]) -> None:
+    from powercontext.builtin.runtime.composition import BuiltinConfigurationError, validate_processing_schedules
+    from powercontext.builtin.runtime.config import BuiltinConfig
+    from powercontext.builtin.runtime.processing_registry import processing_capabilities
+
+    config = BuiltinConfig(database=settings.database, runtime=settings.runtime, inference=settings.inference)
+    if set(processing_capabilities(config)) != available:
+        raise ValueError("Changing processing capabilities requires maintenance")  # noqa: TRY003
+    try:
+        validate_processing_schedules(config, available)
+    except BuiltinConfigurationError as error:
+        raise ValueError("Unsupported processing schedule") from error  # noqa: TRY003
+
+
 async def save_changes(
     database: AsyncDatabase,
     deployment: Mapping[str, Any],
     current_id: str,
     changes: Sequence[Change],
     actor: str,
+    *,
+    processing_families: set[str] | None = None,
 ) -> list[Change]:
     """Validate the final combinations under the same locks as the write."""
     grouped = _group_changes(changes)
@@ -133,6 +150,8 @@ async def save_changes(
                 raise ValueError("Unknown or incomplete instance configuration")  # noqa: TRY003
             local = grouped.get(target, {})
             validated = resolve_settings(deployment, {**writable_inputs(records), **shared, **local})
+            if processing_families is not None and target == targets[0]:
+                _check_processing(validated, processing_families)
             for level, key in (("global", ""), ("server", target)):
                 if not key and target != targets[0]:
                     continue

@@ -79,3 +79,31 @@ async def load_runtime(api, ctx):
             ctx["errors"]["runtime_" + name] = error
     ctx["runtime_configuration"] = getattr(api.app.state, "dashboard_runtime_configuration", None)
     ctx["runtime_checked_at"] = datetime.now(UTC)
+    if getattr(api.app.state, "managed_configuration", None) is not None:
+        await _load_parameters(api, ctx)
+
+
+async def _load_parameters(api, ctx):
+    from powercontext.builtin.authz import AccessAction, AccessDeniedError, ResourceRef
+    from powercontext.server.app import _access_audit_context, _configuration_process
+    from powercontext.server.context import current_principal
+
+    try:
+        # Check the original peer before issuing a request over the in-process transport.
+        _configuration_process(api.request)
+        response = await api.read("/v1/config")
+    except (AccessDeniedError, ReadError):
+        return
+    ctx["parameters"] = response["items"]
+    ctx["configuration_result"] = api.request.query_params.get("saved")
+    access = api.app.state.access_control
+    if api.app.state.access_mode == "disabled":
+        ctx["configuration_write"] = True
+    elif access is not None and current_principal() is not None:
+        decision = await access.check(
+            current_principal(),
+            AccessAction.SERVER_ADMIN,
+            ResourceRef.server(access.deployment_id),
+            context=_access_audit_context("dashboard_configuration"),
+        )
+        ctx["configuration_write"] = decision.allowed

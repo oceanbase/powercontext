@@ -20,14 +20,19 @@ Only scalar and structured business settings are read here. No Server or storage
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
 
 Values = Mapping[str, Any]
 DynamicSource = Callable[[], Values]
+RefreshConfiguration = Callable[[], Awaitable[bool]]
+RetentionReader = Callable[["AsyncConnection"], Awaitable[int | None]]
 T = TypeVar("T")
 _pinned: ContextVar[Values] = ContextVar("powercontext_configuration", default=MappingProxyType({}))
 

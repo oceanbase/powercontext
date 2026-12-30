@@ -60,6 +60,8 @@ fn main() {
             "observe_runtime_liveness",
             "observe_runtime_capabilities",
             "probe_runtime_readiness",
+            "read_server_configuration",
+            "update_server_configuration",
             "cancel_runtime_reads",
             "get_stats",
             "cancel_stats_reads",

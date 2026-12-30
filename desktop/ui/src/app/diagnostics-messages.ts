@@ -501,6 +501,8 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
     operations: {
       get_liveness: "检查存活状态",
       get_server_info: "读取 Server 信息",
+      get_config: "读取 Server 配置",
+      update_config: "修改 Server 配置",
       get_readiness: "检查就绪状态",
       get_capabilities: "读取能力",
       get_access_principal: "核对身份",
@@ -751,6 +753,8 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
     operations: {
       get_liveness: "Check liveness",
       get_server_info: "Read Server information",
+      get_config: "Read Server configuration",
+      update_config: "Update Server configuration",
       get_readiness: "Check readiness",
       get_capabilities: "Read capabilities",
       get_access_principal: "Verify identity",

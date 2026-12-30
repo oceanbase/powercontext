@@ -1473,15 +1473,9 @@ class AtomicMemorySourceWindowProcessor:
         )
         try:
             async with connection.begin_nested():
-                await self.decision_observations.append(connection, finalized)
-                if self.decision_observation_retention_days is not None:
-                    from datetime import UTC, datetime, timedelta
-
-                    await self.decision_observations.prune_before(
-                        connection,
-                        finalized.scope_id,
-                        datetime.now(UTC) - timedelta(days=self.decision_observation_retention_days),
-                    )
+                await self.decision_observations.append_with_retention(
+                    connection, finalized, self.decision_observation_retention_days
+                )
         except Exception as error:
             # SQLite RAISE(ROLLBACK, ...) invalidates the owner transaction and
             # destroys this savepoint. Continuing would consume the source window

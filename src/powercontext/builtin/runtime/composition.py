@@ -49,7 +49,7 @@ from powercontext.builtin.artifacts.memory import (
 from powercontext.builtin.artifacts.memory.reranking import MemoryRerankText
 from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.skill import AgentSkillProvider, ExternalSkillProvider, SkillGenerator
-from powercontext.builtin.dynamic import DynamicSource, request_values
+from powercontext.builtin.dynamic import DynamicSource, RefreshConfiguration, RetentionReader, request_values
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
 from powercontext.builtin.inference import EmbeddingModel, TokenEstimator, character_token_estimator
@@ -547,6 +547,8 @@ async def open_builtin_runtime(  # noqa: C901
     recall_effort_sink: RecallEffortSink | None = None,
     dispatch_processing: bool = True,
     configuration: DynamicSource | None = None,
+    refresh_configuration: RefreshConfiguration | None = None,
+    read_retention_days: RetentionReader | None = None,
     _run_vector_backfill: bool = False,
     _archive_recovery: bool = False,
 ) -> AsyncIterator[BuiltinRuntime]:
@@ -712,6 +714,7 @@ async def open_builtin_runtime(  # noqa: C901
         contexts = await resources.enter_async_context(
             open_builtin_contexts(
                 config,
+                read_retention_days=read_retention_days,
                 _archive_recovery=_archive_recovery,
                 model_usage_observer=model_usage_observer,
                 candidate_pipeline=configured_pipeline,
@@ -993,6 +996,7 @@ async def open_builtin_runtime(  # noqa: C901
                 tracing=tracing,
                 dispatch_processing=dispatch_processing,
                 configuration=configuration,
+                refresh_configuration=refresh_configuration,
                 recovery=_archive_recovery,
                 processing_observer=processing_observer,
             )
@@ -1053,6 +1057,37 @@ def _validate_processing_source_registry(
         raise BuiltinConfigurationError("artifact-processing-source-registry")
 
 
+def validate_processing_schedules(config: BuiltinConfig, available: set[str]) -> dict[str, float | None]:
+    """Use the same capability check at startup and before saving a new schedule."""
+    from powercontext.builtin.runtime.topic_memory_processing import validate_topic_memory_provider_settings
+
+    automatic = {
+        "memory": config.runtime.memory_schedule_seconds,
+        "topic-memory": config.runtime.topic_memory_schedule_seconds,
+        "experience": config.runtime.experience_schedule_seconds,
+        "profile": config.runtime.profile_schedule_enabled or None,
+        "skill": None,
+        "handoff": None,
+        "prompt": None,
+    }
+    for family, schedule in automatic.items():
+        if schedule is not None and family not in available:
+            if (
+                family == "topic-memory"
+                and config.runtime.artifact_processing_families is None
+                and config.inference.generation_model is not None
+            ):
+                validate_topic_memory_provider_settings(config.inference)
+            issue = {
+                "memory": "scheduled-pipeline",
+                "experience": "scheduled-experience-pipeline",
+                "topic-memory": "topic-memory-generation",
+                "profile": "scheduled-profile-generation",
+            }[family]
+            raise BuiltinConfigurationError(issue)
+    return automatic
+
+
 def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one registration per Family
     config: BuiltinConfig,
     contexts: RelationalContexts,
@@ -1090,30 +1125,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
     declared = set(capabilities)
     if declared - (set(canonical) | registered):
         raise BuiltinConfigurationError("artifact-processing-families")
-    automatic = {
-        "memory": config.runtime.memory_schedule_seconds,
-        "topic-memory": config.runtime.topic_memory_schedule_seconds,
-        "experience": config.runtime.experience_schedule_seconds,
-        "profile": config.runtime.profile_schedule_enabled or None,
-        "skill": None,
-        "handoff": None,
-        "prompt": None,
-    }
-    for family, schedule in automatic.items():
-        if schedule is not None and family not in declared | registered:
-            if (
-                family == "topic-memory"
-                and config.runtime.artifact_processing_families is None
-                and config.inference.generation_model is not None
-            ):
-                validate_topic_memory_provider_settings(config.inference)
-            issue = {
-                "memory": "scheduled-pipeline",
-                "experience": "scheduled-experience-pipeline",
-                "topic-memory": "topic-memory-generation",
-                "profile": "scheduled-profile-generation",
-            }[family]
-            raise BuiltinConfigurationError(issue)
+    automatic = validate_processing_schedules(config, declared | registered)
     if config.runtime.artifact_processing_role == "api":
         return tuple(configured)
     _validate_processing_source_registry(config, configured, source_registry)
@@ -1148,7 +1160,11 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 run_topic_memory_worker, TopicMemoryWorkerSpec(config=config, worker_security=worker_security)
             )
         else:
-            entrypoint = partial(run_family_worker, FamilyWorkerSpec(config=config, worker_security=worker_security))
+            entrypoint = partial(
+                run_family_worker,
+                FamilyWorkerSpec(config=config, worker_security=worker_security),
+                read_retention_days=contexts.read_retention_days,
+            )
             if family == "experience" and config.runtime.experience_auto_approve_scopes and worker_security is None:
                 contexts.unsecured_experience_worker_auto_approval = True
         interval = None if family == "profile" else automatic[family]
@@ -1270,6 +1286,7 @@ async def _open_artifact_processing_supervisor(
     tracing: RuntimeTracing | None = None,
     dispatch_processing: bool = True,
     configuration: DynamicSource | None = None,
+    refresh_configuration: RefreshConfiguration | None = None,
     recovery: bool = False,
     processing_observer: Callable[[str, str, float], None] | None = None,
 ) -> AsyncIterator[ArtifactProcessingSupervisors | None]:
@@ -1296,6 +1313,7 @@ async def _open_artifact_processing_supervisor(
                     binding_states=contexts.repositories.processing_binding_states,
                     **artifact_processing_queue_options(config.runtime, contexts.database),
                     configuration=configuration,
+                    refresh_configuration=refresh_configuration,
                     tracing=tracing,
                     processing_observer=processing_observer,
                 )
@@ -1335,6 +1353,7 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
 async def open_builtin_contexts(
     config: BuiltinConfig,
     *,
+    read_retention_days: RetentionReader | None = None,
     candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
     experience_pipeline: ExperienceCandidatePipeline | None = None,
     experience_generator: ExperienceGenerator | None = None,
@@ -1415,6 +1434,7 @@ async def open_builtin_contexts(
                         recovery=_archive_recovery,
                     )
             contexts = RelationalContexts(
+                read_retention_days=read_retention_days,
                 model_usage_observer=model_usage_observer,
                 database=profile.database,
                 topic_memory_index=topic_index,
@@ -1508,6 +1528,7 @@ async def open_builtin_contexts(
                     recovery=_archive_recovery,
                 )
         contexts = RelationalContexts(
+            read_retention_days=read_retention_days,
             model_usage_observer=model_usage_observer,
             database=profile.database,
             topic_memory_index=topic_index,
@@ -1530,6 +1551,7 @@ async def open_builtin_contexts(
             token_estimator=configured_token_estimator,
             memory_reranker=memory_reranker,
             decision_model=decision_model,
+            decision_observation_retention_days=config.runtime.decision_observation_retention_days,
             memory_rerank_candidate_limit=config.runtime.memory_rerank_candidate_limit,
             tag_max_per_artifact=config.runtime.tag_max_per_artifact,
             tag_max_query_labels=config.runtime.tag_max_query_labels,

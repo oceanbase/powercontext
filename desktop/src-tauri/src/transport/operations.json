@@ -1,5 +1,5 @@
 {
-  "contractSha256": "fb7ebcc0dab52634ad301d2dc0cc40d0944c9d974e596a1d1aec46b6aebb4bed",
+  "contractSha256": "d418e750214b372c28dbb00c90ff41de183286f58129425b5bae3f69501c323e",
   "operations": {
     "list_atomic_memories": {
       "method": "POST",
@@ -20,6 +20,14 @@
     "get_readiness": {
       "method": "GET",
       "path": "/health/ready"
+    },
+    "get_config": {
+      "method": "GET",
+      "path": "/v1/config"
+    },
+    "update_config": {
+      "method": "PUT",
+      "path": "/v1/config"
     },
     "get_server_info": {
       "method": "GET",
@@ -104,6 +112,8 @@
       "get_atomic_memory_state": [],
       "get_liveness": [],
       "get_readiness": [],
+      "get_config": [],
+      "update_config": [],
       "get_server_info": [],
       "get_capabilities": [],
       "list_scopes": [

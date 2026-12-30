@@ -1038,6 +1038,65 @@ impl ConnectionManager {
     pub fn cancel_scope_reads(&self, generation: u32) -> Result<(), SafeError> {
         self.begin_scope_query(generation).map(|_| ())
     }
+    pub async fn configuration(
+        &self,
+        generation: u32,
+    ) -> Result<ServerConfigurationResponse, ApiFailure> {
+        let ReadSnapshot {
+            api,
+            server_id,
+            identity,
+            mut cancelled,
+        } = self.snapshot(generation, "get_config")?;
+        Self::cancellable(&mut cancelled, async {
+            self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                .await?;
+            let result = api.configuration().await;
+            self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                .await?;
+            result
+        })
+        .await
+    }
+    pub async fn update_configuration(
+        &self,
+        generation: u32,
+        request: UpdateConfigRequest,
+    ) -> Result<UpdateConfigResponse, ApiFailure> {
+        let ReadSnapshot {
+            api,
+            server_id,
+            identity,
+            mut cancelled,
+        } = self.snapshot(generation, "update_config")?;
+        Self::cancellable(
+            &mut cancelled,
+            self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
+        )
+        .await
+        .map_err(|error| ApiFailure {
+            dispatched: false,
+            ..error
+        })?;
+        if self.lock()?.generation != generation {
+            return Err(SafeError::StaleContext.into());
+        }
+        // Never retry a dispatched write or report its result under a different connection.
+        let response = api.update_configuration(request).await?;
+        if self
+            .identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+            .await
+            .is_err()
+            || self.lock()?.generation != generation
+        {
+            return Err(ApiFailure {
+                code: SafeError::StaleContext,
+                dispatched: true,
+                request_id: None,
+            });
+        }
+        Ok(response)
+    }
     pub async fn scopes(
         &self,
         generation: u32,

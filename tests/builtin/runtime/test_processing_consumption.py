@@ -109,6 +109,60 @@ async def _fail(_work):
     raise RuntimeError
 
 
+@pytest.mark.parametrize("new_limit", [1, 2])
+def test_takeover_waits_for_current_rules_without_blocking_shared_queue_consumers(tmp_path, new_limit):
+    async def scenario():
+        async with _profile(tmp_path, "takeover-refresh") as profile:
+            await _request(profile.database, BINDING, "queued")
+            queued = await _schedule(profile.database, BINDING, "queued")
+            await _request(profile.database, BINDING, "unseen")
+            queue = _SharedQueue()
+            async with profile.database.transaction() as connection:
+                put_at = await database_utc_now(connection)
+            await queue.put(BINDING, [QueuedScope("queued", queued.report_generation)], put_at)
+            intents = _ObservedIntents()
+            launcher = _Launcher(profile.database)
+            available = asyncio.Event()
+            values = {
+                "artifact_processing_queue_limit": 10,
+                "artifact_processing_scan_interval_seconds": 0.01,
+                "artifact_processing_pop_interval_seconds": 0.01,
+                "memory_max_workers": 1,
+                "memory_worker_timeout_seconds": 60,
+            }
+
+            async def refresh():
+                nonlocal values
+                if not available.is_set():
+                    raise OSError
+                if new_limit == values["memory_max_workers"]:
+                    return False
+                values = {**values, "memory_max_workers": new_limit}
+                return True
+
+            async with _supervisor(
+                profile,
+                launcher,
+                queue=queue,
+                intents=intents,
+                lease_mode="oceanbase",
+                binding=ArtifactProcessingBinding(BINDING, "memory", launcher, managed_schedule=True),
+                configuration=lambda: values,
+                refresh_configuration=refresh,
+            ) as supervisor:
+                term = supervisor.fence
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert intents.request_scans == 0
+                assert [item.scope_id for item in launcher.assignments] == ["queued"]
+                available.set()
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 2)
+                assert term is not None and supervisor.fence == term
+                assert supervisor.family_status["memory"]["max_workers"] == new_limit
+                assert launcher.assignments[1].scope_id == "unseen"
+
+    asyncio.run(scenario())
+
+
 def test_node_without_the_term_runs_what_a_shared_queue_holds(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "shared-queue") as profile:

@@ -99,6 +99,7 @@ from powercontext.http._generated.models import (
     GetArtifactRenderingRequest,
     GetCandidateRequest,
     GetCapabilitiesRequest,
+    GetConfigRequest,
     GetConnectorCheckpointRequest,
     GetExperienceRequest,
     GetHandoffReportRequest,
@@ -213,6 +214,7 @@ from powercontext.http._generated.models import (
     SearchMemoryResponse,
     SearchTopicMemoryRequest,
     SearchTopicMemoryResponse,
+    ServerConfigurationResponse,
     ServerInfo,
     SetDefaultScopeRequest,
     SetDeploymentPromptAssignment,
@@ -243,6 +245,8 @@ from powercontext.http._generated.models import (
     TopicMemoryProcessingStatus,
     TopicMemoryProcessingStatusRequest,
     UnpublishRemoteSkillRequest,
+    UpdateConfigRequest,
+    UpdateConfigResponse,
     UpdateScopeRequest,
     UpdateSkillLifecycleRequest,
     WorkSourceReceipt,
@@ -672,6 +676,52 @@ GET_READINESS = Operation[None, ReadinessResponse](
         },
     },
     access=None,
+)
+
+GET_CONFIG = Operation[GetConfigRequest, ServerConfigurationResponse](
+    method="GET",
+    path="/v1/config",
+    operation_id="get_config",
+    request_type=GetConfigRequest,
+    request_location="query",
+    path_parameters=(),
+    response_type=ServerConfigurationResponse,
+    success_status=200,
+    summary="Read the saved Server configuration",
+    tags=("server",),
+    scope_mode="none",
+    responses={
+        200: {"description": "Saved settings and approved read-only fields."},
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="configuration_read_access"),
+)
+
+UPDATE_CONFIG = Operation[UpdateConfigRequest, UpdateConfigResponse](
+    method="PUT",
+    path="/v1/config",
+    operation_id="update_config",
+    request_type=UpdateConfigRequest,
+    request_location="body",
+    path_parameters=(),
+    response_type=UpdateConfigResponse,
+    success_status=200,
+    summary="Save one atomic batch of Server configuration changes",
+    tags=("server",),
+    scope_mode="none",
+    responses={
+        200: {"description": "Values committed by this request."},
+        400: {"$ref": "#/components/responses/InvalidRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
 GET_SERVER_INFO = Operation[None, ServerInfo](

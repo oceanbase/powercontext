@@ -212,6 +212,8 @@ fn connection_commands_reject_untrusted_callers_before_accessing_the_connection(
             commands::observe_runtime_liveness,
             commands::observe_runtime_capabilities,
             commands::probe_runtime_readiness,
+            commands::read_server_configuration,
+            commands::update_server_configuration,
             commands::cancel_runtime_reads,
             commands::cancel_stats_reads
         ])
@@ -221,6 +223,7 @@ fn connection_commands_reject_untrusted_callers_before_accessing_the_connection(
         "generation": 0,
         "period": "today",
         "text": "synthetic permission test",
+        "request": {"items": [{"name": "memory_max_workers", "value": 3}]},
         "kind": "note",
         "query": "synthetic",
         "artifactId": "test",
@@ -246,6 +249,8 @@ fn connection_commands_reject_untrusted_callers_before_accessing_the_connection(
         "observe_runtime_liveness",
         "observe_runtime_capabilities",
         "probe_runtime_readiness",
+        "read_server_configuration",
+        "update_server_configuration",
         "cancel_runtime_reads",
         "cancel_stats_reads",
     ] {

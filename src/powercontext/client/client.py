@@ -222,14 +222,18 @@ from powercontext.http._generated.models import (
     ArtifactTagPage,
     ArtifactTagSet,
     GetArtifactProcessingStatusRequest,
+    GetConfigRequest,
     GetTopicMemoryProcessingBlockRequest,
     QueryArtifactTagsRequest,
     ReplaceArtifactTagsRequest,
     RetryTopicMemoryProcessingRequest,
     RetryTopicMemoryProcessingResponse,
+    ServerConfigurationResponse,
     TopicMemoryProcessingBlock,
     TopicMemoryProcessingStatus,
     TopicMemoryProcessingStatusRequest,
+    UpdateConfigRequest,
+    UpdateConfigResponse,
 )
 from powercontext.http._generated.operations import (
     ACKNOWLEDGE_HANDOFF,
@@ -271,6 +275,7 @@ from powercontext.http._generated.operations import (
     GET_CANDIDATE,
     GET_CANDIDATE_HISTORY,
     GET_CAPABILITIES,
+    GET_CONFIG,
     GET_CONNECTION_IDENTITY,
     GET_CONNECTOR_CHECKPOINT,
     GET_DEFAULT_SCOPE,
@@ -354,6 +359,7 @@ from powercontext.http._generated.operations import (
     SET_SCOPE_BINDING,
     SUBMIT_SOURCE_OBSERVATION,
     UNPUBLISH_REMOTE_SKILL,
+    UPDATE_CONFIG,
     UPDATE_SCOPE,
     UPDATE_SKILL_LIFECYCLE,
     Operation,
@@ -447,6 +453,14 @@ class PowerContextClient:
         """Read the deployment's effective Content Source capture limit."""
 
         return await self._request(GET_SOURCE_LIMITS)
+
+    async def get_config(self, request: GetConfigRequest | None = None) -> ServerConfigurationResponse:
+        """Read saved configuration from the selected Server."""
+        return await self._request(GET_CONFIG, request)
+
+    async def update_config(self, request: UpdateConfigRequest) -> UpdateConfigResponse:
+        """Submit one atomic configuration change."""
+        return await self._request(UPDATE_CONFIG, request)
 
     async def get_server_info(self) -> ServerInfo:
         """Read stable deployment identity and protocol compatibility metadata."""

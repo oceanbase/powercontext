@@ -46,6 +46,8 @@ pub enum ObservationUnit {
 pub enum ObservedOperation {
     GetLiveness,
     GetServerInfo,
+    GetConfig,
+    UpdateConfig,
     GetReadiness,
     GetCapabilities,
     GetAccessPrincipal,
@@ -69,6 +71,8 @@ impl ObservedOperation {
         match self {
             Self::GetLiveness => "get_liveness",
             Self::GetServerInfo => "get_server_info",
+            Self::GetConfig => "get_config",
+            Self::UpdateConfig => "update_config",
             Self::GetReadiness => "get_readiness",
             Self::GetCapabilities => "get_capabilities",
             Self::GetAccessPrincipal => "get_access_principal",
@@ -318,6 +322,8 @@ impl SessionObservations {
                 http_operations: vec![
                     ObservedOperation::GetLiveness,
                     ObservedOperation::GetServerInfo,
+                    ObservedOperation::GetConfig,
+                    ObservedOperation::UpdateConfig,
                     ObservedOperation::GetReadiness,
                     ObservedOperation::GetCapabilities,
                     ObservedOperation::GetAccessPrincipal,

@@ -32,7 +32,12 @@ from sqlalchemy.exc import ArgumentError
 from powercontext.env_file import environment_context
 from powercontext.ops import protocol
 from powercontext.ops.database_admission import admit_database, require_admitted
-from powercontext.ops.local_policy import _ambient_configuration_names, _configuration_summary, classify_database
+from powercontext.ops.local_policy import (
+    _ambient_configuration_names,
+    _configuration_summary,
+    _local_settings,
+    classify_database,
+)
 from powercontext.ops.model_configuration import (
     STAGING_FILENAME,
     apply_model_options,
@@ -261,14 +266,14 @@ class Ops:
         ):
             # A valid bootstrap file may predate the configuration that was actually in use.
             raise OpsError("configuration_conflict")
-        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+        from powercontext.server.configuration import ServerConfigurationError
 
         try:
-            with server_settings_context(environment=loaded.values) as settings:
-                if settings.http.uds is not None:
-                    raise OpsError("configuration_invalid")
-                if not is_loopback_host(settings.http.host):
-                    raise OpsError("configuration_invalid")
+            definition = snapshot["registration"].get("definition")
+            root = Path(definition["data_dir"]) if definition and definition.get("data_dir") else None
+            settings = _local_settings(loaded.values, data_dir=root)
+            if settings.http.uds is not None or not is_loopback_host(settings.http.host):
+                raise OpsError("configuration_invalid")
         except (ServerConfigurationError, ArgumentError) as error:
             raise OpsError("configuration_invalid") from error
         return loaded
@@ -314,7 +319,7 @@ class Ops:
         definition = snapshot["registration"].get("definition")
         data_dir = Path(definition["data_dir"]) if isinstance(definition, dict) and definition.get("data_dir") else None
         summary = _configuration_summary(values, data_dir=data_dir)
-        return summarize_model_configuration(values, data_dir=summary.data_dir)
+        return summarize_model_configuration(values, data_dir=summary.data_dir, managed=True)
 
     def model_check(self, request: dict[str, Any]) -> dict[str, Any]:
         values: dict[str, str] | None = None
@@ -334,8 +339,6 @@ class Ops:
         secrets: dict[str, str] | None = None,
         placeholder_secrets: bool = False,
     ) -> dict[str, str]:
-        from powercontext.server.configuration import server_settings_context
-
         values = self._configuration(snapshot).values
         for option, name in (
             ("http_port", "POWERCONTEXT_SERVER_HTTP_PORT"),
@@ -351,12 +354,38 @@ class Ops:
                 secrets=secrets,
                 placeholder_secrets=placeholder_secrets,
             )
-        with (
-            environment_context({}, clear=_ambient_configuration_names()),
-            server_settings_context(environment=values),
-        ):
-            pass
+        if placeholder_secrets:
+            values = self._preflight_models(snapshot, values, options)
+        with environment_context({}, clear=_ambient_configuration_names()):
+            definition = snapshot["registration"].get("definition")
+            root = Path(definition["data_dir"]) if definition and definition.get("data_dir") else None
+            _local_settings(values, data_dir=root)
         return values
+
+    def _preflight_models(
+        self, snapshot: dict[str, Any], values: dict[str, str], options: dict[str, Any]
+    ) -> dict[str, str]:
+        """Project current managed models into the private, disposable admission input only."""
+        from powercontext.server.configuration import server_settings_context
+
+        current = self._configuration(snapshot).values
+        definition = snapshot["registration"].get("definition")
+        root = Path(definition["data_dir"]) if definition and definition.get("data_dir") else None
+        summary = _configuration_summary(current, data_dir=root)
+        if not summary.database_path.is_file():
+            return values
+        with server_settings_context(environment=current, data_dir=summary.data_dir, managed=True) as settings:
+            models = settings.inference.model_dump(mode="json")
+        candidate = dict(values)
+        for purpose in ("generation", "rerank", "decision"):
+            if purpose == "generation" and ("generation_model" in options or options.get("generation_clear")):
+                continue
+            for field in (f"{purpose}_model", f"{purpose}_base_url"):
+                key = f"POWERCONTEXT_SERVER_INFERENCE_{field.upper()}"
+                candidate = {name: v for name, v in candidate.items() if name.upper() != key}
+                if models[field] is not None:
+                    candidate[key] = models[field]
+        return candidate
 
     def _admit_candidate_database(
         self,
@@ -1041,6 +1070,52 @@ class Ops:
             write_protected_file(path, content)
         return {"path": str(path), "identity": asdict(read_protected_file(path).identity)}
 
+    def _save_generation_settings(self, snapshot: dict[str, Any], candidate: Path) -> bool:
+        """Submit only the two public fields to the current local Server before a restart."""
+        import httpx2
+
+        from powercontext.builtin.persistence.migrations.connections import MaintenanceConnections
+        from powercontext.server.configuration import server_settings_context
+        from powercontext.server.managed_configuration import _read_existing
+
+        current = self._configuration(snapshot).values
+        definition = snapshot["registration"]["definition"]
+        root = Path(definition["data_dir"]) if definition.get("data_dir") else None
+        summary = _configuration_summary(current, data_dir=root)
+        if not summary.database_path.is_file():
+            return False
+        settings = _local_settings(current, data_dir=summary.data_dir)
+        initialized, stored, _ = MaintenanceConnections(settings.database).run(
+            lambda connection, _identity, _guard: _read_existing(connection, settings.config_id)
+        )
+        if "global" not in initialized:
+            return False
+        token = settings.auth.token
+        values = load_protected_environment_file(candidate).values
+        # Only read the explicit proposal. Managed resolution would substitute the old model.
+        proposal = {
+            k: v
+            for k, v in values.items()
+            if k.upper()
+            in {"POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL", "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL"}
+        }
+        with server_settings_context(environment=proposal, data_dir=summary.data_dir) as proposed:
+            models = proposed.inference.model_dump(mode="json", include={"generation_model", "generation_base_url"})
+            items = [{"name": name, "value": value} for name, value in models.items() if stored.get(name) != value]
+        if not items:
+            return False
+        if snapshot["manager"] != "active" or snapshot["loaded"]["state"] != "owned":
+            raise OpsError("configuration_conflict")
+        headers = {"Authorization": f"Bearer {token.get_secret_value()}"} if token else {}
+        try:
+            with httpx2.Client(trust_env=False, follow_redirects=False, timeout=10) as client:
+                result = client.put(summary.endpoint + "/v1/config", headers=headers, json={"items": items})
+                if result.status_code != 200:
+                    raise OpsError("configuration_conflict")
+        except httpx2.HTTPError:
+            raise OpsError("outcome_uncertain") from None
+        return True
+
     def _prune_superseded_configurations(self) -> None:
         """Delete superseded revision .env files once a terminal config_apply completes or rolls back."""
         directory = self.store.directory / "configurations"
@@ -1095,12 +1170,17 @@ class Ops:
                 raise OpsError("record_invalid")
             path = Path(revision["path"])
             definition = snapshot["registration"]["definition"]
+            changed_core = False
+            if not recovering and ("generation_model" in options or options.get("generation_clear")):
+                changed_core = self._save_generation_settings(snapshot, path)
             self.controller.configure(
                 env_file=path,
                 start_on_login=options.get("start_on_login", definition.get("start_on_login", True)),
                 restart=plan["effects"]["may_start"] and not recovering,
                 cancelled=cancelled,
-                rollback_on_start_failure=self._has_model_options(options) and not recovering,
+                # Restoring the old file after a Core update could send the previous
+                # credential to a new endpoint. Leave the failed start for inspection.
+                rollback_on_start_failure=self._has_model_options(options) and not recovering and not changed_core,
             )
         else:
             methods = {

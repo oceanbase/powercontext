@@ -26,6 +26,7 @@ import {
   saveDesktopPreferences,
   type DesktopPreferences,
 } from "../src/app/desktop-preferences";
+import { ServerConfiguration } from "../src/app/ServerConfiguration";
 import { SettingsPage } from "../src/app/SettingsPage";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -265,4 +266,67 @@ test("opens desktop support links in the system browser", async () => {
   expect(openUrl).toHaveBeenCalledWith(
     "https://github.com/oceanbase/powercontext/issues",
   );
+});
+
+test("saves only edited parameters on the selected connection and leaves local endpoints to Ops", async () => {
+  const user = userEvent.setup();
+  const items = [
+    {
+      name: "memory_max_workers",
+      value: 3,
+      level: "server",
+      config_id: "worker",
+      edit_level: "dynamic",
+    },
+    {
+      name: "generation_base_url",
+      value: null,
+      level: "global",
+      edit_level: "static",
+    },
+    {
+      name: "database_kind",
+      value: "sqlite",
+      level: "global",
+      edit_level: "readonly",
+    },
+  ];
+  const request = {
+    items: [
+      {
+        name: "memory_max_workers",
+        config_id: "worker",
+        value: 5,
+        level: "server",
+      },
+    ],
+  };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ items })
+    .mockResolvedValueOnce(request);
+  render(
+    <ServerConfiguration
+      generation={7}
+      endpoint="http://127.0.0.1:8000"
+      zh={false}
+    />,
+  );
+  await user.click(screen.getByText("Load settings"));
+  expect(
+    screen
+      .getByLabelText("global · generation_base_url")
+      .hasAttribute("readonly"),
+  ).toBe(true);
+  expect(
+    screen.getByLabelText("global · database_kind").hasAttribute("readonly"),
+  ).toBe(true);
+  const field = screen.getByLabelText("worker · memory_max_workers");
+  await user.clear(field);
+  await user.type(field, "5");
+  await user.click(screen.getByText("Save (1)"));
+  expect(invoke).toHaveBeenCalledWith("update_server_configuration", {
+    generation: 7,
+    request,
+  });
+  expect(await screen.findByText(/Saved\. Restart/)).toBeTruthy();
 });

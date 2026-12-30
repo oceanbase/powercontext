@@ -591,6 +591,68 @@ paths:
                 oneOf:
                   - $ref: "#/components/schemas/ReadinessResponse"
                   - $ref: "#/components/schemas/ErrorResponse"
+  /v1/config:
+    get:
+      tags: [server]
+      operationId: get_config
+      summary: Read the saved Server configuration
+      description: >-
+        Requires server.observe or server.admin. Only server.observe may view restart status.
+        Only server.admin may read the Experience and Skill auto-approval scope lists.
+        In unauthenticated deployments the interface is restricted to the local listener.
+        Omit config_id to include all initialized instances.
+      x-powercontext-access: {resolver: configuration_read_access}
+      parameters:
+        - {name: name, in: query, schema: {type: string}}
+        - {name: section, in: query, schema: {type: string}}
+        - {name: level, in: query, schema: {type: string}}
+        - {name: config_id, in: query, schema: {type: string}}
+      responses:
+        "200":
+          description: Saved settings and approved read-only fields.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ServerConfigurationResponse"}
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    put:
+      tags: [server]
+      operationId: update_config
+      summary: Save one atomic batch of Server configuration changes
+      description: >-
+        Requires server.admin or trusted local access when authentication is disabled.
+        Addresses determine where model requests and credentials are sent.
+        Omitted instance identifiers select default. Static changes require a restart.
+      x-powercontext-access: {action: server.admin, resource: {type: server}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/UpdateConfigRequest"}
+      responses:
+        "200":
+          description: Values committed by this request.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UpdateConfigResponse"}
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /v1/server-info:
     get:
       tags: [server]
@@ -15610,3 +15672,66 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/OwnershipGapItem"
+
+    GetConfigRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        section: {type: string}
+        level: {type: string}
+        config_id: {type: string}
+    ServerConfigurationItem:
+      type: object
+      additionalProperties: false
+      required: [name, section, edit_level, value, description]
+      properties:
+        name: {type: string}
+        section: {type: string}
+        edit_level: {type: string}
+        description: {type: string}
+        data_type: {type: string}
+        default_value: {}
+        value: {}
+        level: {type: string}
+        config_id: {type: string}
+        is_explicit: {type: boolean}
+        revision: {type: integer}
+        pending_restart: {type: boolean, nullable: true}
+    ServerConfigurationResponse:
+      type: object
+      additionalProperties: false
+      required: [items, config_ids]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ServerConfigurationItem"}
+        config_ids:
+          type: array
+          items: {type: string}
+    ServerConfigurationChange:
+      type: object
+      additionalProperties: false
+      required: [name, value]
+      properties:
+        name: {type: string, minLength: 1}
+        value: {}
+        level: {type: string}
+        config_id: {type: string, minLength: 1, maxLength: 128}
+    UpdateConfigRequest:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items: {$ref: "#/components/schemas/ServerConfigurationChange"}
+    UpdateConfigResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ServerConfigurationChange"}

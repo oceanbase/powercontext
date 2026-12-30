@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -380,6 +381,9 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "automatic_status": [],
         "context_diagnostic": None,
         "runtime_health": {},
+        "parameters": [],
+        "configuration_write": False,
+        "configuration_result": None,
         "runtime_configuration": None,
         "runtime_checked_at": None,
         "processing_status": None,
@@ -862,6 +866,35 @@ async def method_generation(request: Request) -> Response:
         return render(request, ctx)
     finally:
         await api.client.aclose()
+
+
+@router.post("/runtime/config")
+async def save_runtime_parameter(request: Request) -> Response:
+    from powercontext.builtin.authz import AccessDeniedError
+    from powercontext.server.app import _configuration_process
+
+    if not same_origin(request) or getattr(request.app.state, "managed_configuration", None) is None:
+        return Response(status_code=403)
+    try:
+        _configuration_process(request)
+    except AccessDeniedError:
+        return Response(status_code=403)
+    if len(await request.body()) > MAX_BODY_BYTES:
+        return Response(status_code=413)
+    api = DashboardAPI(request)
+    saved = False
+    try:
+        form = await request.form()
+        item = {"name": str(form["name"]), "value": json.loads(str(form["value"]))}
+        if form.get("config_id"):
+            item["config_id"] = str(form["config_id"])
+        result = await api.send("PUT", "/v1/config", {"items": [item]})
+        saved = result.is_success
+    except (ValueError, KeyError, ReadError):
+        pass
+    finally:
+        await api.client.aclose()
+    return RedirectResponse(f"/dashboard/runtime?saved={int(saved)}#parameters", status_code=303)
 
 
 @router.post("/prompts/profile-generate")

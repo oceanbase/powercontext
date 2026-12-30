@@ -79,7 +79,7 @@
   ],
   "gateway_state": {
     "revision": "000",
-    "sqlite_fingerprint": "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5"
+    "sqlite_fingerprint": "ac28b5f48d8e21f8c342938142daa138038165ca9ae7562adf69c6d75852cf20"
   },
   "sqlite_baselines": {
     "11e8770068a5fe32dfb25681564dbbe586ba0fd0238ed01adf1b09dde8a49f22": "s1300"
@@ -134,7 +134,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
+      "cc39a28b6e0d81c367168fede60e809b643439867cb9f32cfb880f8183128521"
     ]
   },
   "affected_objects": [
@@ -198,6 +198,8 @@
     "pc_atomic_memory_evidence_schema",
     "pc_candidate_heads",
     "pc_candidate_versions",
+    "pc_config_head",
+    "pc_config_parameters",
     "pc_connector_checkpoints",
     "pc_context_bootstrap_receipts",
     "pc_context_prepare_diagnostics",

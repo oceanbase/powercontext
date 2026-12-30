@@ -38,7 +38,7 @@ class WorkerParameters:
     recall_fts_weight: float
     recall_vector_weight: float
     topic_memory_generation_concurrency: int
-    options: tuple[tuple[str, float | int], ...] = ()
+    options: tuple[tuple[str, float | int | None], ...] = ()
     cached_input_ratio: float | None = None
 
     @classmethod
@@ -57,6 +57,7 @@ class WorkerParameters:
             "atomic_memory_comparison_batch_size",
             "atomic_memory_restore_retry_budget",
             "atomic_memory_preview_ttl_seconds",
+            "decision_observation_retention_days",
         )
         return cls(
             values["recall_fts_weight"],
