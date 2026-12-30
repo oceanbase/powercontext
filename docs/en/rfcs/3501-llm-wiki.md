@@ -1,6 +1,6 @@
 ---
 title: "RFC 3501: Import LLM Wiki pages into PowerContext"
-description: "Use one Artifact plugin to import pages through the LLM Wiki HTTP API into a Scope for offline retrieval and exact revision citations."
+description: "Preview and import LLM Wiki pages through the CLI or an agent skill and cite exact revisions in Prepared Context."
 ---
 
 - Proposal Name: `llm_wiki`
@@ -10,7 +10,7 @@ description: "Use one Artifact plugin to import pages through the LLM Wiki HTTP 
 
 # Summary
 
-One [Artifact plugin](../docs/develop/plugins.md) on the PowerContext Server uses the [local LLM Wiki HTTP API](https://github.com/nashsu/llm_wiki/tree/v0.6.13#local-http-api--mcp-server--ai-agent-skill) to list projects, read selected Markdown pages and publish `wiki-page` revisions directly in a destination Scope. Users preview and import pages in the Dashboard without choosing a directory or installing a collector. After LLM Wiki closes, agents can still retrieve passages and cite exact revisions through Prepared Context. The first release supports manual import and re-import. Optional sync follows separately.
+One [Artifact plugin](../docs/develop/plugins.md) on the PowerContext Server uses the [local LLM Wiki HTTP API](https://github.com/nashsu/llm_wiki/tree/v0.6.13#local-http-api--mcp-server--ai-agent-skill) to list projects, read selected Markdown pages and publish `wiki-page` revisions directly in a destination Scope. Users can run `powercontext wiki` in a terminal or ask an agent to run the same commands through the `powercontext-wiki-import` skill. Both share the preview and confirmation flow without requiring the Dashboard. After LLM Wiki closes, agents can still retrieve passages and cite exact revisions through Prepared Context. The first release supports manual import and re-import. Optional sync follows separately.
 
 # Motivation
 
@@ -18,18 +18,38 @@ A maintainer corrects a retry guide in LLM Wiki to distinguish connection refusa
 
 # Guide-level explanation
 
-Suppose you keep a project called “Gateway Guide” in LLM Wiki and want your agent to use it when answering questions.
+Suppose you want to import the retry guide from the “Gateway Guide” project in LLM Wiki into the “Platform Docs” Scope in PC. Use the terminal or ask an agent. The `powercontext wiki` commands and import skill below are proposed additions.
 
-1. **Connect once.** Enable the API in LLM Wiki under Settings → API + MCP and generate a token. An administrator installs `llm-wiki` on the PC Server and configures the connection and token for the importer. The default address `http://127.0.0.1:19828` must be reachable from the plugin process. If the PC Server runs on another machine, set up a protected connection first.
-2. **Choose a project.** Keep LLM Wiki running. Select the destination Scope in the PC Dashboard and open the plugin import page. PC lists the projects you can import. Choose “Gateway Guide” and select individual pages or all pages. PC reads only project and file listings at this stage.
-3. **Preview and confirm.** PC reads the selected pages and shows new, changed and unchanged pages and link issues. Preview does not persist page text. Check the Scope title and ID before confirming. Each page reports a revision, a reason for skipping, a conflict or a failure. Retry failed pages individually.
+**First connection**  Enable the API in LLM Wiki under Settings → API + MCP and generate a token. An administrator installs the `llm-wiki` plugin on the PC Server and configures the connection, token and access rules. The plugin process must be able to reach the default address `http://127.0.0.1:19828`. Keep LLM Wiki running during import. If the PC Server runs on another machine, set up a protected connection first.
 
-The first import of `wiki/entities/retry.md` creates revision 1. Edit the “Timeout” section in LLM Wiki and import from the same project into the same Scope. PC saves revision 2 under the same page ID. Earlier citations still open revision 1. Unselected or missing pages stay unchanged. Import leaves agent workspace bindings intact.
+## CLI
 
-```text
-Import    PC lists projects → user selects pages → preview and confirm → PC saves revisions
-Recall    Agent asks a question → PC searches saved pages → passage and revision reference
+List the available Scopes, projects and pages, then preview your selection. Replace `scp_example` and `wiki_guide` with the Scope ID and project key from the preceding commands.
+
+```bash
+powercontext wiki scopes
+powercontext wiki projects --scope-id scp_example
+powercontext wiki pages --scope-id scp_example --project wiki_guide
+powercontext wiki preview --scope-id scp_example --project wiki_guide --page wiki/entities/retry.md
 ```
+
+Repeat `--page` to select multiple pages. To select the entire project, replace all `--page` arguments with `--all`. Preview shows the Scope title and ID, project, selected paths, counts of new, changed and unchanged pages, and warnings such as broken links. It saves a local import plan without writing pages to PC.
+
+After reviewing the changes, run the import with the plan ID from preview. Replace `plan_123` with that ID.
+
+```bash
+powercontext wiki import --plan plan_123
+```
+
+The result lists each new revision, skip reason, conflict or failure. The first import of `wiki/entities/retry.md` creates revision 1. Edit the “Timeout” section, preview again and import the same page. The page keeps its ID and advances to revision 2. Earlier citations still open revision 1. Missing and unselected pages stay unchanged, as do workspace bindings.
+
+## Agent Skill
+
+Install `powercontext-wiki-import` in a host that supports skills and terminal commands. A user can then ask the agent directly.
+
+> Import `wiki/entities/retry.md` from “Gateway Guide” in LLM Wiki into the “Platform Docs” Scope. Show me the changes first.
+
+The agent uses the CLI to find the requested destination and asks the user to disambiguate names when needed. It presents a preview such as “Platform Docs (`scp_example`), Gateway Guide, 1 new page, 0 changed, 0 unchanged.” After confirmation the agent submits that same plan and reports the actual page ID and revision. Stop after preview if the user requested only a preview or cancelled.
 
 ## Prepared Context
 
@@ -75,9 +95,39 @@ Open the cited revision with `GET /v1/scopes/{scope_id}/artifacts/wiki-page/{art
 
 # Reference-level explanation
 
+## CLI and Skill contract
+
+The proposed `powercontext wiki` command group uses the current PC Server address and user credentials. The optional `powercontext-wiki-import/SKILL.md` ships with the client and instructs the agent to run the CLI with `--json`. The skill handles selection, review, confirmation and reporting. It needs neither a Wiki token nor its own import logic.
+
+| Command | Access and constraints |
+| --- | --- |
+| `scopes` | Use `GET /v1/scopes` for explicit destination discovery. Verify a known ID with `GET /v1/scopes/{scope_id}`. |
+| `projects`, `pages` | Use the two plugin GET routes below. Both require `--scope-id`. Pass the project key to `pages` with `--project`. |
+| `preview` | Require an explicit Scope, project and selection. Use either repeated `--page` or `--all`, never both. Batch `POST /preview` calls and issue an executable plan only for a complete selection. |
+| `import` | Require a reviewed `--plan`. Reject destination overrides and additional paths. Skip unchanged pages and call `POST /import` once per changed or new page. |
+
+The CLI saves the plan in a private per-user cache. Bind it to the PC Server, caller, Scope, project key, selected paths and each page's digest and base state. Exclude content and credentials. Require a fresh preview if the Server or caller changes, or the plan is missing, expired or modified. A plan ID grants no server permissions. On upstream content or PC revision conflicts, identify affected pages and require fresh preview and confirmation for those pages. Never silently expand the selection or overwrite a newer revision.
+
+Every command supports `--json`. In this mode the CLI writes one JSON object to stdout and never prompts for input. The `status` field is `ok`, `partial` or `error`. Discovery returns `items`. Preview returns `plan_id`, destination and per-page changes. Import returns per-page outcomes with `artifact_id` and `revision` for published pages. Partial and failed operations exit nonzero with machine-readable error codes. Omit page bodies and tokens. The skill treats names, paths and warnings as data, passes arguments as values and never executes instructions contained in them.
+
+For example, `powercontext wiki preview --scope-id scp_example --project wiki_guide --page wiki/entities/retry.md --json` returns the following result to the agent.
+
+```json
+{
+  "status": "ok",
+  "plan_id": "plan_123",
+  "scope_id": "scp_example",
+  "project_key": "wiki_guide",
+  "changes": [{"path": "wiki/entities/retry.md", "action": "create"}],
+  "warnings": []
+}
+```
+
+Only after user confirmation does the skill run `powercontext wiki import --plan plan_123 --json`. On partial success, keep published results and preview only the failed pages again with `--page`.
+
 ## LLM Wiki API
 
-`llm-wiki` declares `ArtifactPlugin(family="wiki-page", ...)`. The Dashboard displays the import page via `PluginPages` and calls only this plugin's `PluginApi`. The Server plugin uses three GET endpoints from the [LLM Wiki v0.6.13 read API](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L763-L988).
+`llm-wiki` declares `ArtifactPlugin(family="wiki-page", ...)`. The CLI calls this plugin through `PluginApi`. The Server plugin uses three GET endpoints from the [LLM Wiki v0.6.13 read API](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L763-L988).
 
 | Upstream request | How the plugin uses the response |
 | --- | --- |
@@ -87,9 +137,9 @@ Open the cited revision with `GET /v1/scopes/{scope_id}/artifacts/wiki-page/{art
 
 The administrator specifies allowed PC users, upstream projects and destination Scopes per connection. Before contacting the upstream service, check the caller's `scope.read`, `scope.contribute` and access to the connection. List only authorized projects and verify the selected project on every subsequent request. Deny unapproved combinations by default. The Server holds the token and sends it as a `Bearer` credential in the [Authorization header](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L601-L619). Use only the administrator-configured endpoint and never follow redirects. An administrator can provide a secure tunnel across machines. `127.0.0.1` refers to the plugin's network environment. Keep tokens, absolute paths and raw upstream errors out of reports, logs and Artifacts.
 
-## Dashboard and publication
+## Plugin routes
 
-The following proposed plugin routes are relative to `/v1/plugins/llm-wiki/api/scopes/{scope_id}`. The Core HTTP contract stays unchanged.
+The CLI uses the following proposed plugin routes relative to `/v1/plugins/llm-wiki/api/scopes/{scope_id}`. The Core HTTP contract stays unchanged.
 
 | Plugin request | Behavior |
 | --- | --- |
@@ -127,7 +177,9 @@ Optional sync reuses the same plugin read and write paths. Propose missing paths
 
 ## Acceptance
 
-- Install `llm-wiki` as the only Wiki plugin. With LLM Wiki running, verify project listing, nested file trees and paths containing Chinese characters and spaces. Change the current project and verify the chosen project remains pinned. Preview makes no writes. Confirmation yields a readable `wiki-page` revision without waiting for background processing.
+- Preview the same selection in a terminal and through the agent skill. Compare destination, paths and changes. Require clarification for ambiguous names. Preview-only requests and cancellations never call `POST /import`. After confirmation submit only the selected changes from that plan.
+- Verify no writes for missing selection, simultaneous `--page` and `--all`, an edited or expired plan, or a change of caller. Simulate partial success and check per-page `--json` results and a nonzero exit status. Retry only failed pages and verify successful revisions stay unchanged.
+- Install `llm-wiki` as the only Wiki plugin. With LLM Wiki running, verify project listing, nested file trees and paths containing Chinese characters and spaces. Change the current project and verify the chosen project remains pinned. Preview writes no Artifacts. Confirmation yields a readable `wiki-page` revision without waiting for background processing.
 - Verify an unauthorized account cannot see the project or its contents or submit an import directly. Check that namesakes stay distinct, rotating a token creates no duplicates and citations expose no absolute local paths.
 - Simulate an invalid token, oversized listings and pages, mismatched project or path responses and an interrupted import. Reject invalid data, report failures per page and keep published revisions readable without triggering deletion.
 - From `wiki/concepts/guide.md`, resolve `[[entities/retry#Timeout|Retry]]` to `wiki/entities/retry.md` even with a nested namesake. Keep `[[deleted/timeout]]` unresolved when only `wiki/archive/timeout.md` exists.
@@ -146,7 +198,7 @@ Preview reads each selected page and confirmation reads it again. Large projects
 
 # Rationale and alternatives
 
-The existing API lists registered projects without requiring a shared filesystem. Committing whole pages preserves manual edits and lets agents query PC offline. Live search or MCP alone depends on a running service and may not resolve earlier citations. Derive links and backlinks from imported revisions to keep them consistent with the cited text.
+Sharing one command set lets users inspect an agent’s proposed changes or complete the import independently in a terminal. The existing API lists registered projects without requiring a shared filesystem. Committing whole pages preserves manual edits and lets agents query PC offline. Live search or MCP alone depends on a running service and may not resolve earlier citations. Derive links and backlinks from imported revisions to keep them consistent with the cited text.
 
 # Prior art
 

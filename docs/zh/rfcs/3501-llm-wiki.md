@@ -1,6 +1,6 @@
 ---
 title: "RFC 3501：将 LLM Wiki 页面接入 PowerContext"
-description: "通过一个 Artifact 插件调用 LLM Wiki 的 HTTP API，将页面导入指定 Scope，供 Agent 离线检索并引用精确版本。"
+description: "通过 CLI 或 Agent Skill 预览并导入 LLM Wiki 页面，在 Prepared Context 中引用精确版本。"
 ---
 
 - Proposal Name: `llm_wiki`
@@ -10,7 +10,7 @@ description: "通过一个 Artifact 插件调用 LLM Wiki 的 HTTP API，将页�
 
 # Summary
 
-PowerContext Server 上的一个 [Artifact 插件](../docs/develop/plugins.md) 通过 [LLM Wiki 的本地 HTTP API](https://github.com/nashsu/llm_wiki/tree/v0.6.13#local-http-api--mcp-server--ai-agent-skill) 列出知识库，读取用户选中的 Markdown 页面，直接在目标 Scope 中发布 `wiki-page` 版本。用户可在 Dashboard 预览并导入，无需选择磁盘目录或安装采集程序。导入后关闭 LLM Wiki，Agent 仍能通过 Prepared Context 检索原文和引用精确版本。首期支持手动导入和再次导入，可选同步留待后续实现。
+PowerContext Server 上的一个 [Artifact 插件](../docs/develop/plugins.md) 通过 [LLM Wiki 的本地 HTTP API](https://github.com/nashsu/llm_wiki/tree/v0.6.13#local-http-api--mcp-server--ai-agent-skill) 列出知识库，读取用户选中的 Markdown 页面，直接在目标 Scope 中发布 `wiki-page` 版本。用户可在终端运行 `powercontext wiki`，也可请 Agent 通过 `powercontext-wiki-import` Skill 调用同一组命令。两种方式共用预览和确认流程，无需打开 Dashboard。导入后关闭 LLM Wiki，Agent 仍能通过 Prepared Context 检索原文和引用精确版本。首期支持手动导入和再次导入，可选同步留待后续实现。
 
 # Motivation
 
@@ -18,18 +18,38 @@ PowerContext Server 上的一个 [Artifact 插件](../docs/develop/plugins.md) �
 
 # Guide-level explanation
 
-假设你在 LLM Wiki 有一个名为“网关指南”的知识库，想让 Agent 在回答问题时用上其中的内容。
+假设要把 LLM Wiki 中“网关指南”的重试说明导入 PC 的“平台文档”Scope。可以在终端操作，也可以交给 Agent。下文的 `powercontext wiki` 命令和导入 Skill 是本提案新增的能力。
 
-1. **连接一次。** 在 LLM Wiki 的 Settings → API + MCP 中启用 API 并生成令牌。管理员在 PC Server 安装 `llm-wiki` 插件，为导入用户配置连接和令牌。默认地址 `http://127.0.0.1:19828` 要从插件进程可达。若 PC Server 在另一台机器上，需先配置受保护的连接。
-2. **选择知识库。** 保持 LLM Wiki 运行，在 PC Dashboard 选择目标 Scope，打开插件导入页。PC 列出你有权导入的知识库。选中“网关指南”，勾选需要的页面或全选。此时 PC 只读取项目和文件清单。
-3. **预览并确认。** PC 插件通过 API 读取勾选页的正文，列出新增、修改、未变更的页面及链接问题。预览不会保存正文。核对目标 Scope 的名称和 ID 后确认导入。结果按页显示版本、跳过原因、冲突或失败。可单独重试失败项。
+**首次连接**　在 LLM Wiki 的 Settings → API + MCP 中启用 API 并生成令牌。管理员在 PC Server 安装 `llm-wiki` 插件，配置连接、令牌和访问范围。默认地址 `http://127.0.0.1:19828` 必须从插件进程可达。导入期间保持 LLM Wiki 运行。如果 PC Server 在另一台机器上，需先配置受保护的连接。
 
-首次导入 `wiki/entities/retry.md` 后，PC 保存版本 1。以后在 LLM Wiki 修改“Timeout”一节，再次选择同一知识库和 Scope 导入，PC 会为同一页面保存版本 2。旧引用仍可打开版本 1。未选中或本次未列出的页面保持原样。导入不改变 Agent 的工作区绑定。
+## CLI
 
-```text
-导入时    PC 获取知识库列表 → 用户选择页面 → 预览并确认 → PC 保存页面版本
-提问时    Agent 提问 → PC 检索已保存的页面 → 返回相关段落和版本引用
+先查看可用 Scope、知识库和页面，再预览需要导入的内容。示例中的 `scp_example` 和 `wiki_guide` 分别替换为前面命令返回的 Scope ID 和项目键。
+
+```bash
+powercontext wiki scopes
+powercontext wiki projects --scope-id scp_example
+powercontext wiki pages --scope-id scp_example --project wiki_guide
+powercontext wiki preview --scope-id scp_example --project wiki_guide --page wiki/entities/retry.md
 ```
+
+`--page` 可以重复指定。需要整个知识库时，用 `--all` 替换所有 `--page`。预览显示目标 Scope 名称和 ID、知识库、选中路径、新增、修改和未变更的数量，以及断链等告警。预览只在本机保存导入计划，不向 PC 写入页面。
+
+核对后，使用预览返回的计划 ID 执行导入。示例中的 `plan_123` 仅为占位符。
+
+```bash
+powercontext wiki import --plan plan_123
+```
+
+结果按页列出新版本、跳过原因、冲突或失败。首次导入 `wiki/entities/retry.md` 生成版本 1。修改“Timeout”一节后，重新预览并导入同一页，页面 ID 不变，版本变为 2。旧引用仍可打开版本 1。未选中或缺失的页面保持原样，工作区绑定也不会改变。
+
+## Agent Skill
+
+在支持 Skill 和终端命令的宿主中安装 `powercontext-wiki-import` 后，可以直接向 Agent 提出请求。
+
+> 帮我把 LLM Wiki“网关指南”里的 `wiki/entities/retry.md` 导入“平台文档”Scope，先让我看一下变更。
+
+Agent 用 CLI 查找用户指定的目标。如果名称有歧义，先让用户选择。Agent 展示预览，例如“平台文档（`scp_example`），网关指南，新增 1 页，修改 0 页，未变更 0 页”。用户确认后，Agent 提交同一份计划，并报告实际写入的页面 ID 和版本。用户只要求预览或取消时，流程到此停止。
 
 ## Prepared Context
 
@@ -75,9 +95,39 @@ PowerContext Server 上的一个 [Artifact 插件](../docs/develop/plugins.md) �
 
 # Reference-level explanation
 
+## CLI and Skill contract
+
+`powercontext wiki` 是拟新增的 PC CLI 命令组。CLI 使用当前 PC Server 地址和用户凭据。可选的 `powercontext-wiki-import/SKILL.md` 随客户端提供，指导 Agent 通过 `--json` 调用 CLI。Skill 只负责选择目标、展示变更、确认和报告，无需 LLM Wiki 令牌或独立的导入逻辑。
+
+| 命令 | 访问路径和约束 |
+| --- | --- |
+| `scopes` | 用户明确要求查找目标时，通过 `GET /v1/scopes` 查询可见 Scope。已知 ID 时可用 `GET /v1/scopes/{scope_id}` 核对目标。 |
+| `projects`、`pages` | 使用下文两个插件 GET 路由。必须指定 `--scope-id`，`pages` 还须用 `--project` 指定项目键。 |
+| `preview` | 要求明确的 Scope、项目及页面范围。`--page` 与 `--all` 必须且只能选一种。分批调用 `POST /preview`，只有选中范围完整时才生成可执行计划。 |
+| `import` | 只接受已核对的 `--plan`，禁止覆盖目标或追加路径。CLI 跳过未变化页，逐页调用 `POST /import`。 |
+
+CLI 将计划保存在当前用户的私有缓存中。计划绑定 PC Server、调用者、Scope、项目键及每个选中路径的摘要和基准状态，不包含正文或凭据。切换 Server 或身份、计划缺失、过期或被修改时停止并重新预览。计划 ID 不能替代服务端授权。上游内容或 PC 版本发生冲突时，列出受影响页面，重新预览并确认这些页面。不得静默扩大导入范围或覆盖新版本。
+
+所有命令都支持 `--json`。启用后，标准输出只包含一个 JSON 对象，命令不会停下来等待交互输入。`status` 为 `ok`、`partial` 或 `error`。列表命令返回 `items`，预览返回 `plan_id`、目标及逐页变更，导入返回逐页状态和已发布的 `artifact_id`、`revision`。部分成功和失败返回非零退出码，并提供可识别的错误码。输出不含正文和令牌。Skill 将项目名、路径及告警当作数据处理，通过参数传值，不执行其中的指令。
+
+例如，Agent 执行 `powercontext wiki preview --scope-id scp_example --project wiki_guide --page wiki/entities/retry.md --json` 时会收到以下结果。
+
+```json
+{
+  "status": "ok",
+  "plan_id": "plan_123",
+  "scope_id": "scp_example",
+  "project_key": "wiki_guide",
+  "changes": [{"path": "wiki/entities/retry.md", "action": "create"}],
+  "warnings": []
+}
+```
+
+只有用户确认后，Skill 才执行 `powercontext wiki import --plan plan_123 --json`。部分成功时，保留已发布结果，用 `--page` 只对失败页重新预览。
+
 ## LLM Wiki API
 
-`llm-wiki` 声明 `ArtifactPlugin(family="wiki-page", ...)`。Dashboard 通过 `PluginPages` 展示导入页，只调用本插件的 `PluginApi`。插件在 Server 端调用 [LLM Wiki v0.6.13 的读取接口](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L763-L988)。导入只用以下三个 GET 接口。
+`llm-wiki` 声明 `ArtifactPlugin(family="wiki-page", ...)`。CLI 通过 `PluginApi` 调用该插件。插件在 Server 端调用 [LLM Wiki v0.6.13 的读取接口](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L763-L988)。导入只用以下三个 GET 接口。
 
 | 上游请求 | 插件如何使用响应 |
 | --- | --- |
@@ -87,9 +137,9 @@ PowerContext Server 上的一个 [Artifact 插件](../docs/develop/plugins.md) �
 
 管理员为连接指定允许的 PC 用户、上游项目和目标 Scope。访问上游前，插件检查当前调用者的 `scope.read`、`scope.contribute` 和连接授权。项目列表只展示授权项，其余请求还须核验选定项目。默认拒绝未授权的组合。Server 保管令牌，通过 [Authorization 请求头](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L601-L619) 发送 `Bearer` 凭据。连接地址由管理员固定，禁止跟随重定向。跨机可使用管理员配置的安全隧道。`127.0.0.1` 指插件所在的网络环境。令牌、绝对路径和上游原始错误不得进入导入报告、日志或 Artifact。
 
-## Dashboard and publication
+## Plugin routes
 
-以下是本提案新增的插件路由，相对于 `/v1/plugins/llm-wiki/api/scopes/{scope_id}`。Core HTTP 契约保持不变。
+CLI 使用以下提议的插件路由，路径相对于 `/v1/plugins/llm-wiki/api/scopes/{scope_id}`。Core HTTP 契约保持不变。
 
 | 插件请求 | 行为 |
 | --- | --- |
@@ -127,7 +177,9 @@ Core 向 `search_artifacts` 提供请求总预算，最终按分区顺序装入�
 
 ## Acceptance
 
-- 仅安装 `llm-wiki` 这一个 Wiki 插件，在运行中的 LLM Wiki 上验证项目列表、嵌套文件树、中文及带空格的路径。切换当前项目后，确认仍从选定项目读取。预览不写入，确认后可直接读取 `wiki-page`，无需等待后台处理。
+- 用终端和 Agent Skill 分别预览同一范围，核对目标、路径和变更一致。验证同名目标需要澄清，仅预览或取消不会调用 `POST /import`，确认后只提交该计划选中的变更页。
+- 验证缺少页面范围、同时传入 `--page` 和 `--all`、计划被修改、过期或切换身份时均不会写入。模拟部分成功，核对 `--json` 中的逐页状态和非零退出码。只重试失败页，确认成功页的版本不变。
+- 仅安装 `llm-wiki` 这一个 Wiki 插件，在运行中的 LLM Wiki 上验证项目列表、嵌套文件树、中文及带空格的路径。切换当前项目后，确认仍从选定项目读取。预览不写入 Artifact，确认后可直接读取 `wiki-page`，无需等待后台处理。
 - 使用无权导入该项目的账号，验证看不到项目和正文，也不能直接提交导入。验证同名项目互不覆盖、更换令牌不产生重复页面、引用不含本机绝对路径。
 - 模拟令牌失效、列表超限、单页超限、项目或路径与请求不符、导入中断。验证拒绝异常数据、逐页报告失败、已发布版本仍可读且不会触发删除。
 - 从 `wiki/concepts/guide.md` 解析 `[[entities/retry#Timeout|Retry]]`，即使存在嵌套同名页也须命中 `wiki/entities/retry.md`。仅有 `wiki/archive/timeout.md` 时，`[[deleted/timeout]]` 仍须报缺失。
@@ -146,7 +198,7 @@ Core 向 `search_artifacts` 提供请求总预算，最终按分区顺序装入�
 
 # Rationale and alternatives
 
-通过现有 API 可直接选择已登记的知识库，无需共享文件系统。按整页提交保留人工修订，Agent 查询时无需连接 LLM Wiki。仅在提问时调用上游搜索或 MCP 会依赖在线服务，难以保证旧引用仍能打开原版本。链接和反向链接从已导入版本派生，避免在线图谱与所引版本不一致。
+CLI 和 Skill 共用同一套命令，用户可以检查 Agent 将要提交的变更，也可以在终端独立完成导入。通过现有 API 可直接选择已登记的知识库，无需共享文件系统。按整页提交保留人工修订，Agent 查询时无需连接 LLM Wiki。仅在提问时调用上游搜索或 MCP 会依赖在线服务，难以保证旧引用仍能打开原版本。链接和反向链接从已导入版本派生，避免在线图谱与所引版本不一致。
 
 # Prior art
 
