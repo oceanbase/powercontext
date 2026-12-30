@@ -356,8 +356,9 @@ Business writes still share database resources with the consumer. SQLite admits 
 holding its lock past the business busy timeout can make that business write report `database is locked`. Configure
 `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` for the deployment's contention budget independently of usage flushing.
 
-Topic Workers enforce a durable allowance per unadvanced Scope Cursor: 3 attempts, 512 reserved provider requests,
-and 64,000,000 estimated token-capacity units across all retries. A Window admits at most 4,194,304 canonical evidence
+Topic Workers normally allow three attempts per unadvanced Scope Cursor. A transient model or Worker
+failure can extend this to [five attempts](../workflows/topic-memory.md). All attempts share 512 reserved provider
+requests and 64,000,000 estimated token-capacity units. A Window admits at most 4,194,304 canonical evidence
 characters including metadata; nested input is also bounded. Exhaustion preserves Sources, Cursor, Pending, and the
 same-Scope tail, and stops further provider calls. Flush and restart do not reset it; inspect
 `pc_topic_memory_work_budgets` and structured errors for operator remediation. A head conflict, where a concurrent

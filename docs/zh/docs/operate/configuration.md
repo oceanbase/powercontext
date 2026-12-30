@@ -251,7 +251,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 ### Topic 处理额度与模型参数白名单
 
-- **持久化 Window 额度**：Topic Worker 对未推进 Cursor 强制执行跨重试总预算：最多 **3 次尝试**、**512 次预留 provider 请求**、**64,000,000 估算 token 容量单位**；单 Window 规范证据上限 4,194,304 字符。并发 replace/Dream 导致的 `head_conflict` 不计入尝试次数，但仍计入请求与 token 预算（最终停在 `window_provider_budget_exceeded`）。耗尽后保留现场，flush 与重启不重置，运维可查 `pc_topic_memory_work_budgets` 排查。
+- **持久化 Window 额度**：Topic Worker 对未推进 Cursor 强制执行跨重试总预算：通常为 **3 次尝试**，模型暂时不可用、模型超时或 Worker 超时可延至[最多 5 次](../workflows/topic-memory.md)、**512 次预留 provider 请求**、**64,000,000 估算 token 容量单位**；单 Window 规范证据上限 4,194,304 字符。并发 replace/Dream 导致的 `head_conflict` 不计入尝试次数，但仍计入请求与 token 预算（最终停在 `window_provider_budget_exceeded`）。耗尽后保留现场，flush 与重启不重置，运维可查 `pc_topic_memory_work_budgets` 排查。
 - **允许的模型参数与 Provider**：Topic 禁用 SDK transport 重试与自动 continuation。支持的前缀为 `openai`、`openai-chat`、`openai-responses`、`anthropic`、`azure`、`azure-responses`、`deepseek`、`openrouter` 与本地 `test`。
   - **Generation 允许标量**：`max_tokens`、`temperature`、`top_p`、`top_k`、`seed`、`presence_penalty`、`frequency_penalty`、`timeout`、`openai_reasoning_effort`、`openai_text_verbosity`、`service_tier`、`openai_service_tier`、`anthropic_service_tier`、`anthropic_effort`。
   - **`openai-chat` 例外**：`extra_body` 仅允许 `{"chat_template_kwargs":{"enable_thinking":false}}`（严格布尔值，无额外字段）；其余 `extra_body`、background、隐藏历史与 native tools 会使 Topic 不可用（配置自动调度时启动失败）。

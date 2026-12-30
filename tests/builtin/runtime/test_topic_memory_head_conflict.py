@@ -45,6 +45,7 @@ from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_ATTEMPTS,
     MAX_TOPIC_MEMORY_WORK_TOKENS,
     exhausted_reason,
+    record_topic_memory_work_failure,
 )
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
@@ -378,6 +379,54 @@ def test_supervised_scope_rereads_moved_heads_and_publishes_without_a_block(tmp_
             assert len(conflicts) == moves
             assert {record.__dict__.get("error_code") for record in conflicts} == {"head_conflict"}
             assert not [r for r in caplog.records if r.__dict__.get("event") == "artifact_processing.blocked"]
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def test_conflict_during_transient_retry_preserves_window_and_provider_charges() -> None:
+    async def scenario() -> None:
+        manager, profile, sources, _, _, processor, _ = await _setup(["fail"] * 3 + ["move-head"] * 2)
+        try:
+            await _claimed(profile)
+            async with profile.database.transaction() as connection:
+                for number in range(2, 17):
+                    await sources.add(
+                        connection,
+                        "scope-a",
+                        NoteSource(
+                            name=f"note-{number}", materialization=SourceMaterialization.CAPTURED, body="zircon"
+                        ),
+                    )
+            selector = TopicMemoryWindowSelector(
+                profile.database, sources, character_token_estimator(), context_window_tokens=100_000
+            )
+            for size in (16, 8, 4):
+                assert await selector.select("scope-a", 0, 16) == size
+                with pytest.raises(RuntimeError, match="provider unavailable"):
+                    await processor.process(_assignment(through=size))
+                async with profile.database.transaction() as connection:
+                    await record_topic_memory_work_failure(
+                        connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "model_unavailable"
+                    )
+            before = await _budget(profile)
+            assert before is not None
+            for _ in range(2):
+                assert await selector.select("scope-a", 0, 16) == 2
+                result = await processor.process(_assignment(through=2))
+                assert result.outcome is ArtifactProcessingWorkerOutcome.HEAD_CONFLICT
+                after = await _budget(profile)
+                assert after is not None and after["attempts"] == 4
+                assert after["requests"] > before["requests"] and after["tokens"] > before["tokens"]
+                before = after
+            assert await selector.select("scope-a", 0, 16) == 2
+            assert (
+                await processor.process(_assignment(through=2))
+            ).outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+            async with profile.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+                assert cursor is not None and cursor.cursor.sequence == 2 and cursor.cursor.topic_window_limit == 4
         finally:
             await manager.__aexit__(None, None, None)
 

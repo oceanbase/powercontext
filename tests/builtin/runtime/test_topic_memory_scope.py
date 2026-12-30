@@ -100,31 +100,31 @@ def _processor(profile, sources, topics, probe, *, commit_authorizer=None, inten
     )
 
 
-async def _capture(profile, sources, number, *, flush=True):
+async def _capture(profile, sources, number, *, flush=True, scope_id="scope-a"):
     intents = ArtifactProcessingIntentRepository()
     async with profile.database.transaction() as connection:
         source = await sources.add(
             connection,
-            "scope-a",
+            scope_id,
             NoteSource(name=f"note-{number}", materialization=SourceMaterialization.CAPTURED, body=f"source {number}"),
         )
         pending = ArtifactProcessingPendingRepository()
-        await pending.raise_source(connection, "scope-a", BINDING, source.journal_position)
+        await pending.raise_source(connection, scope_id, BINDING, source.journal_position)
         if flush:
-            await pending.request_flush(connection, "scope-a", BINDING)
-            return await intents.request(connection, "scope-a", BINDING)
-        return await intents.load(connection, "scope-a", BINDING)
+            await pending.request_flush(connection, scope_id, BINDING)
+            return await intents.request(connection, scope_id, BINDING)
+        return await intents.load(connection, scope_id, BINDING)
 
 
-async def _assignment(profile, generation=1):
+async def _assignment(profile, generation=1, *, scope_id="scope-a", worker_id="worker-a"):
     async with profile.database.transaction() as connection:
-        await hold_claim(connection, "scope-a", BINDING, "worker-a")
+        await hold_claim(connection, scope_id, BINDING, worker_id)
     return ArtifactProcessingWorkAssignment(
         binding_name=BINDING,
-        scope_id="scope-a",
+        scope_id=scope_id,
         artifact_family="topic-memory",
         claimed_request_generation=generation,
-        worker_id="worker-a",
+        worker_id=worker_id,
     )
 
 
