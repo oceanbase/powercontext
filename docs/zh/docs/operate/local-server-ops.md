@@ -36,6 +36,17 @@ Ops 为个人 Server 提供非交互式的配置与服务管理入口，复用 `
 
 回退到 macOS 应用包时，Ops 从具有可用内嵌 Codex CLI 的应用包中选择数字版本最新的一个。没有可用 CLI 的应用包不会遮蔽其他安装。对于 npm 安装的 Codex 和 MiniMax 启动器，Ops 会从已知安装前缀查找 Node，不使用 shell 的 PATH。找不到 Node 时仍显示安装状态，但不提供验证操作。
 
+### 验证单个 Agent
+
+仅当用户明确发起健康检查时，才在仅宿主模式下使用 `agent_verify`。传入所选的 `host_id`、发现时返回的
+`instance_ref`、以准确服务基址的 UTF-8 字节计算的 SHA-256 摘要 `endpoint_digest`，以及将
+`probe_native_mcp` 和 `probe_server` 均设为 `true` 的 `options`。使用 `protocol_version: 2` 和新的
+`request_id`。验证会重新核对目标、运行隔离的原生探针并检查 Server 存活状态。遇到 `instance_changed`
+时先刷新发现结果再重试。即使调用成功，仍需读取 `verification_status`（`verified` 或 `failed`）及各项 `checks`。
+
+在 POSIX 系统上，即使启动进程忽略或屏蔽了 SIGINT，验证进程仍会处理该信号。取消检查会退出探针并清理其进程组。
+Server 生命周期命令沿用各自的取消协议。检查成功无法证明发生了记忆保存或查找。
+
 ## 绑定目标与启动方式
 
 可信调用方在启动时通过 `--target-file` 与 `--state-dir` 指定目标文件和状态目录（JSON 请求体不可替换可执行文件、配置文件或状态目录路径）。目标文件显式绑定 Server 解释器与包版本，不从 Ops 自身环境推断目标身份。

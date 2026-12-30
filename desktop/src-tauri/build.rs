@@ -37,6 +37,8 @@ fn main() {
             "ops_references",
             "ops_inspect",
             "ops_agent_discover",
+            "ops_agent_verify",
+            "ops_cancel_agent_verify",
             "ops_config_validate",
             "ops_preflight",
             "ops_apply",

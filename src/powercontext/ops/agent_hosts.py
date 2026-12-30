@@ -26,12 +26,13 @@ import stat
 import sys
 import tomllib
 from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from powercontext.cli.authorization import (
-    AuthorizationStatus,
+    AuthorizationResolution,
     codex_headers_helper,
     inspect_codex_authorization,
     inspect_native_header,
@@ -108,7 +109,7 @@ def _codex_mcp(root: Directory, status: dict[str, Any], entry: dict[str, Any]) -
     if "command" not in entry:
         _mcp(status, entry)
         status["diagnostic_code"] = "mcp_only"
-        status["credential_status"] = _codex_headers(root, Path("config.toml"), entry)
+        status["credential_status"] = _codex_headers(root, Path("config.toml"), entry).status
         return
     command = entry["command"]
     args = entry.get("args", [])
@@ -126,7 +127,15 @@ def _codex_mcp(root: Directory, status: dict[str, Any], entry: dict[str, Any]) -
     _repair(status, "unsupported_transport")
 
 
-def codex(root: Directory, status: dict[str, Any]) -> tuple[bool, Path | None]:
+@dataclass(frozen=True)
+class CodexCredentials:
+    """Only the native source selected for this local probe. Never part of a discovery reply."""
+
+    credential_file: Path | None = None
+    authorization: str | None = field(default=None, repr=False)
+
+
+def codex(root: Directory, status: dict[str, Any]) -> tuple[bool, CodexCredentials | None]:
     """A standalone MCP table is not evidence of a plugin or its credential helper."""
     config = mapping(tomllib.loads((root.optional("config.toml") or b"").decode("utf-8")))
     plugins = mapping(config.get("plugins", {}))
@@ -152,7 +161,7 @@ def codex(root: Directory, status: dict[str, Any]) -> tuple[bool, Path | None]:
 
 def _codex_plugin(
     root: Directory, status: dict[str, Any], market: str, registration: dict[str, Any], plugins_enabled: bool
-) -> tuple[bool, Path | None]:
+) -> tuple[bool, CodexCredentials | None]:
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,95}", market):
         raise ValueError
     cache = codex_cache(market)
@@ -205,7 +214,14 @@ def _authorization_header(headers: object) -> str | None:
     return values[0] if values else None
 
 
-def _codex_headers(root: Directory, config: Path, entry: dict[str, Any]) -> AuthorizationStatus:
+def _codex_headers(root: Directory, config: Path, entry: dict[str, Any]) -> AuthorizationResolution:
+    def resolve(value: str | None, *, token_only: bool = False) -> AuthorizationResolution:
+        if value is None:
+            return AuthorizationResolution("not_configured", None)
+        state = inspect_native_header(value, token_only=token_only)
+        header = f"Bearer {value}" if token_only else value
+        return AuthorizationResolution(state, header if state == "configured" else None)
+
     literal = _authorization_header(entry.get("http_headers", {}))
     variable = _authorization_header(entry.get("env_http_headers", {}))
     token = entry.get("bearer_token_env_var")
@@ -213,24 +229,23 @@ def _codex_headers(root: Directory, config: Path, entry: dict[str, Any]) -> Auth
         try:
             root.size(config, private=True)
         except PermissionError:
-            return "unsafe_permissions"
+            return AuthorizationResolution("unsafe_permissions", None)
     if token is not None:
         if not isinstance(token, str) or not token or literal is not None or variable is not None:
-            return "invalid"
-        value = os.environ.get(token)
-        return "not_configured" if value is None else inspect_native_header(value, token_only=True)
+            return AuthorizationResolution("invalid", None)
+        return resolve(os.environ.get(token), token_only=True)
     if variable is not None:
         if not variable:
-            return "invalid"
+            return AuthorizationResolution("invalid", None)
         value = os.environ.get(variable)
         if value is not None:
-            return inspect_native_header(value)
-    return "not_configured" if literal is None else inspect_native_header(literal)
+            return resolve(value)
+    return resolve(literal)
 
 
 def _codex_credentials(
     root: Directory, plugin: Path, status: dict[str, Any], entry: dict[str, Any]
-) -> tuple[bool, Path | None]:
+) -> tuple[bool, CodexCredentials | None]:
     credentials = Path("powercontext/credentials.json")
     helper = entry.get("http_headers_helper")
     if helper is not None:
@@ -256,9 +271,9 @@ def _codex_credentials(
     # credential file invalidates the default target.
     root.size(credentials)
     native = _codex_headers(root, plugin / ".mcp.json", entry)
-    status["credential_status"] = native
-    if native != "not_configured":
-        return True, None
+    status["credential_status"] = native.status
+    if native.status != "not_configured":
+        return True, CodexCredentials(authorization=native.authorization)
     stored = inspect_codex_authorization(
         lambda: root.read(credentials, private=True),
         server_url=status["configured_endpoint"],
@@ -269,7 +284,7 @@ def _codex_credentials(
             _repair(status, "plugin_damaged" if stored == "configured" else stored)
         return True, None
     status["credential_status"] = stored
-    return True, root.path / credentials if stored == "configured" else None
+    return True, CodexCredentials(credential_file=root.path / credentials) if stored == "configured" else None
 
 
 def _plugin_enabled(root: Directory) -> bool | None:

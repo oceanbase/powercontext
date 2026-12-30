@@ -22,7 +22,7 @@ import re
 import sqlite3
 import sys
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,7 @@ class Instance:
     status: dict[str, Any]
     node: Path | None = None
     credential_file: Path | None = None
+    authorization: str | None = field(default=None, repr=False)
 
 
 def _supported() -> bool:
@@ -195,22 +196,22 @@ def _status(host: str) -> dict[str, Any]:
 
 def _inspect_default(
     home: Directory, root: Directory, status: dict[str, Any], notices: list[dict[str, Any]]
-) -> tuple[bool, Path | None]:
-    """Identify a manageable default and only the credential file its native MCP uses."""
+) -> tuple[bool, agent_hosts.CodexCredentials | None]:
+    """Identify a manageable default and the credential source its native MCP uses."""
     host = status["host_id"]
     saved = _connection(home, host, root.path, notices)
     if host == "codex":
-        owned, credential_file = agent_hosts.codex(root, status)
+        owned, credentials = agent_hosts.codex(root, status)
     else:
         record = _installation(home, root.path, notices)
         owned = agent_hosts.minimax(root, status, record)
-        credential_file = None
+        credentials = None
     if not _apply_connection(status, saved):
         return False, None
     if any(n["host_id"] == host and n["source"] == "connection_record" for n in notices):
         status["diagnostic_code"] = "target_conflict"
         return False, None
-    return owned, credential_file
+    return owned, credentials
 
 
 def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
@@ -225,7 +226,7 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
         return Instance(Path(), None, status)
     executable = None
     node = None
-    credential_file = None
+    credentials = None
     path = Path()
     try:
         with user_home() as home:
@@ -240,7 +241,7 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
                 status["install_state"] = "config_only_cli_not_found"
             status["integration_status"] = "installed_not_configured"
             with home.child(path.name) as root:
-                owned, credential_file = _inspect_default(home, root, status, notices)
+                owned, credentials = _inspect_default(home, root, status, notices)
                 if owned:
                     status["instance_ref"] = _reference(host, root)
                     if executable and status["integration_status"] != "disabled":
@@ -258,7 +259,14 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
             binding_scope_kind="unknown",
             configured_endpoint=None,
         )
-    return Instance(path, executable, status, node, credential_file)
+    return Instance(
+        path,
+        executable,
+        status,
+        node,
+        credential_file=credentials.credential_file if credentials else None,
+        authorization=credentials.authorization if credentials else None,
+    )
 
 
 def revalidate_instance(host_id: str, instance_ref: str) -> Instance:
@@ -282,6 +290,10 @@ def discover(hosts: list[str] | None = None, *, refresh_host_versions: bool = Fa
 
 
 def handle(request: dict[str, Any]) -> dict[str, Any]:
+    if request["action"] == "agent_verify":
+        from powercontext.ops.agent_verify import verify
+
+        return verify(request)
     return {
         "protocol_version": protocol.AGENT_PROTOCOL_VERSION,
         "request_id": request["request_id"],

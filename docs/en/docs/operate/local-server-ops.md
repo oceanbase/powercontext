@@ -41,6 +41,19 @@ Unknown versions remain `null`. A malformed file for one host does not prevent i
 
 When falling back to macOS application bundles, Ops selects the newest numeric version with a usable embedded Codex CLI. A bundle without a usable CLI does not hide another installation. For npm Codex and MiniMax launchers, Ops resolves Node from known installation prefixes without using the shell's PATH. If Node is unavailable, the installation remains visible without a verification action.
 
+### Verify one Agent
+
+Only an explicit health check uses `agent_verify` in host-only mode. Supply the selected `host_id`,
+the discovered `instance_ref`, the SHA-256 digest of the exact UTF-8 service base as `endpoint_digest`,
+and `options` with both `probe_native_mcp` and `probe_server` set to `true`. Use `protocol_version: 2`
+and a fresh `request_id`. Verification rechecks the target, runs an isolated native probe and checks
+Server liveness. On `instance_changed`, refresh discovery before retrying. Check `verification_status`
+(`verified` or `failed`) and the individual `checks` even when the operation succeeded.
+
+On POSIX, the verifier handles SIGINT even when its launcher ignored or blocked it. Cancelling a check
+unwinds the probe and cleans up its process group. Server lifecycle commands retain their own cancellation
+protocol. A successful check provides no evidence of a memory save or lookup.
+
 ## Operator binding and invocation
 
 The trusted operator supplies `--target-file` and `--state-dir` when launching Ops. JSON requests cannot substitute

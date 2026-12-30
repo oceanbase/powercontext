@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { AgentHealthDialog } from "./AgentHealthDialog";
 import { Button } from "@/components/ui/button";
 import {
   useAgentUsage,
@@ -162,6 +163,16 @@ export function DiscoveredAgents(props: Props) {
             ?.endpoint
         }
         cards={cards}
+        renderCardAction={(id, { disabled }) => {
+          const host = reply?.hosts.find((h) => h.hostId === id);
+          return host ? (
+            <AgentHealthDialog
+              language={language}
+              host={host}
+              disabled={disabled}
+            />
+          ) : null;
+        }}
         status={
           discovery?.status === "ready" && unsupported
             ? "unsupported"
