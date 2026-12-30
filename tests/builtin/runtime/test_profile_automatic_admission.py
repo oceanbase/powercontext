@@ -65,9 +65,9 @@ class _ObservedIntents(ArtifactProcessingIntentRepository):
             self.pages.append(tuple(row.scope_id for row in rows))
         return rows
 
-    async def admit(self, connection, scope_id, binding_name, scan_generation, /):
-        self.admissions.append((scope_id, scan_generation))
-        return await super().admit(connection, scope_id, binding_name, scan_generation)
+    async def admit_many(self, connection, scope_ids, binding_name, scan_generation, /):
+        self.admissions.extend((scope_id, scan_generation) for scope_id in scope_ids)
+        await super().admit_many(connection, scope_ids, binding_name, scan_generation)
 
 
 class _Generator:

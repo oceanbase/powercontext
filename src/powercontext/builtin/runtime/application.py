@@ -3554,18 +3554,16 @@ class ScopedExperienceApplication:
         *,
         on_commit: CandidateCommitHook | None = None,
     ) -> GeneratedCandidateResult:
-        async with (
-            self._runtime._scoped_operation(
-                self.scope_id,
-                generation_purpose=ModelUsagePurpose.EXPERIENCE_GENERATION,
-            ),
-            self._runtime._locked(self.scope_id),
+        async with self._runtime._scoped_operation(
+            self.scope_id,
+            generation_purpose=ModelUsagePurpose.EXPERIENCE_GENERATION,
         ):
             return await self._runtime._generation(self.scope_id).experience(
                 sources=request.sources,
                 artifacts=request.artifacts,
                 target=request.target,
                 reason=request.reason,
+                commit_lock=self._runtime._locked(self.scope_id),
                 **({"on_commit": on_commit} if on_commit is not None else {}),
             )
 
@@ -3690,12 +3688,9 @@ class ScopedSkillApplication:
         *,
         on_commit: CandidateCommitHook | None = None,
     ) -> GeneratedCandidateResult:
-        async with (
-            self._runtime._scoped_operation(
-                self.scope_id,
-                generation_purpose=ModelUsagePurpose.SKILL_GENERATION,
-            ),
-            self._runtime._locked(self.scope_id),
+        async with self._runtime._scoped_operation(
+            self.scope_id,
+            generation_purpose=ModelUsagePurpose.SKILL_GENERATION,
         ):
             return await self._runtime._generation(self.scope_id).skill(
                 origin=request.origin,
@@ -3703,6 +3698,7 @@ class ScopedSkillApplication:
                 artifacts=request.artifacts,
                 target=request.target,
                 reason=request.reason,
+                commit_lock=self._runtime._locked(self.scope_id),
                 **({"on_commit": on_commit} if on_commit is not None else {}),
             )
 
@@ -4265,15 +4261,23 @@ class ScopedExternalSkillApplication:
         *,
         on_commit: CandidateCommitHook | None = None,
     ) -> GeneratedCandidateResult:
+        from powercontext.builtin.runtime.relational import RelationalContexts
+
         importer = self._runtime._external_skill_importer
         if importer is None:
             raise ExternalSkillRegistryUnavailableError()
+        scope_lock: AbstractAsyncContextManager[None] = self._runtime._locked(self.scope_id)
+        # The relational importer takes the Scope lock for its writes, not while the model forks the Skill.
+        # Other callbacks rely on the Runtime to serialize the whole invocation.
+        if isinstance(importer, MethodType) and importer.__func__ is RelationalContexts.import_external_skill:
+            importer = partial(importer, scope_lock=partial(self._runtime._locked, self.scope_id))
+            scope_lock = nullcontext()
         async with (
             self._runtime._scoped_operation(
                 self.scope_id,
                 generation_purpose=ModelUsagePurpose.SKILL_GENERATION,
             ),
-            self._runtime._locked(self.scope_id),
+            scope_lock,
         ):
             return await importer(
                 self.scope_id,

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install Dream indexing, Scope-owned Source sharing and optional Gateway and vector backfill state."""
+"""Install Dream and access indexes, Scope-owned Source sharing and optional Gateway and vector backfill state."""
 
 import json
 from pathlib import Path

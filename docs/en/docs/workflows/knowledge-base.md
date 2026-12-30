@@ -266,12 +266,29 @@ The local importer rejects traversal and symlink replacement of the file, allowe
 traversal binds file access after validation. OpenDAL manages immutable, content-addressed local snapshots; Workers
 verify their digest before reading. Browser and directory collections have separate stable identities. Same collection/path means
 the same document, changed bytes create a new original Source, and renames create a new document. Unchanged bytes/configuration
-can reuse the published document without another parse. Reusing a request key with different bytes/explicit parameters is a conflict. A retry retains its initially pinned settings.
+can reuse the published document without another parse. Reusing a request key with different bytes/explicit parameters is a conflict. Replaying the same request key keeps the original settings.
 
 Acceptance pins the snapshot, original Source, processing settings, embedding profile and expected document revision. Only
 `knowledge-base-process` Sources enter the framework cursor/Supervisor; immutable `knowledge-base-file` Sources are evidence.
 No independent plugin task queue or scheduler is added. Deterministic input failures are recorded without blocking later files;
 infrastructure failures use the framework's window retry/backoff and can block that Scope until repaired.
+
+### Upgrading image imports
+
+The OCR `parser_profile` includes the Pillow version. Before changing it, pause new PNG, JPEG and WebP imports
+and let the current Workers finish all pending and processing image requests.
+
+- **Queued imports.** If a Worker receives a request pinned to a different profile, the request ends in `failed`
+  with `Processing request uses a different parser profile`. It will not retry automatically. Once the Server and
+  Workers use the same profile, call `POST P/scopes/{s}/imports/{request_id}/retry` with a new `idempotency_key`.
+  The new request uses the saved snapshot and the current profile. Check the new request ID for completion.
+- **Published images.** Existing revisions remain available. If the current revision records a different
+  `parser_profile`, importing the same bytes into the same document fails with
+  `Parser profile changed; explicitly reprocess the document`. To apply the new profile, review any manual edits
+  and call `POST P/scopes/{s}/documents/{d}/reprocess` with a new `idempotency_key` and the current `expected_revision`.
+  Set `manual_edits_policy` to `replace` only if you intend to overwrite those edits.
+
+### Checking status, retrying and reprocessing
 
 `GET P/scopes/{s}/imports/{request_id}` reports pending/processing/failed or a publication verified against core history, separately
 from the usable revision. `POST .../imports/{request_id}/retry` accepts a **new** `idempotency_key` and creates a new request.

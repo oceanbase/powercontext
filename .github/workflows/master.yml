@@ -185,6 +185,7 @@ jobs:
     runs-on: powercontext-ci-light
     outputs:
       suites: ${{ steps.select.outputs.suites }}
+      macos: ${{ steps.select.outputs.macos }}
       test-matrix: ${{ steps.select.outputs.test-matrix }}
       required-jobs: ${{ steps.select.outputs.required-jobs }}
     steps:
@@ -395,7 +396,7 @@ jobs:
 
   isolated-installations:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').isolated_installations) }}
     timeout-minutes: 20
     runs-on: powercontext-ci-light
     strategy:
@@ -857,7 +858,7 @@ jobs:
 
   windows-unit-portability:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').tests) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').windows_portability) }}
     timeout-minutes: 20
     runs-on: windows-latest
     env:
@@ -1863,6 +1864,7 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   managed-resource-candidates:
     needs: [quality, tests]
@@ -1873,6 +1875,7 @@ jobs:
     uses: ./.github/workflows/managed-resource-candidates.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
       # Windows and macOS are the required managed-resource platforms. Linux
       # qualification runs in a separate optional caller below.
       targets: '["windows-x86_64","macos-arm64","macos-x86_64"]'
@@ -1897,10 +1900,11 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.quality.result == 'success' &&
           contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
-          (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+          (fromJSON(needs.quality.outputs.suites || '{}').script_installation) }}
     uses: ./.github/workflows/installation.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   native-service:
     needs: [quality, tests]
@@ -1911,6 +1915,7 @@ jobs:
     uses: ./.github/workflows/native-service.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   kimi-acceptance:
     needs: [quality, tests]
