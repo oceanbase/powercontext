@@ -182,6 +182,29 @@ test('resume restores project context once for the exact session without a secon
   assert.deepEqual(f.captures.map(c => c.content), [prompt, prompt, prompt, prompt])
 })
 
+test('recovery survives failed Scope resolution and a full prompt until one eligible submission', async t => {
+  let available = false, full = true
+  const f = await fixture(t, {
+    '/v1/scope-bindings/resolve': (_, res) => {
+      if (!available) return res.writeHead(503).end()
+      res.end(JSON.stringify({ scope_id: 'scope-test' }))
+    },
+    '/v1/context/prepare': (_, res, { query }) => {
+      const content = query !== prompt ? 'Project decisions.' : full ? 'x'.repeat(7500) : 'Prompt context.'
+      res.end(JSON.stringify({ schema: 'powercontext.prepared-context.v1', status: 'ready', content,
+        content_bytes: Buffer.byteLength(content) }))
+    },
+  }, { scope_id: null })
+  await f.invoke({ hook_event_name: 'PostCompact', cwd: f.workspace, session_id: 'session-test' }, {}, 'session_start')
+  assert.equal((await f.invoke()).stdout, '')
+  available = true
+  assert.ok((await f.invoke()).output.message.endsWith('x'.repeat(7500)))
+  full = false
+  const replies = await Promise.all([f.invoke(), f.invoke()])
+  assert.equal(replies.filter(r => r.output.message.includes('Project decisions.')).length, 1)
+  assert.equal(f.requests.filter(r => r.path === '/v1/context/prepare' && r.body.query !== prompt).length, 1)
+})
+
 test('PostCompact recovery respects the gateway switch, startup and the combined byte budget', async t => {
   const f = await fixture(t, {
     '/v1/context/prepare': (_, res, { query }) => {

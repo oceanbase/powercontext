@@ -111,7 +111,7 @@ Use the current Scope for all operations and the actual native tool names in Kim
 
 On `SessionStart` with `source=resume` or a `PostCompact` notification, the plugin marks the next text submission for recovery. Kimi 2.1.1 ignores context printed by `SessionStart`, so the plugin delivers both results through `UserPromptSubmit`. Fresh sessions use ordinary prompt recall alone.
 
-After prompt recall and capture, the plugin requests current project decisions, constraints and outstanding work in the same resolved Scope. It uses only the remaining time and space in the 8,000-byte context budget, skips duplicate text and never captures the recovery query. Failure leaves the prompt result intact. `POWERCONTEXT_KIMI_PROMPT_RECALL=false` also disables recovery.
+After prompt recall and capture, the plugin requests current project decisions, constraints and outstanding work in the same resolved Scope. Recovery uses the remaining time and space in the 8,000-byte context budget. If Scope resolution fails, the deadline has elapsed or fewer than 512 bytes remain, the marker stays available for a later submission. The plugin consumes it once when attempting recovery, even if the request fails. The prompt result stays intact. The plugin skips the recovery text if the prompt context already contains it in full. Individual memories can still overlap. The recovery query is never captured. `POWERCONTEXT_KIMI_PROMPT_RECALL=false` disables recovery and clears the marker on submission.
 
 Only an empty, single-use marker under `powercontext/restore` in the Kimi home persists between events. Its name hashes the workspace, session and plugin configuration. It expires after 24 hours. Recovery requires the host to deliver the event and a subsequent text submission.
 

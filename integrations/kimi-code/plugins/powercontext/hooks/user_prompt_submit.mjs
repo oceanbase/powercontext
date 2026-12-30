@@ -57,9 +57,11 @@ async function run(input) {
   try {
     observation = startObservation(input, settings, () => diagnostic('observation', new Failure('runtime_unavailable')))
   } catch { diagnostic('observation', new Failure('runtime_unavailable')) }
-  let restore = false
-  try { restore = await consumeRestore(input, settings) }
-  catch { diagnostic('session_restore', new Failure('runtime_unavailable')) }
+  const takeRestore = () => consumeRestore(input, settings).catch(() => {
+    diagnostic('session_restore', new Failure('runtime_unavailable'))
+    return false
+  })
+  if (!recall) await takeRestore()
   if (!recall && !settings.capturePrompts) {
     for (const name of ['scope', 'prepare', 'capture', 'injection']) observation?.record(name, 'skipped', { reason: 'disabled' })
     return
@@ -109,7 +111,7 @@ async function run(input) {
   }
   // Use only the remaining time and bytes. Prompt recall and Source capture have priority.
   const remaining = MAX_CONTEXT_BYTES - Buffer.byteLength(context) - (context ? 2 : 0)
-  if (recall && restore && remaining >= 512 && !signal.aborted) {
+  if (recall && remaining >= 512 && !signal.aborted && await takeRestore()) {
     try {
       const { status, value } = await request(settings, 'POST', '/v1/context/prepare', {
         scope_id: scopeId, query: 'Current project decisions, constraints, and outstanding work', max_bytes: remaining,
