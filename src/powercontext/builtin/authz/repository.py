@@ -27,6 +27,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Index,
     Integer,
     MetaData,
     String,
@@ -123,6 +124,15 @@ ACCESS_BINDINGS_TABLE = Table(
     Column("revoked_by_id", identity_string(255)),
     Column("revoked_by_description", Text),
     CheckConstraint("version > 0", name="ck_pc_access_relationships_version_positive"),
+    Index(
+        "ix_pc_access_relationships_subject_resource",
+        "subject_type",
+        "subject_id",
+        "state",
+        "resource_type",
+        "resource_key_hash",
+    ),
+    Index("ix_pc_access_relationships_scope_binding", "scope_id", "binding_id"),
 )
 
 ACCESS_OWNERS_TABLE = Table(
