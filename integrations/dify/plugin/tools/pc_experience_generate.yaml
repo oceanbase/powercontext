@@ -619,9 +619,273 @@ output_schema:
                       type: string
                       enum:
                       - powercontext.profile-candidate.v1
+                      - powercontext.profile-candidate.v2
                     content:
                       type: string
-                      minLength: 1
+                    attributes:
+                      anyOf:
+                      - type: object
+                        additionalProperties:
+                          anyOf:
+                          - anyOf:
+                            - type: string
+                            - type: 'null'
+                          - type: integer
+                          - type: number
+                          - type: boolean
+                      - type: 'null'
+                    attribute_details:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          origin:
+                            anyOf:
+                            - type: string
+                              enum:
+                              - model
+                              - manual
+                              - external
+                            - type: 'null'
+                          updated_at:
+                            anyOf:
+                            - type: string
+                              format: date-time
+                            - type: 'null'
+                          reason:
+                            anyOf:
+                            - type: string
+                              enum:
+                              - conflict
+                              - withdrawn
+                            - type: 'null'
+                          locked:
+                            type: boolean
+                            default: false
+                          sources:
+                            type: array
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required:
+                              - source_type
+                              - source_id
+                              - content_digest
+                              properties:
+                                source_type:
+                                  type: string
+                                source_id:
+                                  type: string
+                                content_digest:
+                                  type: string
+                                locator:
+                                  anyOf:
+                                  - oneOf:
+                                    - type: object
+                                      additionalProperties: false
+                                      required:
+                                      - kind
+                                      - sequence
+                                      description: Position of this exact Source in
+                                        its scope journal; zero is distinct from absence.
+                                      properties:
+                                        kind:
+                                          type: string
+                                          enum:
+                                          - sequence
+                                        sequence:
+                                          type: integer
+                                          minimum: 0
+                                    - type: object
+                                      additionalProperties: false
+                                      required:
+                                      - kind
+                                      - start_line
+                                      - end_line
+                                      description: Inclusive one-based lines in adapter-supplied
+                                        text, at most 200 lines. Never a revision
+                                        redirect.
+                                      x-powercontext-source-line-range: true
+                                      properties:
+                                        kind:
+                                          type: string
+                                          enum:
+                                          - line_range
+                                        start_line:
+                                          type: integer
+                                          minimum: 1
+                                        end_line:
+                                          type: integer
+                                          minimum: 1
+                                        heading_path:
+                                          anyOf:
+                                          - type: string
+                                            maxLength: 1024
+                                            description: Optional adapter-supplied
+                                              heading path, bounded in Unicode characters
+                                              rather than UTF-8 bytes.
+                                          - type: 'null'
+                                    discriminator:
+                                      propertyName: kind
+                                      mapping:
+                                        sequence: '#/components/schemas/SourceSequenceLocator'
+                                        line_range: '#/components/schemas/SourceLineRangeLocator'
+                                  - type: 'null'
+                          evidence_after:
+                            type: integer
+                            minimum: 0
+                          analysis_fingerprint:
+                            type: string
+                          last_receipt:
+                            anyOf:
+                            - type: object
+                              additionalProperties: false
+                              required:
+                              - source_type
+                              - source_id
+                              properties:
+                                source_type:
+                                  type: string
+                                  description: Stable Source type, including dynamically
+                                    registered Source names.
+                                source_id:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 256
+                                  description: Source identity as accepted at ingestion,
+                                    including Unicode and interior spaces.
+                                locator:
+                                  anyOf:
+                                  - oneOf:
+                                    - type: object
+                                      additionalProperties: false
+                                      required:
+                                      - kind
+                                      - sequence
+                                      description: Position of this exact Source in
+                                        its scope journal; zero is distinct from absence.
+                                      properties:
+                                        kind:
+                                          type: string
+                                          enum:
+                                          - sequence
+                                        sequence:
+                                          type: integer
+                                          minimum: 0
+                                    - type: object
+                                      additionalProperties: false
+                                      required:
+                                      - kind
+                                      - start_line
+                                      - end_line
+                                      description: Inclusive one-based lines in adapter-supplied
+                                        text, at most 200 lines. Never a revision
+                                        redirect.
+                                      x-powercontext-source-line-range: true
+                                      properties:
+                                        kind:
+                                          type: string
+                                          enum:
+                                          - line_range
+                                        start_line:
+                                          type: integer
+                                          minimum: 1
+                                        end_line:
+                                          type: integer
+                                          minimum: 1
+                                        heading_path:
+                                          anyOf:
+                                          - type: string
+                                            maxLength: 1024
+                                            description: Optional adapter-supplied
+                                              heading path, bounded in Unicode characters
+                                              rather than UTF-8 bytes.
+                                          - type: 'null'
+                                    discriminator:
+                                      propertyName: kind
+                                      mapping:
+                                        sequence: '#/components/schemas/SourceSequenceLocator'
+                                        line_range: '#/components/schemas/SourceLineRangeLocator'
+                                  - type: 'null'
+                            - type: 'null'
+                    field_fingerprints:
+                      type: object
+                      additionalProperties:
+                        type: string
+                    initial_sources:
+                      anyOf:
+                      - type: array
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required:
+                          - source_type
+                          - source_id
+                          properties:
+                            source_type:
+                              type: string
+                              description: Stable Source type, including dynamically
+                                registered Source names.
+                            source_id:
+                              type: string
+                              minLength: 1
+                              maxLength: 256
+                              description: Source identity as accepted at ingestion,
+                                including Unicode and interior spaces.
+                            locator:
+                              anyOf:
+                              - oneOf:
+                                - type: object
+                                  additionalProperties: false
+                                  required:
+                                  - kind
+                                  - sequence
+                                  description: Position of this exact Source in its
+                                    scope journal; zero is distinct from absence.
+                                  properties:
+                                    kind:
+                                      type: string
+                                      enum:
+                                      - sequence
+                                    sequence:
+                                      type: integer
+                                      minimum: 0
+                                - type: object
+                                  additionalProperties: false
+                                  required:
+                                  - kind
+                                  - start_line
+                                  - end_line
+                                  description: Inclusive one-based lines in adapter-supplied
+                                    text, at most 200 lines. Never a revision redirect.
+                                  x-powercontext-source-line-range: true
+                                  properties:
+                                    kind:
+                                      type: string
+                                      enum:
+                                      - line_range
+                                    start_line:
+                                      type: integer
+                                      minimum: 1
+                                    end_line:
+                                      type: integer
+                                      minimum: 1
+                                    heading_path:
+                                      anyOf:
+                                      - type: string
+                                        maxLength: 1024
+                                        description: Optional adapter-supplied heading
+                                          path, bounded in Unicode characters rather
+                                          than UTF-8 bytes.
+                                      - type: 'null'
+                                discriminator:
+                                  propertyName: kind
+                                  mapping:
+                                    sequence: '#/components/schemas/SourceSequenceLocator'
+                                    line_range: '#/components/schemas/SourceLineRangeLocator'
+                              - type: 'null'
+                      - type: 'null'
                     source_window:
                       anyOf:
                       - type: object
@@ -656,6 +920,10 @@ output_schema:
                             default: 1
                           generation_enabled:
                             type: boolean
+                          field_fingerprints:
+                            type: object
+                            additionalProperties:
+                              type: string
                       - type: 'null'
                     policy_digest:
                       anyOf:
