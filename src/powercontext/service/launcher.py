@@ -25,10 +25,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 from urllib.parse import urlsplit
 
-from powercontext.env_file import environment_context
 from powercontext.service.environment import (
     ProtectedEnvironmentFileError,
     load_protected_environment_file,
+    observability_context,
     require_absolute_database_path,
 )
 from powercontext.service.model import EnvironmentFileIdentity, ProbeState, ServiceError
@@ -83,13 +83,8 @@ def main(arguments: list[str] | None = None) -> int:
             if options.env_file is not None:
                 identity = _environment_identity(options)
                 environment = load_protected_environment_file(options.env_file, expected=identity).values
-            observability_environment = (
-                {"POWERCONTEXT_OBSERVABILITY_HOME": str(options.observability_home)}
-                if options.observability_home is not None
-                else {}
-            )
             with (
-                environment_context(observability_environment, override=True),
+                observability_context(options.observability_home),
                 server_settings_context(
                     environment=environment,
                     data_dir=options.data_dir,

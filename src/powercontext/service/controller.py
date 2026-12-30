@@ -39,6 +39,7 @@ from powercontext.service.adapters.base import atomic_write, definition_state, s
 from powercontext.service.environment import (
     ProtectedEnvironmentFileError,
     load_protected_environment_file,
+    observability_context,
     read_protected_file,
     require_absolute_database_path,
     write_protected_file,
@@ -364,11 +365,12 @@ class ServiceController:
         if expected == definition:
             return definition
         self._reject_downgrade(definition.package_version, expected.package_version)
-        candidate = self.preview_definition(
-            Path(definition.env_file.path) if definition.env_file else None,
-            start_on_login=definition.start_on_login,
-            observability=definition.observability_home is not None,
-        )
+        with observability_context(definition.observability_home):
+            candidate = self.preview_definition(
+                Path(definition.env_file.path) if definition.env_file else None,
+                start_on_login=definition.start_on_login,
+                observability=definition.observability_home is not None,
+            )
         if candidate != expected:
             raise ServiceError("service configuration changed; review it before running service install")  # noqa: TRY003
         return candidate

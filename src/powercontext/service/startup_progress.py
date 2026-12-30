@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .adapters.base import NativeServiceAdapter
 from .environment import (
     load_protected_environment_file,
+    observability_context,
     read_protected_file,
     require_absolute_database_path,
     write_protected_file,
@@ -127,11 +128,14 @@ class StartupProgress:
             environment = (
                 load_protected_environment_file(Path(identity.path), expected=identity).values if identity else None
             )
-            with server_settings_context(
-                environment=environment,
-                data_dir=data_dir,
-                observability=definition.observability_home is not None,
-            ) as settings:
+            with (
+                observability_context(definition.observability_home),
+                server_settings_context(
+                    environment=environment,
+                    data_dir=data_dir,
+                    observability=definition.observability_home is not None,
+                ) as settings,
+            ):
                 require_absolute_database_path(settings.database)
                 target = _target(settings.database)
             if launch:

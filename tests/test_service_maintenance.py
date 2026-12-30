@@ -172,6 +172,60 @@ def test_status_does_not_offer_version_refresh_for_other_drift(registered_servic
     assert "service start" not in (controller.status().recovery_action or "")
 
 
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_start_reuses_registered_observability_directory(registered_service, tmp_path, monkeypatch, upgrade):
+    from powercontext.observability.connection import create_connection
+    from powercontext.service import launcher
+    from powercontext.service.startup_progress import ready_notification
+
+    controller, adapter, environment = registered_service
+    home = "POWERCONTEXT_OBSERVABILITY_HOME"
+    for name in tuple(os.environ):
+        if name.startswith("OTEL_"):
+            monkeypatch.delenv(name)
+    directory = tmp_path / "saved observability"
+    monkeypatch.setenv(home, str(directory))
+    monkeypatch.setattr("powercontext.observability.profile.find_spec", lambda _name: True)
+    create_connection(
+        directory,
+        otlp_endpoint="http://127.0.0.1:4318",
+        server_url="http://127.0.0.1:8000",
+        token="",
+        urls={},
+        header_files={},
+    )
+    expected = controller.preview_definition(environment, observability=True)
+    adapter.write(adapter.render(replace(expected, package_version="1.3.0") if upgrade else expected))
+    adapter.loaded_definition = adapter.definition
+    controller.stop()
+    if upgrade:
+        monkeypatch.setenv(home, str(tmp_path / "other"))
+    else:
+        monkeypatch.delenv(home)
+    original = os.environ.get(home)
+    start = adapter.start
+
+    def run(_settings):
+        notify = ready_notification()
+        assert notify is not None
+        ready = ProbeResult(ProbeState.LIVE, "ready", notify())
+        monkeypatch.setattr(controller, "_readiness_probe", lambda _: ready)
+
+    def launch(*, reload_definition):
+        start(reload_definition=reload_definition)
+        arguments = adapter.definition.launcher_arguments()
+        assert launcher.main(arguments[arguments.index("-m") + 2 :]) == 0
+
+    monkeypatch.setattr(adapter, "start", launch)
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    monkeypatch.setattr("powercontext.service.probe.probe_server", lambda _: ProbeResult(ProbeState.UNREACHABLE, ""))
+    monkeypatch.setattr("powercontext.server.cli._run_configured_server", run)
+    assert controller.start().ok
+    assert controller.verify_running().ok
+    assert adapter.definition == expected
+    assert os.environ.get(home) == original
+
+
 def test_status_recommends_start_for_interrupted_version_refresh(managed_upgrade, monkeypatch):
     controller, adapter, _, _ = managed_upgrade
     controller.stop()

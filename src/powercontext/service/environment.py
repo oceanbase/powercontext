@@ -22,17 +22,23 @@ import re
 import stat
 import subprocess
 import tempfile
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from powercontext.env_file import EnvironmentFileError, parse_environment
+from powercontext.env_file import EnvironmentFileError, environment_context, parse_environment
 from powercontext.service._windows_command import current_windows_user, run_windows_command
 from powercontext.service.model import EnvironmentFileIdentity, ServiceError
 
 if TYPE_CHECKING:
     from powercontext.builtin.runtime.config import DatabaseConfig
+
+
+def observability_context(home: str | Path | None) -> AbstractContextManager[None]:
+    """Resolve the installed profile before Server settings read the caller's environment."""
+    values = {"POWERCONTEXT_OBSERVABILITY_HOME": str(home)} if home is not None else {}
+    return environment_context(values, override=True)
 
 
 def require_absolute_database_path(database: DatabaseConfig) -> None:
