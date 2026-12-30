@@ -88,6 +88,25 @@ def check_ownership(rules: dict[str, Any], root: Path = ROOT) -> list[str]:
     return unclassified_paths(tracked, rules)
 
 
+def select_macos_suites(
+    paths: list[str], rules: dict[str, Any], suites: dict[str, bool] | None = None
+) -> dict[str, bool]:
+    macos_rules = rules.get("macos", {})
+    enabled_suites = suites if suites is not None else select_suites(paths, rules)
+    selected = dict.fromkeys(macos_rules, False)
+    if unclassified_paths(paths, rules):
+        return {suite: bool(enabled_suites.get(suite, True)) for suite in selected}
+    for path in paths:
+        for suite, patterns in macos_rules.items():
+            if (
+                enabled_suites.get(suite, False)
+                and any(fnmatchcase(path, pattern) for pattern in patterns)
+                and path not in rules.get("exclusions", {}).get(suite, [])
+            ):
+                selected[suite] = True
+    return selected
+
+
 def _enforce_ownership(rules: dict[str, Any]) -> None:
     missing = check_ownership(rules)
     if missing:
@@ -261,18 +280,26 @@ def execution_plan(event: str, suites: dict[str, bool], rules: dict[str, Any]) -
     return selected, sorted(required)
 
 
-def _write_outputs(selected: dict[str, bool], matrix: dict[str, Any], required: list[str], reason: str) -> None:
+def _write_outputs(
+    selected: dict[str, bool],
+    macos: dict[str, bool],
+    matrix: dict[str, Any],
+    required: list[str],
+    reason: str,
+) -> None:
     print(json.dumps(selected, indent=2))
     if output_path := os.environ.get("GITHUB_OUTPUT"):
         with Path(output_path).open("a", encoding="utf-8") as output:
             output.write(f"suites={json.dumps(selected)}\n")
+            output.write(f"macos={json.dumps(macos)}\n")
             output.write(f"test-matrix={json.dumps(matrix)}\n")
             output.write(f"required-jobs={json.dumps(required)}\n")
     if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary_path).open("a", encoding="utf-8") as summary:
-            summary.write(f"## CI scope\n\n{reason}\n\n| Suite | Run |\n| --- | --- |\n")
+            summary.write(f"## CI scope\n\n{reason}\n\n| Suite | Run | Hosted macOS |\n| --- | --- | --- |\n")
             for suite, enabled in selected.items():
-                summary.write(f"| {suite} | {'yes' if enabled else 'no'} |\n")
+                macos_state = ("yes" if macos[suite] else "deferred") if suite in macos else "—"
+                summary.write(f"| {suite} | {'yes' if enabled else 'no'} | {macos_state} |\n")
             summary.write(f"\nPython matrix: `{json.dumps(matrix)}`\n")
 
 
@@ -327,8 +354,15 @@ def main() -> None:
         selected = dict.fromkeys(rules["suites"], True)
     matrix = test_matrix(arguments.event_name, paths, rules, full=full)
     selected, required = execution_plan(arguments.event_name, selected, rules)
+    macos = (
+        {suite: bool(selected.get(suite, True)) for suite in rules.get("macos", {})}
+        if full or arguments.event_name not in {"pull_request", "push"}
+        else select_macos_suites(paths, rules, selected)
+    )
     reason += " On PRs and pushes, seekDB and OceanBase acceptance is deferred to the nightly or manual run."
-    _write_outputs(selected, matrix, required, reason)
+    if arguments.event_name in {"pull_request", "push"} and not full:
+        reason += " Hosted macOS jobs run only for direct native macOS inputs or unclassified paths."
+    _write_outputs(selected, macos, matrix, required, reason)
 
 
 if __name__ == "__main__":
