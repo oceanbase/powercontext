@@ -340,7 +340,8 @@ def test_tool_receipt_survives_process_exit_and_prevents_reexecution(tmp_path, c
             worker.join()
 
 
-def test_native_adoption_binds_retained_users_after_leading_instructions():
+@pytest.mark.parametrize("mode", ["between_turns", "mid_turn", "after_compaction"])
+def test_native_adoption_binds_retained_users_across_instruction_groups(mode):
     from powercontext.client.gateway_compaction import CodexAutoCompaction
 
     def control(request):
@@ -355,18 +356,32 @@ def test_native_adoption_binds_retained_users_after_leading_instructions():
         {"role": "user", "content": [{"type": "input_text", "text": text}]}
         for text in ("first", "second", "wrapped\nsummary")
     ]
-    history = [{"role": "developer", "content": "policy"}] * 2 + retained + [{"role": "user", "content": "new"}]
+    policy = {"role": "developer", "content": "policy"}
+    context = {"role": "developer", "content": "context"}
+    history = [policy, context, *retained]
+    if mode == "after_compaction":
+        history = [policy, retained[0], context, *retained[1:]]
+    elif mode == "between_turns":
+        history.append({"role": "user", "content": "new"})
     with httpx.Client(transport=httpx.MockTransport(control), base_url="http://core") as core:
         host = CompactionHarness(
             core, state_token=secrets.token_hex(), scope="scope", conversation="session", handle="old", history=[]
         )
         controller = CodexAutoCompaction(host, "thread")
         params = {"threadId": "thread", "turnId": "turn", "item": {"type": "contextCompaction", "id": "cut"}}
+        prompt = retained[:2]
+        if mode != "between_turns":
+            call = {"type": "function_call", "call_id": "a", "name": "lookup", "arguments": "{}"}
+            result = {"type": "function_call_output", "call_id": "a", "output": "one"}
+            for item in (call, result):
+                controller.observe({"method": "rawResponseItem/completed", "params": {**params, "item": item}})
+            prompt = [*prompt, call, result, {"role": "user", "content": "summarize"}]
         controller.observe({"method": "item/started", "params": params})
-        controller.before_request({"store": False, "input": retained[:2]})
+        controller.before_request({"store": False, "input": prompt})
         summary = {"role": "assistant", "content": [{"type": "output_text", "text": "summary"}]}
         controller.observe({"method": "rawResponseItem/completed", "params": {**params, "item": summary}})
         controller.observe({"method": "item/completed", "params": params})
-        controller.observe({"method": "item/completed", "params": {**params, "item": {"type": "userMessage"}}})
+        if mode == "between_turns":
+            controller.observe({"method": "item/completed", "params": {**params, "item": {"type": "userMessage"}}})
         controller.before_request({"store": False, "input": history})
         assert host.handle == "next"

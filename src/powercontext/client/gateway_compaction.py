@@ -746,19 +746,18 @@ class CodexAutoCompaction:
 
     @staticmethod
     def _baseline(history: History, summary: str, mid_turn: bool) -> History:
-        if mid_turn:
-            # After a previous compaction Codex can retain older user messages
-            # before the instructions. Only user entries belong in the baseline.
-            instructions = [i for i, entry in enumerate(history) if entry.get("role") == "developer"]
-            if len(instructions) != 1 or instructions[0] == len(history) - 1:
-                raise ValueError("unexpected native instructions")  # noqa: TRY003
-            position = instructions[0]
-            history = history[:position] + history[position + 1 :]
-        # Some hosts put the instruction group before the retained users.
         leading = 0
-        while leading < len(history) and history[leading].get("role") == "developer":
-            leading += 1
-        if leading:
+        if mid_turn:
+            # Codex can interleave developer groups with users retained from an earlier compaction.
+            # Keep the terminal summary in place and let the prefix check reject any other roles.
+            retained = [entry for entry in history if entry.get("role") != "developer"]
+            if len(retained) == len(history) or history[-1].get("role") != "user":
+                raise ValueError("unexpected native instructions")  # noqa: TRY003
+            history = retained
+        else:
+            # Between turns, instructions may instead follow the wrapped summary.
+            while leading < len(history) and history[leading].get("role") == "developer":
+                leading += 1
             history = history[leading:]
         # Local Codex compaction retains user messages followed by the wrapped summary.
         for index, entry in enumerate(history):
