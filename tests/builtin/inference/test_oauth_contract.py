@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import traceback
@@ -26,7 +27,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
-import httpx
 import httpx2
 import pytest
 from filelock import AsyncFileLock
@@ -34,6 +34,7 @@ from pydantic_ai.exceptions import UserError
 
 from powercontext.builtin.inference import grok
 from powercontext.builtin.inference.codex import CodexCliAuth
+from powercontext.builtin.inference.oauth import OAuthCredentialsFile
 
 _CONTRACT = json.loads((Path(__file__).parents[2] / "fixtures/oauth/contract.json").read_text())
 assert _CONTRACT["schema_version"] == 1
@@ -47,6 +48,46 @@ def _replace(path: Path, credentials: dict[str, Any] | None) -> bytes:
     replacement.write_text(json.dumps(credentials) if credentials is not None else "synthetic-secret-error")
     replacement.replace(path)
     return path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [(errno.ENOSYS, "does not support native file locks"), (errno.EIO, "Could not acquire the credential file lock")],
+)
+def test_credential_lock_errors_do_not_prompt_for_login(tmp_path, monkeypatch, code, message):
+    fcntl = pytest.importorskip("fcntl")
+    path = tmp_path / "auth.json"
+    credentials = OAuthCredentialsFile(path, "qwen")
+    token = {"access_token": "old", "refresh_token": "refresh", "expires_in": 30}
+    expired = next(case for case in _SCENARIOS if case["id"] == "grok-cli-expired-rotate")
+
+    def fail_lock(_fd, _operation):
+        raise OSError(code, "synthetic lock failure")
+
+    async def run():
+        with monkeypatch.context() as patch:
+            patch.setattr(fcntl, "flock", fail_lock)
+            with pytest.raises(UserError, match=message):
+                await credentials.create(token, device_id="device")
+            assert not path.exists()
+
+        await credentials.create(token, device_id="device")
+        original = path.read_bytes()
+        monkeypatch.setattr(fcntl, "flock", fail_lock)
+        with pytest.raises(UserError, match=message):
+            await credentials.load_active(lambda _: pytest.fail("unexpected refresh"))
+        assert path.read_bytes() == original
+
+        original = _replace(path, expired["credentials"])
+        auth = grok.GrokCliAuth(path, clock=lambda: expired["now"])
+        async with httpx2.AsyncClient(
+            auth=auth, transport=httpx2.MockTransport(lambda _: pytest.fail("sent"))
+        ) as client:
+            with pytest.raises(UserError, match=message):
+                await client.post(_CONTRACT["profiles"]["grok-cli"]["resource_url"])
+        assert path.read_bytes() == original
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("scenario", _SCENARIOS, ids=lambda scenario: scenario["id"])
@@ -65,7 +106,7 @@ def test_shared_oauth_contract(  # noqa: C901 - interpret shared actions and ver
         started = asyncio.Event()
         cancelled = asyncio.Event()
 
-        async def token_response(request: httpx.Request) -> httpx.Response:
+        async def token_response(request: httpx2.Request) -> httpx2.Response:
             assert str(request.url) == profile["refresh_url"]
             assert request.method == "POST"
             assert "authorization" not in request.headers
@@ -78,7 +119,7 @@ def test_shared_oauth_contract(  # noqa: C901 - interpret shared actions and ver
                     await asyncio.Future()
                 finally:
                     cancelled.set()
-            return httpx.Response(
+            return httpx2.Response(
                 response["status"],
                 **{key: response[key] for key in ("headers", "json", "text") if key in response},
             )
@@ -86,7 +127,7 @@ def test_shared_oauth_contract(  # noqa: C901 - interpret shared actions and ver
         monkeypatch.setattr(
             grok,
             "AsyncOAuth2Client",
-            partial(grok.AsyncOAuth2Client, transport=httpx.MockTransport(token_response)),
+            partial(grok.AsyncOAuth2Client, transport=httpx2.MockTransport(token_response)),
         )
 
         def resource_response(request: httpx2.Request) -> httpx2.Response:

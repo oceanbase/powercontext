@@ -15,10 +15,22 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, cast
+from uuid import uuid4
 
 import pytest
+from pydantic import SecretStr
+from sqlalchemy import event
+from sqlalchemy.dialects import mysql
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.util import await_only
 
 from powercontext.builtin.authz import (
     AccessAction,
@@ -28,6 +40,7 @@ from powercontext.builtin.authz import (
     AccessInvalidRequestError,
     AccessResourceType,
     AccessRole,
+    AccessUnavailableError,
     AuditSearchRequest,
     BindingSearchRequest,
     CreateBinding,
@@ -37,6 +50,11 @@ from powercontext.builtin.authz import (
 )
 from powercontext.builtin.authz.composition import open_builtin_access_control, open_casbin_access_control
 from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
+from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.errors import PersistenceError
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+from powercontext.builtin.persistence.oceanbase.profile import _register_official_dialect
+from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 
 ADMIN = PrincipalRef(type="service", id="admin")
@@ -343,5 +361,239 @@ def test_parallel_scope_idempotent_mutations_advance_only_that_scope_once(tmp_pa
             assert int(await repository.revision_for_scopes(frozenset(("a",)))) == a_before + 3
             assert int(await repository.revision_for_scopes(frozenset(("b",)))) == b_before
             assert int(await repository.revision_for_scopes(frozenset())) == server_before
+
+    asyncio.run(scenario())
+
+
+class _RawFairy:
+    def __init__(self) -> None:
+        self.info: dict[str, Any] = {}
+
+
+class _MySQLResult:
+    def __init__(self, rows: list[dict[str, Any]] | None = None, *, scalar: Any = None) -> None:
+        self._rows = rows or []
+        self._scalar = scalar
+
+    def mappings(self) -> list[dict[str, Any]]:
+        return self._rows
+
+    def scalar_one(self) -> Any:
+        return self._scalar
+
+
+class _FakeMySQLConnection:
+    dialect = mysql.dialect()
+
+    def __init__(
+        self,
+        engine: Any,
+        *,
+        isolation_level: str,
+        raw: _RawFairy,
+        on_epoch_read: Callable[[], Any] | None = None,
+    ) -> None:
+        self.engine = engine
+        self.info: dict[str, Any] = {}
+        self._isolation_level = isolation_level
+        self._raw = raw
+        self._on_epoch_read = on_epoch_read
+        self.isolation_checks = 0
+        self.sql: list[str] = []
+        self._head_revision = 0
+
+    async def get_raw_connection(self) -> _RawFairy:
+        return self._raw
+
+    async def get_isolation_level(self) -> str:
+        self.isolation_checks += 1
+        return self._isolation_level
+
+    async def execute(self, statement: Any, parameters: Any = None) -> _MySQLResult:
+        compiled = str(statement.compile(dialect=self.dialect))
+        self.sql.append(compiled)
+        upper = compiled.upper()
+        if "ON DUPLICATE KEY UPDATE" in upper:
+            self._head_revision += 1
+            return _MySQLResult()
+        if "PC_ACCESS_RELATIONSHIP_HEADS" in upper and upper.lstrip().startswith("SELECT"):
+            if self._on_epoch_read is not None:
+                await self._on_epoch_read()
+            return _MySQLResult(scalar=2 + self._head_revision)
+        return _MySQLResult([])
+
+
+def test_mysql_policy_writes_require_read_committed_and_interleave_without_share_locks(open_access):
+    async def scenario():
+        async with open_access(SQLiteConfig(), bootstrap_administrators=(ADMIN,)) as service:
+            repository = service.relationships
+            assert isinstance(repository, RelationalAccessRepository)
+            engine = repository._database.engine
+
+            rr_conn = _FakeMySQLConnection(engine, isolation_level="REPEATABLE READ", raw=_RawFairy())
+            with pytest.raises(AccessUnavailableError) as rejected:
+                await service.with_connection(cast(AsyncConnection, rr_conn)).establish_artifact_owner(
+                    ResourceRef.artifact("a", family="skill", artifact_id="rr"),
+                    ALICE,
+                    idempotency_key="rr-owner",
+                    context=AUDIT,
+                )
+            assert isinstance(rejected.value.__cause__, PersistenceError)
+            assert "READ COMMITTED" in str(rejected.value.__cause__)
+            assert all(s.lstrip().upper().startswith("SELECT") for s in rr_conn.sql)
+
+            paused = asyncio.Event()
+            resume = asyncio.Event()
+
+            async def pause_a() -> None:
+                paused.set()
+                await resume.wait()
+
+            shared_raw_a = _RawFairy()
+            conn_a = _FakeMySQLConnection(
+                engine, isolation_level="READ COMMITTED", raw=shared_raw_a, on_epoch_read=pause_a
+            )
+            conn_b = _FakeMySQLConnection(engine, isolation_level="READ COMMITTED", raw=_RawFairy())
+
+            write_a = asyncio.create_task(
+                service.with_connection(cast(AsyncConnection, conn_a)).establish_artifact_owner(
+                    ResourceRef.artifact("a", family="skill", artifact_id="item-a"),
+                    ALICE,
+                    idempotency_key="owner-a",
+                    context=AUDIT,
+                )
+            )
+            await paused.wait()
+            owner_b = await service.with_connection(cast(AsyncConnection, conn_b)).establish_artifact_owner(
+                ResourceRef.artifact("b", family="skill", artifact_id="item-b"),
+                BOB,
+                idempotency_key="owner-b",
+                context=AUDIT,
+            )
+            resume.set()
+            owner_a = await write_a
+
+            assert owner_a.resource.scope_id == "a"
+            assert owner_b.resource.scope_id == "b"
+            for recorded in (*conn_a.sql, *conn_b.sql):
+                assert "FOR SHARE" not in recorded.upper()
+                assert "LOCK IN SHARE MODE" not in recorded.upper()
+            assert conn_a.isolation_checks == 1
+
+            conn_a_reuse = _FakeMySQLConnection(engine, isolation_level="READ COMMITTED", raw=shared_raw_a)
+            await service.with_connection(cast(AsyncConnection, conn_a_reuse)).establish_artifact_owner(
+                ResourceRef.artifact("a", family="skill", artifact_id="item-a2"),
+                ALICE,
+                idempotency_key="owner-a2",
+                context=AUDIT,
+            )
+            assert conn_a_reuse.isolation_checks == 0
+
+    asyncio.run(scenario())
+
+
+@asynccontextmanager
+async def _native_access_config(backend: str) -> AsyncIterator[SeekDBConfig | OceanBaseConfig]:
+    if backend == "seekdb":
+        pytest.importorskip("pylibseekdb")
+        with TemporaryDirectory(prefix="pc-authz-", dir="/var/tmp") as directory:
+            yield SeekDBConfig(path=Path(directory) / "db")
+        return
+    value = os.environ.get("POWERCONTEXT_TEST_OCEANBASE_URL")
+    if not value:
+        pytest.skip("set POWERCONTEXT_TEST_OCEANBASE_URL for the live OceanBase policy interleaving contract")
+    base = make_url(value).update_query_dict({"charset": "utf8mb4"})
+    database = "pc_authz_" + uuid4().hex[:12]
+    _register_official_dialect()
+    admin_engine = create_async_engine(base, connect_args={"init_command": "SET autocommit = 0"}, hide_parameters=True)
+    try:
+        async with admin_engine.begin() as connection:
+            await connection.exec_driver_sql(f"CREATE DATABASE {database} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
+        yield OceanBaseConfig(url=SecretStr(base.set(database=database).render_as_string(hide_password=False)))
+    finally:
+        async with admin_engine.begin() as connection:
+            await connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {database}")
+        await admin_engine.dispose()
+
+
+@pytest.mark.parametrize("backend", ("seekdb", "oceanbase"))
+def test_native_interleaved_single_owner_writes_across_scopes_commit_at_read_committed(backend: str, open_access):
+    async def scenario():
+        async with (
+            _native_access_config(backend) as config,
+            open_access(config, bootstrap_administrators=(ADMIN,)) as service,
+        ):
+            repository = service.relationships
+            assert isinstance(repository, RelationalAccessRepository)
+            database: AsyncDatabase = repository._database
+            paused = asyncio.Event()
+            resume = asyncio.Event()
+            pauses = 0
+
+            async def pause_after_epoch_read() -> None:
+                paused.set()
+                await resume.wait()
+
+            def after_execute(conn, _cursor, statement, _parameters, _context, _executemany):
+                nonlocal pauses
+                if (
+                    pauses == 0
+                    and conn.info.get("interleave_role") == "writer_a"
+                    and "pc_access_relationship_heads" in statement
+                    and statement.lstrip().upper().startswith("SELECT")
+                ):
+                    pauses += 1
+                    await_only(pause_after_epoch_read())
+
+            event.listen(database.engine.sync_engine, "after_cursor_execute", after_execute)
+            try:
+
+                async def write_scope_a():
+                    async with database.transaction() as conn_a:
+                        conn_a.info["interleave_role"] = "writer_a"
+                        return await service.with_connection(conn_a).establish_artifact_owner(
+                            ResourceRef.artifact("a", family="skill", artifact_id="item-a"),
+                            ALICE,
+                            idempotency_key="owner-a",
+                            context=AUDIT,
+                        )
+
+                task_a = asyncio.create_task(write_scope_a())
+                await asyncio.wait_for(paused.wait(), timeout=10.0)
+                async with database.transaction() as conn_b:
+                    owner_b = await service.with_connection(conn_b).establish_artifact_owner(
+                        ResourceRef.artifact("b", family="skill", artifact_id="item-b"),
+                        BOB,
+                        idempotency_key="owner-b",
+                        context=AUDIT,
+                    )
+                resume.set()
+                owner_a = await asyncio.wait_for(task_a, timeout=10.0)
+            finally:
+                event.remove(database.engine.sync_engine, "after_cursor_execute", after_execute)
+
+            assert pauses == 1
+            assert owner_a.resource.scope_id == "a"
+            assert owner_b.resource.scope_id == "b"
+
+            # Hold both previously used pooled sessions so rr_conn opens a fresh physical session.
+            async with (
+                database.transaction() as _held_a,
+                database.transaction() as _held_b,
+                database.transaction() as rr_conn,
+            ):
+                try:
+                    await rr_conn.exec_driver_sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    with pytest.raises(AccessUnavailableError) as rejected:
+                        await service.with_connection(rr_conn).establish_artifact_owner(
+                            ResourceRef.artifact("c", family="skill", artifact_id="item-c"),
+                            ALICE,
+                            idempotency_key="owner-c",
+                            context=AUDIT,
+                        )
+                    assert isinstance(rejected.value.__cause__, PersistenceError)
+                    assert "READ COMMITTED" in str(rejected.value.__cause__)
+                finally:
+                    await rr_conn.invalidate()
 
     asyncio.run(scenario())

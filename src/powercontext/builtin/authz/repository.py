@@ -77,6 +77,7 @@ from powercontext.builtin.authz.service import (
     ReplaceBinding,
 )
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
+from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.tables import identity_string
 from powercontext.limits import (
     MAX_ARTIFACT_FAMILY_LENGTH,
@@ -1150,6 +1151,7 @@ class RelationalAccessRepository:
 
     @staticmethod
     async def _lock_policy_revision(connection: AsyncConnection, scope_id: str | None) -> None:
+        await _require_read_committed(connection)
         heads = ACCESS_POLICY_HEADS_TABLE
         name = _POLICY_HEAD if scope_id is None else _scope_head(scope_id)
         # Ensure a lazy Scope head exists with zero delta and hold its write lock
@@ -1168,6 +1170,7 @@ class RelationalAccessRepository:
 
     @staticmethod
     async def _increment_policy_revision(connection: AsyncConnection, scope_id: str | None, *, amount: int = 1) -> int:
+        await _require_read_committed(connection)
         heads = ACCESS_POLICY_HEADS_TABLE
         name = _POLICY_HEAD if scope_id is None else _scope_head(scope_id)
         # The upsert also handles two writers creating a Scope's first counter.
@@ -1184,19 +1187,23 @@ class RelationalAccessRepository:
                 .values(name=name, revision=amount)
                 .on_duplicate_key_update(revision=heads.c.revision + amount)
             )
-        read_current = (
-            scope_id is not None
-            and connection.dialect.name == "mysql"
-            and await connection.get_isolation_level() != "READ COMMITTED"
-        )
         await connection.execute(statement)
-        if read_current:
-            # Under REPEATABLE READ, a plain SELECT could combine our current
-            # increment with an old Server value and reuse a prior audit revision.
-            current = select(heads.c.revision).where(heads.c.name.in_((_POLICY_HEAD, name))).with_for_update(read=True)
-            return sum((await connection.scalars(current)).all())
         scopes = frozenset() if scope_id is None else frozenset((scope_id,))
         return int((await connection.execute(select(policy_revision_expression(scopes)))).scalar_one())
+
+
+async def _require_read_committed(connection: AsyncConnection) -> None:
+    if connection.dialect.name != "mysql":
+        return
+    raw = await connection.get_raw_connection()
+    cache = raw.info if hasattr(raw, "info") else connection.info
+    if cache.get("_powercontext_read_committed"):
+        return
+    if await connection.get_isolation_level() != "READ COMMITTED":
+        raise PersistenceError(  # noqa: TRY003
+            "OceanBase and SeekDB policy writes require READ COMMITTED transaction isolation"
+        )
+    cache["_powercontext_read_committed"] = True
 
 
 def _receipt_identity_event_id(scope_id: str, source_id: str, *, operation: str) -> str:
