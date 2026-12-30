@@ -115,8 +115,11 @@ class TopicMemoryScopeProcessor:
         pending: ArtifactProcessingPendingRepository | None = None,
         commit_authorizer: TopicMemoryCommitAuthorizer | None = None,
         source_window_limit: int = MAX_TOPIC_MEMORY_WINDOW_SOURCES,
+        max_window_limit: int | None = None,
     ) -> None:
         if type(source_window_limit) is not int or source_window_limit < 1:
+            raise TopicMemoryGenerationError("invalid_window")
+        if max_window_limit is not None and (type(max_window_limit) is not int or max_window_limit < 1):
             raise TopicMemoryGenerationError("invalid_window")
         self._database = database
         self._processor = processor
@@ -126,6 +129,11 @@ class TopicMemoryScopeProcessor:
         self._pending = ArtifactProcessingPendingRepository() if pending is None else pending
         self._commit_authorizer = commit_authorizer
         self._source_window_limit = min(source_window_limit, MAX_TOPIC_MEMORY_WINDOW_SOURCES)
+        self._max_window_limit = (
+            None
+            if max_window_limit is None
+            else min(max(max_window_limit, self._source_window_limit), MAX_TOPIC_MEMORY_WINDOW_SOURCES)
+        )
 
     async def process(self, assignment: ArtifactProcessingWorkAssignment, /) -> ArtifactProcessingWorkerCompletion:
         if (
@@ -259,7 +267,11 @@ class TopicMemoryScopeProcessor:
                 # Nothing else is locked here. Stop before selecting a window and calling a model for a
                 # Scope that another invocation has taken.
                 await self._require_claim(connection, assignment)
-            ceiling = min(target.source_through, source_after + self._source_window_limit)
+            backlog = max(0, target.source_through - source_after)
+            effective_limit = self._source_window_limit
+            if self._max_window_limit is not None and backlog > self._source_window_limit:
+                effective_limit = min(self._max_window_limit, backlog)
+            ceiling = min(target.source_through, source_after + effective_limit)
             through = await self._selector.select(assignment.scope_id, source_after, ceiling)
             if not isinstance(through, int) or isinstance(through, bool) or not source_after < through <= ceiling:
                 raise TopicMemoryGenerationError("invalid_window")

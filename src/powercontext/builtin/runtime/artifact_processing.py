@@ -170,6 +170,7 @@ class ArtifactProcessingBinding:
     max_workers: int = 1
     worker_timeout_seconds: float = 600.0
     automatic_processing_interval: timedelta | None = None
+    catchup_interval: timedelta | None = None
     cron: str | None = None
     timezone: str = "Asia/Shanghai"
     config_prefix: str | None = None
@@ -188,7 +189,7 @@ class ArtifactProcessingBinding:
     work_failure: Callable[[AsyncConnection, str, str, str], Awaitable[None]] | None = None
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # noqa: C901
         if not self.binding_name or self.binding_name != self.binding_name.strip():
             raise ValueError("binding_name must be nonempty and trimmed")  # noqa: TRY003
         if re.fullmatch(r"[a-z][a-z0-9-]*", self.artifact_family) is None:
@@ -206,6 +207,8 @@ class ArtifactProcessingBinding:
                 raise ValueError("automatic interval must be positive")  # noqa: TRY003
             if self.cron is not None:
                 raise ValueError("interval and cron cannot both be enabled")  # noqa: TRY003
+        if self.catchup_interval is not None and self.catchup_interval.total_seconds() <= 0:
+            raise ValueError("catchup interval must be positive")  # noqa: TRY003
         if self.cron is not None:
             CronTrigger.from_crontab(self.cron, timezone=ZoneInfo(self.timezone))
 
@@ -891,6 +894,7 @@ class _FamilyState:
     reconcile_complete: bool = False
     notification_at_start: int = 0
     discovery_pending: bool = True
+    catchup_active: bool = False
     next_schedule_at: float | None = None
     next_discovery_at: float = 0.0
     degraded: bool = False
@@ -1651,7 +1655,7 @@ class ArtifactProcessingSupervisor:
                 now = await database_utc_now(connection)
                 if persisted is None or not persisted.scan_in_progress:
                     checkpoint = None if persisted is None else persisted.last_schedule_checkpoint_at
-                    due, next_time = _schedule_deadline(binding, checkpoint, now)
+                    due, next_time = _schedule_deadline(binding, checkpoint, now, catchup=state.catchup_active)
                     next_schedule_at = asyncio.get_running_loop().time() + max(0, (next_time - now).total_seconds())
                     if due is not None:
                         persisted = await self._binding_states.start_scan(connection, binding.binding_name, due)
@@ -1687,9 +1691,13 @@ class ArtifactProcessingSupervisor:
                     if not scan_in_progress:
                         await self._binding_states.finish_scan(connection, binding.binding_name)
                         scan_after = 0
+                        if not candidates:
+                            state.catchup_active = False
                         # Starting a scan established its checkpoint, so a
                         # completed page must not restart the interval here.
-                        _, next_time = _schedule_deadline(binding, persisted.last_schedule_checkpoint_at, now)
+                        _, next_time = _schedule_deadline(
+                            binding, persisted.last_schedule_checkpoint_at, now, catchup=state.catchup_active
+                        )
                         next_schedule_at = asyncio.get_running_loop().time() + max(0, (next_time - now).total_seconds())
                     else:
                         next_discovery_at = asyncio.get_running_loop().time() + self._discovery_page_delay_seconds
@@ -2289,6 +2297,20 @@ class ArtifactProcessingSupervisor:
                 state.pending_observed.pop(scope, None)
                 state.pending_since.pop(scope, None)
                 state.pending_round.pop(scope, None)
+                if not completion.noop and state.binding.catchup_interval is not None:
+                    state.catchup_active = True
+                    state.automatic_pending = True
+                    catchup_at = (
+                        asyncio.get_running_loop().time() + state.binding.catchup_interval.total_seconds()
+                    )
+                    state.next_schedule_at = (
+                        catchup_at
+                        if state.next_schedule_at is None
+                        else min(state.next_schedule_at, catchup_at)
+                    )
+                    self._wake.set()
+                elif completion.noop:
+                    state.catchup_active = False
             except ArtifactProcessingClaimLostError:
                 # A successor holds the row. It owns the outcome; this node only frees its slot.
                 observed_outcome = "leadership_lost"
@@ -2368,6 +2390,8 @@ class ArtifactProcessingSupervisor:
                     state.running.pop(scope, None)
                     # A freed slot may take another message, and the Scope may already be due again.
                     state.consume_pending = True
+                    if observed_outcome != "success":
+                        state.catchup_active = False
                     if observed_outcome == "conflict":
                         # Its claim is held briefly: scan for it when that ends, not at once.
                         held_until = asyncio.get_running_loop().time() + _CONTROL_CONFLICT_RETRY_SECONDS
@@ -2647,12 +2671,19 @@ class ArtifactProcessingSupervisor:
 
 
 def _schedule_deadline(
-    binding: ArtifactProcessingBinding, checkpoint: datetime | None, now: datetime
+    binding: ArtifactProcessingBinding,
+    checkpoint: datetime | None,
+    now: datetime,
+    *,
+    catchup: bool = False,
 ) -> tuple[datetime | None, datetime]:
     if checkpoint is None:
         return now, now
     if binding.automatic_processing_interval is not None:
-        next_time = checkpoint + binding.automatic_processing_interval
+        interval = binding.automatic_processing_interval
+        if catchup and binding.catchup_interval is not None and binding.catchup_interval < interval:
+            interval = binding.catchup_interval
+        next_time = checkpoint + interval
         return (now if now >= next_time else None), next_time
     if binding.cron is None:
         return None, now
