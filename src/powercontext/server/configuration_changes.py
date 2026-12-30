@@ -25,6 +25,7 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.server.configuration_seed import Level
 from powercontext.server.configuration_store import (
     DEFAULT_CONFIG_ID,
@@ -36,7 +37,7 @@ from powercontext.server.configuration_store import (
     read_values,
     update_scope,
 )
-from powercontext.server.configuration_values import parameter_value, resolve_settings
+from powercontext.server.configuration_values import encoded_value, parameter_value, resolve_settings
 from powercontext.server.settings import ServerSettings
 
 
@@ -60,6 +61,51 @@ class Change:
 
 def writable_inputs(records: Mapping[str, StoredValue]) -> dict[str, Any]:
     return {name: json.loads(value.encoded) for name, value in records.items() if name in WRITABLE}
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessingUpdate:
+    revision: int
+    manifest: dict[str, Any]
+    generation: tuple[str | None, str | None]
+    changes: dict[str, StoredValue]
+
+    async def apply(self, connection: AsyncConnection) -> None:
+        await update_scope(connection, "global", "", self.revision, self.changes, "processing-migrate")
+
+
+async def plan_processing_update(connection: AsyncConnection, settings: ServerSettings) -> ProcessingUpdate | None:
+    """Resolve the offline target on the maintenance connection, without initializing any scope."""
+    from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
+
+    head = (await read_heads(connection, settings.config_id)).get("global")
+    if head is None:
+        return None
+    records = await read_values(connection, settings.config_id)
+    values = writable_inputs(records)
+    changes = {}
+    # Only the first Generation connection comes from the maintenance input.
+    # A mode switch must never replace an existing model with a stale file value.
+    if values["generation_model"] is None and settings.inference.generation_model is not None:
+        for name in ("generation_model", "generation_base_url"):
+            if getattr(settings.inference, name) is not None:
+                row = parameter_value(settings, WRITABLE[name], previous=records[name], revision=head.revision + 1)
+                changes[name] = row
+                values[name] = json.loads(row.encoded)
+
+    effective = resolve_settings(settings.model_dump(round_trip=True, exclude_unset=True), values)
+    config = BuiltinConfig(database=effective.database, runtime=effective.runtime, inference=effective.inference)
+    manifest = canonical_processing_manifest(config)
+    _validate_schedules(config, set(manifest["capabilities"]))
+    for name, key in (
+        ("artifact_processing_supervisor_mode", "mode"),
+        ("artifact_processing_families", "capabilities"),
+    ):
+        encoded = encoded_value(manifest[key])
+        if records[name].encoded != encoded:
+            changes[name] = StoredValue(encoded, None, None)
+    generation = (values["generation_model"], values["generation_base_url"])
+    return ProcessingUpdate(head.revision, manifest, generation, changes)
 
 
 def _group_changes(changes: Sequence[Change]) -> dict[str, dict[str, Any]]:
@@ -114,13 +160,17 @@ async def _check_addresses(connection: AsyncConnection, shared: Mapping[str, Any
 
 
 def _check_processing(settings: ServerSettings, available: set[str]) -> None:
-    from powercontext.builtin.runtime.composition import BuiltinConfigurationError, validate_processing_schedules
-    from powercontext.builtin.runtime.config import BuiltinConfig
     from powercontext.builtin.runtime.processing_registry import processing_capabilities
 
     config = BuiltinConfig(database=settings.database, runtime=settings.runtime, inference=settings.inference)
     if set(processing_capabilities(config)) != available:
         raise ValueError("Changing processing capabilities requires maintenance")  # noqa: TRY003
+    _validate_schedules(config, available)
+
+
+def _validate_schedules(config: BuiltinConfig, available: set[str]) -> None:
+    from powercontext.builtin.runtime.composition import BuiltinConfigurationError, validate_processing_schedules
+
     try:
         validate_processing_schedules(config, available)
     except BuiltinConfigurationError as error:

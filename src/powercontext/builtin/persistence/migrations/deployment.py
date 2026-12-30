@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -158,7 +159,9 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
         else ()
     )
     maintenance_runner = (
-        AtomicProjectionMigrationRunner if bundle == "atomic-projection" else ProcessingConfigurationMigrationRunner
+        AtomicProjectionMigrationRunner
+        if bundle == "atomic-projection"
+        else partial(ProcessingConfigurationMigrationRunner, settings=settings)
     )
     if bundle == "topic-memory-recovery":
         if not isinstance(database, (SQLiteConfig, SeekDBConfig, OceanBaseConfig)):

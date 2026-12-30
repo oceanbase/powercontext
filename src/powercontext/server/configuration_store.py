@@ -202,7 +202,8 @@ async def update_scope(
     key = "" if level == "global" else config_id
     now = datetime.now(UTC)
     for name, value in sorted(changes.items()):
-        if WRITABLE[name].level != level:
+        definition = MIRRORS[name] if value.explicit is None else WRITABLE[name]
+        if definition.level != level:
             raise ValueError("Incorrect configuration scope")  # noqa: TRY003
         result = await connection.execute(
             parameters
@@ -211,7 +212,7 @@ async def update_scope(
             .values(
                 value=value.encoded,
                 value_revision=value.value_revision,
-                is_explicit=True,
+                is_explicit=value.explicit,
                 updated_at=now,
                 updated_by=actor,
             )
