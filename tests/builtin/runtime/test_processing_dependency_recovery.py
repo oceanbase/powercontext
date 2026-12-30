@@ -442,7 +442,9 @@ def test_one_free_slot_bounds_schedule_reads_across_held_and_ready_scopes(tmp_pa
                         if i in held:
                             await claim_intent(connection, str(i), BINDING, "another-node")
                 sup.wake()
-                await _wait(lambda: sup.family_status["memory"]["completed"] >= len(expected))
+                # Give each completion its own deadline while the single worker drains the queue.
+                for target in range(1, len(expected) + 1):
+                    await _wait(lambda target=target: sup.family_status["memory"]["completed"] >= target)
                 assert [a.scope_id for a in launcher.assignments] == expected
                 # Allow a query at each transition, without a round trip per held Scope.
                 assert meter.pages_read <= len(expected) + 2
