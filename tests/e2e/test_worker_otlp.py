@@ -40,6 +40,7 @@ from powercontext.server.settings import McpConfig, ServerSettings, TracingConfi
 from powercontext.server.telemetry import service_resource
 from powercontext.server.tracing import ServerTracing
 from tests.e2e.server_startup import wait_for_server_startup
+from tests.processing_claims import SUPERVISOR_TABLES
 
 # Observe cold child imports, execution, and natural exit separately from fault deadlines.
 _WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
@@ -305,7 +306,6 @@ def test_spawned_worker_policy_block_preserves_child_and_supervisor_trace_catego
 
     from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
     from powercontext.builtin.persistence.sqlite import SQLiteProfile
-    from powercontext.builtin.persistence.tables import SHARED_TABLES
     from powercontext.builtin.runtime.artifact_processing import (
         ArtifactProcessingBinding,
         ArtifactProcessingSupervisor,
@@ -326,7 +326,7 @@ def test_spawned_worker_policy_block_preserves_child_and_supervisor_trace_catego
 
         async def run():
             config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'blocked.db'}")
-            async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
                 intents = ArtifactProcessingIntentRepository()
                 async with profile.database.transaction() as connection:
                     await intents.request(connection, scope_id, binding_name)
