@@ -237,11 +237,26 @@ def test_cli_displays_main_process_progress_and_still_checks_readiness(tmp_path,
 
     monkeypatch.setattr(adapter, "start", launch)
 
+    replacement = None
+
     def probe(endpoint):
-        # The manager may already have launched a replacement after an
-        # earlier failure. A failure snapshot alone must never stop it.
+        nonlocal replacement
+        # A manager restart gets a fresh attempt and PID. A real ready
+        # response includes an instance token, even after a replacement.
         if outcome == "replacement" and clock >= 85:
-            return ProbeResult(ProbeState.LIVE, endpoint)
+            if replacement is None:
+                pid = os.getpid() + 1
+                monkeypatch.setattr("powercontext.service.startup_progress.native_process_exited", lambda p: p != pid)
+                with (
+                    patch("os.getpid", return_value=pid),
+                    server_settings_context(data_dir=Path(definition.data_dir)) as settings,
+                    managed_startup(definition.endpoint, Path(definition.data_dir), settings.database),
+                ):
+                    notify = ready_notification()
+                    assert notify is not None
+                    replacement = notify()
+                adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=pid)
+            return ProbeResult(ProbeState.LIVE, endpoint, replacement)
         return ProbeResult(ProbeState.UNREACHABLE, "starting")
 
     controller = ServiceController(

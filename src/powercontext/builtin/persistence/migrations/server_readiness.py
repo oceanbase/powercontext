@@ -395,7 +395,7 @@ def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa:
 
         url = make_url(database.url)
         if url.database and not url.query:
-            assert_no_local_migration(Path(url.database).absolute())
+            assert_no_local_migration(Path(os.path.abspath(url.database)))
     profile = embedding_profile or configured_embedding_profile(settings)
     if injected_embedding and profile is None:
         _check_unmanaged_optional_profile(database)
@@ -421,13 +421,7 @@ def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa:
             raise MigrationError(plan.state, "Start the Server before starting background workers.")
         if plan.state == "recovery_required":
             raise MigrationError(plan.state, "Resolve unfinished legacy maintenance before startup.")
-        if "embedding_enablement" in plan.domain_steps:
-            raise MigrationError(
-                "embedding_profile_mismatch",
-                "Startup cannot enable vector storage on an existing database. Restore the previous embedding "
-                "configuration before retrying. For first enablement on a current database, stop all writers "
-                "and run powercontext server prepare-vectors with the new embedding configuration.",
-            )
+        plan.require_startup_profile()
         logging.getLogger(__name__).warning(
             "Preparing Server storage (%s -> %s). No automatic backup or restore. %s",
             plan.source_revision or "empty",

@@ -37,7 +37,7 @@ from tests.builtin.runtime.test_vector_online_backfill import (
 )
 
 
-def _prepare(path, *, model=PROFILE.model):
+def _prepare(path, *, model=PROFILE.model, verify=False):
     env = path.with_suffix(".env")
     env.write_text(
         f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{path}\n"
@@ -49,9 +49,8 @@ def _prepare(path, *, model=PROFILE.model):
             else ""
         )
     )
-    return CliRunner().invoke(
-        create_cli([app]), ["server", "prepare-vectors", "--env-file", str(env)], catch_exceptions=False
-    )
+    command = ["db-migrate", "verify"] if verify else ["prepare-vectors"]
+    return CliRunner().invoke(create_cli([app]), ["server", *command, "--env-file", str(env)], catch_exceptions=False)
 
 
 def _tasks(path):
@@ -64,6 +63,10 @@ def test_only_explicit_preparation_enables_vectors_and_preserves_history(tmp_pat
     seed_history(path)
     journal = tmp_path / "current.db.pc-migration-state/maintenance.json"
     original = json.loads(journal.read_text())
+    result = _prepare(path, verify=True)
+    assert result.exit_code == 1
+    blocked = json.loads(result.stdout)
+    assert blocked["error"] == "embedding_profile_mismatch" and "server prepare-vectors" in blocked["message"]
     with pytest.raises(MigrationError, match="server prepare-vectors"):
         prepare_server_storage(settings(path), embedding_profile=PROFILE)
     with local_migration_lock(path):

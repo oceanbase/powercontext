@@ -221,6 +221,8 @@ def _reviewed_additions(schema: MySQLSchema, revision: str) -> bool:
         return True
     reviewed = (
         "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs ",
+        "CREATE INDEX ix_pc_access_relationships_subject_resource ON pc_access_relationships ",
+        "CREATE INDEX ix_pc_access_relationships_scope_binding ON pc_access_relationships ",
         "CREATE TABLE pc_vector_backfill_state ",
         "CREATE TABLE pc_gateway_epoch_admission ",
         "CREATE TABLE pc_gateway_conversations ",
@@ -414,6 +416,8 @@ class MySQLMigrationRunner:
             evidence = _Journal(self.evidence_directory, identity).read() if self.evidence_directory else None
             policy = evidence.backup_policy if evidence and evidence.state != "complete" else "auto"
             plan = self._inspect(connection, identity, backup_policy="skip" if self.startup else policy)
+            if self.startup:
+                plan.require_startup_profile()
             if plan.state != "ready":
                 raise MigrationError(plan.state, "Check the target and run Server startup before verification.")
             return MigrationResult(
@@ -1050,13 +1054,36 @@ class MySQLMigrationRunner:
             raise MigrationError(
                 "recovery_required", "Check the original maintenance task and table mappings before startup."
             )
-        selected = self.sources.select(
-            evidence=evidence.model_dump() if evidence is not None else None,
-            revision=current,
-            initialized=initialized,
-            inventory=inventory,
-            embedded_code=self.configuration.get("embedded_code_enabled", False),
-        )
+        embedded_code = self.configuration.get("embedded_code_enabled", False)
+        if (
+            self.startup
+            and self.bundle.readiness_scope == "server"
+            and initialized
+            and current is None
+            and evidence is None
+            and connection is not None
+        ):
+            # Alembic can commit CREATE TABLE before the first stamp. Only a complete,
+            # seeded baseline may re-enter adoption. Fresh DDL can precede the seed.
+            baseline = self.sources.match_baseline(inventory, embedded_code=embedded_code)
+            selected = baseline or self.sources.default
+            if (
+                baseline is not None
+                and connection.exec_driver_sql(
+                    "SELECT 1 FROM pc_artifact_processing_schema WHERE singleton=1 AND phase='complete'"
+                ).first()
+            ):
+                initialized = False
+            elif baseline is not None and baseline is not self.sources.default:
+                raise MigrationError("recovery_required", "The historical source lacks its Processing declaration.")
+        else:
+            selected = self.sources.select(
+                evidence=evidence.model_dump() if evidence is not None else None,
+                revision=current,
+                initialized=initialized,
+                inventory=inventory,
+                embedded_code=embedded_code,
+            )
         selected.assert_unchanged()
         self._vector_target = None
         stored = None
@@ -1322,6 +1349,15 @@ class MySQLMigrationRunner:
         if evidence.state != "complete":
             raise MigrationError("recovery_required", "Complete the original full Server maintenance first.")
         self._validate_evidence(evidence)
+        # Startup leaves completed journals untouched. Domain maintenance checks
+        # the live head separately and may accept a complete frozen prefix.
+        last = evidence.last_revision
+        if revision == self.bundle.head and last is not None and last != revision:
+            prefix = set(self.bundle.revisions[: self.bundle.revisions.index(last) + 1])
+            if evidence.release_checksums.keys() == prefix and (
+                evidence.source_revision is None or evidence.source_revision in prefix
+            ):
+                return
         self._validate_position(evidence, revision)
 
     def _validate_release_history(self, evidence: _Evidence) -> None:

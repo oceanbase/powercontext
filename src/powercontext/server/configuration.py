@@ -21,7 +21,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, EnvSettingsSource, PydanticBaseSettingsSource, SettingsError
@@ -30,6 +30,9 @@ from typing_extensions import override
 from powercontext.env_file import EnvironmentFileError, environment_context, read_environment_file
 from powercontext.paths import POWERCONTEXT_HOME_ENV
 from powercontext.server.settings import HttpConfig, ServerSettings
+
+if TYPE_CHECKING:
+    from powercontext.builtin.runtime.config import DatabaseConfig
 
 DEFAULT_SERVER_ENV_FILE = Path(".env")
 _SERVER_ENVIRONMENT_PREFIX = "POWERCONTEXT_SERVER_"
@@ -145,6 +148,19 @@ def _server_environment_file_context(environment: Mapping[str, str]) -> Iterator
         _SERVER_ENVIRONMENT_FILE.reset(token)
 
 
+def _database_target(database: DatabaseConfig) -> tuple[object, ...]:
+    if database.kind == "seekdb":
+        return database.kind, database.path.expanduser().resolve(), database.database
+    if database.kind == "sqlite":
+        from sqlalchemy.engine import make_url
+
+        url = make_url(database.url)
+        if url.database and url.database != ":memory:" and not url.query:
+            # Match the driver's file path without expanding a literal "~".
+            return database.kind, url.set(database=os.path.abspath(url.database))
+    return database.kind, database.url
+
+
 def _check_database_target(loaded: Mapping[str, str], server_environment: set[str]) -> None:
     """Compare only database settings, using the same source precedence as the two CLI paths."""
     prefix = "POWERCONTEXT_SERVER_DATABASE"
@@ -166,9 +182,11 @@ def _check_database_target(loaded: Mapping[str, str], server_environment: set[st
     except (SettingsError, ValidationError) as error:
         raise ServerConfigurationError(error) from error
 
-    fields = {"kind", "url", "path", "database"}
-    if configured.model_dump(include=fields) != foreground.model_dump(include=fields):
-        raise DatabaseTargetConflict()
+    try:
+        if _database_target(configured) != _database_target(foreground):
+            raise DatabaseTargetConflict()
+    except (OSError, RuntimeError) as error:
+        raise DatabaseTargetConflict() from error
 
 
 def resolve_server_environment_file(

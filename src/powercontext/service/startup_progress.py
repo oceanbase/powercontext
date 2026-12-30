@@ -147,13 +147,12 @@ class StartupProgress:
         except (ImportError, OSError, ServiceError, ValueError):
             return None
 
-    def _latest(self, *, include_exited: bool = False) -> _Event | None:
+    def _latest(self, *, include_exited: bool = False, ready_pid: int | None = None) -> _Event | None:
         event = _read(self.path)
         previous = self.event
         if (
             event is None
-            or (event.attempt, event.service, event.target) != (previous.attempt, previous.service, previous.target)
-            or (previous.pid and previous.pid != event.pid)
+            or (event.service, event.target) != (previous.service, previous.target)
             or not event.pid
             or event.phase == "requested"
             or event.updated < previous.updated
@@ -161,11 +160,19 @@ class StartupProgress:
             or (not include_exited and event.phase != "failed" and native_process_exited(event.pid))
         ):
             return None
+        if event.attempt != previous.attempt:
+            # A manager can restart the launcher while the controller is waiting.
+            # Only a live readiness response with the manager's current PID can
+            # confirm a replacement. Never mix its progress with the old attempt.
+            if ready_pid != event.pid or (previous.pid and not native_process_exited(previous.pid)):
+                return None
+        elif previous.pid and previous.pid != event.pid:
+            return None
         return event
 
     def owns_listener(self, instance: str, manager_pid: int | None) -> bool:
         # The HTTP response is fresh even for a service started days ago.
-        event = self._latest()
+        event = self._latest(ready_pid=manager_pid)
         return (
             event is not None
             and event.phase == "ready"

@@ -153,6 +153,7 @@ def test_server_commands_compare_effective_database_paths(tmp_path, monkeypatch)
     # Different home directories and diagnostic settings can still select the same explicit database.
     env.write_text(home + (tmp_path / "deployment.env").read_text())
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_ECHO", "true")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", "sqlite+aiosqlite:///./database/server.db")
     result = CliRunner().invoke(cli, args)
     assert json.loads(result.stdout)["state"] == "uninitialized"
     assert not database.exists()
@@ -168,6 +169,8 @@ def test_read_only_server_inspection_of_empty_database(tmp_path, monkeypatch, ba
         env.write_text(
             f"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\nPOWERCONTEXT_SERVER_DATABASE_PATH={tmp_path / 'seekdb'}\n"
         )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_PATH", "./seekdb")
     cli = create_cli([app])
     for action in ("status", "verify"):
         result = CliRunner().invoke(cli, ["server", "db-migrate", action, "--env-file", str(env)])
@@ -456,6 +459,12 @@ def test_migration_commands_use_the_configured_sqlite_url_target(tmp_path, monke
     target, revision = asyncio.run(inspect_configured_database())
     assert target == database
     assert revision == production_bundle().head
+    # Status opens a separate read-only connection. It must resolve ".."
+    # lexically, just like the runtime, before following any symlinks.
+    inspected = MaintenanceConnections(SQLiteConfig(url=url)).run(
+        lambda connection, *_: connection.exec_driver_sql("PRAGMA database_list").one()[2] if connection else None
+    )
+    assert inspected and Path(inspected) == target
     verified = _invoke(command, "verify", tmp_path)
     assert verified.exit_code == 0, verified.output
     assert json.loads(verified.output)["state"] == "ready"

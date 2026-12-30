@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -221,7 +222,7 @@ class MaintenanceConnections:
             or url.port
         ):
             raise MigrationError("unsupported_target", "Maintenance requires a regular persistent SQLite file URL.")
-        target = Path(url.database).absolute().resolve()
+        target = Path(os.path.abspath(url.database)).resolve()
         identity = BackendIdentity("sqlite", digest({"kind": "sqlite", "path": str(target)}), target.name)
         if not target.exists():
             return operation(None, identity, lambda: None)

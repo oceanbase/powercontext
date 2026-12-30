@@ -259,6 +259,8 @@ class SQLiteMigrationRunner:
         evidence = self._evidence()
         policy = evidence["backup_policy"] if evidence and evidence["state"] != "complete" else "auto"
         plan = self.plan(backup_policy=policy)
+        if self.startup:
+            plan.require_startup_profile()
         if plan.state != "ready":
             raise MigrationError(plan.state, "Check the target and run Server startup before verification.")
         return MigrationResult(revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope)

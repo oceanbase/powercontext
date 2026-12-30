@@ -28,7 +28,7 @@ from sqlalchemy import create_engine, event
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.persistence.migrations import mysql as migration
-from powercontext.builtin.persistence.migrations import mysql_schema
+from powercontext.builtin.persistence.migrations import mysql_compatibility, mysql_schema
 from powercontext.builtin.persistence.migrations.bundle import MigrationBundle
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
@@ -65,13 +65,14 @@ def modeled(tmp_path, monkeypatch, vector_source):
     connections = MaintenanceConnections(SeekDBConfig(path=tmp_path / "native"))
     identity = BackendIdentity("seekdb", "fixture-vectors", "test")
 
-    def runner(selected=bundle, configured=configuration, *, startup=False):
+    def runner(selected=bundle, configured=configuration, *, startup=False, source_bundles=()):
         return migration.MySQLMigrationRunner(
             connections,
             selected,
             evidence_directory=None if startup else directory,
             configuration=configured,
             startup=startup,
+            source_bundles=source_bundles,
         )
 
     original = runner()
@@ -82,6 +83,7 @@ def modeled(tmp_path, monkeypatch, vector_source):
     inventory["tables"][control[0]] = control[1]
     monkeypatch.setattr(migration, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
     monkeypatch.setattr(mysql_schema, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
+    monkeypatch.setattr(mysql_compatibility, "mysql_inventory", migration.mysql_inventory)
 
     def index_states(_connection, table, required):
         return {name: "available" for name in required if name in inventory["tables"][table]["indexes"]}
@@ -196,6 +198,35 @@ def test_startup_with_only_the_maintenance_lock_is_still_empty(modeled):
     # mysql_inventory excludes the validated lock table, but domain readers see it.
     modeled.inventory["tables"].clear()
     assert modeled.runner(startup=True).plan().state == "uninitialized"
+
+
+@pytest.mark.parametrize("source", ["s1300", "r1400"])
+def test_startup_rechecks_a_released_baseline_after_interrupted_stamp(modeled, source):
+    default, bridge = server_bundle(), server_bundle(source_release="1.4.0")
+    configuration = {"processing_manifest": modeled.configuration["processing_manifest"], "embedding_enabled": False}
+    runner = modeled.runner(default, configuration, startup=True, source_bundles=(bridge,))
+    baseline = bridge if source == "r1400" else default
+    with _seed(modeled.database) as connection:
+        config = baseline.config(connection)
+        config.attributes["configuration"] = configuration
+        command.upgrade(config, source)
+        # DDL created the version table, but the first INSERT did not commit.
+        connection.exec_driver_sql("DELETE FROM pc_schema_revision")
+    modeled.inventory.update(mysql_schema.MySQLSchema(baseline).required(source))
+    modeled.inventory["tables"][modeled.control[0]] = modeled.control[1]
+    plan = runner.plan()
+    assert plan.adopt_baseline and plan.source_revision == source
+    assert plan.revisions[0] == "s1400" and not plan.compatibility_steps
+
+    # Only the default chain can be a fresh database waiting for its first seed.
+    with _seed(modeled.database) as connection:
+        connection.exec_driver_sql("DELETE FROM pc_artifact_processing_schema")
+    if source == "s1300":
+        plan = runner.plan()
+        assert not plan.adopt_baseline and plan.source_revision is None
+    else:
+        with pytest.raises(MigrationError, match="recovery_required"):
+            runner.plan()
 
 
 @pytest.mark.parametrize("vector", [False, True])
@@ -335,6 +366,8 @@ def test_prepare_vectors_retries_interrupted_publication_without_switching_on_st
     before = full_text.journal.read()
     ordinary = runner()
     assert "embedding_enablement" in ordinary.plan().domain_steps
+    with pytest.raises(MigrationError, match="server prepare-vectors"):
+        runner().verify()
     with pytest.raises(MigrationError, match="embedding_profile_mismatch"):
         ordinary.upgrade_at_startup()
 
