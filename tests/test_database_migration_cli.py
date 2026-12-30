@@ -159,6 +159,30 @@ def test_server_commands_compare_effective_database_paths(tmp_path, monkeypatch)
     assert not database.exists()
 
 
+def test_oceanbase_target_ignores_connect_timeout_but_keeps_routing_options(tmp_path, monkeypatch):
+    _configure_oceanbase_inspection(tmp_path, monkeypatch)
+    env = tmp_path / "deployment.env"
+    url = "mysql+aoceanbase://operator:secret@database.invalid:2881/pc_probe?charset=utf8mb4"
+    env.write_text(
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase\nPOWERCONTEXT_SERVER_DATABASE_URL={url}&connect_timeout=3\n"
+    )
+    cli = create_cli([app])
+    run = Mock()
+    monkeypatch.setattr("powercontext.server.cli._run_configured_server", run)
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"{url}&connect_timeout=5")
+    result = CliRunner().invoke(cli, ["server", "run", "--env-file", str(env)])
+    assert result.exit_code == 0, result.output
+    assert "connect_timeout=5" in run.call_args.args[0].database.url.get_secret_value()
+
+    args = ["server", "db-migrate", "status", "--env-file", str(env)]
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"{url}&connect_timeout=03")
+    assert json.loads(CliRunner().invoke(cli, args).stdout)["state"] == "uninitialized"
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"{url}&connect_timeout=5&host=other.invalid")
+    blocked = CliRunner().invoke(cli, args)
+    assert json.loads(blocked.stdout)["error"] == "configuration_invalid"
+    assert "secret" not in blocked.output and "other.invalid" not in blocked.output
+
+
 @pytest.mark.parametrize("backend", ["sqlite", "seekdb", "oceanbase"])
 def test_read_only_server_inspection_of_empty_database(tmp_path, monkeypatch, backend):
     database, _ = _configure(tmp_path, monkeypatch)

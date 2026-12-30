@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings, EnvSettingsSource, PydanticBaseSettingsSource, SettingsError
 from typing_extensions import override
 
@@ -149,11 +149,15 @@ def _server_environment_file_context(environment: Mapping[str, str]) -> Iterator
 
 
 def _database_target(database: DatabaseConfig) -> tuple[object, ...]:
+    from sqlalchemy.engine import make_url
+
     if database.kind == "seekdb":
         return database.kind, database.path.expanduser().resolve(), database.database
+    if database.kind == "oceanbase":
+        # Keep credentials and all routing options, including query overrides of the URL authority.
+        target = make_url(database.url.get_secret_value()).difference_update_query(["connect_timeout"])
+        return database.kind, SecretStr(target.render_as_string(hide_password=False))
     if database.kind == "sqlite":
-        from sqlalchemy.engine import make_url
-
         url = make_url(database.url)
         if url.database and url.database != ":memory:" and not url.query:
             # Match the driver's file path without expanding a literal "~".
