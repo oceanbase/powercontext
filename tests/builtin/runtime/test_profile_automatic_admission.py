@@ -345,12 +345,41 @@ def test_enforced_cron_qualifies_before_authorization_but_keeps_explicit_and_ena
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("pause_after_enqueue", [False, True])
-def test_scope_switch_preserves_dirty_profile_work_across_automatic_scans(tmp_path, monkeypatch, pause_after_enqueue):
+@pytest.mark.parametrize("pause_at", ["before_scan", "after_enqueue", "before_restore"])
+def test_scope_switch_preserves_dirty_profile_work_across_automatic_scans(tmp_path, monkeypatch, pause_at):
     from powercontext.builtin.scope import ScopeMutation
 
+    pause_after_enqueue = pause_at == "after_enqueue"
     clock = _Clock()
     monkeypatch.setattr(processing, "database_utc_now", clock.read)
+
+    async def switch(contexts, scope, enabled):
+        current = await contexts.scopes.get(scope)
+        await contexts.scopes.update(
+            scope,
+            ScopeMutation(
+                title=current.title,
+                summary=current.summary,
+                expected_version=current.version,
+                processing_enabled=enabled,
+            ),
+        )
+
+    async def restore_paused_scope(contexts):
+        archive = tmp_path / "paused.pcb"
+        original = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'original.db'}")
+        async with SQLiteProfile.open(original, tables=BUILTIN_TABLES) as source:
+            producer = RelationalContexts(database=source.database)
+            scope = await _scope(producer, "paused", enabled=True)
+            await switch(producer, scope, False)
+
+            async def authorize(scope_ids):
+                assert tuple(scope_ids) == (scope,)
+
+            await producer.portability.export([scope], archive, authorize=authorize)
+        await contexts.portability.restore(archive)
+        assert await _intent(contexts.database, BINDING, scope) is None
+        return scope
 
     async def scenario():
         config = _config(tmp_path)
@@ -359,19 +388,10 @@ def test_scope_switch_preserves_dirty_profile_work_across_automatic_scans(tmp_pa
             contexts = RelationalContexts(database=profile.database)
             generator = _Generator()
             contexts.profiles.generator = generator
-            scope = await _scope(contexts, "paused", enabled=True)
-
-            async def switch(enabled):
-                current = await contexts.scopes.get(scope)
-                await contexts.scopes.update(
-                    scope,
-                    ScopeMutation(
-                        title=current.title,
-                        summary=current.summary,
-                        expected_version=current.version,
-                        processing_enabled=enabled,
-                    ),
-                )
+            if pause_at == "before_restore":
+                scope = await restore_paused_scope(contexts)
+            else:
+                scope = await _scope(contexts, "paused", enabled=True)
 
             async def work(assignment):
                 return await process_family_invocation(contexts, assignment, config=config)
@@ -387,9 +407,11 @@ def test_scope_switch_preserves_dirty_profile_work_across_automatic_scans(tmp_pa
                 if pause_after_enqueue:
                     await supervisor._produce(state)
                     assert await supervisor._queue.size(BINDING) == 1
-                await switch(False)
+                if pause_at != "before_restore":
+                    await switch(contexts, scope, False)
                 await _scan(supervisor, state)
                 pending = await _intent(profile.database, BINDING, scope)
+                assert pending is not None
                 assert pending.requested_generation == (1 if pause_after_enqueue else 0)
                 assert pending.handled_generation == 0
                 # A queued message is discarded but the original request survives subsequent scans.
@@ -398,7 +420,7 @@ def test_scope_switch_preserves_dirty_profile_work_across_automatic_scans(tmp_pa
                 assert await _reported(supervisor) == set()
                 assert pending.dirty_generation > pending.clean_generation
                 assert not launcher.assignments and not generator.inputs
-                await switch(True)
+                await switch(contexts, scope, True)
                 if not pause_after_enqueue:
                     clock.fire()
                 await _scan(supervisor, state)

@@ -1390,9 +1390,118 @@ def test_memory_dream_approval_and_skill_preserve_exact_provenance(database: Dat
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("queue", ["memory", "database"])
+def test_pausing_a_direct_source_dream_during_generation_discards_the_proposal(database: DatabaseConfig) -> None:
+    from powercontext.builtin.scope import ScopeMutation
+
+    async def scenario() -> None:
+        generator = Generator(blocked=True)
+        async with open_builtin_runtime(
+            config(database), candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()), dream_generator=generator
+        ) as runtime:
+            assert runtime.scopes is not None
+            scope, root, citation = await seed(runtime)
+            dreams = runtime.dream.for_scope(scope)
+            run = await dreams.create(
+                CreateDreamRunRequest(
+                    operation="refine_experience", artifacts=(citation,), sources=(root,), idempotency_key="during"
+                )
+            )
+            worker = asyncio.create_task(process_pending(runtime))
+            await asyncio.wait_for(generator.started.wait(), timeout=15)
+            current = await runtime.scopes.get(scope)
+            await runtime.scopes.update(
+                scope,
+                ScopeMutation(
+                    title=current.title,
+                    summary=current.summary,
+                    expected_version=current.version,
+                    processing_enabled=False,
+                ),
+            )
+            generator.release.set()
+            await worker
+            pending = await dreams.get(GetDreamRunRequest(run_id=run.run_id))
+            assert pending.status == "queued" and pending.attempt_count == 1
+            assert (await runtime.review.for_scope(scope).list(ListCandidatesRequest())).candidates == ()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("purge_uncited", [False, True])
+def test_dream_review_rechecks_uncited_sources_but_allows_manual_approval_while_paused(
+    database: DatabaseConfig, purge_uncited: bool
+) -> None:
+    from powercontext.builtin.scope import ScopeMutation
+
+    async def scenario() -> None:
+        generator = Generator()
+        async with open_builtin_runtime(
+            config(database), candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()), dream_generator=generator
+        ) as runtime:
+            assert runtime.scopes is not None and runtime.source_sharing is not None
+            scope, _, citation = await seed(runtime)
+            origin = await runtime.scopes.create(
+                ScopeDraft(title="Group", summary="Test results", idempotency_key="group", processing_enabled=False)
+            )
+            originals = {}
+            for source_id in ("retry", "replay"):
+                await runtime.sources.for_scope(origin.scope_id).capture(
+                    CaptureSource(source_id=source_id, content=f"{source_id} used the same key.", metadata={})
+                )
+                delivered = await runtime.source_sharing.subscribe(
+                    origin.scope_id, [{"scope_id": scope}], source_id=source_id
+                )
+                ref = SourceRef.model_validate(delivered["results"][0]["source_ref"])
+                originals[source_id] = ref
+            dreams = runtime.dream.for_scope(scope)
+            run = await dreams.create(
+                CreateDreamRunRequest(
+                    operation="refine_experience",
+                    artifacts=(citation,),
+                    sources=tuple(originals.values()),
+                    idempotency_key="retry",
+                )
+            )
+            await process_pending(runtime)
+            run = await dreams.get(GetDreamRunRequest(run_id=run.run_id))
+            assert run.candidate is not None and len(generator.inputs) == 1
+            candidate = await runtime.review.for_scope(scope).get(
+                GetCandidateRequest(candidate_id=run.candidate.candidate_id)
+            )
+            assert len(candidate.sources) == 1
+            uncited = next(key for key, ref in originals.items() if ref not in candidate.sources)
+            assert any(f"{uncited} used the same key." in item.text for item in generator.inputs[0].evidence.evidence)
+            current = await runtime.scopes.get(scope)
+            await runtime.scopes.update(
+                scope,
+                ScopeMutation(
+                    title=current.title,
+                    summary=current.summary,
+                    expected_version=current.version,
+                    processing_enabled=False,
+                ),
+            )
+            if purge_uncited:
+                await runtime.source_sharing.purge(origin.scope_id, "content", uncited)
+
+        async with open_builtin_runtime(config(database), dream_generator=generator) as runtime:
+            decision = await runtime.review.for_scope(scope).approve(
+                ApproveCandidateRequest(candidate_id=candidate.candidate_id, expected_version=candidate.version)
+            )
+            if purge_uncited:
+                assert decision.status == "rejected" and decision.decision_reason == "source_input_unavailable"
+                assert decision.result_artifact is None
+            else:
+                assert decision.status == "approved" and decision.result_artifact is not None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("queue", "family"), [("memory", "experience"), ("database", "experience"), ("memory", "skill")]
+)
 def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(
-    database: DatabaseConfig, queue: str
+    database: DatabaseConfig, queue: str, family: str
 ) -> None:
     from powercontext.builtin.artifacts.experience import EXPERIENCE_INCUBATION_CURSOR_NAME
     from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -1437,12 +1546,26 @@ def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(
                 )
 
             db = runtime.primary_database
+            operation: DreamOperation = "refine_experience"
             name = EXPERIENCE_INCUBATION_CURSOR_NAME
+            if family == "skill":
+                from powercontext.builtin.dream.bindings import SKILL_DREAM_BINDING
+
+                proposed = await runtime.experience.for_scope(scope).propose(
+                    ProposeExperienceRequest(proposal=experience(), sources=(root,))
+                )
+                approved = await runtime.review.for_scope(scope).approve(
+                    ApproveCandidateRequest(candidate_id=proposed.candidate_id, expected_version=proposed.version)
+                )
+                assert approved.result_artifact is not None
+                citation = approved.result_artifact
+                operation = "derive_skill"
+                name = SKILL_DREAM_BINDING
             binding = ArtifactProcessingBinding(
                 name,
-                "experience",
+                family,
                 controller,
-                pending_provider=SourceProcessingPendingProvider(db, name, "experience"),
+                pending_provider=SourceProcessingPendingProvider(db, name, family) if family == "experience" else None,
             )
             dreams = runtime.dream.for_scope(scope)
             async with ArtifactProcessingSupervisor(
@@ -1456,7 +1579,7 @@ def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(
                 # Pause after Supervisor dispatch, before the Worker starts the attempt.
                 direct = await dreams.create(
                     CreateDreamRunRequest(
-                        operation="refine_experience", artifacts=(citation,), sources=(root,), idempotency_key="direct"
+                        operation=operation, artifacts=(citation,), sources=(root,), idempotency_key="direct"
                     )
                 )
                 await asyncio.wait_for(dispatched.wait(), timeout=15)
@@ -1475,7 +1598,7 @@ def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(
                 for index in range(5):
                     accepted = await dreams.create(
                         CreateDreamRunRequest(
-                            operation="refine_experience", artifacts=(citation,), idempotency_key=f"paused-{index}"
+                            operation=operation, artifacts=(citation,), idempotency_key=f"paused-{index}"
                         )
                     )
                     await process_pending(runtime)
@@ -1483,8 +1606,9 @@ def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(
                     assert (run.status, run.outcome) == ("succeeded", "no_change")
             async with db.transaction() as connection:
                 assert await SourceCursorRepository().load(connection, scope, name) is None
-                intent = await ArtifactProcessingIntentRepository().load(connection, scope, name)
-                assert intent is not None and intent.dirty_generation > intent.clean_generation
+                if family == "experience":
+                    intent = await ArtifactProcessingIntentRepository().load(connection, scope, name)
+                    assert intent is not None and intent.dirty_generation > intent.clean_generation
 
     asyncio.run(scenario())
 

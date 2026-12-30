@@ -91,11 +91,8 @@ class SourceProcessingPendingProvider:
     async def reconcile(self, after_scope_id: str | None, limit: int, *, fence: ArtifactProcessingFence) -> str | None:
         heads = SOURCE_JOURNAL_HEADS_TABLE
         statement = select(heads.c.scope_id, heads.c.position).order_by(heads.c.scope_id).limit(limit)
-        statement = statement.where(
-            ~select(SCOPES_TABLE.c.scope_id)
-            .where(SCOPES_TABLE.c.scope_id == heads.c.scope_id, SCOPES_TABLE.c.processing_enabled.is_(False))
-            .exists()
-        )
+        # Portable restores omit intents. Rebuild pending work even for paused Scopes
+        # so the first scheduled scan after re-enabling can see the backlog.
         if after_scope_id is not None:
             statement = statement.where(heads.c.scope_id > after_scope_id)
         if self._family == "profile":

@@ -663,7 +663,7 @@ def test_legacy_database_requires_maintenance_and_keeps_existing_tags(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("decision", ["approve", "reject"])
+@pytest.mark.parametrize("decision", ["approve", "reject", "purge"])
 def test_tag_dream_uses_exact_body_and_reuses_pending_candidates(database, decision):
     from powercontext.artifacts import ArtifactRef
     from powercontext.builtin.catalog_changes.models import TagChangeProposal, TagDreamTarget
@@ -689,7 +689,9 @@ def test_tag_dream_uses_exact_body_and_reuses_pending_candidates(database, decis
                     reason="Verified delivery error replaces old classification",
                     intent="correct",
                     proposal=TagChangeProposal(after_tags=("delivery-error",)),
-                    evidence_ids=tuple(item.evidence_id for item in value.evidence.evidence if item.kind == "source"),
+                    evidence_ids=tuple(
+                        item.evidence_id for item in value.evidence.evidence if "Verified delivery error" in item.text
+                    ),
                 ),
                 usage=InferenceUsage(requests=1),
             )
@@ -719,10 +721,13 @@ def test_tag_dream_uses_exact_body_and_reuses_pending_candidates(database, decis
             source = await runtime.sources.for_scope(scope).capture(
                 CaptureSource(source_id="result", content="Verified delivery error", metadata={})
             )
+            context = await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="context", content="Delivery receipt.", metadata={})
+            )
             request = CreateDreamRunRequest(
                 operation="revise_tags",
                 tag_target=TagDreamTarget(target=target, expected_etag=tags.etag, basis_ref=ref),
-                sources=(source.source_ref,),
+                sources=(source.source_ref, context.source_ref),
                 idempotency_key="first",
             )
             first = await runtime.dream.for_scope(scope).create(request)
@@ -739,13 +744,20 @@ def test_tag_dream_uses_exact_body_and_reuses_pending_candidates(database, decis
             assert second.candidate == first.candidate and second.reused
             candidate = await runtime.catalog_changes.for_scope(scope).get(first.candidate.candidate_id)
             assert candidate.audit.operation == "revise_tags"
-            if decision == "approve":
+            assert candidate.sources == (source.source_ref,)
+            if decision in {"approve", "purge"}:
                 candidate = await runtime.catalog_changes.for_scope(scope).revise(
                     candidate.candidate_id, 1, after_tags=("reviewed",), reason="Reviewer confirms narrower labels"
                 )
+                if decision == "purge":
+                    await runtime.source_sharing.purge(scope, "content", "context")
                 approved = await runtime.catalog_changes.for_scope(scope).approve(
                     candidate.candidate_id, candidate.version
                 )
+                if decision == "purge":
+                    assert approved.status == "rejected" and approved.decision_reason == "source_input_unavailable"
+                    assert (await runtime.records.for_scope(scope).get_tags(target)).tags == ("old",)
+                    return
                 assert approved.result.tags == ("reviewed",)
                 assert (
                     await runtime.records.for_scope(scope).get_artifact("experience", ref.artifact_id)

@@ -143,12 +143,16 @@ def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_curso
     asyncio.run(run())
 
 
-def test_backfilled_profile_compares_the_previous_revision_without_replaying_its_sources(tmp_path):
+@pytest.mark.parametrize("paraphrase", [False, True])
+def test_backfilled_profile_compares_the_previous_revision_without_replaying_its_sources(tmp_path, paraphrase):
     class DeliveryProfile(_Profile):
         async def generate(self, value):
             await super().generate(value)
             # Even a generator that always prefers the last delivery cannot erase a newer preference.
-            return self.inputs[-1][0]["content"].split(".")[0] + "."
+            text = self.inputs[-1][0]["content"]
+            if paraphrase:
+                return f"# Preferences\n\n- Delivery day: {text.split()[2]}."
+            return text.split(".")[0] + "."
 
     async def run():
         config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'profile.db'}"))
@@ -182,7 +186,41 @@ def test_backfilled_profile_compares_the_previous_revision_without_replaying_its
             result = await runtime.profiles.flush(user)
             assert (result.status, result.current_cursor) == ("updated", 3)
             assert not generator.requests[-1]["shared_sources"].get("older_recording_ids")
-            assert generator.requests[-1]["previous_content"].strip() == "Lin prefers Friday delivery."
+            expected = "# Preferences\n\n- Delivery day: Friday." if paraphrase else "Lin prefers Friday delivery."
+            assert generator.requests[-1]["previous_content"].strip() == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("private_first", [False, True])
+def test_delayed_profile_correction_is_not_blocked_by_a_newer_unrelated_fact(private_first):
+    class DeliveryProfile(_Profile):
+        async def generate(self, value):
+            await super().generate(value)
+            text = self.inputs[-1][0]["content"]
+            if "diet" in text:
+                return f"{value.previous_content}{text}"
+            if value.previous_content:
+                return value.previous_content.replace("home", "office")
+            return text
+
+    async def run():
+        generator = DeliveryProfile()
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=generator) as runtime:
+            assert runtime.profiles is not None and runtime.source_sharing is not None
+            origin, user = await _scopes(runtime)
+            await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            for name, text in (("M1", "Deliver at home."), ("M2", "Deliver at office."), ("M3", "Vegetarian diet.")):
+                scope = user if private_first and name == "M1" else origin
+                await runtime.sources.for_scope(scope).capture(CaptureSource(source_id=name, content=text, metadata={}))
+            for name in ("M1", "M3", "M2"):
+                if not (private_first and name == "M1"):
+                    await runtime.source_sharing.subscribe(origin, [{"scope_id": user}], source_id=name)
+                result = await runtime.profiles.flush(user)
+            assert (result.status, result.current_cursor) == ("updated", 3)
+            async with runtime.primary_database.transaction() as connection:
+                current = await runtime.profiles.latest(connection, user)
+            assert current is not None and current.content.content == "Deliver at office.\nVegetarian diet.\n"
 
     asyncio.run(run())
 
@@ -396,6 +434,26 @@ class _Experience:
                 sources=(SourceRef(source_type="content", source_id=sources[-1].name),),
             ),
         )
+
+
+def test_paused_scope_allows_manual_review_of_an_already_generated_experience():
+    async def run():
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()), experience_pipeline=_Experience()
+        ) as runtime:
+            _, user = await _scopes(runtime)
+            await runtime.sources.for_scope(user).capture(
+                CaptureSource(source_id="note", content="Wait for delivery.", metadata={})
+            )
+            batch = await runtime.experience.for_scope(user).incubate(limit=1)
+            assert batch.current_cursor == 1
+            await _set_processing(runtime, user, False)
+            approved = await runtime.review.for_scope(user).approve(
+                ApproveCandidateRequest(candidate_id=batch.candidate_ids[0], expected_version=1)
+            )
+            assert approved.status == "approved" and approved.result_artifact is not None
+
+    asyncio.run(run())
 
 
 def test_uncited_source_purged_after_experience_commit_invalidates_approval_without_rewinding(tmp_path):

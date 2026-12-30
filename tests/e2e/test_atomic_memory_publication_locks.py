@@ -108,7 +108,9 @@ def test_stale_publication_leaves_the_journal_to_the_lease_holder(
                 )
                 with pytest.raises(ArtifactProcessingClaimLostError):
                     async with database.transaction() as connection:
-                        await AtomicMemorySourceWindowProcessor._lock_publication(connection, "scope", invocation)
+                        await AtomicMemorySourceWindowProcessor._lock_publication(
+                            connection, "scope", invocation, SourceRepository(BUILTIN_SOURCE_REGISTRY), ()
+                        )
 
             async with asyncio.timeout(15), database.transaction() as holder:
                 assert await ArtifactProcessingLeaseRepository().load(holder, "global", for_update=True) is not None
@@ -116,5 +118,62 @@ def test_stale_publication_leaves_the_journal_to_the_lease_holder(
                 await publish()
                 journal = select(heads.c.position).where(heads.c.scope_id == "scope").with_for_update(nowait=True)
                 assert await holder.scalar(journal) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("migration_backend", ["oceanbase"], indirect=True)
+def test_purge_can_dirty_the_consumer_while_publication_waits_for_the_original(migration_backend):
+    from sqlalchemy import event
+
+    from powercontext.builtin.persistence.tables import SOURCES_TABLE
+    from powercontext.builtin.runtime import BuiltinConfig, open_builtin_runtime
+    from tests.e2e.test_source_sharing_processing import _scopes, _shared
+    from tests.processing_claims import claim_intent
+
+    async def scenario():
+        async with open_builtin_runtime(BuiltinConfig(database=migration_backend.config)) as runtime:
+            origin, consumer = await _scopes(runtime)
+            ref = await _shared(runtime, origin, consumer, "call", "Deliver samples on Friday.")
+            database = runtime.primary_database
+            binding = "memory-source-window"
+            intents = ArtifactProcessingIntentRepository()
+            async with database.transaction() as setup:
+                request = await intents.request(setup, consumer, binding)
+                await claim_intent(setup, consumer, binding, "worker")
+            invocation = ScopeInvocation(
+                ArtifactProcessingWorkAssignment(
+                    binding_name=binding,
+                    scope_id=consumer,
+                    artifact_family="memory",
+                    claimed_request_generation=request.requested_generation,
+                    worker_id="worker",
+                )
+            )
+            locking_inputs = asyncio.Event()
+
+            async def publish():
+                async with database.transaction() as connection:
+
+                    def observe(_connection, _cursor, statement, _parameters, _context, _many):
+                        if "FOR UPDATE" in statement and SOURCES_TABLE.name in statement:
+                            locking_inputs.set()
+
+                    event.listen(connection.sync_connection, "before_cursor_execute", observe)
+                    await AtomicMemorySourceWindowProcessor._lock_publication(
+                        connection, consumer, invocation, SourceRepository(BUILTIN_SOURCE_REGISTRY), (ref,)
+                    )
+
+            # Hold the real row lock acquired by purge and then mark the consumer dirty.
+            # A publisher that already owns the consumer intent creates a cycle here.
+            async with asyncio.timeout(15), asyncio.TaskGroup() as tasks, database.transaction() as purge:
+                source = SOURCES_TABLE.c
+                assert (
+                    await purge.scalar(select(source.source_id).where(source.scope_id == origin).with_for_update())
+                    == "call"
+                )
+                tasks.create_task(publish())
+                await locking_inputs.wait()
+                await intents.mark_dirty_scopes(purge, [consumer], (binding,))
 
     asyncio.run(scenario())

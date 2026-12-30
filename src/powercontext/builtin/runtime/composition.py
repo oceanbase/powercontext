@@ -2917,6 +2917,7 @@ async def _embedding_models(
     instrumentation: InstrumentationSettings | None,
     *,
     disable_provider_retries: bool = False,
+    guard_inputs: bool = False,
 ) -> tuple[EmbeddingModel | None, EmbeddingModel | None]:
     if settings.embedding_model is None:
         return None, None
@@ -2952,6 +2953,10 @@ async def _embedding_models(
     model = infer_embedding_model(settings.embedding_model, provider_factory=provider_factory)
     for provider in providers:
         await resources.enter_async_context(provider)
+        if guard_inputs:
+            from powercontext.builtin.inference.request_accounting import check_http_inputs, install_request_hook
+
+            install_request_hook(provider, check_http_inputs)
     profile = _required(_configured_embedding_profile(settings))
     limits = InferenceLimits(timeout_seconds=settings.embedding_timeout_seconds)
     embedding_settings = cast(

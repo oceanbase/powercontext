@@ -33,36 +33,53 @@ from powercontext.builtin.persistence.generation_sources import require_processi
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.records import BaseValueConflictError
-from powercontext.builtin.review.errors import InvalidCandidateError
+from powercontext.builtin.review.errors import CandidateConflictError, InvalidCandidateError
 from powercontext.builtin.sources import SourceCursor
 
 
-async def decide_profile(service, connection, candidate_id, expected_version, *, reason=None):
-    # Admission and Workers lock Intent before Policy. Source-window decisions
-    # update this same Intent at commit, so acquire it before any business locks.
+async def _lock_profile_inputs(service, connection, preview, expected_version, reason):
+    candidate_id = preview.candidate_id
+    if preview.version != expected_version:
+        raise CandidateConflictError(candidate_id, expected_version, preview.version)
+    if not isinstance(preview.proposal, ProfileCandidateProposal):
+        raise InvalidCandidateError("family", "profile required")
     intents = ArtifactProcessingIntentRepository()
-    await intents.ensure(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING)
+    intent = await intents.load(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING)
+    # Match publication lock order: originals, Intent, Scope, Policy, Candidate.
+    inputs_available = True
+    if reason is None or preview.proposal.dream_run_id is None:
+        inputs_available = await service._candidates.inputs_available(
+            connection, service._scope_id, preview, service._sources.repository
+        )
+    if intent is None:
+        # Portable restore omits intents. Registration takes a sequence lock, so defer it too.
+        await intents.ensure(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING)
     await intents.load(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING, for_update=True)
+    if preview.proposal.dream_run_id is None:
+        await require_processing_enabled(connection, service._scope_id, for_update=True)
+    return intents, inputs_available
+
+
+async def decide_profile(service, connection, preview, expected_version, *, reason=None):
+    candidate_id = preview.candidate_id
+    intents, inputs_available = await _lock_profile_inputs(service, connection, preview, expected_version, reason)
     policies = ProfilePolicyRepository()
     policy = await policies.get(connection, service._scope_id, for_update=True)
     candidate = await service._candidates.lock_pending(connection, service._scope_id, candidate_id, expected_version)
     await service._authorize_decision("approve" if reason is None else "reject", candidate)
     proposal = candidate.proposal
-    if not isinstance(proposal, ProfileCandidateProposal):
-        raise InvalidCandidateError("family", "profile required")
     if proposal.dream_run_id is not None:
-        return await _decide_dream_profile(service, connection, candidate, policy, reason=reason)
+        return await _decide_dream_profile(
+            service, connection, candidate, policy, reason=reason if inputs_available else "source_input_unavailable"
+        )
     if policy is None or policy.pending_candidate_id != candidate_id:
         raise BaseValueConflictError("profile_candidate", (service._scope_id,))
     cursors = SourceCursorRepository()
     cursor = await cursors.load(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING, for_update=True)
     if (0 if cursor is None else cursor.cursor.sequence) != proposal.source_window.after:
         raise BaseValueConflictError("profile_cursor", (service._scope_id,))
-    await require_processing_enabled(connection, service._scope_id, for_update=True)
     await policies.update(connection, policy, pending_candidate_id=None)
-    if not await service._candidates.inputs_available(
-        connection, service._scope_id, candidate, service._sources.repository
-    ):
+    if not inputs_available:
         # A rejected decision consumes its window. Loss of an input instead
         # requires fresh evidence from this same cursor, even after a restart.
         await intents.mark_dirty(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING)

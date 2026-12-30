@@ -4346,6 +4346,12 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "410":
+          description: A cited Source was purged and the Candidate has no recorded generation inputs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4928,6 +4934,7 @@ paths:
       description: >-
         An administrator of either Scope may stop delivery after the current origin journal head.
         Authorized pending deliveries through that boundary continue. Existing references are retained.
+        A missing pair or a stale revision returns the same revision conflict.
       operationId: stop_source_subscription
       x-powercontext-access: {resolver: stop_source_subscription_access}
       parameters:
@@ -4969,8 +4976,6 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":

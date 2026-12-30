@@ -419,7 +419,14 @@ class SourceSharingService:
         expected_revision: int,
         authorize: Authorize | None = None,
     ) -> dict[str, Any]:
-        return await self._revise(source_scope_id, scope_id, expected_revision, "stopped", None, None, authorize)
+        try:
+            return await self._revise(source_scope_id, scope_id, expected_revision, "stopped", None, None, authorize)
+        except SourceSharingError as error:
+            # Either administrator may stop a revision without being able to see the other Scope.
+            # A missing Scope cannot have the required positive revision either.
+            if error.code == "scope_not_found":
+                raise SourceSharingError(409, "revision_conflict") from error
+            raise
 
     async def _revise(
         self,

@@ -5044,6 +5044,10 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "404": {"$ref": "#/components/responses/NotFound"},
                     "409": {"$ref": "#/components/responses/Conflict"},
+                    "410": {
+                        "description": "A cited Source was purged and the Candidate has no recorded generation inputs.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
+                    },
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
@@ -5645,7 +5649,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "Existing "
                 "references "
                 "are "
-                "retained.",
+                "retained. "
+                "A "
+                "missing "
+                "pair "
+                "or "
+                "a "
+                "stale "
+                "revision "
+                "returns "
+                "the "
+                "same "
+                "revision "
+                "conflict.",
                 "operationId": "stop_source_subscription",
                 "x-powercontext-access": {"resolver": "stop_source_subscription_access"},
                 "parameters": [
@@ -5679,7 +5695,6 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "400": {"$ref": "#/components/responses/BadRequest"},
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
-                    "404": {"$ref": "#/components/responses/NotFound"},
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "500": {"$ref": "#/components/responses/InternalError"},

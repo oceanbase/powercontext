@@ -135,6 +135,7 @@ from powercontext.errors import RevisionConflictError
 
 if TYPE_CHECKING:
     from powercontext.builtin.runtime.config import RuntimeConfig
+    from powercontext.sources import SourceRef
 
 
 logger = logging.getLogger(__name__)
@@ -423,12 +424,19 @@ class AtomicMemorySourceWindowProcessor:
         return prepared, decision, observation
 
     @staticmethod
-    async def _lock_publication(connection, scope_id: str, processing: ScopeInvocation | None) -> None:
-        # Every Atomic write uses journal -> heads. Source capture's journal
-        # reservation prevents the exact window changing under validation.
+    async def _lock_publication(
+        connection,
+        scope_id: str,
+        processing: ScopeInvocation | None,
+        sources: SourceRepository,
+        input_refs: tuple[SourceRef, ...],
+    ) -> None:
+        # Reserve the journal first. Purge locks an original before marking consumer
+        # intents dirty, so publication must not hold the intent while waiting for it.
         await lock_source_head(connection, scope_id)
+        if input_refs and not await sources.check_inputs(connection, scope_id, input_refs, for_update=True):
+            _conflict("Source input is no longer available")
         if processing is not None:
-            # Validate the claim after waiting for the journal; this locks the intent.
             await processing.guard(connection)
 
     async def _publish(
@@ -463,13 +471,9 @@ class AtomicMemorySourceWindowProcessor:
                 classify_processing_storage_failure("atomic-memory-publish-storage"),
                 application.database.transaction() as connection,
             ):
-                await self._lock_publication(connection, scope_id, processing)
-                await require_processing_enabled(connection, scope_id, expected_version=scope_version)
                 input_refs = (*(item.ref for item in eligible), *workset.chronology_refs.values())
-                if input_refs and not await self.sources.check_inputs(
-                    connection, scope_id, input_refs, for_update=True
-                ):
-                    _conflict("Source input is no longer available")
+                await self._lock_publication(connection, scope_id, processing, self.sources, input_refs)
+                await require_processing_enabled(connection, scope_id, expected_version=scope_version)
                 actual = await self.cursors.load(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME, for_update=True)
                 actual_generation = None if actual is None else actual.generation
                 expected_generation = None if cursor is None else cursor.generation

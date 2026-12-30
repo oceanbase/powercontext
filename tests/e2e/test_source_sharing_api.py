@@ -39,7 +39,12 @@ from powercontext.http import (
     SubscribeSourcesRequest,
 )
 from powercontext.server.factory import create_server_app
-from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, McpConfig, ServerSettings
+from powercontext.server.settings import (
+    AccessControlConfig,
+    BearerAuthConfig,
+    McpConfig,
+    ServerSettings,
+)
 
 _SUBSCRIBE = "/v1/source-subscriptions"
 
@@ -143,6 +148,46 @@ def test_client_shares_one_origin_and_purges_without_reviving_it(tmp_path: Path)
             assert all(item.status == "failed" and item.reason == "source_purged" for item in after.results)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_handoff_keeps_available_evidence_after_purge(tmp_path: Path, shared: bool) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        origin = client.get("/v1/scopes/default").json()["scope_id"]
+        scope = origin
+        if shared:
+            request = {"title": "Inbox", "summary": "Release review", "idempotency_key": "inbox"}
+            scope = client.post("/v1/scopes", json=request).json()["scope_id"]
+        citations = []
+        for name in ("plan", "schedule"):
+            source = {"scope_id": origin, "source_id": name, "content": f"Release {name}"}
+            ref = client.post("/v1/sources/content", json=source).json()["source"]
+            if shared:
+                payload = {"source_scope_id": origin, "source_id": name, "targets": [{"scope_id": scope}]}
+                ref = client.post(_SUBSCRIBE, json=payload).json()["results"][0]["source_ref"]
+                ref = {"name": ref["source_type"], "source_id": ref["source_id"]}
+            citations.append({"kind": "source", "source_ref": ref})
+        draft = {
+            "objective": "Ship the release.",
+            "state": [{"text": "Plan and schedule agreed.", "citations": citations}],
+            "next_action": {"text": "Check the plan.", "citations": citations[:1]},
+            "disposition": "continuable",
+            "omissions": [],
+        }
+        prepared = client.post("/v1/handoff/finalize", json={"scope_id": scope, "draft": draft})
+        assert prepared.status_code == 200, prepared.text
+        committed = client.post("/v1/handoff/commit", json={"scope_id": scope, "handoff": prepared.json()})
+        assert committed.status_code == 200, committed.text
+        assert client.post(f"/v1/scopes/{origin}/sources/content/schedule/purge").status_code == 200
+        selection = {"scope_id": scope, "selection": "latest"}
+        continued = client.post("/v1/handoff/continue", json=selection)
+        assert continued.status_code == 200, continued.text
+        checks = continued.json()["evidence_checks"]
+        assert checks[0]["unavailable_evidence"] == citations[1:]
+        assert checks[1]["status"] == "available"
+        hint = client.post("/v1/handoff/hint", json=selection)
+        assert hint.status_code == 200, hint.text
+        assert hint.json()["status"] == "empty" and hint.json()["content"] is None
 
 
 def test_mixed_origins_keep_their_own_material_when_source_ids_collide(tmp_path: Path) -> None:

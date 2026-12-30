@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, RootModel
 from sqlalchemy import case, insert, select, update
@@ -29,7 +29,6 @@ from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.persistence.codec import dump_model, load_model, stored_bytes
 from powercontext.builtin.persistence.errors import InvalidRepositoryArgumentError, InvalidStoredPayloadError
-from powercontext.builtin.persistence.generation_sources import require_processing_enabled
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import (
     CANDIDATE_HEADS_TABLE,
@@ -51,6 +50,10 @@ from powercontext.builtin.review.models import (
 )
 from powercontext.limits import MAX_SCOPE_ID_LENGTH
 from powercontext.sources import SourceRef
+
+if TYPE_CHECKING:
+    from powercontext.builtin.catalog_changes.models import CatalogChangeCandidate
+    from powercontext.builtin.dream.models import DreamCandidateRef
 
 
 class _SourceRefs(RootModel[tuple[SourceRef, ...]]):
@@ -142,7 +145,7 @@ class CandidateRepository:
         return tuple(candidates)
 
     @staticmethod
-    def _version_identity(scope_id: str, candidate: Candidate[Any]):
+    def _version_identity(scope_id: str, candidate: Candidate[Any] | DreamCandidateRef | CatalogChangeCandidate):
         columns = CANDIDATE_VERSIONS_TABLE.c
         return (
             columns.scope_id == scope_id,
@@ -150,11 +153,12 @@ class CandidateRepository:
             columns.version == candidate.version,
         )
 
+    @classmethod
     async def bind_inputs(
-        self,
+        cls,
         connection: AsyncConnection,
         scope_id: str,
-        candidates: Sequence[Candidate[Any]],
+        candidates: Sequence[Candidate[Any] | DreamCandidateRef],
         sources: SourceRepository,
         refs: Sequence[SourceRef],
     ) -> None:
@@ -169,24 +173,29 @@ class CandidateRepository:
         for candidate in candidates:
             bound = await connection.execute(
                 update(table)
-                .where(*self._version_identity(scope_id, candidate), table.c.input_sources.is_(None))
+                .where(*cls._version_identity(scope_id, candidate), table.c.input_sources.is_(None))
                 .values(input_sources=payload)
             )
             if bound.rowcount != 1:
                 raise InvalidStoredPayloadError("candidate", "input_sources", "candidate inputs already bound")
 
+    @classmethod
+    async def stored_inputs(
+        cls, connection: AsyncConnection, scope_id: str, candidate: Candidate[Any] | CatalogChangeCandidate
+    ) -> bytes | None:
+        table = CANDIDATE_VERSIONS_TABLE
+        return await connection.scalar(select(table.c.input_sources).where(*cls._version_identity(scope_id, candidate)))
+
+    @classmethod
     async def inputs_available(
-        self,
+        cls,
         connection: AsyncConnection,
         scope_id: str,
-        candidate: Candidate[Any],
+        candidate: Candidate[Any] | CatalogChangeCandidate,
         sources: SourceRepository,
     ) -> bool:
         """Lock and verify model evidence before a publication decision. Legacy versions lack this record."""
-        table = CANDIDATE_VERSIONS_TABLE
-        payload = await connection.scalar(
-            select(table.c.input_sources).where(*self._version_identity(scope_id, candidate))
-        )
+        payload = await cls.stored_inputs(connection, scope_id, candidate)
         if payload is None:
             return True
         try:
@@ -196,7 +205,8 @@ class CandidateRepository:
             raise InvalidStoredPayloadError("candidate", "input_sources", "invalid generation inputs") from error
         if not refs or not isinstance(dependencies, list):
             raise InvalidStoredPayloadError("candidate", "input_sources", "empty generation inputs")
-        await require_processing_enabled(connection, scope_id, for_update=True)
+        # A manual approval is not a new generation. Callers that consume a Source
+        # window also check the processing switch before they advance the cursor.
         if not await sources.check_inputs(connection, scope_id, refs, for_update=True):
             return False
         if await sources.input_dependencies(connection, scope_id, refs) != dependencies:
@@ -315,9 +325,7 @@ class CandidateRepository:
                 }
             ),
         )
-        inputs = await connection.scalar(
-            select(CANDIDATE_VERSIONS_TABLE.c.input_sources).where(*self._version_identity(scope_id, current))
-        )
+        inputs = await self.stored_inputs(connection, scope_id, current)
         await connection.execute(
             insert(CANDIDATE_VERSIONS_TABLE).values(**self._version_row(scope_id, revised), input_sources=inputs)
         )

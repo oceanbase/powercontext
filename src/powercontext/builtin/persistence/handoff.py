@@ -47,6 +47,7 @@ from powercontext.builtin.persistence.generation_sources import (
     require_processing_enabled,
 )
 from powercontext.builtin.persistence.tables import SOURCES_TABLE
+from powercontext.builtin.sharing_errors import SourceSharingError
 from powercontext.builtin.source_eligibility import WorkingNoteUnavailableError
 from powercontext.errors import ArtifactNotFoundError
 from powercontext.sources import SourceRef
@@ -244,7 +245,14 @@ class RelationalHandoffEvidenceResolver:
         return tuple(evidence)
 
     async def validate(self, citation: HandoffCitation, /) -> None:
-        await self.resolve(citation)
+        # Continuing a committed Handoff checks citations individually. Do not
+        # turn an unavailable Source into a failure of the whole Handoff.
+        try:
+            await self.resolve(citation)
+        except SourceSharingError as error:
+            if error.code != "source_purged" or not isinstance(citation, HandoffSourceCitation):
+                raise
+            raise HandoffEvidenceUnavailableError(citation) from error
 
 
 def _missing_citation(

@@ -2128,11 +2128,11 @@ class _RelationalExperienceIncubator:
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:
-                if processing is not None:
-                    await processing.guard(connection)
                 await check_processing_inputs(
                     connection, scope_id, source_repo, input_refs, expected_version=version, for_update=True
                 )
+                if processing is not None:
+                    await processing.guard(connection)
                 review = self._services.review(connection)
                 generated = await review.propose_experience_batch(plans, artifacts=prompt_refs)
                 await self._services.repositories.candidates.bind_inputs(

@@ -251,3 +251,36 @@ def test_generation_window_fails_closed_on_a_malformed_source_payload() -> None:
                 )
 
     asyncio.run(scenario())
+
+
+def test_sqlite_input_check_holds_original_until_publication_finishes(tmp_path) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from powercontext.builtin.persistence.sqlite import SQLiteConfig
+    from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
+    from powercontext.builtin.scope import ScopeDraft
+    from powercontext.sources import SourceRef
+
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'purge.db'}", busy_timeout_ms=0)
+        async with open_builtin_contexts(BuiltinConfig(database=database)) as contexts:
+            scopes = contexts.scopes
+            origin = await scopes.create(ScopeDraft(title="Source", summary="Group", idempotency_key="group"))
+            inbox = await scopes.create(ScopeDraft(title="Inbox", summary="Member", idempotency_key="user"))
+            sources = contexts.repositories.sources
+            sharing = contexts.source_sharing
+            async with contexts.database.transaction() as connection:
+                await sources.add(connection, origin.scope_id, _content_source("message"))
+            delivery = await sharing.subscribe(origin.scope_id, [{"scope_id": inbox.scope_id}], source_id="message")
+            ref = SourceRef.model_validate(delivery["results"][0]["source_ref"])
+            # No previous write in this transaction. A purge on a second connection
+            # must wait even when the candidate does not cite this particular input.
+            async with contexts.database.transaction() as connection:
+                assert await sources.check_inputs(connection, inbox.scope_id, (ref,), for_update=True)
+                with pytest.raises(OperationalError, match="database is locked"):
+                    await sharing.purge(origin.scope_id, "content", "message")
+            await sharing.purge(origin.scope_id, "content", "message")
+            async with contexts.database.transaction() as connection:
+                assert not await sources.check_inputs(connection, inbox.scope_id, (ref,))
+
+    asyncio.run(scenario())

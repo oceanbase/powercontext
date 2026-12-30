@@ -1517,6 +1517,31 @@ def test_candidate_permissions_preserve_proposer_restriction(tmp_path):
     asyncio.run(scenario())
 
 
+def test_sharing_cannot_distinguish_hidden_from_missing_scope(tmp_path):
+    async def scenario():
+        async with _server(tmp_path) as (_, client, _access):
+            visible = await _scope(client)
+            hidden = (await client.get("/v1/scopes/default")).json()["scope_id"]
+            for role in ("scope.admin", "scope.viewer"):
+                await _grant(client, visible, "bob", role)
+            bob = {"Authorization": "Bearer bob"}
+            source = {"scope_id": visible, "source_id": "note", "content": "Team update"}
+            assert (await client.post("/v1/sources/content", json=source)).status_code == 202
+            for other in (hidden, "unknown-scope"):
+                assert (await client.get(f"/v1/scopes/{other}", headers=bob)).status_code == 403
+                subscription = {"source_scope_id": visible, "targets": [{"scope_id": other}]}
+                for payload in (subscription, {**subscription, "source_id": "note"}):
+                    result = await client.post("/v1/source-subscriptions", headers=bob, json=payload)
+                    assert result.json()["results"][0]["reason"] == "access_denied", result.text
+                for origin, target in ((other, visible), (visible, other)):
+                    stop = f"/v1/scopes/{target}/source-subscriptions/{origin}/stop"
+                    response = await client.post(stop, headers=bob, json={"expected_revision": 1})
+                    assert response.status_code == 409, response.text
+                    assert response.json()["error"]["code"] == "revision_conflict"
+
+    asyncio.run(scenario())
+
+
 def test_shared_handoff_and_persisted_receipt_identity(tmp_path, monkeypatch):
     async def scenario():
         async with _server(tmp_path) as (_, client, access):

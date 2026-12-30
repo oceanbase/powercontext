@@ -191,7 +191,12 @@ class ArtifactProcessingBinding:
 
     async def enabled_requests(self, connection: AsyncConnection, scopes: tuple[str, ...]) -> frozenset[str]:
         """Apply the Source pause at both dispatch and claim, before taking the intent lock."""
-        if not isinstance(self.pending_provider, SourceProcessingPendingProvider):
+        from powercontext.builtin.dream.bindings import DREAM_BINDINGS
+
+        # Dedicated Dream queues have no journal scanner but may select Sources explicitly.
+        if not isinstance(self.pending_provider, SourceProcessingPendingProvider) and (
+            self.binding_name not in DREAM_BINDINGS.values()
+        ):
             return frozenset(scopes)
         return await enabled_processing_scopes(connection, scopes, requested_binding=self.binding_name)
 

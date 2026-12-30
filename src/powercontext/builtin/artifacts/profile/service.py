@@ -77,10 +77,12 @@ from powercontext.builtin.processing_diagnostics import (
     observe_processing_failure,
 )
 from powercontext.builtin.records import BaseValueConflictError, BaseValueNotFoundError
+from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.scope.errors import ScopeNotFoundError
 from powercontext.builtin.scope.repository import ScopeRepository
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import SourceCursor
+from powercontext.builtin.sources.content import ContentSource
 from powercontext.errors import RevisionConflictError
 
 if TYPE_CHECKING:
@@ -117,6 +119,7 @@ async def _generate_within_budget(
     prepare: Callable[[tuple[Any, ...], int, bool], Awaitable[tuple[Any, ...]]] | None = None,
     *,
     previous_shared: tuple[StoredSource, ...] = (),
+    fully_shared: bool = False,
 ) -> tuple[tuple[Any, ...], int, str | None]:
     """Generate from as much of the window as the configured budget admits.
 
@@ -129,7 +132,9 @@ async def _generate_within_budget(
     deadline = asyncio.timeout(timeout)
     try:
         async with deadline:
-            return await _generate_profile_prefix(generator, window, previous_content, prepare, previous_shared)
+            return await _generate_profile_prefix(
+                generator, window, previous_content, prepare, previous_shared, fully_shared
+            )
     except TimeoutError as error:
         if not deadline.expired():
             raise
@@ -139,27 +144,56 @@ async def _generate_within_budget(
 
 
 def _profile_guide(
-    inputs: tuple[StoredSource, ...], previous: tuple[StoredSource, ...], primary_count: int
+    inputs: tuple[StoredSource, ...],
+    previous: tuple[StoredSource, ...],
+    primary_count: int,
+    previous_content: str | None,
+    fully_shared: bool,
 ) -> SharedSourceGuide | None:
     shared = {item.ref.source_id: source_chronology(item) for item in inputs if item.origin_ref is not None}
     if not shared:
         return None
     history = tuple(source_chronology(row) for row in previous)
-    older = tuple(name for name, item in shared.items() if any(recorded_before(item, prior) for prior in history))
+    # An unrelated update cannot turn a correction into a backfill of the entire Profile.
+    older = tuple(
+        name for name, item in shared.items() if history and all(recorded_before(item, prior) for prior in history)
+    )
+    primary = inputs[:primary_count]
+    comparable = all(row.origin_ref is not None and not has_explicit_time(shared[row.ref.source_id]) for row in primary)
+    preserve_lines = ()
+    if comparable and previous_content:
+        # Free-form Profiles have no per-fact IDs. In a mixed history, protect only
+        # unambiguous verbatim facts. Never replay historical Source text to the model.
+        newer = {
+            row.value.content.strip()
+            for row, prior in zip(previous, history, strict=True)
+            if isinstance(row.value, ContentSource)
+            and isinstance(row.value.content, str)
+            and all(recorded_before(shared[item.ref.source_id], prior) for item in primary)
+        }
+        # A Profile based entirely on newer shared inputs can paraphrase them.
+        # In mixed histories an older or private fact may still need correcting.
+        whole = fully_shared and all(row.ref.source_id in older for row in primary)
+        preserve_lines = tuple(
+            number
+            for number, line in enumerate(previous_content.splitlines(), 1)
+            if line.strip() and (whole or line.strip() in newer)
+        )
     return SharedSourceGuide(
         ids=tuple(shared),
         previous_content_sources=history,
         older_recording_ids=older,
-        append_only=all(
-            row.origin_ref is not None
-            and row.ref.source_id in older
-            and not has_explicit_time(shared[row.ref.source_id])
-            for row in inputs[:primary_count]
-        ),
+        preserve_lines=preserve_lines,
     )
 
 
-async def _generate_profile_prefix(generator, window, previous_content, prepare, previous_shared):
+def _preserves_newer_facts(guide: SharedSourceGuide, previous: str, proposed: str) -> bool:
+    lines = previous.splitlines()
+    retained = {line.strip() for line in proposed.splitlines()}
+    return all(lines[number - 1].strip() in retained for number in guide.preserve_lines)
+
+
+async def _generate_profile_prefix(generator, window, previous_content, prepare, previous_shared, fully_shared):
     from powercontext.builtin.inference import InferenceBudgetExceededError
 
     candidates = window
@@ -175,7 +209,7 @@ async def _generate_profile_prefix(generator, window, previous_content, prepare,
                 if prepare is None
                 else recheck_model_retries(partial(prepare, inputs, candidates[-1].journal_position, False))
             )
-            guide = _profile_guide(inputs, previous_shared, len(eligible))
+            guide = _profile_guide(inputs, previous_shared, len(eligible), previous_content, fully_shared)
             with guard:
                 markdown = await generator.generate(
                     ProfileGenerationInput(
@@ -198,9 +232,13 @@ async def _generate_profile_prefix(generator, window, previous_content, prepare,
                 raise
             candidates = candidates[: max(1, len(candidates) // 2)]
             continue
-        # A generator can still treat the last delivery as a correction. In a pure
-        # backfill, keep the canonical Profile (including its final newline) intact.
-        if guide and guide.append_only and previous_content and markdown and not markdown.startswith(previous_content):
+        if (
+            guide
+            and guide.preserve_lines
+            and previous_content
+            and markdown
+            and not _preserves_newer_facts(guide, previous_content, markdown)
+        ):
             markdown = None
         return inputs, candidates[-1].journal_position, markdown
 
@@ -454,7 +492,15 @@ class RelationalProfileService:
                     return rows
 
             evidence, through, markdown = await _generate_within_budget(
-                generator, window, previous_content, prepare, previous_shared=previous_shared
+                generator,
+                window,
+                previous_content,
+                prepare,
+                previous_shared=previous_shared,
+                fully_shared=bool(previous_shared)
+                and current is not None
+                and current.revision == 1
+                and len(current.lineage.sources) == len(previous_shared),
             )
             if markdown is not None:
                 try:
@@ -479,12 +525,17 @@ class RelationalProfileService:
         ):
             try:
                 async with self.database.transaction() as connection:
-                    if processing is not None:
-                        await processing.guard(connection)
                     refs = tuple(item.ref for item in evidence)
                     input_refs = model_refs(evidence)
-                    await check_processing_inputs(
-                        connection, scope_id, self.sources, input_refs, expected_version=scope_version, for_update=True
+                    # Purge locks the originals before Intent. Dream admission locks Intent before Scope.
+                    if input_refs and not await self.sources.check_inputs(
+                        connection, scope_id, input_refs, for_update=True
+                    ):
+                        raise InvalidRuntimeRequestError("source_input_unavailable")
+                    if processing is not None:
+                        await processing.guard(connection)
+                    await require_processing_enabled(
+                        connection, scope_id, expected_version=scope_version, for_update=True
                     )
                     locked = await self.policies.get(connection, scope_id, for_update=True)
                     actual_cursor = await self.cursors.load(

@@ -2367,7 +2367,7 @@ export interface paths {
         put?: never;
         /**
          * Stop a Source subscription
-         * @description An administrator of either Scope may stop delivery after the current origin journal head. Authorized pending deliveries through that boundary continue. Existing references are retained.
+         * @description An administrator of either Scope may stop delivery after the current origin journal head. Authorized pending deliveries through that boundary continue. Existing references are retained. A missing pair or a stale revision returns the same revision conflict.
          */
         post: operations["stop_source_subscription"];
         delete?: never;
@@ -10666,6 +10666,15 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description A cited Source was purged and the Candidate has no recorded generation inputs. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             422: components["responses"]["InvalidRequest"];
             426: components["responses"]["ClientUpgradeRequired"];
             500: components["responses"]["InternalError"];
@@ -11080,7 +11089,6 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];

@@ -29,6 +29,7 @@ from hashlib import sha256
 from typing import Any, Literal, cast
 
 import rfc8785
+from aiosqlite import Connection as SQLiteConnection
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
@@ -54,6 +55,7 @@ from powercontext.builtin.persistence.errors import (
     RepositoryNotFoundError,
     StoredPayloadConflictError,
 )
+from powercontext.builtin.persistence.processing import lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.source_definitions import SourceDefinitionManifestRepository
 from powercontext.builtin.persistence.source_references import (
@@ -548,6 +550,12 @@ class SourceRepository:
         self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef], /, *, for_update: bool = False
     ) -> bool:
         """Recheck the actual model inputs, including uncited context."""
+        if for_update and refs and connection.dialect.name == "sqlite":
+            # FOR UPDATE is ignored and SELECT alone starts no native SQLite
+            # transaction. Reserve the writer before a concurrent purge can win.
+            driver = (await connection.get_raw_connection()).driver_connection
+            if not isinstance(driver, SQLiteConnection) or not driver.in_transaction:
+                await lock_source_head(connection, scope_id)
         identities = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
         rows, _ = await self._historical_rows(connection, scope_id, identities, for_update=for_update)
         if len(rows) != len(identities):
@@ -1595,11 +1603,7 @@ async def _lock_journal_head(connection: AsyncConnection, scope_id: str) -> int:
     # SQLite ignores FOR UPDATE, so it must reserve the write transaction before
     # reading. MySQL/OceanBase acquires the row lock in the current read below.
     if connection.dialect.name == "sqlite":
-        await connection.execute(
-            update(SOURCE_JOURNAL_HEADS_TABLE)
-            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-        )
+        await lock_source_head(connection, scope_id)
     position = await connection.scalar(
         _JOURNAL_HEAD_LOCK,
         {"requested_scope_id": scope_id},

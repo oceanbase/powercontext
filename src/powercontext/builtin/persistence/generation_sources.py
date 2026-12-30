@@ -65,9 +65,14 @@ async def check_processing_inputs(
     for_update: bool = False,
 ) -> None:
     """Validate the complete model input, independently of the final citations."""
-    await require_processing_enabled(connection, scope_id, expected_version=expected_version, for_update=for_update)
+    # Check pauses before preparing a request. At publication, lock originals
+    # before the consuming Scope, in the same order as Atomic Memory and Dream.
+    if not for_update:
+        await require_processing_enabled(connection, scope_id, expected_version=expected_version)
     if refs and not await repository.check_inputs(connection, scope_id, refs, for_update=for_update):
         raise InvalidRuntimeRequestError("source_input_unavailable")
+    if for_update:
+        await require_processing_enabled(connection, scope_id, expected_version=expected_version, for_update=True)
 
 
 @asynccontextmanager
@@ -79,13 +84,17 @@ async def guard_generation(
     version: int | None,
 ) -> AsyncIterator[None]:
     """Check selected model inputs just before dispatch, including any provider retry."""
-    if version is None:
+    if version is None and not refs:
         yield
         return
 
     async def check() -> None:
         async with database.transaction() as connection:
-            await check_processing_inputs(connection, scope_id, repository, refs, expected_version=version)
+            if version is not None:
+                await check_processing_inputs(connection, scope_id, repository, refs, expected_version=version)
+            elif not await repository.check_inputs(connection, scope_id, refs):
+                # An Artifact-only Dream can project root Sources while processing is paused.
+                raise InvalidRuntimeRequestError("source_input_unavailable")
 
     await check()
     with recheck_model_retries(check):

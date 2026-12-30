@@ -27,7 +27,8 @@ from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.tables import ARTIFACTS_TABLE
 from powercontext.builtin.plugins.manifest import load_plugin
 from powercontext.builtin.runtime.composition import open_builtin_contexts
-from powercontext.builtin.runtime.config import BuiltinConfig, SQLiteConfig
+from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, SQLiteConfig
+from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.sources import ContentCapture
 from tests.plugin_support import current, invoke, write_plugin
@@ -91,6 +92,70 @@ def test_incremental_plugin_counts_each_source_once_across_a_reply(tmp_path, run
                 await invoke(contexts.database, directory, consumer)
                 summary = await current(contexts.database, "reports", consumer, "summary")
                 assert summary.content.content == {"count": count}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("operation", ["generate", "embed", "minimax-batch"])
+def test_plugin_provider_retry_or_next_batch_does_not_resend_purged_evidence(tmp_path, runtime, operation):
+    code = """
+    from powercontext.plugins import ChatMessage
+
+    class Report:
+        def __init__(self, models):
+            self.models = models
+
+        async def generate(self, request, writer):
+            text = request.sources[0].projection["content"]
+            if OPERATION == "generate":
+                await self.models.generate([ChatMessage(role="user", content=text)])
+            else:
+                await self.models.embed([text, text])
+
+    async def setup(ctx):
+        return Report(ctx.models)
+    """
+    directory = write_plugin(tmp_path / "plugins", "reports", code.replace("OPERATION", repr(operation)))
+
+    async def scenario():
+        async with open_builtin_contexts(runtime) as contexts:
+            origin, consumer = await _scope(contexts), await _scope(contexts)
+            source = await contexts.records.create_source(origin, "content", "Friday delivery.")
+            await contexts.source_sharing.subscribe(origin, [{"scope_id": consumer}], source_id=source.source_id)
+            requests = []
+
+            async def provider(reader, writer):
+                headers = (await reader.readuntil(b"\r\n\r\n")).decode().splitlines()
+                size = next(int(h.split(":")[1]) for h in headers if h.lower().startswith("content-length:"))
+                requests.append(await reader.readexactly(size))
+                if len(requests) == 1:
+                    await contexts.source_sharing.purge(origin, "content", source.source_id)
+                if operation == "minimax-batch":
+                    body = b'{"vectors":[[1,0,0]]}'
+                    writer.write(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+                else:
+                    writer.write(b"HTTP/1.1 500 Retry\r\nRetry-After-Ms: 10\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+                writer.close()
+
+            async with await asyncio.start_server(provider, "127.0.0.1", 0) as server:
+                endpoint = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1"
+                inference = InferenceConfig.model_validate({
+                    "generation_model": "openai-chat:test",
+                    "generation_base_url": endpoint,
+                    "embedding_model": "minimax:embo-01"
+                    if operation == "minimax-batch"
+                    else "openai:text-embedding-3-small",
+                    "embedding_batch_size": 1,
+                    "embedding_base_url": endpoint,
+                    "embedding_profile_id": "test",
+                    "embedding_dimension": 3,
+                })
+                with pytest.raises(InvalidRuntimeRequestError, match="no longer"):
+                    await invoke(contexts.database, directory, consumer, inference=inference)
+            assert len(requests) == 1 and b"Friday delivery." in requests[0]
+            async with contexts.database.transaction() as connection:
+                assert await SourceCursorRepository().load(connection, consumer, "plugin:reports") is None
 
     asyncio.run(scenario())
 

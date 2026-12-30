@@ -85,7 +85,7 @@ class SharedSourceGuide(BaseModel, frozen=True):
     ids: tuple[str, ...]
     previous_content_sources: tuple[dict[str, str | int | None], ...] = Field(default=(), exclude_if=lambda v: not v)
     older_recording_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
-    append_only: bool = Field(default=False, exclude=True)
+    preserve_lines: tuple[int, ...] = Field(default=(), exclude_if=lambda v: not v)
 
     @computed_field
     @property
@@ -106,15 +106,14 @@ class SharedSourceGuide(BaseModel, frozen=True):
         )
         if self.older_recording_ids:
             rules += (
-                " The Profile sources in older_recording_ids were recorded before evidence behind previous_content. "
-                "Keep the existing preference on a conflict unless the incoming message has a later explicit "
-                "effective or event time. A backfill can add independent facts. If its only information is "
-                "superseded, return content=null."
+                " The Profile sources in older_recording_ids predate the shared records in previous_content_sources. "
+                "Use that ordering only for the facts those records support. An unrelated later update does not "
+                "prevent a correction. If all incoming information is superseded, return content=null."
             )
-        if self.append_only:
+        if self.preserve_lines:
             rules += (
-                " All primary sources are historical. Return null for conflicting or redundant facts. "
-                "For independent additions, copy previous_content exactly and append only new facts on separate lines."
+                " Preserve the lines of previous_content listed in preserve_lines (1-based) verbatim. "
+                "These lines have newer evidence. Other facts may still be corrected."
             )
         return rules
 

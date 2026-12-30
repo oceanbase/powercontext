@@ -61,7 +61,7 @@ def _family(manifest) -> str:
     return manifest.artifact.family
 
 
-async def invoke(database, directory: Path, scope_id: str):
+async def invoke(database, directory: Path, scope_id: str, *, inference=None):
     manifest, _ = load_plugin(directory)
     async with database.transaction() as connection:
         intent = await ArtifactProcessingIntentRepository().request(connection, scope_id, manifest.binding_name)
@@ -76,6 +76,7 @@ async def invoke(database, directory: Path, scope_id: str):
     # The executor uses the caller's open database instead of the configuration.
     spec = PluginWorkerSpec(
         database=SQLiteConfig(),
+        inference=inference,
         directory=str(directory),
         manifest=manifest.model_dump(mode="json"),
         storage_root=str(directory.parent.parent / "plugin-storage"),

@@ -164,7 +164,6 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
                 )
 
             async def begin(connection) -> None:
-                await invocation.guard(connection)
                 if inputs is not None:
                     await check_processing_inputs(
                         connection,
@@ -174,6 +173,7 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
                         expected_version=version,
                         for_update=True,
                     )
+                await invocation.guard(connection)
 
             async def complete(connection) -> None:
                 await begin(connection)
