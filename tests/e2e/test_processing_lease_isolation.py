@@ -21,6 +21,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import insert, select
 
+from powercontext.builtin.dependency_outcomes import DependencyFailureKind
 from powercontext.builtin.persistence.dependency_recovery import RecoveryState, clean_healthy, read_states, report
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingLeadershipLostError,
@@ -45,7 +46,7 @@ def test_maintenance_leadership_and_cleanup_touch_only_their_own_lease_rows(migr
         mismatched = {"artifact:wrong-role": "{}", "dep:v1:" + "d" * 51 + "a": None}
         async with migration_profile(config) as profile, profile.database.transaction() as connection:
             old = await leases.start_single_process_term(connection, "old-holder", supervisor_group=retired)
-            cooldown, _ = await report(connection, dependency, result="shared", identity="absent")
+            cooldown, _ = await report(connection, dependency, result=DependencyFailureKind.SHARED, identity="absent")
             for key, state in mismatched.items():
                 await connection.execute(
                     insert(LEASES).values(

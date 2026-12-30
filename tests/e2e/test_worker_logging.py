@@ -47,6 +47,7 @@ from sqlalchemy.exc import OperationalError
 from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.code.telemetry import stage
+from powercontext.builtin.dependency_outcomes import AdmissionDenial, DependencyFailureKind
 from powercontext.builtin.inference import (
     InferenceConfigurationError,
     InferenceTimeoutError,
@@ -537,8 +538,13 @@ def _logging_worker(assignment: ArtifactProcessingWorkAssignment) -> ArtifactPro
             fields["selected_count"] = 1
     if assignment.scope_id in _MIGRATION_FAILURES:
         _fail_migration_probe(assignment.scope_id)
-    if assignment.scope_id in {"5xx", "paused"}:
-        raise DependencyInterrupted(assignment.scope_id, capability="generation")
+    interruption = {
+        "5xx": DependencyFailureKind.SERVER_ERROR,
+        "paused": AdmissionDenial.PAUSED,
+        "control": AdmissionDenial.CONTROL_UNAVAILABLE,
+    }.get(assignment.scope_id)
+    if interruption is not None:
+        raise DependencyInterrupted(interruption, capability="generation")
     _raise_inference_failure(assignment.scope_id)
     if assignment.scope_id == "cancellation":
         raise asyncio.CancelledError(_PRIVATE)
@@ -652,6 +658,7 @@ def _assert_spawned_failure_case(
     [
         ("5xx", "dependency", "model_unavailable"),
         ("paused", None, None),
+        ("control", None, None),
         ("connection", "unavailable", _MIGRATION_FAILURES["connection"]),
         ("disconnect", "unavailable", _MIGRATION_FAILURES["disconnect"]),
     ],

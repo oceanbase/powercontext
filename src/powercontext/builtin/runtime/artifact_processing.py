@@ -52,6 +52,7 @@ else:
 
 from powercontext._blas import set_default_openblas_threads
 from powercontext._logging import error_category, is_inference_failure_code, log_context, log_safely
+from powercontext.builtin.dependency_outcomes import MODEL_INTERRUPTION_KINDS, AdmissionDenial, DependencyFailureKind
 from powercontext.builtin.inference.observability import (
     ProviderObservationCollector,
     ProviderObservationReport,
@@ -2434,7 +2435,7 @@ class ArtifactProcessingSupervisor:
         completion: ArtifactProcessingWorkerCompletion,
     ) -> None:
         assignment = running.assignment
-        if completion.reason == "database":
+        if completion.reason == DependencyFailureKind.DATABASE:
             self._backoff.fail()
         hints = state.hints
         # The local cache is only an optimization. All waiters are durable.
@@ -2507,7 +2508,9 @@ class ArtifactProcessingSupervisor:
         assignment = running.assignment
         state = self._families[binding.binding_name]
         if not self._can_dispatch or self._blocked(state, assignment.scope_id, local=True):
-            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.DEFERRED, reason="paused")
+            return ArtifactProcessingWorkerCompletion(
+                ArtifactProcessingWorkerOutcome.DEFERRED, reason=AdmissionDenial.PAUSED
+            )
         started_at = time.perf_counter()
         attempt_outcome = "failure"
         attributes = {
@@ -3235,16 +3238,18 @@ def _deferred(error: BaseException) -> ArtifactProcessingWorkerCompletion | None
             attempt_id=error.attempt_id,
         )
     if is_database_interruption(error):
-        return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.DEFERRED, reason="database")
+        return ArtifactProcessingWorkerCompletion(
+            ArtifactProcessingWorkerOutcome.DEFERRED, reason=DependencyFailureKind.DATABASE
+        )
     return None
 
 
 def _deferred_error_code(completion: ArtifactProcessingWorkerCompletion) -> str | None:
     """Use the same diagnostic at both ends of a deferred worker invocation."""
     if completion.outcome is ArtifactProcessingWorkerOutcome.DEFERRED:
-        if completion.reason == "database":
+        if completion.reason == DependencyFailureKind.DATABASE:
             return "storage_connection_unavailable"
-        if completion.reason in ("transport", "429", "5xx", "shared"):
+        if completion.reason in MODEL_INTERRUPTION_KINDS:
             return "model_unavailable"
     # A closed gate alone does not establish another dependency failure.
     return None

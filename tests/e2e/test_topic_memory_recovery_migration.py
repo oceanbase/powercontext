@@ -29,6 +29,7 @@ from sqlalchemy import Engine, event
 from sqlalchemy.ext.asyncio import create_async_engine
 from typer.testing import CliRunner
 
+from powercontext.builtin.dependency_outcomes import DependencyFailureKind
 from powercontext.builtin.persistence.dependency_recovery import read_states, report
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
 from powercontext.builtin.persistence.migrations import MigrationError
@@ -497,7 +498,9 @@ def test_upgrade_revokes_an_unfinished_old_worker_without_waiting_for_a_new_supe
     async def old_term():
         async with SQLiteProfile.open(config, tables=()) as profile, profile.database.transaction() as connection:
             lease = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "old-holder")
-            recovery, _ = await report(connection, "dep:v1:" + "a" * 52, identity="absent", result="shared")
+            recovery, _ = await report(
+                connection, "dep:v1:" + "a" * 52, identity="absent", result=DependencyFailureKind.SHARED
+            )
             return lease.fence("single-process"), recovery
 
     fence, recovery = asyncio.run(old_term())
@@ -611,7 +614,9 @@ def test_real_mysql_recovery_upgrade_preserves_receipt_and_resumes_registered_dd
                 )
                 recovery = None
                 if lease_version == "leases_v1":
-                    recovery, _ = await report(connection, "dep:v1:" + "a" * 52, identity="absent", result="shared")
+                    recovery, _ = await report(
+                        connection, "dep:v1:" + "a" * 52, identity="absent", result=DependencyFailureKind.SHARED
+                    )
                 await connection.exec_driver_sql(
                     "INSERT INTO pc_topic_memory_work_budgets VALUES ('scope-a','topic-memory-source-window',0,2,'current',3,9,1000,'')"
                 )

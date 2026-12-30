@@ -24,6 +24,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy.exc import DisconnectionError
 
+from powercontext.builtin.dependency_outcomes import AdmissionDenial, DependencyFailureKind
 from powercontext.builtin.inference.recovery import DependencyInterrupted, preflight
 from powercontext.builtin.persistence.dependency_recovery import report as report_dependency
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, FailureReport
@@ -82,7 +83,9 @@ def test_interruption_preserves_prior_business_retry_and_pending_request(tmp_pat
             async def interrupted(work):
                 if work.scope_id == "a" and len(launcher.assignments) == 1:
                     health.paused = True
-                    raise DependencyInterrupted("5xx", capability="generation", stage="global")
+                    raise DependencyInterrupted(
+                        DependencyFailureKind.SERVER_ERROR, capability="generation", stage="global"
+                    )
 
             launcher = _Launcher(db, on_work=interrupted)
             queue = DatabaseArtifactProcessingQueue(db) if queue_kind == "database" else None
@@ -122,7 +125,7 @@ def test_recovery_shares_one_slot_with_backlog_before_the_scan_wraps(tmp_path, q
 
             async def interrupted(work):
                 if work.scope_id in {"00", "01", "02"} and health.paused:
-                    raise DependencyInterrupted("paused", capability="generation", stage="global")
+                    raise DependencyInterrupted(AdmissionDenial.PAUSED, capability="generation", stage="global")
 
             launcher = _Launcher(db, gates={"03": resume, "12": stop}, on_work=interrupted)
             queue = DatabaseArtifactProcessingQueue(db) if queue_kind == "database" else None
@@ -178,7 +181,7 @@ def test_paused_and_recovered_backlogs_refill_in_batches(tmp_path, queue_kind):
 
             async def interrupt(work):
                 if health.paused and int(work.scope_id) < 4:
-                    raise DependencyInterrupted("paused", capability="generation", stage="global")
+                    raise DependencyInterrupted(AdmissionDenial.PAUSED, capability="generation", stage="global")
 
             launcher = _Launcher(db, on_work=interrupt, gates={"012": resume, "024": stop})
             queue = DatabaseArtifactProcessingQueue(db) if queue_kind == "database" else None
@@ -218,7 +221,9 @@ def test_standby_resumes_a_deferred_message_without_a_new_put(tmp_path):
             async def interrupted(_work):
                 if len(launcher.assignments) == 1:
                     health.paused = True
-                    raise DependencyInterrupted("5xx", capability="generation", stage="global")
+                    raise DependencyInterrupted(
+                        DependencyFailureKind.SERVER_ERROR, capability="generation", stage="global"
+                    )
 
             launcher = _Launcher(db, on_work=interrupted)
             async with _supervisor(profile, launcher, recovery=health, queue=queue, lease_mode="oceanbase") as sup:
@@ -242,7 +247,9 @@ def test_redis_leader_leaves_fresh_redelivery_for_a_healthy_standby_and_processe
             async def interrupt(work):
                 if work.scope_id == "a":
                     health.paused = True
-                    raise DependencyInterrupted("5xx", capability="generation", stage="global")
+                    raise DependencyInterrupted(
+                        DependencyFailureKind.SERVER_ERROR, capability="generation", stage="global"
+                    )
 
             release = asyncio.Event()
             launcher = _Launcher(db, on_work=interrupt, gates={"b": release})
@@ -344,7 +351,9 @@ def test_standby_does_not_apply_a_previous_stages_backoff_to_a_new_request(tmp_p
             async def interrupted(work):
                 if work.claimed_request_generation == 1:
                     health.paused = True
-                    raise DependencyInterrupted("5xx", capability="generation", stage="global")
+                    raise DependencyInterrupted(
+                        DependencyFailureKind.SERVER_ERROR, capability="generation", stage="global"
+                    )
 
             launcher = _Launcher(db, on_work=interrupted)
             await _request(db, BINDING, "a")
@@ -518,7 +527,15 @@ def _check_stage(_assignment):
     asyncio.run(preflight("global"))
 
 
-def test_spawned_worker_uses_parent_admission_even_after_reuse():
+@pytest.mark.parametrize(
+    ("denied", "reason"),
+    [
+        ("paused", AdmissionDenial.PAUSED),
+        ("control", AdmissionDenial.CONTROL_UNAVAILABLE),
+        ("database", DependencyFailureKind.DATABASE),
+    ],
+)
+def test_spawned_worker_uses_parent_admission_even_after_reuse(denied, reason):
     class Control(RecoveryController):
         def __init__(self):
             self.checks = 0
@@ -528,7 +545,7 @@ def test_spawned_worker_uses_parent_admission_even_after_reuse():
             assert json.loads(request)["stage"] == "global"
             if self.checks == 1:
                 return b"{}"
-            return b'{"denied":"paused","stage":"global","capability":"generation"}'
+            return json.dumps({"denied": denied, "stage": "global", "capability": "generation"}).encode()
 
     async def scenario():
         controller = Control()
@@ -547,7 +564,8 @@ def test_spawned_worker_uses_parent_admission_even_after_reuse():
                         assert result.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
                     else:
                         assert result.outcome is ArtifactProcessingWorkerOutcome.DEFERRED
-                        assert (result.reason, result.capability, result.stage) == ("paused", "generation", "global")
+                        assert result.reason is reason
+                        assert (result.capability, result.stage) == ("generation", "global")
             assert controller.checks == 2
         finally:
             await launcher.drain_idle()
@@ -605,7 +623,7 @@ def test_restarted_consumer_recovers_a_distant_interruption_even_if_the_first_re
 
             async def interrupt(work):
                 health.paused = True
-                raise DependencyInterrupted("5xx", capability="generation", stage="global")
+                raise DependencyInterrupted(DependencyFailureKind.SERVER_ERROR, capability="generation", stage="global")
 
             async with supervisor(_Launcher(db, on_work=interrupt)) as current:
                 await _wait(lambda: health.paused and not current.family_status["memory"]["used_workers"])
@@ -641,7 +659,7 @@ def test_restart_during_cooldown_skips_only_the_interrupted_request(tmp_path, qu
             health.paused = True
 
             async def interrupt(work):
-                raise DependencyInterrupted("paused", capability="generation", stage="global")
+                raise DependencyInterrupted(AdmissionDenial.PAUSED, capability="generation", stage="global")
 
             first = _Launcher(db, on_work=interrupt)
             async with _supervisor(profile, first, recovery=health) as current:
@@ -652,7 +670,7 @@ def test_restart_during_cooldown_skips_only_the_interrupted_request(tmp_path, qu
             recovery = _controller(db)
             target = recovery.targets["generation"]
             async with db.transaction() as connection:
-                await report_dependency(connection, target.key, identity="absent", result="shared")
+                await report_dependency(connection, target.key, identity="absent", result=DependencyFailureKind.SHARED)
                 now = await database_utc_now(connection)
             await recovery.prime()
             queue = DatabaseArtifactProcessingQueue(db) if queue_kind == "database" else None
@@ -698,7 +716,7 @@ def test_restarted_consumer_honors_new_business_failure_and_dependency_stage(tmp
                     await intents.request(connection, scope, BINDING)
 
             async def interrupt(work):
-                raise DependencyInterrupted("paused", capability="generation", stage="global")
+                raise DependencyInterrupted(AdmissionDenial.PAUSED, capability="generation", stage="global")
 
             stopped = _Launcher(db, on_work=interrupt)
             async with _supervisor(profile, stopped, recovery=health) as current:
@@ -751,7 +769,7 @@ def test_overflow_skips_repeated_cold_starts_but_allows_a_new_request(tmp_path, 
 
             async def interrupt(work):
                 if health.paused and work.claimed_request_generation == 1:
-                    raise DependencyInterrupted("paused", capability="generation", stage="global")
+                    raise DependencyInterrupted(AdmissionDenial.PAUSED, capability="generation", stage="global")
 
             work = _Launcher(db, on_work=interrupt)
             async with _supervisor(profile, work, recovery=health, intents=intents, queue_limit=1) as sup:

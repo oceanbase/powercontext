@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from powercontext.builtin.dependency_outcomes import AdmissionDenial, DependencyFailureKind
 from powercontext.builtin.inference.observability import ProviderObservationReport
 from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, processing_error_code
 
@@ -121,7 +122,7 @@ class ArtifactProcessingWorkerCompletion:
     noop: bool = False
     provider_observations: ProviderObservationReport | None = None
     # Deferred work carries only control metadata needed to settle the current attempt.
-    reason: str | None = None
+    reason: DependencyFailureKind | AdmissionDenial | None = None
     capability: str | None = None
     stage: str | None = None
     attempt_id: str | None = None

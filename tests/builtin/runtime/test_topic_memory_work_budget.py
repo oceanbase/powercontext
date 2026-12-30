@@ -32,6 +32,7 @@ from sqlalchemy import select
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGenerationError, TopicMemoryProbeOutput
+from powercontext.builtin.dependency_outcomes import AdmissionDenial, DependencyFailureKind
 from powercontext.builtin.inference import GenerationResult, TokenEstimator, character_token_estimator
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
 from powercontext.builtin.inference.recovery import DependencyInterrupted, bind_child, model_call, processing_calls
@@ -1043,7 +1044,7 @@ def test_parallel_probes_share_the_last_attempt_and_let_one_recovery_trial_finis
             assert key is not None
             if cluster:
                 async with db.transaction() as connection:
-                    await report(connection, key, identity="absent", result="shared")
+                    await report(connection, key, identity="absent", result=DependencyFailureKind.SHARED)
                 await control.prime()
                 await _expire(db, key)
                 await control.refresh()
@@ -1072,9 +1073,10 @@ def test_parallel_probes_share_the_last_attempt_and_let_one_recovery_trial_finis
                 if fails:
                     with pytest.raises(DependencyInterrupted) as interrupted:
                         await processor.process(assignment)
-                    assert interrupted.value.reason == "5xx" and probe.calls == 1
+                    assert interrupted.value.reason is DependencyFailureKind.SERVER_ERROR and probe.calls == 1
                     # Cancelling the sibling must not lose the stage report on the shared socket.
                     assert target.stages["probe"].count == 1
+                    assert target.stages["probe"].kind is DependencyFailureKind.SERVER_ERROR
                     assert interrupted.value.attempt_id is not None
                     allowance = _allowance(profile)
                     allowance.attempt_id = interrupted.value.attempt_id
@@ -1103,7 +1105,7 @@ def test_topic_trial_race_rolls_back_first_charge_but_oversize_charge_commits_bl
             await _capture(profile)
 
             async def unavailable(_connection):
-                raise DependencyInterrupted("paused")
+                raise DependencyInterrupted(AdmissionDenial.PAUSED)
 
             with pytest.raises(DependencyInterrupted):
                 await _allowance(profile).reserve(requests=1, tokens=10, authorize=unavailable)
@@ -1133,7 +1135,7 @@ def test_topic_trial_race_rolls_back_first_charge_but_oversize_charge_commits_bl
 def test_paused_model_does_not_block_empty_projection_or_hide_a_local_rejection(empty):
     class Paused:
         async def request(self, op, **data):
-            raise DependencyInterrupted("paused")
+            raise DependencyInterrupted(AdmissionDenial.PAUSED)
 
     async def scenario():
         manager, profile, _, topics = await _repositories()

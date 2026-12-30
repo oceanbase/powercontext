@@ -31,6 +31,12 @@ from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
+from powercontext.builtin.dependency_outcomes import (
+    MODEL_INTERRUPTION_KINDS,
+    AdmissionDenial,
+    CallResult,
+    DependencyFailureKind,
+)
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
     InferencePrivacyError,
@@ -45,7 +51,12 @@ class DependencyInterrupted(InferenceUnavailableError):
     """A confirmed interruption, including denial before an outbound request."""
 
     def __init__(
-        self, reason: str, *, stage: str | None = None, capability: str | None = None, attempt_id: str | None = None
+        self,
+        reason: DependencyFailureKind | AdmissionDenial,
+        *,
+        stage: str | None = None,
+        capability: str | None = None,
+        attempt_id: str | None = None,
     ) -> None:
         self.reason = reason
         self.stage = stage
@@ -90,7 +101,7 @@ def _retry_after(header: str) -> float:
     return 0
 
 
-def _status(current: Any) -> tuple[str, float]:
+def _status(current: Any) -> tuple[DependencyFailureKind, float]:
     from pydantic_ai.exceptions import ModelHTTPError, ModelQuotaExceededError
 
     if isinstance(current, ModelHTTPError):
@@ -112,23 +123,25 @@ def _status(current: Any) -> tuple[str, float]:
         if isinstance(detail, dict):
             code = code or detail.get("code") or detail.get("type")
         if code in ("insufficient_quota", "billing_hard_limit_reached", "user_rate_limit_exceeded"):
-            return "http", 0
+            return DependencyFailureKind.HTTP, 0
         if _shared_limit(body):
-            return "shared", delay
-        return ("http" if isinstance(current, ModelQuotaExceededError) else "429"), delay
+            return DependencyFailureKind.SHARED, delay
+        if isinstance(current, ModelQuotaExceededError):
+            return DependencyFailureKind.HTTP, delay
+        return DependencyFailureKind.RATE_LIMIT, delay
     # Limit 5xx backoff to known statuses. A 504 can leave the upstream outcome unknown.
     if status not in (500, 502, 503):
-        return "http", delay
+        return DependencyFailureKind.HTTP, delay
     if (
         isinstance(detail, dict)
         and detail.get("code") == "deployment_unavailable"
         and detail.get("scope") == "deployment"
     ):
-        return "shared", delay
-    return "5xx", delay
+        return DependencyFailureKind.SHARED, delay
+    return DependencyFailureKind.SERVER_ERROR, delay
 
 
-def classify(error: BaseException) -> tuple[str, float]:
+def classify(error: BaseException) -> tuple[DependencyFailureKind, float]:
     """Inspect typed causes, never a provider message or a normalized unavailable code."""
     import httpx2
     from pydantic_ai.exceptions import ModelHTTPError
@@ -140,19 +153,21 @@ def classify(error: BaseException) -> tuple[str, float]:
         seen.add(id(current))
         # A protected response can be withheld because of a disconnect. Preserve that decision.
         if isinstance(current, (InferencePrivacyError, ssl.SSLError)):
-            return "other", 0
+            return DependencyFailureKind.OTHER, 0
         if isinstance(current, (ModelHTTPError, httpx2.HTTPStatusError)):
             return _status(current)
         if isinstance(current, socket.gaierror):
-            return ("transport" if current.errno == socket.EAI_AGAIN else "other"), 0
+            if current.errno == socket.EAI_AGAIN:
+                return DependencyFailureKind.TRANSPORT, 0
+            return DependencyFailureKind.OTHER, 0
         if isinstance(
             current,
             (ConnectionError, httpx2.ConnectTimeout, httpx2.ReadError, httpx2.WriteError, httpx2.RemoteProtocolError),
         ):
-            return "transport", 0
+            return DependencyFailureKind.TRANSPORT, 0
         connecting |= isinstance(current, httpx2.ConnectError)
         current = current.__cause__ or (current.__context__ if connecting else None)
-    return ("transport" if connecting else "other"), 0
+    return (DependencyFailureKind.TRANSPORT if connecting else DependencyFailureKind.OTHER), 0
 
 
 class Control(Protocol):
@@ -181,7 +196,7 @@ class _WorkerControl:
     async def request(self, op: str, **data: Any) -> dict[str, Any]:
         async with self.lock:
             if self.closed:
-                raise DependencyInterrupted("control")
+                raise DependencyInterrupted(AdmissionDenial.CONTROL_UNAVAILABLE)
             window = _window.get()
             if window is None or window.admission is None:
                 return await self._exchange(op, data)
@@ -203,7 +218,7 @@ class _WorkerControl:
     async def _exchange(self, op: str, data: dict[str, Any]) -> dict[str, Any]:
         encoded = json.dumps({"op": op, **data}, allow_nan=False).encode()
         if len(encoded) > 65536:
-            raise DependencyInterrupted("control")
+            raise DependencyInterrupted(AdmissionDenial.CONTROL_UNAVAILABLE)
         previous = self.channel.gettimeout()
         try:
             self.channel.setblocking(False)
@@ -212,16 +227,22 @@ class _WorkerControl:
                 await asyncio.get_running_loop().sock_sendall(self.channel, frame)
                 (size,) = struct.unpack("!Q", await self._read(8))
                 reply = json.loads(await self._read(size))
+            if "denied" in reply:
+                denied = reply["denied"]
+                reason = (
+                    DependencyFailureKind.DATABASE
+                    if denied == DependencyFailureKind.DATABASE
+                    else AdmissionDenial(denied)
+                )
+                raise DependencyInterrupted(reason, stage=reply.get("stage"), capability=reply.get("capability"))
         except asyncio.CancelledError:
             self.closed = True
             raise
         except (ValueError, EOFError, OSError) as exc:
             self.closed = True
-            raise DependencyInterrupted("control") from exc
+            raise DependencyInterrupted(AdmissionDenial.CONTROL_UNAVAILABLE) from exc
         finally:
             self.channel.settimeout(previous)
-        if "denied" in reply:
-            raise DependencyInterrupted(reply["denied"], stage=reply.get("stage"), capability=reply.get("capability"))
         return reply
 
 
@@ -254,7 +275,7 @@ async def processing_calls(database: object) -> AsyncIterator[None]:
 class _Window:
     admission: asyncio.Lock | None
     identity: str = field(default_factory=lambda: uuid4().hex)
-    results: dict[tuple[str, str], str] = field(default_factory=dict)
+    results: dict[tuple[str, str], CallResult] = field(default_factory=dict)
     epochs: dict[tuple[str, str], int] = field(default_factory=dict)
 
 
@@ -308,12 +329,12 @@ class Permit:
 
             row, _, won = await claim_trial(connection, self.data["key"], self.data["identity"], self.data["duration"])
             if not won:
-                raise DependencyInterrupted("paused", stage=self.stage, capability=self.capability)
+                raise DependencyInterrupted(AdmissionDenial.PAUSED, stage=self.stage, capability=self.capability)
             self.trial = row.identity
         elif time.monotonic() >= self.data["until"]:
-            raise DependencyInterrupted("paused", stage=self.stage, capability=self.capability)
+            raise DependencyInterrupted(AdmissionDenial.PAUSED, stage=self.stage, capability=self.capability)
 
-    async def finish(self, result: str, delay: float = 0) -> None:
+    async def finish(self, result: CallResult, delay: float = 0) -> None:
         if self.control is None or not self.data:
             return
         window = _window.get()
@@ -448,12 +469,12 @@ async def model_call(capability: str, *, batches: int = 1, operation: str = "") 
         if window is not None and not error.requests_sent and error.decision.phase in {"selection", "initial_dispatch"}:
             window.unsent = permit
         else:
-            await permit.finish("other")
+            await permit.finish(DependencyFailureKind.OTHER)
         raise
     except Exception as error:
         result, delay = classify(error)
         await permit.finish(result, delay)
-        if result in {"transport", "429", "5xx", "shared"}:
+        if result in MODEL_INTERRUPTION_KINDS:
             interruption = DependencyInterrupted(result, stage=permit.stage, capability=capability)
             interruption.usage = getattr(error, "usage", None)
             raise interruption from error

@@ -27,6 +27,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.dependency_outcomes import (
+    OBSERVATION_KINDS,
+    CallResult,
+    DependencyFailureKind,
+    ObservationKind,
+)
+
 from .supervision import database_utc_now
 from .tables import ARTIFACT_PROCESSING_LEASES_TABLE as leases
 
@@ -50,7 +57,7 @@ class RecoveryState(BaseModel):
     updated_at: datetime
     observation_id: UUID | None = None
     base_identity: str | None = Field(default=None, pattern=r"^(absent|[0-9a-f-]{36}:[1-9][0-9]*)$")
-    kind: Literal["429", "5xx"] | None = None
+    kind: ObservationKind | None = None
     first_node: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     second_node: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     cooldown_seconds: int | None = Field(default=None, ge=30, le=_MAX_WAIT)
@@ -177,7 +184,7 @@ async def report(
     connection: AsyncConnection,
     key: str,
     *,
-    result: str,
+    result: CallResult | Literal["expire"],
     identity: str,
     observation: str | None = None,
     node: str | None = None,
@@ -199,15 +206,15 @@ async def report(
         if result == "success" and same_round:
             row = await _healthy(connection, row, now)
         elif identity in (row.identity, state.base_identity) or same_round:
-            if result == "shared":
+            if result == DependencyFailureKind.SHARED:
                 row = await _cooldown(connection, row, now, min(_MAX_WAIT, max(30, math.ceil(retry_after))))
-            elif result in ("429", "5xx") and node:
-                row = await _observe(connection, row, now, "429" if result == "429" else "5xx", node)
+            elif result in OBSERVATION_KINDS and node:
+                row = await _observe(connection, row, now, result, node)
     return row, now
 
 
 async def _observe(
-    connection: AsyncConnection, row: RecoveryRow, now: datetime, kind: Literal["429", "5xx"], node: str
+    connection: AsyncConnection, row: RecoveryRow, now: datetime, kind: ObservationKind, node: str
 ) -> RecoveryRow:
     state = row.state
     if state.phase == "healthy":
@@ -240,16 +247,21 @@ async def claim_trial(
 
 
 async def _settle(
-    connection: AsyncConnection, row: RecoveryRow, now: datetime, result: str, retry_after: float
+    connection: AsyncConnection,
+    row: RecoveryRow,
+    now: datetime,
+    result: CallResult | Literal["expire"],
+    retry_after: float,
 ) -> RecoveryRow:
     if result == "success":
         return await _healthy(connection, row, now)
     duration = row.state.cooldown_seconds or 30
-    if result == "shared":
+    if result == DependencyFailureKind.SHARED:
         return await _cooldown(connection, row, now, min(_MAX_WAIT, max(2 * duration, math.ceil(retry_after))))
-    if result in {"429", "5xx", "unused", "transport", "other"}:
-        delay = 3 if result in {"429", "5xx"} else 0
-        return await _cooldown(connection, row, now, duration, until=now + timedelta(seconds=delay))
+    if result in OBSERVATION_KINDS:
+        return await _cooldown(connection, row, now, duration, until=now + timedelta(seconds=3))
+    if result in ("unused", DependencyFailureKind.TRANSPORT, DependencyFailureKind.OTHER):
+        return await _cooldown(connection, row, now, duration, until=now)
     return row
 
 

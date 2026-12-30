@@ -26,6 +26,7 @@ import pytest
 from pydantic import AnyHttpUrl, SecretStr
 from sqlalchemy import event, select, update
 
+from powercontext.builtin.dependency_outcomes import AdmissionDenial, DependencyFailureKind
 from powercontext.builtin.inference import AdmissionDecision, InferenceBudgetExceededError
 from powercontext.builtin.inference.recovery import (
     DependencyInterrupted,
@@ -83,6 +84,28 @@ async def _expire(db, key, *, seconds=90):
         )
 
 
+@pytest.mark.parametrize(
+    ("kind", "stored"),
+    [(DependencyFailureKind.RATE_LIMIT, "429"), (DependencyFailureKind.SERVER_ERROR, "5xx")],
+)
+def test_observation_kind_round_trips_through_lease_json(tmp_path, kind, stored):
+    async def scenario():
+        async with _database(tmp_path) as db, db.transaction() as conn:
+            await report(conn, KEY, identity="absent", result=kind, node="a" * 64)
+            payload = json.loads(await conn.scalar(select(leases.c.recovery_state)))
+            assert payload["kind"] == stored
+            rows, _ = await read_states(conn, (KEY,))
+            assert rows[KEY].state.kind is kind
+
+            # A denied request cannot be evidence for a cluster observation.
+            payload["kind"] = "paused"
+            await conn.execute(update(leases).values(recovery_state=json.dumps(payload)))
+            rows, _ = await read_states(conn, (KEY,))
+            assert KEY not in rows
+
+    asyncio.run(scenario())
+
+
 def test_observation_only_accepts_independent_evidence_from_the_same_round(tmp_path):
     async def scenario():
         async with _database(tmp_path) as db:
@@ -92,18 +115,18 @@ def test_observation_only_accepts_independent_evidence_from_the_same_round(tmp_p
                     row, _ = await report(conn, KEY, identity="absent", result=kind, node=node * 64, **kwargs)
                     return row
 
-                first = await send("5xx", "a")
+                first = await send(DependencyFailureKind.SERVER_ERROR, "a")
                 assert first.state.phase == "observing"
-                assert first == await send("5xx", "a")
-                assert first == await send("429", "b")
+                assert first == await send(DependencyFailureKind.SERVER_ERROR, "a")
+                assert first == await send(DependencyFailureKind.RATE_LIMIT, "b")
                 assert first == await send("success", "c")
-                confirmed = await send("5xx", "b")
+                confirmed = await send(DependencyFailureKind.SERVER_ERROR, "b")
                 assert confirmed.state.second_node and confirmed.expires < first.expires
-                assert confirmed == await send("5xx", "c")
+                assert confirmed == await send(DependencyFailureKind.SERVER_ERROR, "c")
                 assert confirmed == await send("success", "c", observation="stale")
                 healthy = await send("success", "c", observation=str(first.state.observation_id))
                 assert healthy.state.phase == "healthy"
-                assert healthy == await send("5xx", "b")
+                assert healthy == await send(DependencyFailureKind.SERVER_ERROR, "b")
             await _expire(db, KEY, seconds=86401)
             async with db.transaction() as conn:
                 await clean_healthy(conn)
@@ -112,11 +135,23 @@ def test_observation_only_accepts_independent_evidence_from_the_same_round(tmp_p
     asyncio.run(scenario())
 
 
-def test_expired_trials_are_fenced_and_ordinary_failure_preserves_full_cooldown(tmp_path):
+@pytest.mark.parametrize(
+    ("result", "delay"),
+    [
+        (DependencyFailureKind.SERVER_ERROR, 3),
+        (DependencyFailureKind.RATE_LIMIT, 3),
+        (DependencyFailureKind.TRANSPORT, 0),
+        (DependencyFailureKind.OTHER, 0),
+        ("unused", 0),
+    ],
+)
+def test_expired_trials_are_fenced_and_ordinary_failure_preserves_full_cooldown(tmp_path, result, delay):
     async def scenario():
         async with _database(tmp_path) as db:
             async with db.transaction() as conn:
-                state, _ = await report(conn, KEY, identity="absent", result="shared", retry_after=42)
+                state, _ = await report(
+                    conn, KEY, identity="absent", result=DependencyFailureKind.SHARED, retry_after=42
+                )
             await _expire(db, KEY)
 
             async def compete():
@@ -131,14 +166,14 @@ def test_expired_trials_are_fenced_and_ordinary_failure_preserves_full_cooldown(
                 new, _, won = await claim_trial(conn, KEY, old.identity, 5)
                 assert won
                 assert (await report(conn, KEY, identity=old.identity, result="success"))[0] == new
-                cooldown, now = await report(conn, KEY, identity=new.identity, result="5xx")
+                cooldown, now = await report(conn, KEY, identity=new.identity, result=result)
                 assert cooldown.state.cooldown_seconds == 42
-                assert cooldown.expires == now + timedelta(seconds=3)
+                assert cooldown.expires == now + timedelta(seconds=delay)
             await _expire(db, KEY)
             async with db.transaction() as conn:
                 next_trial, _, won = await claim_trial(conn, KEY, cooldown.identity, 5)
                 assert won
-                cooldown, _ = await report(conn, KEY, identity=next_trial.identity, result="shared")
+                cooldown, _ = await report(conn, KEY, identity=next_trial.identity, result=DependencyFailureKind.SHARED)
                 assert cooldown.state.cooldown_seconds == 84
 
     asyncio.run(scenario())
@@ -152,7 +187,7 @@ def test_idle_synchronous_caller_waits_for_regular_refresh_and_one_trial(tmp_pat
             key = control.targets["generation"].key
             assert key and len(key) == 59
             async with db.transaction() as conn:
-                await report(conn, key, identity="absent", result="shared")
+                await report(conn, key, identity="absent", result=DependencyFailureKind.SHARED)
             await _expire(db, key)
             async with processing_calls(db):
                 with pytest.raises(DependencyInterrupted):
@@ -228,7 +263,7 @@ def test_recovery_trial_reaches_the_model_after_a_window_shrinks(tmp_path, monke
             key = control.targets["generation"].key
             assert key is not None
             async with db.transaction() as conn:
-                await report(conn, key, identity="absent", result="shared")
+                await report(conn, key, identity="absent", result=DependencyFailureKind.SHARED)
             await _expire(db, key)
             await control.prime()
             await control.refresh()
@@ -266,7 +301,7 @@ def test_smaller_prefix_obeys_a_local_cooldown_started_by_another_task(tmp_path)
             with pytest.raises(DependencyInterrupted) as failure:
                 async with model_call("generation", operation="profile.generate"):
                     raise exc.ModelHTTPError(503, "fixture")
-            assert failure.value.reason == "5xx"
+            assert failure.value.reason is DependencyFailureKind.SERVER_ERROR
 
     async def scenario():
         async with _database(tmp_path) as db:
@@ -279,7 +314,7 @@ def test_smaller_prefix_obeys_a_local_cooldown_started_by_another_task(tmp_path)
                 with pytest.raises(DependencyInterrupted) as blocked:
                     async with model_call("generation", operation=rejection.operation):
                         pytest.fail("the smaller prefix must not bypass the new cooldown")
-                assert blocked.value.reason == "paused"
+                assert blocked.value.reason is AdmissionDenial.PAUSED
 
     asyncio.run(scenario())
 
@@ -300,7 +335,7 @@ def test_cached_success_and_subthreshold_failures_do_not_touch_leases(tmp_path, 
                     with pytest.raises(DependencyInterrupted) as error:
                         async with model_call("generation"):
                             raise exc.ModelHTTPError(503, "fixture")
-                    assert error.value.reason == "5xx"
+                    assert error.value.reason is DependencyFailureKind.SERVER_ERROR
 
                 for _ in range(3):
                     await fail()
@@ -310,9 +345,10 @@ def test_cached_success_and_subthreshold_failures_do_not_touch_leases(tmp_path, 
                 assert not statements
                 for _ in range(3):
                     await fail()
-                with pytest.raises(DependencyInterrupted):
+                with pytest.raises(DependencyInterrupted) as denied:
                     async with model_call("generation"):
                         pytest.fail("fourth call must be locally paused")
+                assert denied.value.reason is AdmissionDenial.PAUSED
                 async with db.transaction() as conn:
                     row = (await conn.execute(select(leases))).one()
                     assert json.loads(row.recovery_state)["phase"] == "observing"
@@ -321,12 +357,15 @@ def test_cached_success_and_subthreshold_failures_do_not_touch_leases(tmp_path, 
     asyncio.run(scenario())
     from powercontext.server.logging import JsonFormatter, _HumanContextFilter
 
-    record = next(r for r in reversed(caplog.records) if getattr(r, "event", "") == "processing.dependency.interrupted")
+    interruptions = [r for r in caplog.records if getattr(r, "event", "") == "processing.dependency.interrupted"]
+    assert len(interruptions) == 9  # Only the nine real failures, excluding the denied call.
+    record = interruptions[-1]
     assert _HumanContextFilter().filter(record)
     payload = JsonFormatter().format(record)
     for rendered in (record.processing_context, payload):
         assert "generation" in rendered and "retry_delay_seconds" in rendered and "5xx" in rendered
         assert "credential-for-fixture" not in rendered and "shared.test" not in rendered and "dep:v1:" not in rendered
+    assert json.loads(payload)["reason"] == "5xx"
     assert json.loads(payload)["retry_delay_seconds"] >= 30
 
 
@@ -349,11 +388,8 @@ def test_local_cooldown_rejects_before_lease_refresh_but_cannot_authorize_a_tria
                 event.listen(db.engine.sync_engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
                 with pytest.raises(DependencyInterrupted) as rejected:
                     await preflight("probe")
-                assert (rejected.value.reason, rejected.value.capability, rejected.value.stage) == (
-                    "paused",
-                    "generation",
-                    "probe",
-                )
+                assert rejected.value.reason is AdmissionDenial.PAUSED
+                assert (rejected.value.capability, rejected.value.stage) == ("generation", "probe")
                 assert not statements
 
                 # A failed periodic refresh must not mask an already known local interruption.
@@ -362,12 +398,12 @@ def test_local_cooldown_rejects_before_lease_refresh_but_cannot_authorize_a_tria
                 with pytest.raises(DependencyInterrupted) as paused:
                     async with model_call("generation"):
                         pytest.fail("local cooldown must prevent sends")
-                assert paused.value.reason == "paused"
+                assert paused.value.reason is AdmissionDenial.PAUSED
                 monkeypatch.setattr(target.model, "until", 0)
                 with pytest.raises(DependencyInterrupted) as unavailable:
                     async with model_call("generation"):
                         pytest.fail("expired local cooldown cannot bypass a broken Lease")
-                assert unavailable.value.reason == "control"
+                assert unavailable.value.reason is AdmissionDenial.CONTROL_UNAVAILABLE
 
     asyncio.run(scenario())
 
@@ -378,7 +414,7 @@ def test_malformed_record_neither_allows_sends_nor_overwrites_other_rows(tmp_pat
             db.processing_recovery = control = _controller(db)
             key = control.targets["generation"].key
             async with db.transaction() as conn:
-                await report(conn, key, identity="absent", result="shared")
+                await report(conn, key, identity="absent", result=DependencyFailureKind.SHARED)
                 await conn.execute(update(leases).values(recovery_state='{"v":2}'))
                 rows, _ = await read_states(conn, (key, KEY))
                 assert key not in rows and rows[KEY].state.phase == "healthy"
@@ -400,18 +436,26 @@ def test_only_attributable_provider_failures_are_deferred():
     exc = pytest.importorskip("pydantic_ai.exceptions")
     httpx2 = pytest.importorskip("httpx2")
     assert classify(exc.ModelHTTPError(429, "fixture", retry_after=float("inf"))) == ("429", 0)
-    assert classify(exc.ModelHTTPError(429, "fixture", retry_after=4000)) == ("429", 1800)
-    assert classify(exc.ModelHTTPError(429, "fixture", body={"code": "insufficient_quota"}))[0] == "http"
-    assert classify(exc.ModelHTTPError(504, "fixture"))[0] == "http"
-    assert classify(exc.ModelHTTPError(503, "fixture", body={"code": "model_unavailable"}))[0] == "5xx"
+    kind, delay = classify(exc.ModelHTTPError(429, "fixture", retry_after=4000))
+    assert kind is DependencyFailureKind.RATE_LIMIT and delay == 1800
+    assert (
+        classify(exc.ModelHTTPError(429, "fixture", body={"code": "insufficient_quota"}))[0]
+        is DependencyFailureKind.HTTP
+    )
+    assert classify(exc.ModelHTTPError(504, "fixture"))[0] is DependencyFailureKind.HTTP
+    assert (
+        classify(exc.ModelHTTPError(503, "fixture", body={"code": "model_unavailable"}))[0]
+        is DependencyFailureKind.SERVER_ERROR
+    )
     assert (
         classify(exc.ModelHTTPError(503, "fixture", body={"code": "deployment_unavailable", "scope": "deployment"}))[0]
-        == "shared"
+        is DependencyFailureKind.SHARED
     )
-    assert classify(TimeoutError())[0] == "other"
-    assert classify(httpx2.ReadTimeout("read"))[0] == "other"
-    assert classify(socket.gaierror(socket.EAI_AGAIN, "temporary"))[0] == "transport"
-    assert classify(httpx2.ConnectTimeout("connect"))[0] == "transport"
+    assert classify(RuntimeError("503 Service Unavailable"))[0] is DependencyFailureKind.OTHER
+    assert classify(TimeoutError())[0] is DependencyFailureKind.OTHER
+    assert classify(httpx2.ReadTimeout("read"))[0] is DependencyFailureKind.OTHER
+    assert classify(socket.gaierror(socket.EAI_AGAIN, "temporary"))[0] is DependencyFailureKind.TRANSPORT
+    assert classify(httpx2.ConnectTimeout("connect"))[0] is DependencyFailureKind.TRANSPORT
 
 
 def test_business_failures_with_cyclic_causes_are_not_connection_failures():
@@ -455,7 +499,7 @@ def test_failed_trial_settlement_keeps_business_result_and_blocks_replay(tmp_pat
             db.processing_recovery = control = _controller(db)
             key = control.targets["generation"].key
             async with db.transaction() as conn:
-                await report(conn, key, identity="absent", result="shared")
+                await report(conn, key, identity="absent", result=DependencyFailureKind.SHARED)
             await _expire(db, key)
             async with processing_calls(db):
                 with pytest.raises(DependencyInterrupted):
@@ -532,7 +576,7 @@ def test_shared_cooldown_follows_the_effective_provider_account(tmp_path, monkey
                         raise exc.ModelHTTPError(
                             503, "fixture", body={"code": "deployment_unavailable", "scope": "deployment"}
                         )
-                assert failed.value.reason == "shared"
+                assert failed.value.reason is DependencyFailureKind.SHARED
 
             monkeypatch.setenv(variable, "account-b")
             db.processing_recovery = controller()
@@ -544,7 +588,7 @@ def test_shared_cooldown_follows_the_effective_provider_account(tmp_path, monkey
                 with pytest.raises(DependencyInterrupted) as blocked:
                     async with model_call("generation"):
                         pytest.fail("the explicitly selected account is still cooling down")
-                assert blocked.value.reason == "paused"
+                assert blocked.value.reason is AdmissionDenial.PAUSED
 
     asyncio.run(scenario())
 
@@ -580,7 +624,9 @@ def test_restarting_reporter_keeps_its_wait_without_blocking_a_healthy_peer(tmp_
             monkeypatch.setattr(socket, "gethostname", lambda: "reporter")
             original = _controller(db).targets["generation"]
             async with db.transaction() as conn:
-                await report(conn, original.key, identity="absent", result="5xx", node=original.node)
+                await report(
+                    conn, original.key, identity="absent", result=DependencyFailureKind.SERVER_ERROR, node=original.node
+                )
             db.processing_recovery = restarted = _controller(db)
             await restarted.prime()
             assert restarted.blocked("memory", local=True, capability="generation", stage="global")

@@ -89,6 +89,7 @@ from powercontext.builtin.artifacts.topic_memory.relatedness import (
     topic_memory_vector_centroid,
 )
 from powercontext.builtin.artifacts.topic_memory.search import bounded_topic_memory_query
+from powercontext.builtin.dependency_outcomes import DependencyFailureKind
 from powercontext.builtin.inference import (
     EmbeddingModel,
     EmbeddingVector,
@@ -649,7 +650,7 @@ class TopicMemoryProcessor:
         except Exception as error:
             if not is_database_interruption(error):
                 raise
-            interrupted = DependencyInterrupted("database")
+            interrupted = DependencyInterrupted(DependencyFailureKind.DATABASE)
             # Even the very first reservation may have committed before the
             # connection dropped. The supervisor settles only a matching row.
             interrupted.attempt_id = budget.attempt_id

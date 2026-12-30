@@ -36,6 +36,14 @@ from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 
 from powercontext._logging import log_safely
+from powercontext.builtin.dependency_outcomes import (
+    MODEL_INTERRUPTION_KINDS,
+    OBSERVATION_KINDS,
+    AdmissionDenial,
+    CallResult,
+    DependencyFailureKind,
+    ObservationKind,
+)
 from powercontext.builtin.inference.recovery import DependencyInterrupted
 from powercontext.builtin.persistence.dependency_recovery import (
     RecoveryRow,
@@ -52,6 +60,8 @@ if TYPE_CHECKING:
     from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
 
 _LOG = logging.getLogger(__name__)
+# An HTTP response, even an error, establishes that the network path worked.
+_PATH_RESPONSES = frozenset({"success", DependencyFailureKind.HTTP, DependencyFailureKind.SHARED, *OBSERVATION_KINDS})
 
 
 def _identity_headers(headers: dict[str, str], provider: str, loopback: bool) -> dict[str, str] | None:
@@ -121,7 +131,7 @@ def _key(config: InferenceConfig, capability: str, hostname: str) -> str | None:
 class _Gate:
     """Counters are per instance and target. Only the current owner can resolve an open gate."""
 
-    kind: str = ""
+    kind: ObservationKind | None = None
     count: int = 0
     last: float = 0
     until: float = 0
@@ -145,7 +155,8 @@ class _Gate:
     def clear(self) -> None:
         self.epoch += int(bool(self.delay))
         self.delay = self.background_until = 0
-        self.kind = self.owner = ""
+        self.kind = None
+        self.owner = ""
         self.count = 0
 
     def network_failure(self, now: float) -> None:
@@ -154,10 +165,10 @@ class _Gate:
         self.owner = ""
         self.epoch += 1
 
-    def outcome(self, result: str, now: float, interval: float, *, force: bool = False) -> bool:
+    def outcome(self, result: CallResult, now: float, interval: float, *, force: bool = False) -> bool:
         if result == "success":
             self.clear()
-        elif result in ("429", "5xx"):
+        elif result in OBSERVATION_KINDS:
             self.count = self.count + 1 if self.kind == result and now - self.last < 86400 else 1
             self.kind, self.last = result, now
             self.background_until = now + interval
@@ -169,7 +180,7 @@ class _Gate:
                 return self.count >= 3
         elif self.owner and result != "unknown":
             self.owner = ""
-            if result not in {"unused", "shared"}:
+            if result not in ("unused", DependencyFailureKind.SHARED):
                 self.background_until = now + interval
         return False
 
@@ -265,7 +276,7 @@ class _Call:
                 )
             )
         ):
-            raise DependencyInterrupted("paused", stage=self.stage, capability=target.capability)
+            raise DependencyInterrupted(AdmissionDenial.PAUSED, stage=self.stage, capability=target.capability)
 
 
 class RecoveryController:
@@ -407,7 +418,7 @@ class RecoveryController:
     async def _ensure(self, target: _Target) -> None:
         db = self.database
         if not await db.processing_backoff.ready(db):
-            raise DependencyInterrupted("database")
+            raise DependencyInterrupted(DependencyFailureKind.DATABASE)
         if not target.key:
             return
 
@@ -424,7 +435,7 @@ class RecoveryController:
             if not valid() and not target.paused() and not target.refresh_failed:
                 await self._read([target], regular=False)
         if not valid():
-            raise DependencyInterrupted("control")
+            raise DependencyInterrupted(AdmissionDenial.CONTROL_UNAVAILABLE)
 
     async def _write(self, target: _Target, **data: Any) -> None:
         if not target.key:
@@ -454,8 +465,11 @@ class RecoveryController:
 
     async def request(self, op: str, **data: Any) -> dict[str, Any]:
         if op not in ("prepare", "check", "stage", "verify", "finish"):
-            raise DependencyInterrupted("control")
+            raise DependencyInterrupted(AdmissionDenial.CONTROL_UNAVAILABLE)
         try:
+            # The child sends JSON, while in-process callers pass enum members directly.
+            if op in ("finish", "stage") and data["result"] not in ("success", "unused", "unknown"):
+                data["result"] = DependencyFailureKind(data["result"])
             if op == "finish":
                 await self._finish(**data)
                 return {}
@@ -472,7 +486,9 @@ class RecoveryController:
             raise
         except Exception as exc:
             self._failure(exc)
-            raise DependencyInterrupted("database" if is_database_interruption(exc) else "control") from exc
+            raise DependencyInterrupted(
+                DependencyFailureKind.DATABASE if is_database_interruption(exc) else AdmissionDenial.CONTROL_UNAVAILABLE
+            ) from exc
 
     async def _prepare(
         self,
@@ -490,12 +506,12 @@ class RecoveryController:
         if backoff.blocked or (target.key and not target.fresh(now, backoff.revision)):
             # Local cooldown can deny even when the Lease is stale. Keep the periodic poll active.
             if target.blocked(now, local=True, stage=stage, background=background, window=window or ""):
-                raise DependencyInterrupted("paused", stage=stage, capability=target.capability)
+                raise DependencyInterrupted(AdmissionDenial.PAUSED, stage=stage, capability=target.capability)
             await self._ensure(target)
             now = time.monotonic()
         # Another call may have closed a gate while we waited for the shared state.
         if target.blocked(now, local=True, stage=stage, background=background, window=window or ""):
-            raise DependencyInterrupted("paused", stage=stage, capability=target.capability)
+            raise DependencyInterrupted(AdmissionDenial.PAUSED, stage=stage, capability=target.capability)
         if check:
             return {}
         duration = target.timeout * batches
@@ -537,13 +553,13 @@ class RecoveryController:
     async def _verify(self, token: str, trial: str | None, batches: int) -> dict[str, Any]:
         call = self.calls.get(token)
         if call is None or call.expires <= time.monotonic() or self.database.processing_backoff.blocked:
-            raise DependencyInterrupted("paused")
+            raise DependencyInterrupted(AdmissionDenial.PAUSED)
         target = call.target
         if not call.cluster:
             await self._ensure(target)
             call.check_local(token)
             if target.paused():
-                raise DependencyInterrupted("paused", stage=call.stage, capability=target.capability)
+                raise DependencyInterrupted(AdmissionDenial.PAUSED, stage=call.stage, capability=target.capability)
             return {}
         return await self._verify_trial(call, token, trial, batches)
 
@@ -551,21 +567,21 @@ class RecoveryController:
         target = call.target
         key = target.key
         if not key or target.competing != token:
-            raise DependencyInterrupted("paused")
+            raise DependencyInterrupted(AdmissionDenial.PAUSED)
         async with self.lock, asyncio.timeout(2):
             if not trial:
                 if call.stage:
-                    raise DependencyInterrupted("paused")
+                    raise DependencyInterrupted(AdmissionDenial.PAUSED)
                 async with self.database.transaction() as connection:
                     row, now, won = await claim_trial(connection, key, call.identity, call.duration)
                 target.update(row, now, time.monotonic())
                 if not won:
-                    raise DependencyInterrupted("paused", capability=target.capability)
+                    raise DependencyInterrupted(AdmissionDenial.PAUSED, capability=target.capability)
                 trial = row.identity
             await self._read([target], regular=False)
             row = target.row
             if target.refresh_failed or not row or row.identity != trial or row.state.phase != "trial":
-                raise DependencyInterrupted("paused")
+                raise DependencyInterrupted(AdmissionDenial.PAUSED)
             call.identity = trial
             try:
                 call.check_local(token)
@@ -574,17 +590,17 @@ class RecoveryController:
                 raise
             if target.trial_until < time.monotonic() + target.timeout * batches + 60:
                 await self._write(target, result="unused", identity=trial)
-                raise DependencyInterrupted("paused", stage=call.stage, capability=target.capability)
+                raise DependencyInterrupted(AdmissionDenial.PAUSED, stage=call.stage, capability=target.capability)
             return {"trial": trial}
 
-    def _stage(self, capability: str, stage: str, window: str, result: str, epoch: int) -> None:
+    def _stage(self, capability: str, stage: str, window: str, result: CallResult, epoch: int) -> None:
         gate = self.targets[capability].stages[stage]
         now = time.monotonic()
         if epoch != gate.epoch or (gate.delay and (gate.owner != window or gate.expires <= now)):
             return
         gate.outcome(result, now, self.interval)
 
-    async def _finish(self, token: str, trial: str | None, result: str, retry_after: float) -> None:
+    async def _finish(self, token: str, trial: str | None, result: CallResult, retry_after: float) -> None:
         call = self.calls.pop(token, None)
         now = time.monotonic()
         if not call:
@@ -596,7 +612,9 @@ class RecoveryController:
             return
         notify = self._record_local(call, token, result, retry_after, now, trial)
         counter = result == "success" and call.observation
-        if not target.key or not (trial or (notify and target.node) or result == "shared" or counter):
+        if not target.key or not (
+            trial or (notify and target.node) or result == DependencyFailureKind.SHARED or counter
+        ):
             return
         if call.cluster and not trial:
             return
@@ -605,36 +623,38 @@ class RecoveryController:
                 return
             await self._write(
                 target,
-                result="other" if result == "http" else result,
+                result=DependencyFailureKind.OTHER if result == DependencyFailureKind.HTTP else result,
                 identity=trial or call.identity,
                 observation=call.observation,
                 retry_after=retry_after,
             )
 
     def _record_local(
-        self, call: _Call, token: str, result: str, retry_after: float, now: float, trial: str | None
+        self, call: _Call, token: str, result: CallResult, retry_after: float, now: float, trial: str | None
     ) -> bool:
         target = call.target
         path, model = target.path, target.model
-        if result == "429" and (call.model_epoch == model.epoch or (model.delay and not model.owner)):
+        if result == DependencyFailureKind.RATE_LIMIT and (
+            call.model_epoch == model.epoch or (model.delay and not model.owner)
+        ):
             # Concurrent Retry-After hints extend the current wait, never a later, resolved trial.
             model.until = max(model.until, now + min(1800, max(self.interval, retry_after)))
         if path.epoch == call.path_epoch:
-            if result == "transport":
+            if result == DependencyFailureKind.TRANSPORT:
                 path.network_failure(now)
-            elif result in {"http", "success", "shared", "429", "5xx"}:
+            elif result in _PATH_RESPONSES:
                 path.clear()
             elif path.owner == token and result != "unknown":
                 path.owner = ""
         notify = False
         if model.epoch == call.model_epoch:
-            if result == "shared" and target.key is None:
+            if result == DependencyFailureKind.SHARED and target.key is None:
                 # Without a stable deployment identity no cluster row can protect this node.
-                model.outcome("429", now, self.interval, force=True)
+                model.outcome(DependencyFailureKind.RATE_LIMIT, now, self.interval, force=True)
                 model.until = max(model.until, now + min(1800, retry_after))
             else:
                 notify = model.outcome(result, now, self.interval, force=bool(trial))
-        if result in ("transport", "429", "5xx", "shared"):
+        if result in MODEL_INTERRUPTION_KINDS:
             log_safely(
                 _LOG,
                 logging.WARNING,
