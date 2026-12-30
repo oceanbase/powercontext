@@ -173,6 +173,16 @@ impl Gateway {
         capture_delay: Duration,
         route: Route,
     ) -> Self {
+        Self::start_with_env(early_release, enforcing, capture_delay, route, &[]).await
+    }
+
+    async fn start_with_env(
+        early_release: bool,
+        enforcing: bool,
+        capture_delay: Duration,
+        route: Route,
+        env: &[(&str, &str)],
+    ) -> Self {
         let follow_up_on_bound_target = route == Route::CoreBound;
         let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let provider_url = format!(
@@ -297,6 +307,7 @@ impl Gateway {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
         command
             .env_clear()
+            .envs(env.iter().copied())
             .env("PC_GATEWAY_CORE_BASE", &core_base)
             .env(
                 "PC_GATEWAY_UPSTREAM_URL_CHAT",
@@ -786,4 +797,26 @@ async fn a_provider_error_is_returned_whole_even_when_early_release_is_permitted
     assert_eq!(gateway.release_checks(), 1);
     assert_eq!(gateway.captures(), 0);
     assert_eq!(gateway.call().await["early_release"], false);
+}
+
+#[tokio::test]
+async fn upstream_timeout_applies_to_a_stalled_body_before_managed_release() {
+    let gateway = Gateway::start_with_env(
+        false,
+        true,
+        Duration::ZERO,
+        Route::Legacy,
+        &[
+            ("PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS", "1"),
+            ("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", "30"),
+        ],
+    )
+    .await;
+    let turn = gateway.turn();
+    gateway.provide([Step::Head(200, "text/event-stream"), Step::Chunk(ROLE)]);
+    let response = turn.await.unwrap();
+    assert_eq!(response.status(), 502);
+    assert_eq!(gateway.release_checks(), 0);
+    assert_eq!(gateway.captures(), 0);
+    assert_eq!(gateway.sent.lock().unwrap().len(), 1);
 }
