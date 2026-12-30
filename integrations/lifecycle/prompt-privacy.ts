@@ -31,24 +31,25 @@ const PRE_NATURAL_PATTERNS = [
   // A key name may carry any prefix, as in OPENAI_API_KEY, X-Api-Key, --password, or dbPassword, but must end with the
   // marker, so max_tokens and password_min_length stay ordinary. Markdown emphasis or code around the name, as in
   // **Password:** or `DB_PASSWORD`:, is part of it. Tokenizer special tokens such as pad_token are configuration. A
-  // scheme word belongs to the value that follows it. Full-width : and = are accepted and CJK punctuation ends unquoted
-  // values without blocking non-ASCII/CJK characters inside explicitly assigned passwords.
-  /(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\] \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]+)/giu,
+  // scheme word belongs to the value that follows it. ASCII ':' / '=' assignments preserve non-ASCII/CJK characters
+  // inside explicitly assigned passwords.
+  /(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\] \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]+)/giu,
+  // Full-width '：' / '＝' assignments stop unquoted values at the first CJK ideograph so Chinese prose stays intact.
+  /(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[\uff1a\uff1d]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\])'"` \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu,
   /(?<![\w-])bearer[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[A-Za-z0-9._~+/=-]{8,}(?![\w-])/giu,
 ] as const
 
-// Natural-language Chinese and English credential markers; the captured value is validated before redaction.
+// Natural-language Chinese and specific English credential markers; the captured value is validated before redaction.
 const NATURAL_LANGUAGE_PATTERNS = [
-  /(?:\u5bc6\u94a5|\u79d8\u94a5|\u63a5\u5165\u4e32|\u5bc6\u7801|\u53e3\u4ee4|\u4ee4\u724c|\u79c1\u94a5|\u6388\u6743\u7801|(?:\u51ed\u8bc1|\u51ed\u636e)(?:\u7f16\u53f7|\u53f7|\u7801|\u503c)?)(?:[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d][ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\u662f|\u4e3a)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?("[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\])'"` \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu,
-  /(?<![\w-])["'`*]*(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|key|token|secret|password|passwd|passphrase|credential)\b["'`*]*(?:[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d][ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\u662f|\u4e3a)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+(?:is|equals)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?("[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\])'"` \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu,
+  /(?:\u5bc6\u94a5|\u79d8\u94a5|\u63a5\u5165\u4e32|\u5bc6\u7801|\u53e3\u4ee4|\u4ee4\u724c|\u79c1\u94a5|\u6388\u6743\u7801)(?:[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d][ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\u662f|\u4e3a)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?("[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\])'"` \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu,
+  /(?<![\w-])["'`*]*(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|token|secret|password|passwd|passphrase)\b["'`*]*(?:[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d][ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\u662f|\u4e3a)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+(?:is|equals)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?("[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\])'"` \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu,
 ] as const
 
-const VENDOR_INSENSITIVE_PATTERN = /(?<![\w-])(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{10,}|gl(?:oas|rt|dt)-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{8,}|xapp-\d+-[A-Za-z0-9-]{10,}|tp-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{15,}|tp-[A-Za-z0-9_]{16,}|gsk_[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9_]{16,}|pplx-[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|dckr_pat_[A-Za-z0-9_-]{16,}|r8_[A-Za-z0-9]{20,})(?![\w-])/giu
+const VENDOR_INSENSITIVE_PATTERN = /(?<![\w-])(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{10,}|gl(?:oas|rt|dt)-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{8,}|xapp-\d+-[A-Za-z0-9-]{10,}|gsk_[A-Za-z0-9_-]{16,}|pplx-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{16,}|dckr_pat_[A-Za-z0-9_-]{16,}|r8_[A-Za-z0-9]{20,})(?![\w-])/giu
 
-// Case-sensitive vendor prefixes and JWT tokens so ordinary lowercase prose cannot false-positive.
-const VENDOR_SENSITIVE_PATTERN = /(?<![\w-])(?:AIza[A-Za-z0-9_-]{30,}|(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}|LTAI[A-Za-z0-9]{16,24}|AKLT[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{6,}\.ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})(?![\w-])/gu
-
-const MULTISEGMENT_CANDIDATE_PATTERN = /(?<![A-Za-z0-9_/-])[A-Za-z][A-Za-z0-9]{1,15}(?:(?:_[A-Za-z0-9]{16,}){2,}|(?:-[A-Za-z0-9]{16,}){2,})(?![A-Za-z0-9_-])/gu
+// Case-sensitive vendor prefixes and JWT tokens so ordinary prose/env flags (e.g. HF_HUB_*, TP-Link-*, pypi-release-*)
+// cannot false-positive.
+const VENDOR_SENSITIVE_PATTERN = /(?<![\w-])(?:AIza[A-Za-z0-9_-]{30,}|(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}|LTAI[A-Za-z0-9]{16,24}|AKLT[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{6,}\.ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|tp-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{15,}|hf_[A-Za-z0-9]{16,}|xai-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}|pypi-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,})(?![\w-])/gu
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const SETTING_EXACT_PATTERN = /^(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')$/iu
@@ -58,12 +59,11 @@ const HAS_DIGIT_PATTERN = /\d/u
 const HAS_LETTER_PATTERN = /[A-Za-z]/u
 const HAS_UPPER_PATTERN = /[A-Z]/u
 const HAS_LOWER_PATTERN = /[a-z]/u
-const ORDINARY_SNAKE_PATTERN = /^(?:[a-z]+(?:_(?:[a-z]+(?:\d{1,4})?|v?\d{1,4}))+|[A-Z]+(?:_(?:[A-Z]+(?:\d{1,4})?|V?\d{1,4}))+)$/u
-const ORDINARY_CAMEL_PATTERN = /^(?:[A-Z]{2,}(?=[A-Z][a-z]|[Vv]?\d{1,4}$|$)|[A-Z]?[a-z]+)+(?:[Vv]?\d{1,4})?$/u
+const WORD_SPLIT_PATTERN = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/gu
+const SNAKE_SEGMENT_PATTERN = /^[a-z]+\d{0,4}$|^[A-Z]+\d{0,4}$|^[Vv]\d{1,4}$|^\d{1,4}$/u
 const HAS_WORD_LOWER_PATTERN = /[a-z]{3,}/u
 const RAPID_ALTERNATING_CASE_PATTERN = /(?:[A-Z][a-z]){3,}/u
-const BARE_KEY_MATCH_PATTERN = /^["'`*]*key\b/iu
-const SCHEMA_KEY_MODIFIER_PREFIX_PATTERN = /(?<![\w-])(?:primary|foreign|partition|sort|shard|sharding|clustering|composite|candidate|surrogate|natural|unique|index|join|hash|range|distribution|bucket|cache|routing|lookup|secondary|alternate)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff_-]+$/iu
+const ONLY_ALPHA_NUM_PATTERN = /^[A-Za-z0-9]+$/u
 
 const OBVIOUSLY_FAKE_MARKERS = [
   'fake',
@@ -109,20 +109,29 @@ function isObviouslyFake(value: string): boolean {
 }
 
 function isOrdinaryIdentifier(value: string): boolean {
-  if (ORDINARY_SNAKE_PATTERN.test(value)) return true
-  return (
-    ORDINARY_CAMEL_PATTERN.test(value) &&
-    HAS_WORD_LOWER_PATTERN.test(value) &&
-    !RAPID_ALTERNATING_CASE_PATTERN.test(value)
-  )
-}
-
-function isSchemaKeyDescription(matchText: string, prefix: string): boolean {
-  return BARE_KEY_MATCH_PATTERN.test(matchText) && SCHEMA_KEY_MODIFIER_PREFIX_PATTERN.test(prefix)
+  if (value.includes('_')) {
+    const parts = value.split('_')
+    if (parts.length < 2 || !parts.every(Boolean) || !/^[A-Za-z]+$/u.test(parts[0])) return false
+    const sameCase = parts.every((p) => p === p.toLowerCase()) || parts.every((p) => p === p.toUpperCase())
+    return sameCase && parts.every((p) => SNAKE_SEGMENT_PATTERN.test(p))
+  }
+  if (!ONLY_ALPHA_NUM_PATTERN.test(value)) return false
+  if (!HAS_WORD_LOWER_PATTERN.test(value) || RAPID_ALTERNATING_CASE_PATTERN.test(value)) return false
+  const tokens = value.match(WORD_SPLIT_PATTERN)
+  if (!tokens || tokens.length === 0) return false
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    const token = tokens[i]
+    if (/^\d+$/u.test(token)) return false
+    if (i > 0 && token.length === 1 && token.toLowerCase() === 'v' && /^\d+$/u.test(tokens[i + 1])) {
+      return i === tokens.length - 2 && tokens[i + 1].length <= 4
+    }
+  }
+  const last = tokens[tokens.length - 1]
+  return !/^\d+$/u.test(last) || last.length <= 4
 }
 
 function isNaturalLanguageSecretValue(rawValue: string): boolean {
-  let value = rawValue.trim()
+  let value = rawValue
   if (value.length >= 2 && value[0] === value[value.length - 1] && (value[0] === '"' || value[0] === "'" || value[0] === '`')) {
     value = value.slice(1, -1)
   }
@@ -141,24 +150,8 @@ function isNaturalLanguageSecretValue(rawValue: string): boolean {
   )
 }
 
-function isHighEntropyMultisegmentKey(token: string): boolean {
-  if (token.length < 40 || isObviouslyFake(token)) return false
-  const separator = token.includes('_') ? '_' : '-'
-  const segments = token.split(separator).slice(1)
-  if (segments.length < 2) return false
-  const payload = segments.join('')
-  if (!HAS_DIGIT_PATTERN.test(payload) || !HAS_LETTER_PATTERN.test(payload)) return false
-  if (shannonEntropy(payload) < 3.3) return false
-  return segments.some((segment) => shannonEntropy(segment) >= 3.3)
-}
-
-function replaceNaturalLanguageMatch(match: string, value: string, offset: number, fullText: string): string {
-  if (isSchemaKeyDescription(match, fullText.slice(0, offset))) return match
+function replaceNaturalLanguageMatch(match: string, value: string): string {
   return isNaturalLanguageSecretValue(value) ? '[REDACTED]' : match
-}
-
-function replaceMultisegmentMatch(token: string): string {
-  return isHighEntropyMultisegmentKey(token) ? '[REDACTED]' : token
 }
 
 /** Return text with recognized credential-shaped values replaced. */
@@ -170,8 +163,7 @@ export function scrubSecrets(text: string, authorization?: string): string {
     scrubbed = scrubbed.replace(pattern, replaceNaturalLanguageMatch)
   }
   scrubbed = scrubbed.replace(VENDOR_INSENSITIVE_PATTERN, '[REDACTED]')
-  scrubbed = scrubbed.replace(VENDOR_SENSITIVE_PATTERN, '[REDACTED]')
-  return scrubbed.replace(MULTISEGMENT_CANDIDATE_PATTERN, replaceMultisegmentMatch)
+  return scrubbed.replace(VENDOR_SENSITIVE_PATTERN, '[REDACTED]')
 }
 
 /** Detect secrets without rejecting ordinary words that merely contain a marker. */

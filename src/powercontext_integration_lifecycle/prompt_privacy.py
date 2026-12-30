@@ -43,15 +43,19 @@ _NOT_A_SETTING = rf"""(?!{_GAP}{_SETTING}(?:[\s,;)\]}}`'"{_SPACES}{_CJK_PUNCTUAT
 # Cookie: ${THEME} sid=…, or a setting followed by an indented line, keeps the whole header.
 _NOT_A_HEADER_SETTING = rf"""(?![ \t]*{_SETTING}[`")'\]}}]*[,.;]?[{_SPACES}]*(?:$|\r?\n(?![ \t])))"""
 _UNQUOTED_VALUE = rf"""[^\s,;}}\]{_SPACES}{_CJK_PUNCTUATION}]+"""
-_NATURAL_VALUE = rf"""(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}}\])'"`{_SPACES}{_CJK_DELIMITERS}]+)"""
-# Chinese credential markers: 密钥, 秘钥, 接入串, 密码, 口令, 令牌, 私钥, 授权码, 凭证[编号|号|码|值], 凭据[编号|号|码|值].
-_CJK_MARKERS = (
-    r"(?:\u5bc6\u94a5|\u79d8\u94a5|\u63a5\u5165\u4e32|\u5bc6\u7801|\u53e3\u4ee4|\u4ee4\u724c"
-    r"|\u79c1\u94a5|\u6388\u6743\u7801|(?:\u51ed\u8bc1|\u51ed\u636e)(?:\u7f16\u53f7|\u53f7|\u7801|\u503c)?)"
+_FULLWIDTH_UNQUOTED_VALUE = rf"""[^\s,;}}\])'"`{_SPACES}{_CJK_DELIMITERS}]+"""
+_NATURAL_VALUE = rf"""(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|{_FULLWIDTH_UNQUOTED_VALUE})"""
+_ASSIGNMENT_NAME = (
+    r"""(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key"""
+    r"""|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password"""
+    r"""|passwd|passphrase|token|authorization|cookie)\b["'`*]*"""
 )
+_ASSIGNMENT_VALUE_PREFIX = rf"""\**{_NOT_A_SETTING}{_GAP}(?:(?:bearer|basic)[{_SPACES}]+)?"""
+# Chinese credential markers: 密钥, 秘钥, 接入串, 密码, 口令, 令牌, 私钥, 授权码.
+_CJK_MARKERS = r"(?:\u5bc6\u94a5|\u79d8\u94a5|\u63a5\u5165\u4e32|\u5bc6\u7801|\u53e3\u4ee4|\u4ee4\u724c|\u79c1\u94a5|\u6388\u6743\u7801)"
 _ENGLISH_NATURAL_MARKERS = (
     r"(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?"
-    r"|private[_ -]?key|key|token|secret|password|passwd|passphrase|credential)"
+    r"|private[_ -]?key|token|secret|password|passwd|passphrase)"
 )
 
 # Applied in order, like the TypeScript source, so an earlier rule consumes the whole of what a later one would cut.
@@ -63,14 +67,11 @@ _PRE_NATURAL_PATTERNS = tuple(
         # Proxy-, Set-, or X-Forwarded-, or the CGI form HTTP_, names another header of the same kind.
         r"""(?<![\w-])["']?(?:HTTP(?:_[A-Za-z0-9]+)*_|(?:[A-Za-z0-9]+-)*)(?:authorization|cookie)\b["'`*]*"""
         rf"[ \t]*[:=]\**{_NOT_A_HEADER_SETTING}[ \t]*[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*",
-        # A key name may carry any prefix, as in OPENAI_API_KEY, X-Api-Key, --password, or dbPassword, but must end
-        # with the marker, so max_tokens and password_min_length stay ordinary. Markdown emphasis or code around
-        # the name, as in **Password:** or `DB_PASSWORD`:, is part of it. Tokenizer special tokens such as pad_token
-        # are configuration. A scheme word belongs to the value that follows it.
-        r"""(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key"""
-        r"""|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password"""
-        rf"""|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s{_SPACES}]*[:=\uff1a\uff1d]\**{_NOT_A_SETTING}{_GAP}"""
-        rf"""(?:(?:bearer|basic)[{_SPACES}]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|{_UNQUOTED_VALUE})""",
+        # ASCII ':' / '=' assignments allow non-ASCII/CJK characters inside explicitly assigned passwords.
+        rf"""{_ASSIGNMENT_NAME}[\s{_SPACES}]*[:=]{_ASSIGNMENT_VALUE_PREFIX}"""
+        rf"""(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|{_UNQUOTED_VALUE})""",
+        # Full-width '：' / '＝' assignments stop unquoted values at the first CJK ideograph so Chinese prose stays intact.
+        rf"""{_ASSIGNMENT_NAME}[\s{_SPACES}]*[\uff1a\uff1d]{_ASSIGNMENT_VALUE_PREFIX}{_NATURAL_VALUE}""",
         rf"(?<![\w-])bearer[\s{_SPACES}]+[A-Za-z0-9._~+/=-]{{8,}}(?![\w-])",
     )
 )
@@ -81,7 +82,7 @@ _NATURAL_LANGUAGE_PATTERNS = tuple(
         # Chinese markers followed by ASCII/full-width punctuation, 是/为, or horizontal whitespace.
         rf"""{_CJK_MARKERS}(?:[{_SPACES}]*[:=\uff1a\uff1d][{_SPACES}]*|[{_SPACES}]*(?:\u662f|\u4e3a)[{_SPACES}]*[:=\uff1a\uff1d]?[{_SPACES}]*|[{_SPACES}]+)"""
         rf"""(?:(?:bearer|basic)[{_SPACES}]+)?(?P<value>{_NATURAL_VALUE})""",
-        # English natural-language markers (including bare `key`, `token`, `secret`) with :, =, full-width colon/equals, 是, 为, or `is`.
+        # Specific English credential markers with :, =, full-width colon/equals, 是, 为, or `is`.
         rf"""(?<![\w-])["'`*]*{_ENGLISH_NATURAL_MARKERS}\b["'`*]*"""
         rf"""(?:[{_SPACES}]*[:=\uff1a\uff1d][{_SPACES}]*|[{_SPACES}]*(?:\u662f|\u4e3a)[{_SPACES}]*[:=\uff1a\uff1d]?[{_SPACES}]*|[{_SPACES}]+(?:is|equals)[{_SPACES}]+)"""
         rf"""(?:(?:bearer|basic)[{_SPACES}]+)?(?P<value>{_NATURAL_VALUE})""",
@@ -99,21 +100,17 @@ _VENDOR_INSENSITIVE_PATTERN = re.compile(
     r"|gl(?:oas|rt|dt)-[A-Za-z0-9_-]{20,}"
     r"|xox[baprs]-[A-Za-z0-9-]{8,}"
     r"|xapp-\d+-[A-Za-z0-9-]{10,}"
-    r"|tp-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{15,}"
-    r"|tp-[A-Za-z0-9_]{16,}"
     r"|gsk_[A-Za-z0-9_-]{16,}"
-    r"|hf_[A-Za-z0-9_]{16,}"
     r"|pplx-[A-Za-z0-9_-]{16,}"
-    r"|xai-[A-Za-z0-9_-]{16,}"
     r"|npm_[A-Za-z0-9]{16,}"
-    r"|pypi-[A-Za-z0-9_-]{16,}"
     r"|dckr_pat_[A-Za-z0-9_-]{16,}"
     r"|r8_[A-Za-z0-9]{20,}"
     r")(?![\w-])",
     re.IGNORECASE | re.ASCII,
 )
 
-# Case-sensitive vendor prefixes and JWT tokens so ordinary lowercase prose cannot false-positive.
+# Case-sensitive vendor prefixes and JWT tokens so ordinary prose/env flags (e.g. HF_HUB_*, TP-Link-*, pypi-release-*)
+# cannot false-positive.
 _VENDOR_SENSITIVE_PATTERN = re.compile(
     r"(?<![\w-])(?:"
     r"AIza[A-Za-z0-9_-]{30,}"
@@ -122,12 +119,11 @@ _VENDOR_SENSITIVE_PATTERN = re.compile(
     r"|AKLT[A-Za-z0-9_-]{20,}"
     r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
     r"|eyJ[A-Za-z0-9_-]{6,}\.ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    r"|tp-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{15,}"
+    r"|hf_[A-Za-z0-9]{16,}"
+    r"|xai-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}"
+    r"|pypi-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}"
     r")(?![\w-])",
-    re.ASCII,
-)
-
-_MULTISEGMENT_CANDIDATE_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_/-])[A-Za-z][A-Za-z0-9]{1,15}(?:(?:_[A-Za-z0-9]{16,}){2,}|(?:-[A-Za-z0-9]{16,}){2,})(?![A-Za-z0-9_-])",
     re.ASCII,
 )
 
@@ -139,22 +135,11 @@ _HAS_DIGIT_PATTERN = re.compile(r"\d", re.ASCII)
 _HAS_LETTER_PATTERN = re.compile(r"[A-Za-z]", re.ASCII)
 _HAS_UPPER_PATTERN = re.compile(r"[A-Z]", re.ASCII)
 _HAS_LOWER_PATTERN = re.compile(r"[a-z]", re.ASCII)
-_ORDINARY_SNAKE_PATTERN = re.compile(
-    r"^(?:[a-z]+(?:_(?:[a-z]+(?:\d{1,4})?|v?\d{1,4}))+|[A-Z]+(?:_(?:[A-Z]+(?:\d{1,4})?|V?\d{1,4}))+)$",
-    re.ASCII,
-)
-_ORDINARY_CAMEL_PATTERN = re.compile(
-    r"^(?:[A-Z]{2,}(?=[A-Z][a-z]|[Vv]?\d{1,4}$|$)|[A-Z]?[a-z]+)+(?:[Vv]?\d{1,4})?$",
-    re.ASCII,
-)
+_WORD_SPLIT_PATTERN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", re.ASCII)
+_SNAKE_SEGMENT_PATTERN = re.compile(r"^[a-z]+\d{0,4}$|^[A-Z]+\d{0,4}$|^[Vv]\d{1,4}$|^\d{1,4}$", re.ASCII)
 _HAS_WORD_LOWER_PATTERN = re.compile(r"[a-z]{3,}", re.ASCII)
 _RAPID_ALTERNATING_CASE_PATTERN = re.compile(r"(?:[A-Z][a-z]){3,}", re.ASCII)
-_BARE_KEY_MATCH_PATTERN = re.compile(r"""^["'`*]*key\b""", re.IGNORECASE | re.ASCII)
-_SCHEMA_KEY_MODIFIER_PREFIX_PATTERN = re.compile(
-    rf"(?<![\w-])(?:primary|foreign|partition|sort|shard|sharding|clustering|composite|candidate|surrogate|natural"
-    rf"|unique|index|join|hash|range|distribution|bucket|cache|routing|lookup|secondary|alternate)[{_SPACES}_-]+$",
-    re.IGNORECASE | re.ASCII,
-)
+_ONLY_ALPHA_NUM_PATTERN = re.compile(r"^[A-Za-z0-9]+$", re.ASCII)
 
 _OBVIOUSLY_FAKE_MARKERS = (
     "fake",
@@ -195,21 +180,31 @@ def _is_obviously_fake(value: str) -> bool:
 
 
 def _is_ordinary_identifier(value: str) -> bool:
-    if _ORDINARY_SNAKE_PATTERN.match(value):
-        return True
-    return bool(
-        _ORDINARY_CAMEL_PATTERN.match(value)
-        and _HAS_WORD_LOWER_PATTERN.search(value)
-        and not _RAPID_ALTERNATING_CASE_PATTERN.search(value)
-    )
-
-
-def _is_schema_key_description(match_text: str, prefix: str) -> bool:
-    return bool(_BARE_KEY_MATCH_PATTERN.match(match_text) and _SCHEMA_KEY_MODIFIER_PREFIX_PATTERN.search(prefix))
+    if "_" in value:
+        parts = value.split("_")
+        if len(parts) < 2 or not all(parts) or not parts[0].isalpha():
+            return False
+        same_case = all(p == p.lower() for p in parts) or all(p == p.upper() for p in parts)
+        return same_case and all(_SNAKE_SEGMENT_PATTERN.match(p) for p in parts)
+    if not _ONLY_ALPHA_NUM_PATTERN.match(value):
+        return False
+    if not _HAS_WORD_LOWER_PATTERN.search(value) or _RAPID_ALTERNATING_CASE_PATTERN.search(value):
+        return False
+    tokens = _WORD_SPLIT_PATTERN.findall(value)
+    if not tokens:
+        return False
+    # Allow at most a trailing short numeric/version suffix (e.g. v2, 2026).
+    for idx, token in enumerate(tokens[:-1]):
+        if token.isdigit():
+            return False
+        if idx > 0 and len(token) == 1 and token.lower() == "v" and tokens[idx + 1].isdigit():
+            return idx == len(tokens) - 2 and len(tokens[idx + 1]) <= 4
+    last = tokens[-1]
+    return not last.isdigit() or len(last) <= 4
 
 
 def _is_natural_language_secret_value(raw_value: str) -> bool:
-    value = raw_value.strip()
+    value = raw_value
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'`":
         value = value[1:-1]
     value = value.rstrip(".")
@@ -231,30 +226,8 @@ def _is_natural_language_secret_value(raw_value: str) -> bool:
     )
 
 
-def _is_high_entropy_multisegment_key(token: str) -> bool:
-    if len(token) < 40 or _is_obviously_fake(token):
-        return False
-    separator = "_" if "_" in token else "-"
-    segments = token.split(separator)[1:]
-    if len(segments) < 2:
-        return False
-    payload = "".join(segments)
-    if not (_HAS_DIGIT_PATTERN.search(payload) and _HAS_LETTER_PATTERN.search(payload)):
-        return False
-    if _shannon_entropy(payload) < 3.3:
-        return False
-    return any(_shannon_entropy(segment) >= 3.3 for segment in segments)
-
-
 def _replace_natural_language_match(match: re.Match[str]) -> str:
-    if _is_schema_key_description(match.group(0), match.string[: match.start()]):
-        return match.group(0)
     return "[REDACTED]" if _is_natural_language_secret_value(match.group("value")) else match.group(0)
-
-
-def _replace_multisegment_match(match: re.Match[str]) -> str:
-    token = match.group(0)
-    return "[REDACTED]" if _is_high_entropy_multisegment_key(token) else token
 
 
 def scrub_secrets(text: str, authorization: str | None = None) -> str:
@@ -270,8 +243,7 @@ def scrub_secrets(text: str, authorization: str | None = None) -> str:
     for pattern in _NATURAL_LANGUAGE_PATTERNS:
         text = pattern.sub(_replace_natural_language_match, text)
     text = _VENDOR_INSENSITIVE_PATTERN.sub("[REDACTED]", text)
-    text = _VENDOR_SENSITIVE_PATTERN.sub("[REDACTED]", text)
-    return _MULTISEGMENT_CANDIDATE_PATTERN.sub(_replace_multisegment_match, text)
+    return _VENDOR_SENSITIVE_PATTERN.sub("[REDACTED]", text)
 
 
 def contains_secret(text: str, authorization: str | None = None) -> bool:

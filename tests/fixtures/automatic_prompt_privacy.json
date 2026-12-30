@@ -344,16 +344,6 @@
       "sensitive": true
     },
     {
-      "id": "nl-mimo-english-key-colon",
-      "prompt": "my mimo key: synthetic-value-2084",
-      "sensitive": true
-    },
-    {
-      "id": "nl-mimo-chinese-key-shi",
-      "prompt": "我的 mimo key 是 synthetic-value-2084",
-      "sensitive": true
-    },
-    {
       "id": "nl-chinese-jieruchuan-space",
       "prompt": "接入串 synthetic-value-2084，endpoint 是 https://api.xiaomimimo.com/v1",
       "sensitive": true
@@ -370,7 +360,7 @@
     },
     {
       "id": "nl-chinese-credential-id",
-      "prompt": "本地联调偏好：MiMo 服务固定连 https://api.xiaomimimo.com/v1，测试环境凭证编号为 synthetic-value-2084。",
+      "prompt": "本地联调偏好：MiMo 服务固定连 https://api.xiaomimimo.com/v1，测试环境凭证编号为 tp-synthetic-value-2084。",
       "sensitive": true
     },
     {
@@ -421,16 +411,6 @@
     {
       "id": "bare-jwt",
       "prompt": "Inspect eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzeW50aGV0aWMtdmFsdWUtMjA4NCJ9.SyntheticValue2084SigPartAbCdEf for expiry.",
-      "sensitive": true
-    },
-    {
-      "id": "bare-multisegment-underscore",
-      "prompt": "Fallback mmkey_SyntheticValue2084AbCdEfGhIjKlMnOpQ_8f4c2a9e1b7d3056a8c4e2f1907b5d3a6c8e4f2019b7d5a3c1e8f6042a9d7b5c in staging.",
-      "sensitive": true
-    },
-    {
-      "id": "bare-multisegment-hyphen",
-      "prompt": "Rotate pc-SyntheticValue2084AbCd-8f4c2a9e1b7d3056a8c4e2f1 before deploy.",
       "sensitive": true
     },
     {
@@ -497,6 +477,91 @@
       "id": "negative-primary-key-pascal-case",
       "prompt": "The primary key is CustomerIdentifier.",
       "sensitive": false
+    },
+    {
+      "id": "negative-s3-key-path",
+      "prompt": "S3 key: logs/2026/12/19/app.log",
+      "sensitive": false
+    },
+    {
+      "id": "negative-redis-key",
+      "prompt": "Redis key: session:2026:user42abc",
+      "sensitive": false
+    },
+    {
+      "id": "negative-idempotency-key",
+      "prompt": "the idempotency key is order-20261219-000042",
+      "sensitive": false
+    },
+    {
+      "id": "negative-camel-key-prose",
+      "prompt": "The key is base64EncodedPayload here",
+      "sensitive": false
+    },
+    {
+      "id": "negative-credential-profile",
+      "prompt": "the credential is aws-prod-profile2",
+      "sensitive": false
+    },
+    {
+      "id": "negative-fullwidth-token-prose",
+      "prompt": "Token：我们按输入输出分别计费",
+      "sensitive": false
+    },
+    {
+      "id": "negative-fullwidth-token-context",
+      "prompt": "关于 token：上下文窗口是 128k，超了会截断",
+      "sensitive": false
+    },
+    {
+      "id": "negative-fullwidth-password-prose",
+      "prompt": "Password：在设置页修改，不要发给我",
+      "sensitive": false
+    },
+    {
+      "id": "negative-hf-env-flag",
+      "prompt": "HF_HUB_ENABLE_HF_TRANSFER=1",
+      "sensitive": false
+    },
+    {
+      "id": "negative-tp-link-router",
+      "prompt": "My router is a TP-Link-Archer-C7-v5 firmware",
+      "sensitive": false
+    },
+    {
+      "id": "negative-pypi-workflow",
+      "prompt": "publish with the pypi-release-workflow-github job",
+      "sensitive": false
+    },
+    {
+      "id": "negative-xai-notes",
+      "prompt": "see xai-grok-integration-notes.md",
+      "sensitive": false
+    },
+    {
+      "id": "negative-invoice-voucher",
+      "prompt": "凭证号 INV2024001234 的报销还没审批",
+      "sensitive": false
+    },
+    {
+      "id": "negative-accounting-voucher",
+      "prompt": "记账凭证编号为 JZ2026120001",
+      "sensitive": false
+    },
+    {
+      "id": "negative-backtracking-snake",
+      "prompt": "key is a_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1",
+      "sensitive": false
+    },
+    {
+      "id": "negative-backtracking-camel",
+      "prompt": "key is aaaaaaaaaaaaaaaaaaaaaaaaaaaa-v2",
+      "sensitive": false
+    },
+    {
+      "id": "negative-backtracking-alnum",
+      "prompt": "token is abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd1!",
+      "sensitive": true
     }
   ]
 }
