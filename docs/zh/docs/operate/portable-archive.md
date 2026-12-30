@@ -88,7 +88,9 @@ powercontext archive restore ./backups/payments.pcb --yes
 | Profile policy、Prompt revision 与 Topic Memory 发布元数据 | 目标环境的 embedding 配置 |
 | 作为 Source 保存的 Work contract、task outcome、Handoff boundary 与 receipt | Credential、bearer token、provider secret 与宿主本地 Skill 安装状态 |
 
-导出消费 Scope 时，请一并选择所有共享 Source 和订阅的来源 Scope。归档保留原始身份、journal 位置和待分发区间。依赖不完整时，导出和恢复都会拒绝操作。归档保留原授权标识，读取和分发时会在目标部署中复核这些标识。原授权过期或被撤销后，重新授权无法恢复旧引用的访问权。
+导出接收 Scope 时，请一并选择所有共享 Source 和订阅的原文 Scope。归档保留原始身份、journal 位置和待分发区间。依赖不完整时，导出和恢复都会拒绝操作。
+
+已交付的引用沿用接收 Scope 的读取权限，原文清除后引用失效。启用访问控制时，归档保留订阅的授权标识，但不迁移角色绑定。后台成功查询并确认原绑定缺失、已撤销或已过期时，旧修订停止交付，保留原水位并标记为 `authority_revoked`。请在目标部署授予所需权限并显式重新订阅。新修订从重新订阅时的 journal 末尾开始，不补发旧修订的积压消息。若授权查询暂时失败或后台身份权限不足，分发会重试。
 
 - **隐私与路径规范**：Source record 作为证据原样保留 capture metadata（如 Agent 写入的绝对工作目录 `cwd`），分享归档前请知悉其中包含的路径信息。导出与恢复均会拒绝任何 record 中形似凭据的字段，以及 Source 之外 record 中的主机绝对路径。
 - **Manifest 与版本化校验**：归档包含版本化 manifest（`format_version`、producer version、scope、计数、排除项与总 checksum）及 NDJSON record，逐条 digest 用于内容冲突比对，总 digest 用于校验流完整性。CSV 仅可用于有限分析，不可用于恢复。

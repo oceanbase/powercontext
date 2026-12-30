@@ -225,6 +225,48 @@ def test_delayed_profile_correction_is_not_blocked_by_a_newer_unrelated_fact(pri
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("private_preference", [False, True])
+def test_profile_backfill_respects_a_paraphrased_preference_after_an_unrelated_update(private_preference):
+    class Summary:
+        async def generate(self, value):
+            if not value.previous_content:
+                return "# Preferences\n- Delivery day: Friday.\n- Likes tea."
+            if "cat" in json.loads(value.sources[0])["content"]:
+                return value.previous_content + "- Has a cat."
+            # An older delivery cannot replace a newer preference just because the wording changed.
+            return value.previous_content.replace("Friday", "Monday")
+
+    async def run():
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=Summary()) as rt:
+            assert rt.profiles is not None and rt.source_sharing is not None
+            origin, user = await _scopes(rt)
+            await rt.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            preference = "Lin prefers Friday delivery."
+            if private_preference:
+                await rt.sources.for_scope(user).capture(CaptureSource(source_id="50", content=preference, metadata={}))
+            await rt.sources.for_scope(origin).capture(
+                CaptureSource(source_id="51", content="Lin prefers Monday delivery.", metadata={})
+            )
+            if not private_preference:
+                await _shared(rt, origin, user, "52", preference)
+            await _shared(rt, origin, user, "tea", "Lin likes tea.")
+            assert (await rt.profiles.flush(user)).current_cursor == 2
+            await _shared(rt, origin, user, "53", "Lin has a cat.")
+            assert (await rt.profiles.flush(user)).current_cursor == 3
+
+            await rt.source_sharing.subscribe(origin, [{"scope_id": user, "subject_id": "lin"}], source_id="51")
+            result = await rt.profiles.flush(user)
+            assert result.current_cursor == 4
+            async with rt.primary_database.transaction() as connection:
+                current = await rt.profiles.latest(connection, user)
+            assert current is not None
+            day = "Monday" if private_preference else "Friday"
+            assert current.content.content == f"# Preferences\n- Delivery day: {day}.\n- Likes tea.\n- Has a cat.\n"
+            assert current.revision == (3 if private_preference else 2)
+
+    asyncio.run(run())
+
+
 def test_profile_keeps_comparison_times_across_an_unrelated_update():
     class ProfileWithPet(_Profile):
         async def generate(self, value):

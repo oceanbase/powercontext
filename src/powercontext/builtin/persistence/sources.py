@@ -1302,11 +1302,24 @@ class SourceRepository:
         limit: int | None,
     ) -> AsyncGenerator[StoredSource, None]:
         # Never hold a streaming cursor open across a second query on MySQL.
-        # Hidden rows consume physical positions, not the caller's page limit.
+        # Filter tombstones before LIMIT. A missing original must still reach resolve_rows for validation.
+        source = SOURCES_TABLE.c
+        original = SOURCES_TABLE.alias("original").c
+        purged = (
+            select(1)
+            .where(
+                original.scope_id == source.origin_scope_id,
+                original.source_type == source.origin_source_type,
+                original.source_id == source.origin_source_id,
+                original.source_state == "purged",
+            )
+            .exists()
+        )
+        statement = statement.where(source.source_state != "purged", or_(source.origin_scope_id.is_(None), ~purged))
         remaining = limit
         while remaining is None or remaining > 0:
             size = min(64, remaining or 64)
-            page = statement.where(SOURCES_TABLE.c.journal_position > after).limit(size)
+            page = statement.where(source.journal_position > after).limit(size)
             rows = (await connection.execute(page)).mappings().all()
             if not rows:
                 return

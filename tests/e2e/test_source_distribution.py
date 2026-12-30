@@ -106,6 +106,35 @@ def test_restart_drains_closed_intervals_in_order_without_filling_stop_gap_or_gr
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("migration_backend", ["sqlite", "oceanbase"], indirect=True)
+def test_small_source_pages_skip_purged_originals_and_references_without_moving_the_ceiling(migration_backend):
+    async def scenario():
+        async with open_builtin_runtime(BuiltinConfig(database=migration_backend.config)) as runtime:
+            sharing = runtime.source_sharing
+            assert sharing is not None
+            group, other, user = [await _scope(runtime, key) for key in ("group", "other", "user")]
+            for key in ("first", "second", "same"):
+                await _write(runtime, group, key)
+                await sharing.subscribe(group, [{"scope_id": user}], source_id=key)
+                await sharing.purge(group, "content", key)
+            await _write(runtime, other, "same", "Other group")
+            await sharing.subscribe(other, [{"scope_id": user}], source_id="same")
+            await _write(runtime, user, "removed")
+            await sharing.purge(user, "content", "removed")
+            await _write(runtime, user, "same", "Private note")
+
+            records = runtime.records.for_scope(user)
+            first = await records.list_sources(limit=1, cursor=None)
+            assert [(item.position, item.content) for item in first.items] == [(4, "Other group")]
+            assert first.next_cursor is not None
+            await _write(runtime, user, "arrived-later")
+            second = await records.list_sources(limit=1, cursor=first.next_cursor)
+            assert [(item.position, item.content) for item in second.items] == [(6, "Private note")]
+            assert second.next_cursor is None
+
+    asyncio.run(scenario())
+
+
 def test_shared_evidence_retains_order_and_each_purged_binding_only():
     async def scenario():
         repo = SourceRepository(BUILTIN_SOURCE_REGISTRY)

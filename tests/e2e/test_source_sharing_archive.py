@@ -17,9 +17,11 @@
 import asyncio
 import base64
 import json
+import time
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import insert, select
 
 from powercontext.builtin.artifacts.experience import ExperienceContent
@@ -36,6 +38,7 @@ from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.sources import ContentCapture
 from powercontext.sources import SourceRef
 from tests.e2e.test_portable_archive import _rewrite_archive_records
+from tests.e2e.test_source_sharing_api import _app
 
 
 async def _authorize(_scopes: tuple[str, ...]) -> None:
@@ -112,6 +115,80 @@ async def _sharing_archive(directory: Path):
         assert not path.exists()
         await contexts.portability.export([source, target], path, authorize=_authorize)
         return path, source, target, await _snapshot(contexts)
+
+
+def test_restored_grant_cannot_block_a_new_subscription_or_release_its_backlog(tmp_path: Path) -> None:
+    headers = {"Authorization": "Bearer test-sharing"}
+    archive = tmp_path / "delivery.pcb"
+    restored = tmp_path / "restored"
+    restored.mkdir()
+
+    with TestClient(_app(tmp_path, enforced=True), headers=headers) as client:
+        origin, target = (
+            client.post("/v1/scopes", json={"title": name, "summary": name, "idempotency_key": name}).json()["scope_id"]
+            for name in ("Group", "Recipient")
+        )
+        request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
+        result = client.post("/v1/source-subscriptions", json=request).json()["results"][0]
+        assert result["status"] == "subscribed"
+        grants = [
+            binding
+            for scope in (origin, target)
+            for binding in client.post(
+                "/v1/access/bindings/list", json={"management_resource": {"type": "scope", "scope_id": scope}}
+            ).json()["items"]
+        ]
+
+    async def transfer():
+        # Queue a message with the server stopped so the archive contains an undelivered interval.
+        async with open_builtin_contexts(_config(tmp_path / "sharing.db")) as contexts:
+            group = await contexts.get(origin)
+            pending = ContentCapture(
+                source_id="pending", content="Before backup", metadata={"publish_to_subscribers": True}
+            )
+            await group.sources.add(await group.sources.resolve(pending))
+            await contexts.portability.export([origin, target], archive, authorize=_authorize)
+        async with open_builtin_contexts(_config(restored / "sharing.db")) as contexts:
+            await contexts.portability.restore(archive)
+
+    # Initialize the managed Server schema before restoring the archive offline.
+    with TestClient(_app(restored, enforced=True), headers=headers):
+        pass
+    asyncio.run(transfer())
+    with TestClient(_app(restored, enforced=True), headers=headers) as client:
+        for grant in grants:
+            response = client.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": grant["subject"],
+                    "resource": grant["resource"],
+                    "role": grant["role"],
+                    "idempotency_key": "restore-" + grant["binding_id"],
+                },
+            )
+            assert response.status_code == 201, response.text
+        renewal = {"scope_id": target, "expected_revision": 1, "rule": "all"}
+        result = client.post("/v1/source-subscriptions", json={**request, "targets": [renewal]}).json()["results"][0]
+        assert result["subscription"]["start_after"] == 1
+        message = {
+            "scope_id": origin,
+            "source_id": "new",
+            "content": "After restore",
+            "metadata": {"publish_to_subscribers": True},
+        }
+        assert client.post("/v1/sources/content", json=message).status_code == 202
+
+        deadline = time.monotonic() + 10
+        while True:
+            current, old = client.get(f"/v1/scopes/{target}/source-subscriptions/{origin}").json()["items"]
+            if current["distribution_watermark"] == 2:
+                break
+            assert time.monotonic() < deadline, (current, old)
+            time.sleep(0.1)
+        assert old["blocked_reason"] == "authority_revoked"
+        assert old["distribution_watermark"] == 0 and old["stop_after"] == 1
+        (received,) = client.get(f"/v1/scopes/{target}/sources").json()["items"]
+        assert received["origin_ref"]["source_id"] == "new"
 
 
 def test_archive_restores_originals_before_references_and_resumes_closed_interval(tmp_path: Path) -> None:

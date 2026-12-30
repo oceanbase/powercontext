@@ -109,12 +109,12 @@ def _check_bindings(
     checks: tuple[_Check, ...],
     ids: tuple[str, ...],
 ) -> bool:
-    # Revocations leave a durable row. Absent bindings may mean an incomplete restore.
-    if not all(key in bindings for key in ids):
-        raise AccessUnavailableError
+    # Archives preserve grant IDs but omit access bindings. A successful lookup missing an
+    # original ID is final for this grant. Lookup failures still raise in _lock_bindings.
     now = datetime.now(UTC)
     return all(
-        bindings[key].subject == principal
+        key in bindings
+        and bindings[key].subject == principal
         and bindings[key].active_at(now)
         and _binding_grants(bindings[key], action, resource)
         for key, (action, resource) in zip(ids, checks, strict=True)

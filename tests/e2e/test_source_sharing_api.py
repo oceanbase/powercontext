@@ -270,6 +270,10 @@ def test_subscription_revision_replay_and_keyset_pagination(tmp_path: Path) -> N
             page = await client.list_source_subscriptions(target, origin, ListSourceSubscriptionsRequest(limit=2))
             assert [item.revision for item in page.items] == [3, 2]
             assert page.next_before_revision == 2
+            above_all = await client.list_source_subscriptions(
+                target, origin, ListSourceSubscriptionsRequest(limit=2, before_revision=1 << 63)
+            )
+            assert above_all == page
             rest = await client.list_source_subscriptions(
                 target, origin, ListSourceSubscriptionsRequest(before_revision=page.next_before_revision)
             )
@@ -278,8 +282,10 @@ def test_subscription_revision_replay_and_keyset_pagination(tmp_path: Path) -> N
     asyncio.run(run())
 
 
-def test_invalid_subscription_batches_reject_all_targets_before_writing(tmp_path: Path) -> None:
-    with TestClient(_app(tmp_path)) as client:
+@pytest.mark.parametrize("enforced", [False, True])
+def test_invalid_subscription_batches_reject_all_targets_before_writing(tmp_path: Path, enforced: bool) -> None:
+    headers = {"Authorization": "Bearer test-sharing"} if enforced else {}
+    with TestClient(_app(tmp_path, enforced=enforced), headers=headers) as client:
         origin = client.get("/v1/scopes/default").json()["scope_id"]
         target = client.post(
             "/v1/scopes", json={"title": "Recipient", "summary": "Call", "idempotency_key": "recipient"}
@@ -293,6 +299,8 @@ def test_invalid_subscription_batches_reject_all_targets_before_writing(tmp_path
             assert client.post(_SUBSCRIBE, json={**minimal, "source_id": source_id}).status_code == 422
         for extra, invalid in (
             ({}, valid),
+            ({}, {"scope_id": "other "}),
+            ({"source_id": "one"}, {"scope_id": " other"}),
             ({}, {"scope_id": "other", "rule": None}),
             ({}, {"scope_id": "other", "expected_revision": None}),
             ({}, {"scope_id": "other", "expected_revision": 1}),
@@ -303,6 +311,7 @@ def test_invalid_subscription_batches_reject_all_targets_before_writing(tmp_path
             request = {"source_scope_id": origin, **extra, "targets": [valid, invalid]}
             response = client.post(_SUBSCRIBE, json=request)
             assert response.status_code == 422, (request, response.text)
+        assert client.post(_SUBSCRIBE, json={**minimal, "source_scope_id": f"{origin} "}).status_code == 422
         assert client.get(f"/v1/scopes/{target}/source-subscriptions/{origin}").json()["items"] == []
         assert client.get(f"/v1/scopes/{target}/sources").json()["items"] == []
 

@@ -31,7 +31,8 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
-from powercontext.builtin.authz.errors import AccessDeniedError, AccessUnavailableError
+from powercontext.builtin.authz.errors import AccessDeniedError, AccessInvalidRequestError, AccessUnavailableError
+from powercontext.builtin.authz.models import ResourceRef
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import SOURCE_EVIDENCE_BINDINGS_TABLE
 from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.codec import stored_bytes
@@ -173,8 +174,16 @@ def _check_context(subject_id: str | None, purpose: str | None) -> None:
             raise SourceSharingError(422, "invalid_context")
 
 
-def _check_targets(targets: Sequence[Mapping[str, Any]], source_id: str | None) -> None:
-    if not 1 <= len(targets) <= 100 or len({entry["scope_id"] for entry in targets}) != len(targets):
+def _check_targets(source_scope_id: str, targets: Sequence[Mapping[str, Any]], source_id: str | None) -> None:
+    if not 1 <= len(targets) <= 100:
+        raise SourceSharingError(422, "invalid_targets")
+    # Validate every identity before any target commits, even when access checks are disabled.
+    try:
+        ResourceRef.scope(source_scope_id)
+        recipients = {ResourceRef.scope(entry["scope_id"]) for entry in targets}
+    except AccessInvalidRequestError as error:
+        raise SourceSharingError(422, "invalid_scope_id") from error
+    if len(recipients) != len(targets):
         raise SourceSharingError(422, "invalid_targets")
     for entry in targets:
         _check_context(entry.get("subject_id"), entry.get("purpose"))
@@ -247,7 +256,7 @@ class SourceSharingService:
         authorize: Authorize | None = None,
     ) -> dict[str, Any]:
         """Validate the complete batch, then commit each target independently."""
-        _check_targets(targets, source_id)
+        _check_targets(source_scope_id, targets, source_id)
         if source_id is not None:
             async with self._database.transaction() as connection:
                 original, _ = await self._original(connection, source_scope_id, "content", source_id)
@@ -505,7 +514,8 @@ class SourceSharingService:
         self, scope_id: str, source_scope_id: str, *, before_revision: int | None = None, limit: int = 50
     ) -> dict[str, Any]:
         statement = select(_SUB).where(_pair(source_scope_id, scope_id))
-        if before_revision is not None:
+        # A cursor above the signed BIGINT range includes every stored revision.
+        if before_revision is not None and before_revision < 1 << 63:
             statement = statement.where(_SUB.c.revision < before_revision)
         async with self._database.transaction() as connection:
             rows = (

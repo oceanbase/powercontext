@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import uuid4
 
 from pydantic import BaseModel
-from sqlalchemy import bindparam, select
+from sqlalchemy import bindparam, func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
@@ -68,6 +68,7 @@ from powercontext.builtin.persistence.sources import SourceRepository, StoredSou
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
     ARTIFACT_LINEAGE_ARTIFACTS_TABLE,
+    ARTIFACT_LINEAGE_SOURCES_TABLE,
     PROFILE_POLICIES_TABLE,
     SCOPES_TABLE,
 )
@@ -112,8 +113,8 @@ class _ProfileSourceGuide(SharedSourceGuide, frozen=True):
     def rules(self) -> str:
         return super().rules + (
             " Assess claims independently. Keep explicit personal attributes, including current possessions."
-            " When a named speaker addresses the subject with 'your X', record that the subject has X, even if this"
-            " is the only personal fact. Omit the item's temporary location. A mention alone proves nothing."
+            " Keep clearly established ownership even if it is the only personal fact. A mention or possessive"
+            " wording alone does not establish ownership. Omit an item's temporary location."
             " Skip individual tasks and project updates. Never infer occupation, skills or preferences from them."
         )
 
@@ -390,7 +391,7 @@ class RelationalProfileService:
         except RepositoryNotFoundError:
             return None
 
-    async def _comparison_sources(self, scope_id: str, current: Profile) -> tuple[StoredSource, ...]:
+    async def _comparison_sources(self, scope_id: str, current: Profile) -> tuple[tuple[StoredSource, ...], bool]:
         # A Profile retains facts across unrelated updates. Follow only its own
         # actual parent links, without replaying prior Markdown or a full journal.
         revisions = [current.as_ref()]
@@ -413,7 +414,21 @@ class RelationalProfileService:
                         break
                     revisions.append(ref.model_copy(update={"revision": parent}))
             history = await self.sources.shared_lineage(connection, scope_id, revisions, limit=MAX_GENERATION_EVIDENCE)
-        return tuple({item.ref.source_id: item for group in history.values() for item in group}.values())
+            # Protect paraphrases only when every revision is represented and all its evidence is readable
+            # and shared. Count citations before deduplication: several revisions can cite the same Source.
+            complete = len(history) == current.revision
+            expected = len(current.lineage.sources)
+            if complete and current.revision > 1:
+                citations = ARTIFACT_LINEAGE_SOURCES_TABLE.c
+                count = select(func.count()).where(
+                    citations.scope_id == scope_id,
+                    citations.family == current.family,
+                    citations.artifact_id == current.artifact_id,
+                    citations.revision < current.revision,
+                )
+                expected += (await connection.execute(count)).scalar_one()
+        previous = tuple({item.ref.source_id: item for group in history.values() for item in group}.values())
+        return previous, complete and sum(map(len, history.values())) == expected
 
     async def flush(
         self,
@@ -494,6 +509,7 @@ class RelationalProfileService:
         evidence = tuple(item for item in window if is_generation_eligible(item.value))
         markdown = None
         previous_shared: tuple[StoredSource, ...] = ()
+        fully_shared = False
         background: tuple[StoredSource, ...] = ()
 
         def model_refs(rows):
@@ -512,7 +528,7 @@ class RelationalProfileService:
                 raise GenerationCapabilityUnavailableError("profile")
             previous_content = None if current is None else current.content.content
             if current is not None and any(item.origin_ref for item in evidence):
-                previous_shared = await self._comparison_sources(scope_id, current)
+                previous_shared, fully_shared = await self._comparison_sources(scope_id, current)
 
             async def prepare(primary, upper, supplement, enrich):
                 nonlocal background
@@ -536,10 +552,7 @@ class RelationalProfileService:
                 previous_content,
                 prepare,
                 previous_shared=previous_shared,
-                fully_shared=bool(previous_shared)
-                and current is not None
-                and current.revision == 1
-                and len(current.lineage.sources) == len(previous_shared),
+                fully_shared=fully_shared,
             )
             if markdown is not None:
                 try:

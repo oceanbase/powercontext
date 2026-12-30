@@ -60,7 +60,7 @@ and manual writes still work. To change the setting, send the current Scope fiel
 to `PUT /v1/scopes/{scope_id}`. Omitting the flag preserves it. Re-enabling resumes from the saved cursor,
 subject to the configured models and family policies.
 
-The worker checks each Dream before starting an attempt, including Skill, Handoff, and Prompt Dreams. When processing is paused, a Dream that selects Sources directly stays queued without spending an attempt. A Dream that selects only existing Artifacts can still run. Reviewers can approve an existing Candidate if its inputs remain available. A Profile decision that advances the Source cursor must wait for processing to resume.
+The worker checks each Dream before starting an attempt, including Skill, Handoff, and Prompt Dreams. When processing is paused, a Dream that selects Sources directly stays queued without spending an attempt. A Dream that selects only existing Artifacts can still run. Each queue runs in submission order, so a paused Dream at the front also delays later Dreams in that queue. Reviewers can approve an existing Candidate if its inputs remain available. A Profile decision that advances the Source cursor must wait for processing to resume.
 
 ## Deliver one message
 
@@ -70,7 +70,8 @@ Omit `rule` and `expected_revision` for this request.
 
 Use a captured, nonblank plain-text Content Source eligible for generation. Structured objects or arrays,
 Working Notes, handoff receipts, Task Outcomes and references cannot be shared. All readers of the receiving Scope
-can see the complete text and metadata through the reference. Check that both are suitable for this audience.
+can see the text and metadata through the reference. The Server fills in `metadata.scope_reference` on references.
+An original field with that name is visible only when reading the original. Check that both text and metadata are suitable for this audience.
 
 ```python
 api("POST", "/sources/content", {
@@ -228,8 +229,8 @@ Only the original Scope administrator can purge.
 
 **Sharing permissions govern delivery.** One-time sharing checks permissions at delivery. Ongoing
 subscriptions store the delivery grant only on the subscription revision. The worker rechecks it for each
-batch. If the grant is revoked or expires, the revision stops delivering, including messages still pending
-before the cutoff. Explicitly resubscribe after permission is restored. Revoking a shared binding affects
+batch. If the worker confirms that an original binding is missing, revoked or expired, the revision stops
+delivering, including messages still pending before the cutoff. Explicitly resubscribe after permission is restored. Revoking a shared binding affects
 all subscription revisions that depend on it.
 
 If an application publishes for the group, revoking Lin’s viewer role on the group does not stop the application’s deliveries. To stop pending deliveries to Lin, revoke the publisher’s contribution binding on Lin’s Scope. Revoking the publisher’s group binding can affect every subscriber using it. Previously delivered references still follow the receiving Scope’s read permissions.

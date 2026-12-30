@@ -48,13 +48,13 @@ personal = create_scope("Lin", True)
 
 `processing_enabled` 默认为 `true`。示例关闭了团队 Scope 的加工开关，它仍可保存和分发消息，Source 驱动的生成和 flush 不会推进加工游标。已有制品仍可读取，也可以手工写入。修改时向 `PUT /v1/scopes/{scope_id}` 提交当前 Scope 字段和 `expected_version`，省略开关会保留原值。重新开启后从原游标继续，仍受模型配置和各类制品策略限制。
 
-Worker 在每次执行 Dream 前检查输入，包括 Skill、Handoff 和 Prompt 的 Dream。暂停加工后，直接选用 Source 的 Dream 保留在队列中，不消耗尝试次数。只选用已有制品的 Dream 仍可执行。已有候选在输入仍有效时可以审批。需要推进 Source 游标的 Profile 审核须等恢复加工后再处理。
+Worker 在每次执行 Dream 前检查输入，包括 Skill、Handoff 和 Prompt 的 Dream。暂停加工后，直接选用 Source 的 Dream 保留在队列中，不消耗尝试次数。只选用已有制品的 Dream 仍可执行，但同一队列按提交顺序处理。如果队首的 Dream 在等待恢复加工，后面的 Dream 也会等待。已有候选在输入仍有效时可以审批。需要推进 Source 游标的 Profile 审核须等恢复加工后再处理。
 
 ## 交付一条消息
 
 指定 `source_id` 时，服务端同步交付这一条消息，不写订阅表，也不改变已有订阅的修订号和分发水位。每个目标可以提供 `subject_id` 和 `purpose`，不能传 `rule` 或 `expected_revision`。
 
-请选择已采集、适合生成且非空的纯文本 Content Source。结构化对象或数组、Working Note、交接回执、Task Outcome 和引用都不能共享。接收 Scope 的所有读者都能通过引用看到完整正文和元数据。共享前请确认两者适合这些读者。
+请选择已采集、适合生成且非空的纯文本 Content Source。结构化对象或数组、Working Note、交接回执、Task Outcome 和引用都不能共享。接收 Scope 的所有读者都能通过引用看到正文和元数据。引用中的 `metadata.scope_reference` 由服务端填入，原文的同名字段仅在读取原文时可见。共享前请确认正文和元数据适合这些读者。
 
 ```python
 api("POST", "/sources/content", {
@@ -155,7 +155,7 @@ print(api("POST", original + "/purge"))
 
 启用[访问控制](scopes-and-access.md)后，主动共享、创建或修改订阅要求原文 Scope 的 `scope.admin` 和 `scope.read`，以及接收 Scope 的 `scope.contribute`。请使用与业务数据同库的内置关系型授权存储，直接为主体绑定角色。后台身份也要有原文 Scope 的读取权限和接收 Scope 的贡献权限。后台权限缺失时分发会阻塞，补齐后继续。任一方的 Scope 管理员都能停止订阅，只有原文 Scope 的管理员可执行清除。
 
-**共享授权只管交付。** 一次性共享在交付时检查权限。持续订阅只在订阅修订上保存交付授权，后台每批分发时复核。授权被撤销或过期后，该修订停止交付，连截止位置之前未交付的消息也不再分发。恢复授权后需显式重新订阅。撤销共用绑定会影响所有依赖它的订阅修订。
+**共享授权只管交付。** 一次性共享在交付时检查权限。持续订阅只在订阅修订上保存交付授权，后台每批分发时复核。确认原绑定缺失、被撤销或过期后，该修订停止交付，连截止位置之前未交付的消息也不再分发。恢复授权后需显式重新订阅。撤销共用绑定会影响所有依赖它的订阅修订。
 
 如果由应用代群成员发布，撤销小林在群里的查看权限不会阻止应用继续交付。要立即阻止向小林交付积压消息，可撤销发布者在小林 Scope 上的贡献权限绑定。撤销发布者在群里的共用绑定会影响依赖它的所有订阅者。已交付的引用仍按接收 Scope 的读取权限管理。
 
