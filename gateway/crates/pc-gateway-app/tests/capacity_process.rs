@@ -242,7 +242,9 @@ impl Gateway {
             .fallback(|uri: axum::http::Uri| async move { (StatusCode::FORBIDDEN, uri.to_string()) })
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
-            .route("/provider", post(provider)).with_state(state.clone());
+            .route("/provider", post(provider))
+            .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
+            .with_state(state.clone());
         let receiver = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let receiver_addr = receiver.local_addr().unwrap();
         let tcp_app = app.clone();

@@ -42,7 +42,7 @@ from powercontext.errors import PowerContextError
 
 SEND_VALIDITY = timedelta(seconds=60)
 RESPONSE_CORRELATION = timedelta(seconds=300)
-MAX_CHECK_BODY_BYTES = 1_048_576
+MAX_CHECK_BODY_BYTES = 16_777_216
 MAX_PREPARED_CONTEXTS = 16
 _SEND_PURPOSE = "context-check.before_send"
 _RELEASE_PURPOSE = "context-check.before_release"
