@@ -54,10 +54,14 @@ def _server_request(args: argparse.Namespace, request: dict[str, Any]) -> dict[s
     return ops.handle(request, emit=_emit)
 
 
+class _VerifierInterrupted(SystemExit):
+    """The bridge cancelled this verifier."""
+
+
 def _interrupt_verifier(signum: int, _frame: object) -> None:
     # Unwind the group guard immediately. On KeyboardInterrupt, Popen.wait()
     # first waits for a child that never received SIGINT in its separate session.
-    raise SystemExit(128 + signum)
+    raise _VerifierInterrupted(128 + signum)
 
 
 def main() -> int:
@@ -121,4 +125,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except _VerifierInterrupted:
+        # Desktop kills this worker one second after the interrupt, and stopping the
+        # native group can take half of that. Interpreter teardown uses up the rest on
+        # a slow machine. Cleanup is complete here, so leave without it.
+        os._exit(128 + signal.SIGINT)
