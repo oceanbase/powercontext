@@ -67,6 +67,7 @@ def native(tmp_path, monkeypatch):
     }
     run = Mock(side_effect=lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, json.dumps(payload), ""))
     monkeypatch.setattr(minimax.subprocess, "run", run)
+    monkeypatch.setattr(minimax, "probe_output", run)
     return tmp_path, command, payload, run
 
 

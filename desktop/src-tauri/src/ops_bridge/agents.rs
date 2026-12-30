@@ -49,6 +49,7 @@ pub struct AgentHostStatus {
     pub integration_status: AgentIntegrationStatus,
     pub plugin_enabled: Option<bool>,
     pub configured_endpoint: Option<String>,
+    pub endpoint_digest: String,
     pub allow_insecure_http: bool,
     pub credential_status: AgentCredentialStatus,
     pub binding_scope_kind: AgentScopeKind,

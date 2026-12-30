@@ -19,6 +19,8 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type {
   AgentDiscoverInput,
   AgentDiscoveryReply,
+  AgentVerifyInput,
+  AgentVerifyReply,
   DesktopState,
   OpsAgentModelCheckInput,
   OpsAgentModelCheckReply,
@@ -52,6 +54,10 @@ export const opsApi = {
       generation,
     }),
   references: () => invoke<OpsReferences>("ops_references"),
+  agentVerify: (input: AgentVerifyInput) =>
+    invoke<AgentVerifyReply>("ops_agent_verify", { input }),
+  cancelAgentVerify: (input: AgentVerifyInput) =>
+    invoke<void>("ops_cancel_agent_verify", { input }),
   agentDiscover: (input: AgentDiscoverInput) =>
     invoke<AgentDiscoveryReply>("ops_agent_discover", { input }),
   inspect: () => invoke<OpsInspectionReply>("ops_inspect"),

@@ -48,6 +48,7 @@ const host: AgentHostStatus = {
   installState: "installed",
   integrationStatus: "configured",
   pluginEnabled: true,
+  endpointDigest: "c".repeat(64),
   configuredEndpoint: "http://127.0.0.1:8000",
   allowInsecureHttp: false,
   credentialStatus: "not_applicable",
@@ -345,4 +346,61 @@ test("configuration, plugin enablement and a stopped service are independent", (
     }),
   );
   expect(screen.getByText(/Automatic management unavailable/)).toBeTruthy();
+});
+
+test("refreshing the same Agent preserves the pending health check and its result", async () => {
+  const card: AgentHostStatus = {
+    ...host,
+    instanceRef: "a".repeat(64),
+    supportedActions: ["verify"],
+  };
+  function view(status: "checking" | "ready") {
+    return (
+      <DiscoveredAgents
+        language="en"
+        state={null}
+        discovery={{
+          status,
+          refresh: vi.fn(),
+          reply: { hosts: [{ ...card }], otherConfigurations: [] },
+        }}
+      />
+    );
+  }
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  vi.spyOn(opsApi, "agentVerify").mockImplementation(async (input) => {
+    await pending;
+    return {
+      hostId: input.hostId,
+      instanceRef: input.instanceRef,
+      hostVersion: null,
+      pluginVersion: null,
+      checks: [{ code: "tools_discovered", ok: true, count: 4 }],
+      diagnosticCode: null,
+    };
+  });
+  const cancel = vi
+    .spyOn(opsApi, "cancelAgentVerify")
+    .mockResolvedValue(undefined);
+  const { rerender } = render(view("ready"));
+  fireEvent.click(screen.getByRole("button", { name: /Codex · Health check/ }));
+  expect(
+    await screen.findByText(/Checking the default configuration/),
+  ).toBeTruthy();
+  rerender(view("checking"));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  rerender(view("ready"));
+  await act(async () => finish());
+  expect(await screen.findByText(/MCP tools discovered \(4\)/)).toBeTruthy();
+  rerender(view("checking"));
+  const retry = () =>
+    screen.getByRole<HTMLButtonElement>("button", { name: "Check again" });
+  expect(retry().disabled).toBe(true);
+  rerender(view("ready"));
+  expect(retry().disabled).toBe(false);
+  expect(screen.getByText(/MCP tools discovered \(4\)/)).toBeTruthy();
+  expect(cancel).not.toHaveBeenCalled();
 });
