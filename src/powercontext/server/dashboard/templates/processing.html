@@ -126,7 +126,7 @@ limitations under the License.
           {% set destination = artifact_destination(ref) %}
           <div class="processing-output-entry">
             <div class="source-meta">
-              {% if preview and preview.description and preview.title %}<span>{{ preview.title }}</span>{% endif %}
+              {% if preview and not preview.error and preview.description and preview.title %}<span>{{ preview.title }}</span>{% endif %}
               <details><summary>{{ t.revision }} {{ ref.revision }}</summary><code>{{ ref.artifact_id }}</code></details>
               {% if destination %}<a href="{{ destination }}">{{ t.home_record_details }} →</a>{% endif %}
             </div>

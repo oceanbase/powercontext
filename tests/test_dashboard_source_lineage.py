@@ -18,6 +18,7 @@ import re
 
 import pytest
 
+from powercontext.server.dashboard.api import DashboardAPI, ReadError
 from tests.test_dashboard import create_experience, create_scope, create_skill
 from tests.test_dashboard import dashboard as dashboard
 
@@ -59,6 +60,29 @@ def test_source_lineage_types_and_empty_states(dashboard):
         linked = next(row for row in rows if "Source with Artifact" in row)
         assert '<span class="text-secondary">None</span>' in empty
         assert "Experience" in linked and "Skill" in linked
+
+
+def test_source_detail_keeps_original_and_other_previews_when_one_read_fails(dashboard, monkeypatch):
+    scope = create_scope(dashboard, "Partial preview")["scope_id"]
+    saved = dashboard.post(
+        "/v1/sources/content", json={"scope_id": scope, "source_id": "shared", "content": "Original evidence"}
+    )
+    source = saved.json()["source"]
+    create_experience(dashboard, scope, source, "Situation", "Saved output")
+    create_skill(dashboard, scope, source, "linked-skill")
+    read_revision = DashboardAPI.artifact_revision
+
+    async def unavailable_skill(self, scope, family, artifact, revision):
+        if family == "skill":
+            raise ReadError(503, "service_unavailable")
+        return await read_revision(self, scope, family, artifact, revision)
+
+    monkeypatch.setattr(DashboardAPI, "artifact_revision", unavailable_skill)
+    detail = dashboard.get("/dashboard/processing", params={"scope": scope, "source_id": "shared", "lang": "en"})
+    assert detail.status_code == 200, detail.text
+    assert "Original evidence" in detail.text
+    assert "Saved output" in detail.text
+    assert 'role="alert"' in detail.text.split('id="artifact-skill"', 1)[1].split("</section>", 1)[0]
 
 
 @pytest.mark.parametrize("public_reads", [False, True])
