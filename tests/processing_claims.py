@@ -24,7 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.builtin.artifacts.memory.canonical import canonical_json
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import database_utc_now
-from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_INTENTS_TABLE
+from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_INTENTS_TABLE, SCOPES_TABLE, SHARED_TABLES
+
+# Built-in bindings check the Scope processing switch during both discovery and claim.
+SUPERVISOR_TABLES = (*SHARED_TABLES, SCOPES_TABLE)
 
 
 async def claim_intent(connection: AsyncConnection, scope_id: str, binding_name: str, worker_id: str) -> None:

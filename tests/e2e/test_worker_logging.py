@@ -58,7 +58,6 @@ from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.tables import SHARED_TABLES
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -86,6 +85,7 @@ from powercontext.server.operational_metrics import OperationalMetricsCollector
 from powercontext.server.settings import McpConfig, ServerLoggingConfig, ServerSettings
 from powercontext.server.telemetry import service_resource
 from powercontext.server.tracing import ServerTracing
+from tests.processing_claims import SUPERVISOR_TABLES
 
 _PRIVATE = "private worker source/query/credential sentinel"
 _MULTILINE_MESSAGE = "child record\ncontinued café"
@@ -681,7 +681,7 @@ def test_supervisor_traces_and_logs_preserve_spawned_worker_failure_semantics(
 
     async def run(initializer: Callable[[], None] | WorkerInitializerPreparation) -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker-trace.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             async with profile.database.transaction() as connection:
                 for scope_id, _, _ in memory_cases:
                     await intents.request(connection, scope_id, "memory-source-window")
@@ -807,7 +807,7 @@ def test_supervisor_classifies_all_worker_failure_variants(caplog, tmp_path, mon
 
     async def run() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'failure-matrix.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             binding = ArtifactProcessingBinding("memory-source-window", "memory", _InProcessWorkerLauncher())
             token = bind_request_id("unrelated-parent-request")
             try:
@@ -882,7 +882,7 @@ def test_supervisor_failure_log_limit_preserves_failed_attempt_count(caplog, mon
 
     async def run() -> None:
         async with SQLiteProfile.open(
-            SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'failure-burst.db'}"), tables=SHARED_TABLES
+            SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'failure-burst.db'}"), tables=SUPERVISOR_TABLES
         ) as profile:
             intents = ArtifactProcessingIntentRepository()
             async with profile.database.transaction() as connection:

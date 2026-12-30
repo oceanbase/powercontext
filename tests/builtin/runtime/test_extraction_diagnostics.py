@@ -24,7 +24,6 @@ import pytest
 from powercontext.builtin.inference.errors import InferenceTimeoutError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.tables import SHARED_TABLES
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
     ArtifactProcessingSupervisor,
@@ -33,6 +32,7 @@ from powercontext.builtin.runtime.artifact_processing import (
 )
 from powercontext.builtin.runtime.extraction_diagnostics import ExtractionDiagnostics
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
+from tests.processing_claims import SUPERVISOR_TABLES
 
 # Observe cold child imports, execution, and natural exit separately from fault deadlines.
 _WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
@@ -67,7 +67,7 @@ def test_extraction_diagnostics_observes_spawned_worker_failure_and_stopped_supe
 ) -> None:
     async def scenario() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'diagnostics.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             diagnostics = ExtractionDiagnostics(pipeline_configured=True, external_worker=False)
             async with profile.database.transaction() as connection:
                 await ArtifactProcessingIntentRepository().request(connection, "scope", SOURCE_WINDOW_TRIGGER_NAME)
@@ -127,7 +127,7 @@ def test_remote_worker_observations_are_unknown(local_pipeline) -> None:
 def test_idle_leader_and_standby_are_running_without_execution_evidence(tmp_path, automatic) -> None:
     async def scenario() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'idle.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             diagnostics = ExtractionDiagnostics(pipeline_configured=True, external_worker=False)
             binding = ArtifactProcessingBinding(
                 SOURCE_WINDOW_TRIGGER_NAME,
@@ -163,7 +163,7 @@ def test_discovery_failure_preserves_leadership_and_identifies_control_stage(tmp
 
     async def scenario() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'discovery.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             diagnostics = ExtractionDiagnostics(pipeline_configured=True, external_worker=False)
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
