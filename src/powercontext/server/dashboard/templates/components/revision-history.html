@@ -64,7 +64,7 @@ limitations under the License.
               <a class="btn btn-sm" href="{{ link(none, artifact=history.artifact_id, revision=item.revision) }}">{{ t.revision }} {{ item.revision }}</a>
             {% endif %}
             {% if item.revision != history.selected %}
-              <a class="{{ 'py-2' if handoff else 'btn btn-sm' }}" hx-swap="outerHTML show:{{ 'top' if handoff else 'none' }}" href="{{ link(none, compare=item.revision) }}">{{ t.revision_compare }}</a>
+              <a class="{{ 'py-2' if handoff else 'btn btn-sm' }}" hx-swap="outerHTML show:{{ 'top' if handoff else 'none' }}" href="{{ link(none, compare=item.revision, rollback_error=none) }}">{{ t.revision_compare }}</a>
             {% endif %}
           </div>
         </div>
