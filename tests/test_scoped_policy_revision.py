@@ -576,24 +576,62 @@ def test_native_interleaved_single_owner_writes_across_scopes_commit_at_read_com
             assert owner_a.resource.scope_id == "a"
             assert owner_b.resource.scope_id == "b"
 
-            # Hold both previously used pooled sessions so rr_conn opens a fresh physical session.
-            async with (
-                database.transaction() as _held_a,
-                database.transaction() as _held_b,
-                database.transaction() as rr_conn,
-            ):
-                try:
+            # Even if the server/tenant global default was changed to REPEATABLE READ,
+            # profile-managed pooled sessions open at READ COMMITTED and keep one-transaction
+            # consistent snapshots working without changing the session default.
+            async with database.transaction() as global_conn:
+                prior_global = str(
+                    (await global_conn.exec_driver_sql("SELECT @@global.transaction_isolation")).scalar_one()
+                )
+            try:
+                async with database.transaction() as global_conn:
+                    await global_conn.exec_driver_sql("SET GLOBAL transaction_isolation = 'REPEATABLE-READ'")
+                async with (
+                    database.transaction() as _held_a,
+                    database.transaction() as _held_b,
+                    database.transaction() as managed_conn,
+                ):
+                    owner_managed = await service.with_connection(managed_conn).establish_artifact_owner(
+                        ResourceRef.artifact("m", family="skill", artifact_id="item-m"),
+                        ALICE,
+                        idempotency_key="owner-m",
+                        context=AUDIT,
+                    )
+                    assert owner_managed.resource.scope_id == "m"
+                async with database.transaction(consistent_snapshot=True) as snap_conn:
+                    snapshot_seen = await repository.with_connection(snap_conn).get_artifact_owner(
+                        ResourceRef.artifact("m", family="skill", artifact_id="item-m")
+                    )
+                    assert snapshot_seen is not None
+                async with database.transaction() as after_snap:
+                    session_level = str(
+                        (await after_snap.exec_driver_sql("SELECT @@session.transaction_isolation")).scalar_one()
+                    )
+                    assert session_level.upper().replace("-", " ") == "READ COMMITTED"
+            finally:
+                async with database.transaction() as global_conn:
+                    await global_conn.exec_driver_sql(f"SET GLOBAL transaction_isolation = '{prior_global}'")
+
+            # Hold all three previously checked pooled sessions so rr_conn opens a fresh physical session,
+            # simulating a caller-attached engine whose session runs at REPEATABLE READ.
+            with pytest.raises(AccessUnavailableError) as rejected:
+                async with (
+                    database.transaction() as _held_a,
+                    database.transaction() as _held_b,
+                    database.transaction() as _held_m,
+                    database.transaction() as rr_conn,
+                ):
                     await rr_conn.exec_driver_sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                    with pytest.raises(AccessUnavailableError) as rejected:
+                    try:
                         await service.with_connection(rr_conn).establish_artifact_owner(
                             ResourceRef.artifact("c", family="skill", artifact_id="item-c"),
                             ALICE,
                             idempotency_key="owner-c",
                             context=AUDIT,
                         )
-                    assert isinstance(rejected.value.__cause__, PersistenceError)
-                    assert "READ COMMITTED" in str(rejected.value.__cause__)
-                finally:
-                    await rr_conn.invalidate()
+                    finally:
+                        await rr_conn.exec_driver_sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            assert isinstance(rejected.value.__cause__, PersistenceError)
+            assert "READ COMMITTED" in str(rejected.value.__cause__)
 
     asyncio.run(scenario())
