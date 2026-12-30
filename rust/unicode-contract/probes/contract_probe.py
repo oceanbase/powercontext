@@ -33,6 +33,7 @@ import powercontext
 
 if __package__ in {None, ""}:  # allow direct script execution
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "probes"
 
 from powercontext.builtin.artifacts import search
 from powercontext.builtin.artifacts.topic_memory import (
@@ -41,7 +42,7 @@ from powercontext.builtin.artifacts.topic_memory import (
     chunk_topic_memory_detail,
     prepare_topic_memory_projection,
 )
-from probes.fixture_codec import codepoints, decode_input, dump_json, load_cases, typed
+from .fixture_codec import codepoints, decode_input, dump_json, load_cases, typed
 
 T = TypeVar("T")
 

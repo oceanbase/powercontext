@@ -28,8 +28,9 @@ from typing import Any
 
 if __package__ in {None, ""}:  # allow direct script execution
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "probes"
 
-from probes.fixture_codec import codepoints, decode_string, dump_json
+from .fixture_codec import codepoints, decode_string, dump_json
 
 
 def identity(path: Path) -> dict[str, Any]:

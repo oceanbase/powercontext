@@ -27,9 +27,10 @@ from pathlib import Path
 
 if __package__ in {None, ""}:  # allow direct script execution
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "probes"
 
-from probes.candidate_inventory import GENERATOR, TABLES, git_bytes, identity
-from probes.fixture_codec import dump_json
+from .candidate_inventory import GENERATOR, TABLES, git_bytes, identity
+from .fixture_codec import dump_json
 
 
 def main() -> None:
@@ -60,7 +61,7 @@ def main() -> None:
     candidate_raw = git_bytes(arguments.candidate, TABLES[version])
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="pc2739-generator-", dir=arguments.temp_root) as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve()
         script = root / "scripts" / "generate_lexical_unicode.py"
         data = root / "src/powercontext/builtin/artifacts/lexical/data"
         data.mkdir(parents=True)

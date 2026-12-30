@@ -32,8 +32,9 @@ from typing import Any, cast
 
 if __package__ in {None, ""}:  # allow direct script execution
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "probes"
 
-from probes.fixture_codec import dump_json
+from .fixture_codec import dump_json
 
 TASK_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -388,20 +389,22 @@ def recorded_dependency_resolutions() -> list[dict[str, Any]]:
 
 
 def git_state() -> dict[str, Any]:
-    status = run_git(["status", "--porcelain=v2", "--untracked-files=all"])
-    cached = run_git(["diff", "--cached", "--binary", "--no-ext-diff", "HEAD"])
-    worktree = run_git(["diff", "--binary", "--no-ext-diff"])
+    snapshot_rel = SNAPSHOT_PATH.relative_to(REPO_ROOT).as_posix()
+    pathspec = ["--", ".", f":(exclude){snapshot_rel}"]
+    status = run_git(["status", "--porcelain=v2", "--untracked-files=all", *pathspec])
+    cached = run_git(["diff", "--cached", "--binary", "--no-ext-diff", "HEAD", *pathspec])
+    worktree = run_git(["diff", "--binary", "--no-ext-diff", *pathspec])
     return {
-        "status_command": ["git", "status", "--porcelain=v2", "--untracked-files=all"],
+        "status_command": ["git", "status", "--porcelain=v2", "--untracked-files=all", *pathspec],
         "status_porcelain_v2": status.decode("utf-8"),
         "status_sha256": sha256(status),
         "diff_cached": {
-            "command": ["git", "diff", "--cached", "--binary", "--no-ext-diff", "HEAD"],
+            "command": ["git", "diff", "--cached", "--binary", "--no-ext-diff", "HEAD", *pathspec],
             "bytes": len(cached),
             "sha256": sha256(cached),
         },
         "diff_worktree": {
-            "command": ["git", "diff", "--binary", "--no-ext-diff"],
+            "command": ["git", "diff", "--binary", "--no-ext-diff", *pathspec],
             "bytes": len(worktree),
             "sha256": sha256(worktree),
         },
