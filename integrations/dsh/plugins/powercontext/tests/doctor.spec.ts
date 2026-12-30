@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PowerContextClient, type FetchFn } from '../src/client.ts'
 import { handlePcCommand } from '../src/commands.ts'
@@ -282,6 +285,25 @@ describe('read-only DSH Doctor', () => {
       authorization: { configured: true, source: 'environment' },
     })
     expect(JSON.stringify(result)).not.toContain(PRIVATE)
+  })
+
+  it('reports a setup-saved credential as saved without revealing it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'powercontext-dsh-doctor-'))
+    try {
+      mkdirSync(join(home, 'powercontext'))
+      writeFileSync(join(home, 'powercontext', 'credentials.json'), JSON.stringify({
+        version: 1, server_url: 'http://127.0.0.1:8000', authorization: 'Bearer ' + PRIVATE,
+      }), { mode: 0o600 })
+      const h = fixture(async (url, init) => {
+        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer ' + PRIVATE)
+        return healthy(new URL(url).pathname)
+      }, {}, { HOME: home, DSH_HOME: home, POWERCONTEXT_CLIENT_CONFIG_FILE: join(home, 'clients.json') })
+      const result = await h.doctor()
+      expect(result.configuration).toMatchObject({ authorization: { configured: true, source: 'saved' } })
+      expect(JSON.stringify(result)).not.toContain(PRIVATE)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   it('rejects malformed endpoint configuration without making requests', async () => {

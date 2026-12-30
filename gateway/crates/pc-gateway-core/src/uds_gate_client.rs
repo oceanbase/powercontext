@@ -27,6 +27,7 @@ use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
 };
+use std::io::IoSlice;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -109,7 +110,7 @@ impl UdsGateClient {
                     tokio::task::yield_now().await;
                 }
                 match self
-                    .request_once(method, path, body, attempt == 0, resolve_target)
+                    .request_once(method, path, body, attempt == 0, resolve_target, None)
                     .await
                 {
                     Ok(response) => return Ok(response),
@@ -133,6 +134,22 @@ impl UdsGateClient {
         })?
     }
 
+    pub(crate) async fn private_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        state_token: &str,
+    ) -> Result<(u16, Vec<u8>), GateError> {
+        tokio::time::timeout(
+            READ_TIMEOUT,
+            self.request_once(method, path, body, false, false, Some(state_token)),
+        )
+        .await
+        .map_err(|_| GateError::GateUnavailable("private uds operation timeout".into()))?
+        .map_err(|failure| failure.error)
+    }
+
     async fn request_once(
         &self,
         method: &str,
@@ -140,12 +157,19 @@ impl UdsGateClient {
         body: Option<&[u8]>,
         prefer_pool: bool,
         resolve_target: bool,
+        state_token: Option<&str>,
     ) -> Result<(u16, Vec<u8>), RpcFailure> {
         if self.token.as_ref().is_some_and(|token| {
             reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).is_err()
         }) {
             return Err(RpcFailure {
                 error: GateError::Malformed("invalid Core bearer token".into()),
+                handed_off: false,
+            });
+        }
+        if state_token.is_some_and(|token| reqwest::header::HeaderValue::from_str(token).is_err()) {
+            return Err(RpcFailure {
+                error: GateError::Malformed("invalid Gateway state token".into()),
                 handed_off: false,
             });
         }
@@ -165,6 +189,9 @@ impl UdsGateClient {
         if resolve_target {
             head.push_str("x-powercontext-resolve-target: true\r\n");
         }
+        if let Some(token) = state_token {
+            head.push_str(&format!("X-PowerContext-Gateway-State: {token}\r\n"));
+        }
         if let Some(t) = &self.token {
             head.push_str(&format!("Authorization: Bearer {t}\r\n"));
         }
@@ -172,17 +199,18 @@ impl UdsGateClient {
 
         // Track successful writes, not response arrival or error text. A partial header
         // is already handoff; an EOF afterwards says nothing about Core execution.
-        let mut request = head.into_bytes();
-        request.extend_from_slice(body);
-        let mut written = 0;
-        while written < request.len() {
-            let result = wr.write(&request[written..]).await;
-            match result {
-                Ok(n) if n > 0 => written += n,
+        let mut pending = &mut [IoSlice::new(head.as_bytes()), IoSlice::new(body)][..];
+        let mut handed_off = false;
+        while !pending.is_empty() {
+            match wr.write_vectored(pending).await {
+                Ok(n) if n > 0 => {
+                    handed_off = true;
+                    IoSlice::advance_slices(&mut pending, n);
+                }
                 _ => {
                     return Err(RpcFailure {
                         error: GateError::GateUnavailable("uds write failed".into()),
-                        handed_off: written != 0,
+                        handed_off,
                     })
                 }
             }

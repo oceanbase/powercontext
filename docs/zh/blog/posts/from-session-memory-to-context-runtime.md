@@ -8,7 +8,7 @@ authors:
 categories:
   - 工程实践
 cover: assets/blog/from-session-memory-to-context-runtime/cover.jpg
-cover_alt: AAIF 北京 Meetup 现场演讲页：冰山示意图展示“从让 AI 看懂代码，到让 AI 正确行动”，水面之上是代码文件、函数与 README，水面之下是业务知识、架构事实与约束、系统约束及工程规范。
+cover_alt: AAIF 北京 Meetup 英文冰山示意图：展示“从让 AI 看见，到让 AI 行动”，水面之上是文档、网页、README、笔记、系统配置与任务提示，水面之下是业务知识、业务能力、架构、架构约束、系统生命周期与工程复杂度。
 draft: false
 pin: false
 ---

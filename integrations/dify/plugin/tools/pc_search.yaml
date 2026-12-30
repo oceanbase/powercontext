@@ -163,7 +163,8 @@ output_schema:
                 $ref: '#/definitions/Result/properties/hits/items/properties/score'
                 type: number
                 description: Raw RRF score. Hybrid mode applies the deployment's normalized
-                  relative FTS/vector weights.
+                  relative FTS/vector weights. When reranked is true, this is the
+                  value before the reranker reordered the hits.
               matched_by:
                 $ref: '#/definitions/Result/properties/hits/items/properties/matched_by'
                 type: array
@@ -173,6 +174,44 @@ output_schema:
                   enum: &id003
                   - text
                   - vector
+              scores:
+                $ref: '#/definitions/Result/properties/hits/items/properties/scores'
+                type: object
+                properties:
+                  text:
+                    $ref: '#/definitions/Result/properties/hits/items/properties/scores/properties/text'
+                    type: object
+                    properties:
+                      relevance:
+                        $ref: '#/definitions/Result/properties/hits/items/properties/scores/properties/text/properties/relevance'
+                        type: number
+                        description: The lexical score normalized to 0 to 1, where
+                          higher is a stronger match.
+                      raw:
+                        $ref: '#/definitions/Result/properties/hits/items/properties/scores/properties/text/properties/raw'
+                        type: number
+                        description: The score as the lexical backend reported it.
+                          Its range depends on the backend.
+                      metric:
+                        $ref: '#/definitions/Result/properties/hits/items/properties/scores/properties/text/properties/metric'
+                        type: string
+                        description: The lexical backend that produced raw.
+                  vector:
+                    $ref: '#/definitions/Result/properties/hits/items/properties/scores/properties/vector'
+                    type: object
+                    properties:
+                      similarity:
+                        $ref: '#/definitions/Result/properties/hits/items/properties/scores/properties/vector/properties/similarity'
+                        type: number
+                        description: Cosine similarity between the query and the memory
+                          vectors. Higher is a stronger match.
+                      distance:
+                        $ref: '#/definitions/Result/properties/hits/items/properties/scores/properties/vector/properties/distance'
+                        type: number
+                        description: The Euclidean distance between the unit vectors,
+                          as the index reported it.
+                description: The values measured for each channel of one hit. Only
+                  the channels in matched_by are present.
       description: Complete successful HTTP response; empty object on error or unknown
         outcome.
   required:
@@ -252,12 +291,57 @@ output_schema:
               score:
                 type: number
                 description: Raw RRF score. Hybrid mode applies the deployment's normalized
-                  relative FTS/vector weights.
+                  relative FTS/vector weights. When reranked is true, this is the
+                  value before the reranker reordered the hits.
               matched_by:
                 type: array
                 items:
                   type: string
                   enum: *id003
+              scores:
+                type: object
+                additionalProperties: false
+                description: The values measured for each channel of one hit. Only
+                  the channels in matched_by are present.
+                properties:
+                  text:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - relevance
+                    - raw
+                    - metric
+                    properties:
+                      relevance:
+                        type: number
+                        minimum: 0
+                        maximum: 1
+                        description: The lexical score normalized to 0 to 1, where
+                          higher is a stronger match.
+                      raw:
+                        type: number
+                        description: The score as the lexical backend reported it.
+                          Its range depends on the backend.
+                      metric:
+                        type: string
+                        description: The lexical backend that produced raw.
+                  vector:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - similarity
+                    - distance
+                    properties:
+                      similarity:
+                        type: number
+                        minimum: -1
+                        maximum: 1
+                        description: Cosine similarity between the query and the memory
+                          vectors. Higher is a stronger match.
+                      distance:
+                        type: number
+                        description: The Euclidean distance between the unit vectors,
+                          as the index reported it.
       description: Complete successful HTTP response; empty object on error or unknown
         outcome.
 extra:

@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import httpx
 import httpx2
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.httpx_client import AsyncOAuth2Client
@@ -135,7 +134,7 @@ async def login_kimi(present: Callable[[str, str], None], *, path: Path | None =
                 form={"client_id": _CLIENT_ID},
                 present=present,
             )
-    except (OSError, TimeoutError, ValueError, KeyError, TypeError, OAuthError, httpx.HTTPError):
+    except (OSError, TimeoutError, ValueError, KeyError, TypeError, OAuthError, httpx2.HTTPError):
         message = "Coding subscription device authorization failed"
         raise UserError(message) from None
 

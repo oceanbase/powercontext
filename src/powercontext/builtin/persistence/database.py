@@ -125,6 +125,10 @@ class AsyncDatabase:
 
         return self._engine
 
+    def owns_shared_transaction(self) -> bool:
+        """Return whether this task can reuse the shared connection for nested transactions."""
+        return self._shared_connection is not None and self._transaction_owner is asyncio.current_task()
+
     @asynccontextmanager
     async def transaction(self, *, consistent_snapshot: bool = False) -> AsyncIterator[AsyncConnection]:
         """Yield an owned transaction, optionally pinning its short read snapshot.
@@ -134,10 +138,10 @@ class AsyncDatabase:
         An already borrowed MySQL transaction cannot be upgraded in place.
         """
 
-        if self._shared_connection is not None and self._transaction_owner is asyncio.current_task():
+        connection = self._shared_connection if self.owns_shared_transaction() else None
+        if connection is not None:
             # Nested lookups join their caller's transaction. Only its owner
             # runs connection cleanup, so nested exits cannot close its cursors.
-            connection = self._shared_connection
             if consistent_snapshot and connection.dialect.name != "sqlite":
                 raise PersistenceError("cannot establish a snapshot inside an existing transaction")  # noqa: TRY003
             async with connection.begin_nested() if consistent_snapshot else nullcontext():
@@ -233,7 +237,7 @@ class AsyncDatabase:
         natively, not by cancelling SQLAlchemy (which invalidates its connection
         and destroys a StaticPool's in-memory database). A step that expires
         before the body commits raises ``ModelUsageAttemptExpired``; only the
-        model-usage consumer retries that rollback-safe outcome.
+        usage recorders retry that rollback-safe outcome.
         """
 
         deadline = asyncio.get_running_loop().time() + timeout_seconds
@@ -282,6 +286,19 @@ class AsyncDatabase:
         """Use ``bound`` when supplied, otherwise own a transaction."""
 
         return self.transaction() if bound is None else nullcontext(bound)
+
+    async def wait_for_idle(self, timeout_seconds: float) -> None:
+        """Give active transactions a bounded head start without reserving a connection.
+
+        This is a scheduling hint only. New transactions can enter at any time.
+        """
+        async with self._state_changed:
+            if self._active_transactions:
+                try:
+                    async with asyncio.timeout(timeout_seconds):
+                        await self._state_changed.wait_for(lambda: self._active_transactions == 0)
+                except TimeoutError:
+                    pass
 
     async def ping(self) -> None:
         """Verify that the configured database can execute a trivial query."""

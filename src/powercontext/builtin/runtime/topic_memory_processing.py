@@ -129,6 +129,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.builtin.runtime.processing_execution import bounded_map
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -510,9 +511,12 @@ class TopicMemoryProcessor:
         publisher: TopicMemoryAtomicPublisher,
         embedding_model: EmbeddingModel | None = None,
         usage_reporter: UsageReporter | None = None,
+        generation_concurrency: int = 1,
+        search_concurrency: int | None = None,
         history_max_candidates: int = 20,
         history_rrf_threshold: int = 70,
         history_min_candidates: int = 5,
+        vector_readiness=None,
         id_factory: Callable[[], str] | None = None,
         prompt_refs: Mapping[str, ArtifactRef] | None = None,
         tracing: RuntimeTracing | None = None,
@@ -544,12 +548,38 @@ class TopicMemoryProcessor:
             "topic_memory_document_vectors", default=None
         )
         self._usage_reporter = usage_reporter
+        if generation_concurrency < 1:
+            raise ValueError("generation_concurrency must be positive")  # noqa: TRY003
+        resolved_search_concurrency = generation_concurrency if search_concurrency is None else search_concurrency
+        if resolved_search_concurrency < 1:
+            raise ValueError("search_concurrency must be positive")  # noqa: TRY003
+        self._generation_concurrency = generation_concurrency
+        self._search_concurrency_limit = resolved_search_concurrency
         self._history_max = history_max_candidates
         self._history_threshold = history_rrf_threshold
         self._history_min = history_min_candidates
+        self._vector_readiness = vector_readiness
         self._id_factory = (lambda: str(uuid4())) if id_factory is None else id_factory
         self._prompt_refs: Mapping[str, ArtifactRef] = prompt_refs or {}
         self._used_stages: set[str] = set()
+
+    @property
+    def _concurrency(self) -> int:
+        # Budget reservations before each generation use nested transactions.
+        if self._generation_concurrency > 1 and self._database is not None and self._database.owns_shared_transaction():
+            return 1
+        return self._generation_concurrency
+
+    @property
+    def _search_concurrency(self) -> int:
+        # Searches open read transactions and stay inline inside an active shared transaction.
+        if (
+            self._search_concurrency_limit > 1
+            and self._database is not None
+            and self._database.owns_shared_transaction()
+        ):
+            return 1
+        return self._search_concurrency_limit
 
     def _used_prompt_refs(self) -> tuple[ArtifactRef, ...]:
         """Custom Prompt revisions of the stages this run actually invoked, in a stable order."""
@@ -588,56 +618,59 @@ class TopicMemoryProcessor:
         token = self._work_budget.set(budget)
         vector_token = self._document_vectors.set({})
         self._used_stages.clear()
-        try:
-            await budget.begin()
+        with nullcontext() if self._vector_readiness is None else self._vector_readiness.capture():
             try:
-                with (
-                    nullcontext()
-                    if self._tracing is None
-                    else self._tracing.stage("topic_memory.prepare", attributes={})
-                ):
-                    stored = await self._read_window(assignment)
-                    evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
-                    projected = await _project_window(stored, self._sources)
-                    proposals, candidates = (
-                        await self._generate(assignment.scope_id, projected) if projected else ((), {})
-                    )
-                    operations = await self._prepare_operations(assignment.scope_id, proposals, candidates, evidence)
+                await budget.begin()
                 try:
                     with (
                         nullcontext()
                         if self._tracing is None
-                        else self._tracing.stage("topic_memory.commit", attributes={})
+                        else self._tracing.stage("topic_memory.prepare", attributes={})
                     ):
-                        await self._publisher.publish(
-                            assignment, evidence, operations, work_budget=budget, commit_hook=commit_hook
+                        stored = await self._read_window(assignment)
+                        evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
+                        projected = await _project_window(stored, self._sources)
+                        proposals, candidates = (
+                            await self._generate(assignment.scope_id, projected) if projected else ((), {})
                         )
-                except RevisionConflictError:
-                    # A concurrent replace or Dream moved a Topic head after this attempt read it.
-                    # Recording the cause hands the attempt back; its reservations stay charged. Only a
-                    # generated proposal can target an existing head, and every stage reserves before its
-                    # call, so each recomputation spends from the frontier's request and token ceilings.
-                    await budget.record_failure(TOPIC_MEMORY_HEAD_CONFLICT)
-                    return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
-            except InferenceBudgetExceededError:
-                await budget.record_failure("input_budget_exceeded")
-                raise
-            except TopicMemoryGenerationError as error:
-                if error.code in RECORDED_TOPIC_MEMORY_REJECTIONS:
-                    await budget.fail(error.code)
-                else:
-                    await budget.record_failure(error.code)
-                raise
-        except ArtifactProcessingClaimLostError:
-            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
-        except GenerationConflictError:
-            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
-        except RevisionConflictError:
-            # Not raised by publication, so this attempt keeps counting toward the ceiling.
-            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
-        finally:
-            self._document_vectors.reset(vector_token)
-            self._work_budget.reset(token)
+                        operations = await self._prepare_operations(
+                            assignment.scope_id, proposals, candidates, evidence
+                        )
+                    try:
+                        with (
+                            nullcontext()
+                            if self._tracing is None
+                            else self._tracing.stage("topic_memory.commit", attributes={})
+                        ):
+                            await self._publisher.publish(
+                                assignment, evidence, operations, work_budget=budget, commit_hook=commit_hook
+                            )
+                    except RevisionConflictError:
+                        # A concurrent replace or Dream moved a Topic head after this attempt read it.
+                        # Recording the cause hands the attempt back; its reservations stay charged. Only a
+                        # generated proposal can target an existing head, and every stage reserves before its
+                        # call, so each recomputation spends from the frontier's request and token ceilings.
+                        await budget.record_failure(TOPIC_MEMORY_HEAD_CONFLICT)
+                        return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
+                except InferenceBudgetExceededError:
+                    await budget.record_failure("input_budget_exceeded")
+                    raise
+                except TopicMemoryGenerationError as error:
+                    if error.code in RECORDED_TOPIC_MEMORY_REJECTIONS:
+                        await budget.fail(error.code)
+                    else:
+                        await budget.record_failure(error.code)
+                    raise
+            except ArtifactProcessingClaimLostError:
+                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
+            except GenerationConflictError:
+                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
+            except RevisionConflictError:
+                # Not raised by publication, so this attempt keeps counting toward the ceiling.
+                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
+            finally:
+                self._document_vectors.reset(vector_token)
+                self._work_budget.reset(token)
         return ArtifactProcessingWorkerCompletion()
 
     async def _reserve_stage(self, value: BaseModel, stage: str) -> None:
@@ -801,18 +834,25 @@ class TopicMemoryProcessor:
         return coordinated, candidates
 
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
-        batches = self._evidence_batches(evidence, "probe")
-        probes: list[TopicMemoryProbe] = []
-        for batch in batches:
+        async def probe_batch(batch: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 output = (await self._stages.probe.generate(TopicMemoryProbeInput(evidence=batch))).output
             eligible = {item.evidence_id for item in batch}
             grounded = tuple(bind_evidence(item, eligible) for item in output.probes)
             self._validate_probes(grounded, batch)
-            for probe in grounded:
-                if probe in probes:
-                    continue
-                probes = list(cast(tuple[TopicMemoryProbe, ...], await self._compact_intermediates((*probes, probe))))
+            return grounded
+
+        # Compact in evidence order without retaining every fragment's output at once.
+        batches = iter(self._evidence_batches(evidence, "probe"))
+        probes: list[TopicMemoryProbe] = []
+        while group := tuple(islice(batches, self._concurrency)):
+            for batch_probes in await bounded_map(self._concurrency, probe_batch, group):
+                for probe in batch_probes:
+                    if probe in probes:
+                        continue
+                    probes = list(
+                        cast(tuple[TopicMemoryProbe, ...], await self._compact_intermediates((*probes, probe)))
+                    )
         result = tuple(probes)
         self._validate_probes(result, evidence)
         return result
@@ -996,7 +1036,8 @@ class TopicMemoryProcessor:
         )
         semantic_queries = tuple(raw[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip() for raw in raw_queries if raw)
         vectors: dict[str, EmbeddingVector] = {}
-        if self._embedding_model is not None and semantic_queries:
+        pending = self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+        if self._embedding_model is not None and semantic_queries and not pending:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_RECALL, embedding=True):
                 # Charge every probe conservatively, including duplicates and unused provider slots.
                 await self._reserve(
@@ -1005,8 +1046,9 @@ class TopicMemoryProcessor:
                 )
                 embedded = await embed_unique(self._embedding_model, semantic_queries, query=True)
             vectors = dict(zip(semantic_queries, embedded.vectors, strict=True))
-        for probe_index, raw in enumerate(raw_queries):
-            result = (
+
+        async def search(raw: str) -> tuple[TopicMemorySearchHit, ...]:
+            return (
                 await self._search(
                     scope_id,
                     bounded_topic_memory_query(raw),
@@ -1015,6 +1057,8 @@ class TopicMemoryProcessor:
                 if raw
                 else ()
             )
+
+        for probe_index, result in enumerate(await bounded_map(self._search_concurrency, search, raw_queries)):
             selected = _distinct_hits(hit for hit in result if hit.score >= self._history_threshold)
             if len(selected) < self._history_min:
                 selected = _distinct_hits(result)[: self._history_min]
@@ -1070,7 +1114,8 @@ class TopicMemoryProcessor:
         *,
         query_vector: EmbeddingVector | None = None,
     ) -> tuple[TopicMemorySearchHit, ...]:
-        profile = None if self._embedding_model is None else self._embedding_model.profile
+        pending = self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+        profile = None if pending or self._embedding_model is None else self._embedding_model.profile
         async with self._database.transaction(consistent_snapshot=True) as connection:
             result = await self._topics.search(
                 connection,
@@ -1116,9 +1161,11 @@ class TopicMemoryProcessor:
         usage = Counter(eid for ids in work_evidence_ids for eid in ids)
         query_usage = Counter(query for item in items for query in {probe_map[pid].query for pid in item.probe_ids})
         evidence_map = {item.evidence_id: item for item in evidence}
-        proposals: list[TopicMemoryProposal] = []
-        initial_hits: list[frozenset[str]] = []
-        for index, item in enumerate(items, start=1):
+
+        async def evolve(
+            indexed: tuple[int, TopicMemoryPlanItem],
+        ) -> tuple[TopicMemoryProposal, frozenset[str]] | None:
+            index, item = indexed
             ids = work_evidence_ids[index - 1]
             work_evidence = tuple(evidence_map[eid] for eid in ids)
             historical = (
@@ -1133,54 +1180,13 @@ class TopicMemoryProcessor:
             )
             known_ids.add(evolve_input.work_id)
             if not self._stages.fits(evolve_input, "evolve"):
-                temporary: list[TopicMemoryProposal] = []
-                for batch_index, batch in enumerate(
-                    self._evidence_batches(work_evidence, "temporary"),
-                    start=1,
-                ):
-                    temporary_input = TopicMemoryTemporaryInput(
-                        work_id=evolve_input.work_id,
-                        evidence=batch,
-                    )
-                    with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                        output = (await self._stages.temporary.generate(temporary_input)).output
-                    allowed_evidence = {source.evidence_id for source in batch}
-                    for draft in output.proposals:
-                        temp = bind_evidence(draft, allowed_evidence)
-                        if temp.proposal_id is not None:
-                            known_ids.add(temp.proposal_id)
-                        if (
-                            temp.candidate_id is not None
-                            or not temp.evidence_ids
-                            or not allowed_evidence.issuperset(temp.evidence_ids)
-                        ):
-                            raise TopicMemoryGenerationError("invalid_temporary")
-                        temporary_id = f"temp-{index:04d}-{batch_index:04d}-{len(temporary):04d}"
-                        known_ids.add(temporary_id)
-                        temporary.append(temp.model_copy(update={"proposal_id": temporary_id}))
-                        temporary = list(
-                            cast(
-                                tuple[TopicMemoryProposal, ...],
-                                await self._compact_intermediates(temporary, temporary=True),
-                            )
-                        )
-                temporary = list(
-                    cast(
-                        tuple[TopicMemoryProposal, ...],
-                        await self._compact_intermediates(temporary, temporary=True, historical=historical),
-                    )
+                evolve_input = await self._compact_evolve_input(
+                    index,
+                    evolve_input.work_id,
+                    work_evidence,
+                    historical,
+                    known_ids=known_ids,
                 )
-                evolve_input = TopicMemoryEvolveInput(
-                    work_id=evolve_input.work_id,
-                    temporary=tuple(temporary),
-                    historical=historical,
-                )
-                if not self._stages.fits(evolve_input, "evolve"):
-                    raise self._input_budget_error(
-                        evolve_input,
-                        "evolve",
-                        input_item_count=len(temporary) + (1 if historical is not None else 0),
-                    )
             # Two items can cite the same message. Distinguish their assignments
             # without making an otherwise fitting request require compaction.
             if any(usage[eid] > 1 for eid in ids):
@@ -1200,12 +1206,70 @@ class TopicMemoryProcessor:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 output = (await self._stages.evolver.generate(evolve_input)).output
             proposal = output.normalized_proposal(evolve_input)
-            if proposal is not None:
-                proposals.append(proposal)
-                # A source can support different work items. Only the item's probes identify its search hits.
-                initial_hits.append(frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids))
-        drafts = self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
-        return drafts, tuple(initial_hits), coverage
+            if proposal is None:
+                return None
+            # A source can support different work items. Only the item's probes identify its search hits.
+            hits = frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids)
+            return proposal, hits
+
+        results = await bounded_map(self._concurrency, evolve, enumerate(items, start=1))
+        proposals = tuple(result[0] for result in results if result is not None)
+        initial_hits = tuple(result[1] for result in results if result is not None)
+        drafts = self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids)
+        return drafts, initial_hits, coverage
+
+    async def _compact_evolve_input(
+        self,
+        index: int,
+        work_id: str,
+        work_evidence: tuple[TopicMemoryEvidence, ...],
+        historical: TopicMemoryHistoricalSlot | None,
+        *,
+        known_ids: set[str],
+    ) -> TopicMemoryEvolveInput:
+        temporary: list[TopicMemoryProposal] = []
+        for batch_index, batch in enumerate(self._evidence_batches(work_evidence, "temporary"), start=1):
+            temporary_input = TopicMemoryTemporaryInput(work_id=work_id, evidence=batch)
+            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                output = (await self._stages.temporary.generate(temporary_input)).output
+            allowed_evidence = {source.evidence_id for source in batch}
+            for draft in output.proposals:
+                temp = bind_evidence(draft, allowed_evidence)
+                if temp.proposal_id is not None:
+                    known_ids.add(temp.proposal_id)
+                if (
+                    temp.candidate_id is not None
+                    or not temp.evidence_ids
+                    or not allowed_evidence.issuperset(temp.evidence_ids)
+                ):
+                    raise TopicMemoryGenerationError("invalid_temporary")
+                temporary_id = f"temp-{index:04d}-{batch_index:04d}-{len(temporary):04d}"
+                known_ids.add(temporary_id)
+                temporary.append(temp.model_copy(update={"proposal_id": temporary_id}))
+                temporary = list(
+                    cast(
+                        tuple[TopicMemoryProposal, ...],
+                        await self._compact_intermediates(temporary, temporary=True),
+                    )
+                )
+        temporary = list(
+            cast(
+                tuple[TopicMemoryProposal, ...],
+                await self._compact_intermediates(temporary, temporary=True, historical=historical),
+            )
+        )
+        evolve_input = TopicMemoryEvolveInput(
+            work_id=work_id,
+            temporary=tuple(temporary),
+            historical=historical,
+        )
+        if not self._stages.fits(evolve_input, "evolve"):
+            raise self._input_budget_error(
+                evolve_input,
+                "evolve",
+                input_item_count=len(temporary) + (1 if historical is not None else 0),
+            )
+        return evolve_input
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1229,32 +1293,27 @@ class TopicMemoryProcessor:
             return self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids), candidates
         related_scores: dict[str, float] = {}
         discovered: dict[tuple[str, int], tuple[float, ArtifactRef]] = {}
-        searches: list[tuple[TopicMemorySearchHit, ...]] = []
-        vectors: list[tuple[float, ...] | None] = []
         signatures = tuple(topic_memory_lexical_signature(proposal.content) for proposal in proposals)
         create_vectors = iter(
             await self._signature_vectors(
                 tuple(proposal.content for proposal in proposals if proposal.candidate_id is None)
             )
         )
-        for proposal, signature in zip(proposals, signatures, strict=True):
+        vectors = tuple(next(create_vectors) if item.candidate_id is None else None for item in proposals)
+
+        async def search(index: int) -> tuple[TopicMemorySearchHit, ...]:
+            proposal = proposals[index]
             if proposal.candidate_id is not None:
-                searches.append(())
-                vectors.append(None)
-                continue
-            vector = next(create_vectors)
-            hits = await self._related_candidates(scope_id, proposal.content, signature, vector)
-            if not hits and vector is None:
-                searches.append(())
-                vectors.append(None)
-                continue
+                return ()
+            return await self._related_candidates(scope_id, proposal.content, signatures[index], vectors[index])
+
+        searches = await bounded_map(self._search_concurrency, search, range(len(proposals)))
+        for hits in searches:
             for hit in hits:
                 key = _artifact_key(hit.artifact_ref)
                 current = discovered.get(key)
                 if current is None or hit.score > current[0]:
                     discovered[key] = (hit.score, hit.artifact_ref)
-            searches.append(hits)
-            vectors.append(vector)
         known = {_artifact_key(publication.topic.as_ref()): key for key, publication in candidates.items()}
         # Every newly discovered related Topic stays reachable: unrelated unbound initial
         # candidates must not consume the capacity a distinct second-pass match needs.
@@ -1298,7 +1357,7 @@ class TopicMemoryProcessor:
         components = topic_memory_related_components(
             proposals,
             secondary_candidates=tuple(secondary_candidates),
-            vectors=tuple(vectors),
+            vectors=vectors,
             signatures=signatures,
         )
         # Only group for comparison. Initial hits must never add eligible historical targets.
@@ -1309,7 +1368,7 @@ class TopicMemoryProcessor:
             pending = deque(_overlapping_groups(hits_by_component))
         else:
             pending = deque((index,) for index in range(len(components)))
-        coordinated: list[TopicMemoryProposal] = []
+        work: list[tuple[TopicMemoryProposal, ...] | TopicMemoryReconcileInput] = []
         while pending:
             group = pending.popleft()
             component = sorted(index for part in group for index in components[part])
@@ -1323,7 +1382,7 @@ class TopicMemoryProcessor:
             )[: MAX_TOPIC_MEMORY_STAGE_ITEMS - len(bound_candidates)]
             history_ids = sorted(bound_candidates | set(ranked_candidates))
             if not creates or (len(component) == 1 and not history_ids):
-                coordinated.extend(members)
+                work.append(members)
                 continue
             reconcile_input = TopicMemoryReconcileInput(
                 component_id=f"component-{group[0] + 1:04d}",
@@ -1343,9 +1402,16 @@ class TopicMemoryProcessor:
             if not fits:
                 raise self._input_budget_error(reconcile_input, "reconcile", input_item_count=len(members))
             known_ids.add(reconcile_input.component_id)
+            work.append(reconcile_input)
+
+        async def reconcile(
+            item: tuple[TopicMemoryProposal, ...] | TopicMemoryReconcileInput,
+        ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[str, ...] | None]:
+            if not isinstance(item, TopicMemoryReconcileInput):
+                return item, None
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 try:
-                    output = (await self._stages.reconciler.generate(reconcile_input)).output
+                    output = (await self._stages.reconciler.generate(item)).output
                 except TopicMemoryPlanCorrectionError as error:
                     raise TopicMemoryGenerationError("invalid_plan") from error
                 except TopicMemoryReconcileBindingError as error:
@@ -1353,12 +1419,15 @@ class TopicMemoryProcessor:
                 except TopicMemoryReconcileOverflowError as error:
                     # Keep the Window's original failure code when structured retries run out.
                     raise TopicMemoryGenerationError("invalid_reconciliation") from error
-            known_ids.update(item.proposal_id for item in output.proposals if item.proposal_id is not None)
-            results = output.normalized_proposals(reconcile_input)
-            if coverage is not None:
-                coverage.record_kept_updates(results, output.keep_candidate_ids)
+            known_ids.update(proposal.proposal_id for proposal in output.proposals if proposal.proposal_id is not None)
+            return output.normalized_proposals(item), output.keep_candidate_ids
+
+        coordinated: list[TopicMemoryProposal] = []
+        for results, kept in await bounded_map(self._concurrency, reconcile, work):
+            if kept is not None and coverage is not None:
+                coverage.record_kept_updates(results, kept)
             for item in results:
-                if item.proposal_id is None:
+                if kept is not None and item.proposal_id is None:
                     # Allocate outside the original range, including IDs of other components.
                     proposal_id = f"proposal-{len(proposals) + len(coordinated) + 1:04d}"
                     item = item.model_copy(update={"proposal_id": proposal_id})
@@ -1383,6 +1452,9 @@ class TopicMemoryProcessor:
         profile = None if self._embedding_model is None else self._embedding_model.profile
         query = signature or f"{content.title}\n{content.summary}"[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip()
         mode: TopicMemorySearchMode = "fts" if vector is None else "hybrid" if signature else "vector"
+        pending = self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+        if pending:
+            mode = "fts"
         async with self._database.transaction(consistent_snapshot=True) as connection:
             result = await self._topics.search(
                 connection,
@@ -1390,8 +1462,8 @@ class TopicMemoryProcessor:
                 query,
                 limit=self._history_max,
                 mode=mode,
-                query_vector=vector,
-                embedding_profile=profile,
+                query_vector=None if pending else vector,
+                embedding_profile=None if pending else profile,
             )
         return result.hits
 
@@ -2229,9 +2301,12 @@ async def _topic_memory_processor(
             stages=stages,
             publisher=publisher,
             embedding_model=embedding,
+            vector_readiness=contexts.vector_readiness,
             # The runtime-owned recorder writes this window's usage, so the
             # worker's own deadline never covers a statistics transaction.
             usage_reporter=contexts.model_usage_reporter(scope_id),
+            generation_concurrency=config.runtime.topic_memory_generation_concurrency,
+            search_concurrency=config.runtime.generation_concurrency,
             history_max_candidates=config.runtime.topic_memory_history_max_candidates,
             history_rrf_threshold=config.runtime.topic_memory_history_rrf_threshold,
             history_min_candidates=config.runtime.topic_memory_history_min_candidates,

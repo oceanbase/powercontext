@@ -185,6 +185,7 @@ jobs:
     runs-on: powercontext-ci-light
     outputs:
       suites: ${{ steps.select.outputs.suites }}
+      macos: ${{ steps.select.outputs.macos }}
       test-matrix: ${{ steps.select.outputs.test-matrix }}
       required-jobs: ${{ steps.select.outputs.required-jobs }}
     steps:
@@ -395,7 +396,7 @@ jobs:
 
   isolated-installations:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').isolated_installations) }}
     timeout-minutes: 20
     runs-on: powercontext-ci-light
     strategy:
@@ -857,7 +858,7 @@ jobs:
 
   windows-unit-portability:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').tests) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').windows_portability) }}
     timeout-minutes: 20
     runs-on: windows-latest
     env:
@@ -1345,6 +1346,11 @@ jobs:
     runs-on: powercontext-ci-light
     env:
       OPENCODE_VERSION: '1.19.5'
+      # OpenCode 2 is published only as GitHub release assets. The x64 and x64-baseline archives of 2.4.1 are the same
+      # bytes, so this one archive also runs without AVX2.
+      OPENCODE_2_VERSION: '2.4.1'
+      OPENCODE_2_ASSET: opencode-linux-x64.tar.gz
+      OPENCODE_2_SHA256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1409,12 +1415,37 @@ jobs:
           test -x "$OPENCODE_CLI_BIN"
           uv run pytest tests/e2e/test_opencode_service_chain.py --basetemp "$RUNNER_TEMP/opencode-e2e"
 
+      - name: Download, verify and unpack the pinned OpenCode 2 release
+        run: |
+          mkdir -p "$RUNNER_TEMP/opencode-2-download"
+          cd "$RUNNER_TEMP/opencode-2-download"
+          curl -fsSL --retry 3 -D "$RUNNER_TEMP/opencode-2-headers" -o "$OPENCODE_2_ASSET" \
+            "https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_2_VERSION/$OPENCODE_2_ASSET"
+          # Show how the shared download infrastructure served the release. Print only this header: the redirect
+          # responses carry a signed Location URL.
+          grep -i '^x-ci-cache:' "$RUNNER_TEMP/opencode-2-headers" || echo 'no X-CI-Cache header'
+          rm -f "$RUNNER_TEMP/opencode-2-headers"
+          echo "$OPENCODE_2_SHA256  $OPENCODE_2_ASSET" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/opencode-2-host"
+          tar -xzf "$OPENCODE_2_ASSET" -C "$RUNNER_TEMP/opencode-2-host"
+          cli="$RUNNER_TEMP/opencode-2-host/opencode"
+          test "$("$cli" --version)" = "opencode v$OPENCODE_2_VERSION"
+          echo "OPENCODE_2_CLI_BIN=$cli" >> "$GITHUB_ENV"
+
+      - name: Run OpenCode 2 with the PowerContext plugin against a real Server
+        run: |
+          test -x "$OPENCODE_2_CLI_BIN"
+          OPENCODE_CLI_BIN="$OPENCODE_2_CLI_BIN" uv run pytest tests/e2e/test_opencode_service_chain.py \
+            --basetemp "$RUNNER_TEMP/opencode-2-e2e"
+
       - name: Upload OpenCode host logs
         if: failure()
         uses: ./.github/actions/upload-ci-diagnostics
         with:
           name: opencode-host-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/opencode-e2e/**/opencode.log
+          path: |
+            ${{ runner.temp }}/opencode-e2e/**/opencode.log
+            ${{ runner.temp }}/opencode-2-e2e/**/opencode.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1507,7 +1538,7 @@ jobs:
         with:
           shared-cache: 'true'
 
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       - name: Install the pinned Claude Code host
         # The main package's install script only links this platform binary over a stub; install the binary package
         # directly, without running scripts.
@@ -1708,7 +1739,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up website tools
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
 
       - name: Cache website dependencies
         uses: ./.github/actions/cache-pnpm
@@ -1833,6 +1864,7 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   managed-resource-candidates:
     needs: [quality, tests]
@@ -1843,6 +1875,7 @@ jobs:
     uses: ./.github/workflows/managed-resource-candidates.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
       # Windows and macOS are the required managed-resource platforms. Linux
       # qualification runs in a separate optional caller below.
       targets: '["windows-x86_64","macos-arm64","macos-x86_64"]'
@@ -1867,10 +1900,11 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.quality.result == 'success' &&
           contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
-          (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+          (fromJSON(needs.quality.outputs.suites || '{}').script_installation) }}
     uses: ./.github/workflows/installation.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   native-service:
     needs: [quality, tests]
@@ -1881,6 +1915,7 @@ jobs:
     uses: ./.github/workflows/native-service.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   kimi-acceptance:
     needs: [quality, tests]

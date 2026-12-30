@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -118,8 +119,9 @@ def test_preflight_is_readonly_and_unknown_protocol_has_no_record(fixture: tuple
     assert plan["target_summary"]["endpoint"] == "http://127.0.0.1:8888"
     assert Path(plan["target_summary"]["data_dir"]).is_absolute()
     assert not ops.store.directory.exists()
-    result = ops.handle({**_request("inspect"), "protocol_version": 42})
-    assert result["error"]["code"] == "unsupported_protocol"
+    for request in (_request("inspect", protocol_version=42), _request("agent_discover", protocol_version=2, hosts=[])):
+        result = ops.handle(request)
+        assert result["error"]["code"] == "unsupported_protocol"
     assert not ops.store.directory.exists()
     assert adapter.definition is None
 
@@ -142,6 +144,24 @@ def test_uds_configuration_is_rejected_before_managed_operations(fixture: tuple[
     assert adapter.events == []
     assert not ops.store.directory.exists()
     assert environment.read_bytes() == content
+
+
+@pytest.mark.skipif(os.name != "posix", reason="flock is a Unix filesystem boundary")
+def test_unsupported_lock_rejects_apply_before_acceptance(
+    fixture: tuple[Ops, FakeAdapter], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    ops, adapter = fixture
+    request = _apply_request(_plan(ops, "register"))
+
+    def unsupported_flock(_descriptor: int, _operation: int) -> None:
+        raise OSError(errno.ENOSYS, "Native flock is unavailable.")
+
+    monkeypatch.setattr(fcntl, "flock", unsupported_flock)
+    assert ops.handle(request)["error"]["code"] == "locking_unsupported"
+    assert ops.store.operation("operation") is None
+    assert adapter.events == []
 
 
 def test_duplicate_apply_returns_original_result_after_native_state_changes(fixture: tuple[Ops, FakeAdapter]) -> None:
