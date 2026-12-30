@@ -1,18 +1,76 @@
 ---
 title: 配置选项
-description: PowerContext 路径、Server、Client 和推理环境变量。
+description: 通过 Dashboard 或 CLI 管理 Server 参数，了解配置的作用域、生效方式和部署环境变量。
 ---
 
 # 配置选项
 
-本参考手册面向 PowerContext 运维与部署人员，列出用户数据目录、Atomic Memory、Server、推理模型与 CLI 连接的全部环境变量与生效边界。
+数据库连接、监听地址、端口和凭据等部署设置由环境文件或进程环境提供。Server 将受管参数保存在主库中，初始化后通过 Dashboard 或 CLI 修改。
 
-PowerContext 启动时从环境变量读取配置。`server run` 自动加载当前目录 `.env`；传入 `--env-file <path>` 改为加载指定文件，传入 `--no-env-file` 禁用文件加载。
-
-生效优先级：**CLI 参数 > 进程环境变量 > 所选环境文件 > 默认值**。
+`server run` 自动加载当前目录的 `.env`。传入 `--env-file <path>` 可指定文件，传入 `--no-env-file` 可跳过文件。部署设置和受管参数初值的优先级为 **CLI 参数 > 进程环境变量 > 所选环境文件 > 默认值**。正常启动时，已初始化的受管参数以主库中的值为准。已有部署如需[首次添加生成模型](../get-started/configure-models.md#向已初始化的部署添加生成模型)，请使用离线维护命令。
 
 > [!NOTE]
 > Windows 支持当前为 `experimental`。环境文件包含敏感凭据，完整生成与校验流程见[配置 Server 环境](../get-started/configure-server-environment.md)。`service install` 要求环境文件归当前用户所有、非符号链接且无 group/other 权限；文件内容、权限或属主变化后须重新执行 `service install`。
+
+## 管理 Server 配置
+
+使用持久化 SQLite、嵌入式 seekDB 或 OceanBase 的 Server 支持统一配置管理。内存 SQLite 不提供此功能。
+
+### 首次启动和多副本部署
+
+共享同一主库的 Server 有两种配置作用域。每个可写参数只属于其中一种。
+
+| 作用域 | 哪些进程共用 | 示例 |
+| --- | --- | --- |
+| `global` | 所有 Server | 生成模型 `generation_model`、全文召回权重 `recall_fts_weight` |
+| `server` | 使用同一 `config_id` 的 Server | Memory Worker 并发上限 `memory_max_workers`、日志级别 `logging_level` |
+
+单机部署可省略 `POWERCONTEXT_SERVER_CONFIG_ID`，默认使用 `default`。多个副本需要不同的实例参数时，在首次启动前分别设置稳定的标识，例如 `worker-a` 和 `worker-b`。重启时沿用原标识。改用新标识会初始化另一套实例参数，不会复制原来的值。
+
+首次启动时，Server 分别初始化共享配置和当前标识的实例配置。每个作用域由最先成功写入的进程确定初值，后启动的副本沿用已保存的值。若各副本的共享设置不同，请先启动具备所需共享设置的副本，确认配置后再启动其余副本。旧部署升级前请参阅[数据库迁移](database-migrations.md#服务停止启动与升级)。
+
+### 查询和修改
+
+在 Dashboard 打开「运行状态」，展开「配置管理」，按作用域和参数名找到目标行。按 JSON 格式填写配置值，例如并发上限填 `4`，日志级别填 `"INFO"`，然后选择「保存」。每次保存只修改这一行。
+
+CLI 使用[客户端连接设置](#cli-server-连接)访问 Server。以下示例先查看已保存的参数，再把 `default` 的 Memory Worker 并发上限调到 4 并核对结果。
+
+```bash
+powercontext config show --live
+powercontext config show --live --name memory_max_workers --config-id default
+powercontext config set memory_max_workers 4 --config-id default
+powercontext config show --live --name memory_max_workers --config-id default
+```
+
+查询时省略 `--config-id` 可查看所有已初始化实例的匹配记录。修改 `server` 参数时省略该选项会写入 `default`，即使连接的是其他实例。目标标识须已初始化，否则修改失败。修改 `global` 参数时不要传 `--config-id`。
+
+如需同时调整两项召回权重，可用 `--batch` 一次提交。Server 校验修改后的组合，两项权重不能同时为零。任一项校验失败，整批都不保存。
+
+```bash
+powercontext config set --batch '[{"name":"recall_fts_weight","value":2},{"name":"recall_vector_weight","value":1}]'
+```
+
+Dashboard 和 CLI 共用 `GET /v1/config` 和 `PUT /v1/config`。启用访问控制时，查询需要 `server.observe` 或 `server.admin`，修改需要 `server.admin`。Experience 和 Skill 的自动审批 Scope 列表仅对管理员可见。关闭认证时，仅允许通过受信任的本机连接管理配置。
+
+### 何时生效
+
+Dashboard 和 `config show --live` 显示已保存的参数值。各进程可能在不同时间采用新值。可根据参数的 `edit_level` 判断生效方式。
+
+| 生效方式 | 保存后的行为 |
+| --- | --- |
+| `dynamic` | 无需重启。各 Server 进程默认每 5 秒检查一次版本。刷新后，新请求和新派发的任务使用新值，进行中的请求和任务沿用原值。 |
+| `static` | 每个使用该参数的进程重启后才会采用新值。共享参数变更后，需重启所有使用它的副本。 |
+| `readonly` | 仅供查看，例如数据库类型和 Embedding Profile。 |
+
+例如，将 `memory_max_workers` 从 4 调到 2 后，已经运行的 4 个 Worker 可以继续执行。运行数降到 2 以下时，调度器才会派发新的 Memory 任务。该上限按进程计算。
+
+按名称查询静态参数时，可查看响应请求的进程是否需要重启。查询实例参数时，`--config-id` 须与该进程的标识一致。启用访问控制时，查看重启状态还需 `server.observe` 权限。
+
+```bash
+powercontext config show --live --name logging_level --config-id default
+```
+
+`pending_restart` 为 `true` 表示该进程仍需重启，为 `false` 表示无需为这项变更重启。字段缺失或为 `null` 时，无法据此判断。其他副本的状态需分别确认。
 
 ## 部署方系统提示词
 
@@ -44,7 +102,7 @@ JSON 示例与 Scope 绑定步骤见[部署方系统提示词](../workflows/mana
 - **签名与并发恢复**：未配置 secret 时不会生成随机密钥；更换 secret 或 key ID 后旧 token 失效，须重新预览。带 token 恢复遇变更返回 `preview_stale`，重试预算不覆盖提交结果未知的连接故障。
 - **相关记忆召回与分批**：Source 处理枚举满足权限、标签与检索条件的全部相关 active 记忆（词法相关性同时衡量候选覆盖与记忆自身覆盖，便于长候选命中短记忆）。比较输入过大时自动缩小单批直至全部处理完；单对象或完整抽取输入仍超预算时窗口失败，不推进 cursor。
 - **MemoryWriteGate 隐私边界**：采用自动降级放行（fail-open）策略，仅裁决写入而不修改权威历史。决策请求发往托管后端时，必须同时配置 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WRITE_GATE_PRIVACY_BOUNDARY=hosted_redacted` 与 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WRITE_GATE_SANITIZER=known_secrets`（默认 `none`，未选 sanitizer 配置 `hosted_redacted` 会在校验阶段报错）。内置 sanitizer 覆盖已知环境变量、Codex 凭据与有限供应商前缀。
-- **标签上限与旧集合开关**：单 Artifact 标签默认上限 32（可通过 `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` 调至 256，读写超 32 个标签需使用当前契约客户端），查询标签默认上限 16（可通过 `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` 调至 64），重启后生效；超上限时按确定性顺序截断并正常提交（顺序见[标签规则与存储](../workflows/manage-artifact-tags.md#标签规则与存储)）。旧 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_ACTIVE_ENTRIES`、`POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_MANIFEST_*` 与 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_COMPACTION_*` 仍可解析，但不约束 Atomic Memory。
+- 单个 Artifact 的**标签数量上限** `tag_max_per_artifact` 默认为 32，最高 256。读写超 32 个标签需使用当前契约客户端。查询标签上限 `tag_max_query_labels` 默认为 16，最高 64。两项均为共享静态参数，修改后需重启相关进程。超上限时按确定性顺序截断并正常提交（顺序见[标签规则与存储](../workflows/manage-artifact-tags.md#标签规则与存储)）。旧 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_ACTIVE_ENTRIES`、`POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_MANIFEST_*` 与 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_COMPACTION_*` 仍可解析，但不约束 Atomic Memory。
 
 ## 用户数据
 
@@ -72,6 +130,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
+| `POWERCONTEXT_SERVER_CONFIG_ID` | `default` | 选择当前进程使用的[实例配置](#首次启动和多副本部署) |
 | `POWERCONTEXT_SERVER_HTTP_HOST` | `127.0.0.1` | TCP 监听地址；设置 `POWERCONTEXT_SERVER_HTTP_UDS` 时忽略 |
 | `POWERCONTEXT_SERVER_HTTP_PORT` | `8000` | TCP 监听端口；设置 `POWERCONTEXT_SERVER_HTTP_UDS` 时忽略；向导首次配置建议使用 `17429` |
 | `POWERCONTEXT_SERVER_HTTP_UDS` | 未设置 | Linux/macOS 的 HTTP Unix socket 绝对路径（不含 `..` 或 NUL，按文件系统编码不超过 103 字节）；启用后不创建 TCP 监听器 |
@@ -296,7 +355,7 @@ powercontext --server-url http://powercontext.internal.example:8765 \
   - `observation.since`：本次 Runtime 观察起点；`status` 为 `unverified` 或 `observed`，按 Scope 独立记录 `last_success_at` 与 `last_failure`（重启清空）。
   - `last_failure.stage`：`inference`、`flush`、`worker` 等观测边界；Worker 授权失败与未持久确认的 Worker 结果也报告为 `worker`，具体类别见 `code`（如 `access_denied`、`missing_durable_acknowledgement`）。
 
-指定文件 SQLite 并启用定时提取示例：
+以下示例在首次启动时指定文件 SQLite 并启用定时提取。
 
 ```bash
 export POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:////srv/powercontext/runtime.db
@@ -320,15 +379,16 @@ powercontext server run
 
 上表按默认的 `global` Supervisor 模式说明。`dedicated` 模式下每个 Family 有自己的 Lease，使用 `memory` 队列时，每个 Family 的 Worker 运行在持有该 Family Lease 的进程中。
 
-运行多个进程时，所有进程从同一个环境文件启动，以保证下列配置一致：
+多个进程可以共用同一份环境文件，也可以各用一份。以下设置需要保持一致。
 
 - **数据库**：`DATABASE_KIND=oceanbase` 和相同的 `DATABASE_URL`。首次启动前先准备数据库，并用这个文件运行 `server db-migrate`，见[使用 OceanBase](../get-started/install-and-run.md#使用-oceanbase)。
-- **处理配置**：`db-migrate` 会记录 Supervisor 模式和处理 Family。每个进程启动时把自己的配置与这份记录比较，不一致时报 `Processing configuration differs from the completed maintenance manifest` 并停止。Family 由模型配置推导，没有配置模型的进程推导结果为空。因此要么给每个进程相同的模型配置，要么在每个进程上设置相同的 `ARTIFACT_PROCESSING_FAMILIES` 列表，后者让 API 进程可以不配置模型。修改模式或 Family 需要执行 [Processing 配置维护](database-migrations.md#processing-配置维护)。
+- 各进程的 **Supervisor 模式和处理 Family** 必须与数据库中登记的声明一致，否则启动失败。初始化后，各副本使用主库中保存的共享模型推导处理能力。若显式设置 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES`，请为各副本指定相同的列表。修改模式或 Family 需要执行 [Processing 配置维护](database-migrations.md#processing-配置维护)。
 - **Cursor 签名密钥**：设置 `CURSOR_SIGNING_SECRET`。不设置时每台主机各自生成密钥，一台主机上的进程签发的分页 cursor 会被其他主机上的进程拒绝。
 - **队列**：`ARTIFACT_PROCESSING_QUEUE` 及其 Redis 地址只由 `all` 和 `background` 进程读取，这些进程必须使用相同的取值。
 
-每个进程单独设置的只有：
+以下设置可以按进程指定。
 
+- 使用 `POWERCONTEXT_SERVER_CONFIG_ID` 选择[实例配置](#首次启动和多副本部署)。不同标识可分别设置 Worker 并发上限等参数。
 - **角色**：`server run --role all|api|background`，或 `ARTIFACT_PROCESSING_ROLE`。
 - **端口（多个进程在同一主机上时）**：每个 `all` 或 `api` 进程监听各自的 `--port`（`HTTP_PORT`，默认 `8000`）。开启指标时，每个 `background` 进程在各自的 `METRICS_BACKGROUND_PORT`（默认 `8001`）上提供 `/metrics` 和 `/health/live`。
 
@@ -424,11 +484,11 @@ export POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_CANDIDATE_LIMIT=30
 
 ### 按 Scope 自动审批
 
-下面两个配置项分别列出允许自动审批的 Scope ID，均默认为空列表。开启自动审批前，先更新会读候选或生成结果的客户端，使其支持审批身份字段和生成结果的 `approved` 状态。将示例 ID 替换为实际 Scope ID，在所有 API 和后台进程应用相同配置并重启。
+下面两个配置项分别列出允许自动审批的 Scope ID，均默认为空列表。开启自动审批前，先更新会读候选或生成结果的客户端，使其支持审批身份字段和生成结果的 `approved` 状态。将示例 ID 替换为实际 Scope ID。列表会整体替换，请保留仍需自动审批的 ID。保存后重启所有相关 API 和后台进程。
 
-```dotenv
-POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
-POWERCONTEXT_SERVER_RUNTIME_SKILL_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+```bash
+powercontext config set experience_auto_approve_scopes '["SCOPE_ID"]'
+powercontext config set skill_auto_approve_scopes '["SCOPE_ID"]'
 ```
 
 Experience 开关覆盖显式生成和定时孵化的新经验。Skill 开关覆盖由已批准 Experience 生成的新 Skill。服务复用原有审批检查，在创建候选的事务中发布版本并记录 `auto_approved_by`。开启开关即接受生成内容可以未经人工复核和独立效果验证而发布。Skill 导出、安装和执行仍需显式操作。

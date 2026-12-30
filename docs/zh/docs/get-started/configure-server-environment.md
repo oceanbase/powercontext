@@ -5,7 +5,7 @@ description: 通过显式环境文件生成、检查、校验并运行 PowerCont
 
 # 配置 Server 环境
 
-当 Server 需要配置推理模型、后台调度、数据库后端或远程部署参数时，使用显式环境文件管理配置。
+用 `.env` 提供数据库连接、监听端口、凭据等部署设置，并为首次启动指定模型、后台调度等参数的初值。Server 将受管参数保存在主库中。初始化后，请通过 [Dashboard 或 CLI](../operate/configuration.md#管理-server-配置) 修改这些参数。
 
 ## 1. 生成文件
 
@@ -73,7 +73,7 @@ powercontext config show --env-file .env
 powercontext config validate --env-file .env
 ```
 
-`config show` 会脱敏隐藏已识别凭据。`config validate` 接受最小 Server 环境文件；配置了推理模型或相关 Runtime 功能时，还会校验 Runtime 组装且不输出机密。
+这两条命令只检查文件。`config show` 隐藏已识别的凭据。`config validate` 校验 Server 设置，并在配置推理模型或相关 Runtime 功能时校验 Runtime 组装。要查看 Server 已保存的值，请在启动后使用 `powercontext config show --live`。
 
 ## 3. 使用同一份配置启动
 
@@ -81,7 +81,7 @@ powercontext config validate --env-file .env
 powercontext server run
 ```
 
-`server run` 自动加载当前目录的 `.env`（可用 `--env-file <path>` 指定其他文件，或 `--no-env-file` 跳过文件）。配置优先级依次为：CLI 参数 > 进程环境变量 > 环境文件 > 默认值。命令启动时会打印实际加载文件的绝对路径，不输出凭据。
+`server run` 自动加载当前目录的 `.env`（可用 `--env-file <path>` 指定其他文件，或 `--no-env-file` 跳过文件）。部署设置和首次初始化的参数按 CLI 参数 > 进程环境变量 > 环境文件 > 默认值的顺序取值。对已初始化的受管参数，修改 `.env` 后重启也会沿用主库中的值。命令启动时会打印实际加载文件的绝对路径，不输出凭据。
 
 保持 Server 运行，在另一终端加载客户端配置并检查状态：
 
@@ -91,6 +91,7 @@ set -a
 set +a
 powercontext ready
 powercontext capabilities
+powercontext config show --live --name memory_max_workers
 ```
 
 该步骤为检查命令注入客户端地址与可选 Server Token。接下来按 `.env.next-steps.md` 创建 Scope、安装插件，并按[快速开始](quickstart.md)验收真实记忆。全部变量与默认值见[配置](../operate/configuration.md)。

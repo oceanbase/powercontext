@@ -20,6 +20,15 @@ interface, not which Coding Agent you use.
 | Embedding | Semantic retrieval and vector indexing | Embedding endpoint, credentials, model, and a supported output dimension |
 | Rerank (optional) | Reorder retrieval candidates | Reuse generation or configure a separate reranking connection as prompted |
 
+After the first start, use the [Dashboard or CLI](../operate/configuration.md#manage-server-configuration) to
+adjust existing models. All replicas share the Generation, Rerank, and Decision model identifiers and the
+Generation base URL. Separate Rerank and Decision base URLs are set per `config_id`. Restart the processes
+that use the changed settings. The Server rejects online changes that would alter registered background
+processing capabilities.
+
+Each replica still gets its model credentials from its deployment environment. Before changing a model or
+endpoint, confirm that the destination may receive those credentials. The Embedding Profile is read-only.
+
 Background capabilities share the configured Generation Provider. To use an existing Codex, Claude Code, or other
 subscription instead of an API key, see [Use an existing subscription](#use-an-existing-subscription). Basic memory needs no separate Generation API:
 an Agent can explicitly save content it has prepared through MCP, but that does not automatically process ordinary Sources.
@@ -46,32 +55,53 @@ With existing vectors, preserve their model/Profile/dimension relationship rathe
 
 ## Add generation models to an initialized deployment
 
-A deployment that first started without models keeps its Scopes, Sources, and Memories when you add Generation later.
-The Server adopts the new capabilities through one offline Processing configuration switch. Until the switch runs,
-startup refuses with `incompatible_processing_configuration` instead of changing the recorded declaration on its own.
-A deployment that stays model-free keeps its recorded declaration unchanged.
+To add Generation to an existing deployment for the first time, bring the database schema up to date, then
+run `processing-migrate` offline to change the background processing configuration. Existing Scopes, Sources,
+and Memories are preserved.
 
-Back up the database and stop the old Server, Workers, and writes. Then run `plan`, `apply` and `verify` in that
-order. Every step must load the new configuration, through `--env-file` or a discovered `.env`, and all three must use
-the same new migration ID: the plan is bound to both.
+- **If managed configuration is already initialized**, check the saved value with
+  `powercontext config show --live --name generation_model` before stopping the Server. If the value is `null`,
+  editing the environment file and restarting will leave Generation disabled. The `apply` step below saves the
+  first model, its base URL if specified, and the processing capabilities together. Other managed values stay unchanged.
+- **If managed configuration has not been initialized**, skip the live query. After migration, supply the same
+  model and base URL when starting the upgraded Server for the first time so it can save the initial values.
+
+Keep the existing deployment settings in `powercontext.env` and set `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL`.
+If you use a custom endpoint, also set `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL`. Make credentials
+available to each replica that calls the model.
+
+Pause automatic restarts, stop all Servers, Workers, and other writers, and follow the
+[backup instructions](../operate/database-migrations.md#backup-choices) to retain the files needed for recovery.
+Choose a new migration ID for this switch. Use the same ID and environment file for all three steps.
+Replace `PLAN_ID` with the `plan_id` returned by the first step.
+
+The example uses automatic backups on SQLite. For embedded seekDB or OceanBase, first take a manual backup,
+use `--backup manual` for both `plan` and `apply`, and add `--backup-confirmed` to `apply`. On OceanBase, run all
+three steps on one fixed maintenance host with the same `--evidence-dir` and `--lock-coordination single-host`.
+See [Processing configuration maintenance](../operate/database-migrations.md#processing-configuration-maintenance).
 
 ```shell
 powercontext server processing-migrate --action plan --env-file powercontext.env \
   --migration-id add-generation-1 --backup auto
 powercontext server processing-migrate --action apply --env-file powercontext.env \
-  --migration-id add-generation-1 --plan-id <plan_id> --backup auto --maintenance-confirmed --yes
+  --migration-id add-generation-1 --plan-id PLAN_ID --backup auto --maintenance-confirmed --yes
 powercontext server processing-migrate --action verify --env-file powercontext.env \
   --migration-id add-generation-1
 ```
 
-`plan` prints the `plan_id` that `apply` accepts. Without `--plan-id`, `--backup` and `--yes`, a non-interactive `apply`
-stops with `confirmation_required`; a migration ID other than the one `plan` used stops with `plan_changed`. Start the
-new configuration only after `verify` reports `"state": "ready"`. For interactive confirmation, other backup choices and
-resuming an interrupted `apply`, see [Artifact processing migration](../operate/artifact-processing-migration.md).
+- A non-interactive `apply` requires `--plan-id`, `--backup`, and `--yes`. Omitting any of them returns
+  `confirmation_required`. Run `plan` again if you change the migration ID, model, or base URL to be saved.
+  Reusing the old plan returns `plan_changed`.
+- If the database contains vectors, keep the original Embedding settings for every step. A missing or mismatched
+  Embedding Profile stops the migration with `embedding_profile_mismatch`.
+- Start the replicas only after `verify` reports `"state": "ready"`. Check the saved model and endpoint with
+  the following commands, then [check the service after startup](#check-after-startup). Migration verification
+  does not test connectivity to the model service.
 
-A database that stores vectors takes the same switch. Keep the Embedding settings that created its vectors in the
-configuration that every step loads, together with the new Generation settings. A missing or different Embedding
-Profile stops the switch with `embedding_profile_mismatch`. Vectors stored before the switch stay searchable.
+```bash
+powercontext config show --live --name generation_model
+powercontext config show --live --name generation_base_url
+```
 
 ## Use an existing subscription
 

@@ -83,7 +83,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 ### 启动检查、向量与兼容命令
 
-- **普通启动与初始化**：普通 Server 启动只做只读就绪检查，不修补已有库。空的本地持久 SQLite/seekDB 可按同一版本链初始化；OceanBase 须先执行显式迁移命令初始化。内存 SQLite 仅作临时运行时存储。
+- **普通启动**会检查已有库的表结构。已有库需要升级时须先完成显式迁移。空的本地持久 SQLite 或嵌入式 seekDB 可在首次启动时初始化，OceanBase 须先执行显式迁移命令。内存 SQLite 仅作临时运行时存储。
 - **Server Identity**：受管库上的 identity 初始化只检查已登记表，不执行 DDL；首次创建与已停止副本的显式轮换沿用原有事务语义。
 - **归档恢复中断**：[可移植归档恢复](portable-archive.md)中断后，请使用同一校验通过的归档重新执行 `powercontext archive restore <bundle> --yes`；普通启动与 worker 会拒绝检索索引不完整的库。
 - **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已受管无向量库不可直接切换启用向量，缺少 Code 表的受管库不可隐式扩展。
@@ -185,6 +185,8 @@ make release-check
 
 共享未发布修订 `000` 接在 `v1_6_4` 之后，增加 Dream 历史索引 `ix_pc_dream_operation_list` `(scope_id, operation, accepted_at, run_id)`，保留已有运行载荷，为按操作过滤的历史读取提供索引支持；已有托管数据库需要显式迁移。
 
+同一修订还创建配置参数表 `pc_config_parameters` 和版本表 `pc_config_head`。结构迁移不写入参数初值。新版 Server 首次启动时优先采用显式设置，其余参数使用默认值。
+
 ## 初始化与维护职责
 
 含有 `pc_schema_revision` 的数据库均视为受管库（包括未知 revision）。Profile 准入先验证整库结构与领域状态，局部领域检查通过无法跳过整库检查。
@@ -214,7 +216,7 @@ make release-check
 
 ## Processing 配置维护
 
-`--bundle processing` 在已升级到当前 revision 的受管 Server 库上执行离线所有权配置切换。它不推进 `pc_schema_revision`，每次切换须指定新的 `--migration-id`：
+`--bundle processing` 在已升级到当前 revision 的受管 Server 库上执行离线处理配置切换。它不推进 `pc_schema_revision`。每次切换须指定新的 `--migration-id`。以下示例使用 SQLite 自动备份。
 
 ```bash
 powercontext server db-migrate plan --bundle processing --env-file .env \
@@ -227,7 +229,8 @@ powercontext server db-migrate verify --bundle processing --env-file .env \
 ```
 
 - **前置与锁协调**：执行前须自行停止全部写入者并暂停自动重启；操作复用结构迁移的目标锁、备份策略与维护连接。OceanBase 须指定固定维护主机、`--evidence-dir` 与 `--lock-coordination single-host`，上次运行未结束时需传入准确确认 token。
-- **单事务与幂等恢复**：所有权声明与租约撤销在同一事务中提交，提交前失败整体回滚。中断后保留原配置、迁移 ID、备份策略与证据目录继续；配置已匹配时只读返回，成功后重试不再撤销租约。
+- 在受管 Server 库上，`processing-migrate` 与 `db-migrate --bundle processing` 执行同一维护流程。统一配置初始化后，仅当库中的 `generation_model` 为 `null` 且维护时提供了生成模型，`apply` 才会保存[首次添加的模型和指定的服务地址](../get-started/configure-models.md#向已初始化的部署添加生成模型)。已有模型和地址不会被维护文件覆盖。
+- `apply` 在同一事务中提交配置变更、更新处理所有权声明和撤销受影响的租约。配置列表中的只读处理模式和 Family 列表也会同步更新。提交前失败会整体回滚。中断后保留原配置、迁移 ID、备份策略和证据目录，重新生成计划并继续。完成后重复执行不会再次撤销租约或推进配置版本。
 - **前置证据与向量校验**：接受操作前校验原迁移证据、revision 校验和以及数据库保存的 embedding profile。Atomic Memory 投影维护即使命令行遗漏 embedding 配置，也会在生成计划前拒绝向量存储；Processing 配置维护只接受创建这些向量的 Embedding 设置，profile 缺失或与库中不一致时，在写入任何内容前以 `embedding_profile_mismatch` 停止。
 
 ## Atomic Memory 投影维护
@@ -429,6 +432,10 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 - **维护记录与本地锁探测**：完整 Server 迁移在三个后端均会检查证据目录中未完成的 Processing 或 Atomic 投影维护，存在未完成记录时返回 `recovery_required`。本地启动只读探测 SQLite/seekdb 活动锁（持锁返回 `migration_locked`）及默认相邻证据目录；若使用自定义 `--evidence-dir`，启动前须显式执行 `verify`。
 
 ## 服务停止、启动与升级
+
+首次升级到统一配置管理时，请保留原有的环境文件及部署时注入的环境变量。完成数据库迁移和验证后，用这些设置启动新版 Server。共享 OceanBase 主库的多个副本如需保留不同的实例参数，请在首次启动前分别设置 `POWERCONTEXT_SERVER_CONFIG_ID`。省略该设置的副本都会共用 `default`。详见[首次启动和多副本部署](configuration.md#首次启动和多副本部署)。
+
+后续升级时，Server 保留已保存的参数值。新版本引入的参数按产品默认值初始化，范围包括共享配置和所有已初始化的实例配置。
 
 本机个人服务提供以下启停命令，保留既有注册与配置：
 

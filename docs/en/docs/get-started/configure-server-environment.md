@@ -5,7 +5,10 @@ description: Generate, inspect, validate, and run PowerContext from an explicit 
 
 # Configure a Server environment
 
-Use an explicit environment file when the Server needs inference, scheduling, storage, or deployment settings.
+Use `.env` for deployment settings such as the database connection, listener port, and credentials.
+It also supplies initial values for models and background schedules. The Server saves managed parameters
+in the primary database. After initialization, change them through the
+[Dashboard or CLI](../operate/configuration.md#manage-server-configuration).
 
 ## 1. Generate the file
 
@@ -124,8 +127,9 @@ powercontext config show --env-file .env
 powercontext config validate --env-file .env
 ```
 
-`config show` redacts recognized credentials. Validation accepts minimal Server-only files; when inference models or
-inference-dependent runtime features are configured, it also checks the Runtime composition without printing secrets.
+These commands inspect the file only. `config show` redacts recognized credentials. `config validate` checks
+Server settings and also checks Runtime composition when you configure inference models or related Runtime
+features. To see the values saved by the Server, run `powercontext config show --live` after startup.
 
 ## 3. Run the same configuration
 
@@ -134,8 +138,10 @@ powercontext server run
 ```
 
 `server run` discovers `.env` in the current directory. Use `--env-file <path>` to select a different file or
-`--no-env-file` to disable file loading. CLI options take precedence, followed by process environment variables, the
-selected file, and defaults. The command prints the resolved file path without printing credentials.
+`--no-env-file` to disable file loading. For deployment settings and initial parameter values, CLI options take
+precedence, followed by process environment variables, the selected file, and defaults. Once a managed parameter
+is initialized, the Server keeps using the value in the primary database even if you edit `.env` and restart.
+The command prints the absolute path of the file it loads without printing credentials.
 
 Keep the Server running. In another terminal, return to the configuration directory and load the generated client
 configuration before checking the service:
@@ -146,6 +152,7 @@ set -a
 set +a
 powercontext ready
 powercontext capabilities
+powercontext config show --live --name memory_max_workers
 ```
 
 This supplies the client address and, when authentication is enabled, the Server token. Local unauthenticated configurations need no token.
