@@ -22,17 +22,24 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from sqlalchemy import inspect
+from sqlalchemy import Connection, inspect
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 
 from .bundle import sqlite_inventory
-from .models import MigrationError, digest
+from .models import MigrationError, digest, migration_storage_error
+
+if TYPE_CHECKING:
+    from .mysql import MySQLMigrationRunner
+
+_GATEWAY_TABLES = frozenset({"pc_gateway_conversations", "pc_gateway_epoch_admission"})
 
 
 @dataclass
 class _ValidatedStartup:
-    """A successful Server admission bound to its target, task, and scope."""
+    """A Server startup bound to its target and task, pending until any deferred check completes."""
 
     target: tuple[object, ...]
     revision: str
@@ -40,6 +47,7 @@ class _ValidatedStartup:
     task: asyncio.Task[object] | None = None
     pid: int = field(default_factory=os.getpid, init=False)
     active: bool = field(default=True, init=False)
+    deferred: "MySQLMigrationRunner | None" = None
 
 
 _STARTUP_DATA_VALIDATION: ContextVar[_ValidatedStartup | None] = ContextVar(
@@ -95,10 +103,12 @@ def _connection_target(connection, identity=None) -> tuple[object, ...] | None:
     return None
 
 
-def _record_validated_startup(target, revision: str, profile) -> _ValidatedStartup:
+def _record_validated_startup(target, revision: str, profile, *, deferred=None) -> _ValidatedStartup:
     if target is None:
         raise MigrationError("target_identity_unavailable", "Cannot confirm the admitted Server database.")
-    return _ValidatedStartup(target, revision, None if profile is None else profile.model_copy(deep=True))
+    return _ValidatedStartup(
+        target, revision, None if profile is None else profile.model_copy(deep=True), deferred=deferred
+    )
 
 
 def current_startup() -> _ValidatedStartup | None:
@@ -129,7 +139,7 @@ def check_startup_target(connection, names: set[str]) -> None:
 def startup_data_validated(connection, *, embedding_profile, revision=None) -> bool:
     """Return whether this startup already admitted the same store and embedding profile."""
     validated = current_startup()
-    if validated is None:
+    if validated is None or validated.deferred is not None:
         return False
     # Socket and defaults-file destinations cannot safely reuse a prior data audit.
     if connection.engine.url.query.keys() & {"read_default_file", "unix_socket"}:
@@ -139,6 +149,46 @@ def startup_data_validated(connection, *, embedding_profile, revision=None) -> b
         and validated.embedding_profile == embedding_profile
         and _connection_target(connection) == validated.target
     )
+
+
+async def complete_deferred_startup(engine, validated: _ValidatedStartup) -> None:
+    """Use one fresh read snapshot on the business engine before any SDK initialization."""
+    from powercontext.service.startup_progress import report_startup
+
+    from ..database import begin_mysql_read_snapshot
+    from .connections import _PREFLIGHT_TIMEOUT_SECONDS, _maintenance_identity
+
+    runner = validated.deferred
+    if runner is None:
+        raise MigrationError("migration_required", "Missing the Server startup admission context.")
+
+    def admit(connection: Connection) -> None:
+        url = connection.engine.url
+        if url.drivername != "mysql+aoceanbase" or url.query.keys() & {"read_default_file", "unix_socket"}:
+            raise MigrationError("target_identity_unavailable", "The Server database changed after startup checks.")
+        identity = _maintenance_identity(connection)
+        if _connection_target(connection, identity) != validated.target:
+            raise MigrationError("target_identity_unavailable", "The Server database changed after startup checks.")
+        _admit_current_oceanbase(connection, identity, runner)
+
+    timeout = asyncio.timeout(_PREFLIGHT_TIMEOUT_SECONDS)
+    try:
+        async with timeout, engine.connect() as connection:
+            await begin_mysql_read_snapshot(connection)
+            await connection.run_sync(admit)
+    except Exception as error:
+        failure = migration_storage_error(error)
+        if isinstance(error, TimeoutError) and timeout.expired():
+            failure = MigrationError(
+                "storage_connection_unavailable", "Database preflight timed out. Check connectivity and retry."
+            )
+        if failure is not None:
+            report_startup("failed", error_code=failure.code)
+            raise failure from error
+        report_startup("failed", error_code=error.code if isinstance(error, MigrationError) else "startup_failed")
+        raise
+    validated.deferred = None
+    report_startup("verified", revision=validated.revision)
 
 
 def check_current_admission(connection, profile, configuration):
@@ -352,7 +402,9 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
 @asynccontextmanager
 async def server_startup_storage(settings, *, embedding_profile=None):
     """Share this Server's admission only with opens in the same startup scope."""
-    validated = await asyncio.to_thread(_prepare_server_storage, settings, embedding_profile=embedding_profile)
+    validated = await asyncio.to_thread(
+        _prepare_server_storage, settings, embedding_profile=embedding_profile, defer_same_version=True
+    )
     if validated is None:
         yield
         return
@@ -368,20 +420,112 @@ async def server_startup_storage(settings, *, embedding_profile=None):
         _STARTUP_DATA_VALIDATION.reset(token)
 
 
-def _prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None):
+def _prepare_server_storage(
+    settings, *, injected_embedding=False, embedding_profile=None, defer_same_version: bool = False
+):
     from powercontext.service.startup_progress import report_startup
 
     report_startup("checking")
     try:
-        admitted = _admit_storage(settings, injected_embedding=injected_embedding, embedding_profile=embedding_profile)
+        admitted = _admit_storage(
+            settings,
+            injected_embedding=injected_embedding,
+            embedding_profile=embedding_profile,
+            defer_same_version=defer_same_version,
+        )
     except MigrationError as error:
         report_startup("failed", error_code=error.code)
         raise
-    report_startup("verified", revision=admitted.revision if admitted else None)
+    if admitted is None or admitted.deferred is None:
+        report_startup("verified", revision=admitted.revision if admitted else None)
     return admitted
 
 
-def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
+def _can_defer_same_version(settings, *, profile, injected_embedding: bool, defer_same_version: bool) -> bool:
+    database = settings.database
+    if (
+        not defer_same_version
+        or injected_embedding
+        or profile is not None
+        or database.kind != "oceanbase"
+        or settings.runtime.artifact_processing_role == "background"
+        or settings.access.mode != "disabled"
+    ):
+        return False
+    url = make_url(database.url.get_secret_value())
+    return not (url.query.keys() & {"read_default_file", "unix_socket"})
+
+
+def _is_same_version_candidate(connection: Connection, runner) -> bool:
+    try:
+        full_tables = [(str(name), str(kind)) for name, kind in connection.exec_driver_sql("SHOW FULL TABLES")]
+    except DBAPIError as error:
+        if (storage := migration_storage_error(error)) is not None:
+            raise storage from error
+        return False
+    if any(kind != "BASE TABLE" for _, kind in full_tables):
+        return False
+    tables = {name for name, _ in full_tables}
+    expected_tables = runner.schema._schemas[runner.bundle.head]["tables"].keys()
+    if (
+        "pc_schema_revision" not in tables
+        or "pc_server_storage_profile" in tables
+        or "pc_artifact_vector_spaces" in tables
+        or (not runner.bundle.gateway_state and bool(tables & _GATEWAY_TABLES))
+        or not (expected_tables <= tables)
+        or bool(runner.schema._removed_tables & (tables - expected_tables))
+    ):
+        return False
+    try:
+        revisions = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision LIMIT 2").all()
+    except DBAPIError as error:
+        if (storage := migration_storage_error(error)) is not None:
+            raise storage from error
+        return False
+    return revisions == [(runner.bundle.head,)]
+
+
+def _admit_current_oceanbase(connection: Connection, identity, runner) -> None:
+    runner._assert_unchanged()
+    names = set(inspect(connection).get_table_names())
+    if "pc_schema_revision" not in names:
+        raise MigrationError("migration_required", "The Server revision table disappeared after startup checks.")
+    # Optional storage present at preflight already took the ordinary migration path.
+    if (not runner.bundle.gateway_state and names & _GATEWAY_TABLES) or names & {
+        "pc_server_storage_profile",
+        "pc_artifact_vector_spaces",
+    }:
+        raise MigrationError("incompatible_schema", "Optional Server storage changed after preflight. Retry startup.")
+    plan = runner._inspect(connection, identity, backup_policy="skip", admission_only=True)
+    if plan.state != "ready" or plan.source_revision != runner.bundle.head:
+        raise MigrationError(
+            plan.state if plan.state != "ready" else "migration_required",
+            "The full Server revision chain is incomplete.",
+        )
+
+
+def _probe_same_version_oceanbase(runner):
+    """Lightweight read-only preflight; non-candidates fall back to full _inspect on the same connection."""
+    runner._assert_unchanged()
+
+    def probe(connection, identity, _guard):
+        if (
+            connection is not None
+            and runner.evidence_directory is None
+            and _is_same_version_candidate(connection, runner)
+        ):
+            runner.inspected_target = _connection_target(connection, identity)
+            return None, runner
+        plan = runner._inspect(connection, identity, backup_policy="skip", admission_only=True)
+        runner._inspected_identity = identity
+        if plan.state == "ready" and connection is not None:
+            runner.inspected_target = _connection_target(connection, identity)
+        return plan, None
+
+    return runner.connections.run(probe, preflight=True)
+
+
+def _admit_storage(settings, *, injected_embedding, embedding_profile, defer_same_version: bool = False):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
     from ..vector_backfill import VectorBackfillError
     from .deployment import configured_embedding_profile, deployment_runner
     from .mysql import MySQLMigrationRunner
@@ -405,10 +549,17 @@ def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa:
     runner = deployment_runner(settings, embedding_profile=profile, startup=True)
     if not isinstance(runner, (SQLiteMigrationRunner, MySQLMigrationRunner)):
         raise MigrationError("unsupported_backend", "No Server upgrade adapter is registered.")
+    can_defer = _can_defer_same_version(
+        settings, profile=profile, injected_embedding=injected_embedding, defer_same_version=defer_same_version
+    )
     try:
-        plan = runner.plan(
-            backup_policy="skip", admission_only=settings.runtime.artifact_processing_role != "background"
-        )
+        if can_defer and isinstance(runner, MySQLMigrationRunner):
+            plan, deferred = _probe_same_version_oceanbase(runner)
+        else:
+            plan = runner.plan(
+                backup_policy="skip", admission_only=settings.runtime.artifact_processing_role != "background"
+            )
+            deferred = None
     except VectorBackfillError as error:
         raise MigrationError(error.code, "Check the stored vector backfill profile.") from error
     except MigrationError as error:
@@ -416,7 +567,7 @@ def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa:
         if guidance is error:
             raise
         raise guidance from error
-    if plan.state != "ready":
+    if plan is not None and plan.state != "ready":
         if settings.runtime.artifact_processing_role == "background":
             raise MigrationError(plan.state, "Start the Server before starting background workers.")
         if plan.state == "recovery_required":
@@ -433,7 +584,7 @@ def _admit_storage(settings, *, injected_embedding, embedding_profile):  # noqa:
         runner.upgrade_at_startup()
     # Bind reuse to the actual admission, including a locked recheck after another
     # instance finished. Never reconstruct the target from a path after closing.
-    return _record_validated_startup(runner.inspected_target, runner.bundle.head, profile)
+    return _record_validated_startup(runner.inspected_target, runner.bundle.head, profile, deferred=deferred)
 
 
 def _admit_remote_worker(database, profile):

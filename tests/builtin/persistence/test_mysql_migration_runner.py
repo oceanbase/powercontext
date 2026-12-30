@@ -1779,3 +1779,54 @@ def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarg
         )
         assert response.status_code == 200, response.text
         assert len(response.json()["hits"]) == 1
+
+
+def test_same_version_server_checks_real_storage_once(backend: _BackendTarget, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = backend.config
+    if not isinstance(config, OceanBaseConfig):
+        pytest.skip("Remote Server startup only")
+    from fastapi.testclient import TestClient
+
+    from powercontext.builtin.persistence.migrations.server_readiness import (
+        prepare_server_storage,
+        server_startup_storage,
+    )
+    from powercontext.server.factory import create_server_app
+    from powercontext.server.settings import McpConfig
+    from powercontext.service import startup_progress
+
+    settings = ServerSettings(database=config, mcp=McpConfig(enabled=False))
+    prepare_server_storage(settings)
+    reflected: list[str] = []
+    phases: list[str] = []
+    monkeypatch.setattr(startup_progress, "report_startup", lambda phase, **_: phases.append(phase))
+
+    def record(_conn, _cur, statement, *_args):
+        if statement.upper().startswith("SHOW CREATE TABLE "):
+            reflected.append(statement.split()[-1].strip("`"))
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        with TestClient(create_server_app(settings=settings)) as client:
+            assert client.get("/health/ready").status_code == 200
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+    assert reflected.count("pc_dream_runs") == 1
+    assert phases.count("verified") == 1
+
+    async def drift() -> None:
+        phases.clear()
+        async with server_startup_storage(settings):
+            assert "verified" not in phases
+            # An optional table appeared between the two reads, with the configured revision unchanged.
+            await asyncio.to_thread(
+                backend.connections().run,
+                lambda db, *_: db.exec_driver_sql("CREATE TABLE pc_gateway_conversations (id INT PRIMARY KEY)"),
+                writable=True,
+            )
+            with pytest.raises(MigrationError, match="incompatible_schema"):
+                async with oceanbase_profile.OceanBaseProfile.open(config, tables=()):
+                    pytest.fail("admitted a changed schema")
+            assert phases[-1] == "failed" and "verified" not in phases
+
+    asyncio.run(drift())

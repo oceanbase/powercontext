@@ -43,6 +43,12 @@ async def assert_dream_schema_ready(
     engine: AsyncEngine, *, _archive_recovery: bool = False, _spawned_worker: bool = False
 ) -> None:
     """Check before create_all, domain initializers, or workers; never execute DDL."""
+    from powercontext.builtin.persistence.migrations.server_readiness import complete_deferred_startup, current_startup
+
+    validated = None if _archive_recovery or _spawned_worker else current_startup()
+    if validated is not None and validated.deferred is not None:
+        await complete_deferred_startup(engine, validated)
+        return
     async with engine.connect() as connection:
         if connection.dialect.name == "sqlite":
             from powercontext.builtin.persistence.migrations.locking import assert_no_local_migration
