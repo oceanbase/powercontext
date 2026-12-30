@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -90,16 +91,19 @@ class OperationStore:
         protect_directory(self.directory, create=True)
         path = self.directory / "operations.lock"
         ensure_protected_file(path)
-        lock = FileLock(str(path), timeout=0, mode=0o600)
+        lock = FileLock(path, timeout=0, mode=0o600, fallback_to_soft=False)
         if isinstance(lock, SoftFileLock):
             raise OpsError("locking_unsupported")
         try:
-            with lock:
-                if isinstance(lock, SoftFileLock):
-                    raise OpsError("locking_unsupported")
-                yield
+            acquired = lock.acquire()
         except Timeout as error:
             raise OpsError("operation_busy") from error
+        except OSError as error:
+            if error.errno != errno.ENOSYS:
+                raise
+            raise OpsError("locking_unsupported") from error
+        with acquired:
+            yield
 
 
 def _validate_result(value: object) -> None:
