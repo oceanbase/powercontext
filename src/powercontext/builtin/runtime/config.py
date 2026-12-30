@@ -327,6 +327,7 @@ class RuntimeConfig(BaseModel):
     topic_memory_schedule_seconds: float | None = Field(default=None, gt=0)
     topic_memory_source_window_limit: int = Field(default=10, ge=1)
     topic_memory_generation_concurrency: int = Field(default=1, ge=1, le=64)
+    failure_backoff_max_seconds: float = Field(default=600.0, gt=0)
     topic_memory_history_max_candidates: int = Field(default=20, ge=1, le=MAX_TOPIC_MEMORY_SEARCH_LIMIT)
     topic_memory_history_rrf_threshold: int = Field(default=70, ge=0, le=100)
     topic_memory_history_min_candidates: int = Field(default=5, ge=1, le=MAX_TOPIC_MEMORY_SEARCH_LIMIT)

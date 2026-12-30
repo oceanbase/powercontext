@@ -1266,6 +1266,7 @@ async def _open_artifact_processing_supervisor(
                     lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
                     leases=contexts.repositories.processing_leases,
                     binding_states=contexts.repositories.processing_binding_states,
+                    retry_cap_seconds=config.runtime.failure_backoff_max_seconds,
                     **artifact_processing_queue_options(config.runtime, contexts.database),
                     tracing=tracing,
                     processing_observer=processing_observer,
