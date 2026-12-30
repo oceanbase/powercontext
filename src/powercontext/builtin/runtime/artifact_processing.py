@@ -343,6 +343,9 @@ def _start_owned_spawn_process(process: _OwnedSpawnProcess, owner: _SpawnStartOw
         _spawn_start_owners.pop(process_id, None)
 
 
+_DEFAULT_REUSE_MAX_JOBS = 128
+
+
 class SpawnArtifactProcessingWorkerLauncher:
     """Launch a picklable Worker entrypoint in a spawned child process.
 
@@ -362,9 +365,13 @@ class SpawnArtifactProcessingWorkerLauncher:
         collect_model_usage: bool = False,
         collect_provider_observations: bool = False,
         reuse: bool = False,
+        max_jobs: int = _DEFAULT_REUSE_MAX_JOBS,
     ) -> None:
+        if max_jobs < 1:
+            raise ValueError("max_jobs must be positive")  # noqa: TRY003
         self._idle: list[_ReusableHandle] = []
         self._reuse = reuse
+        self._max_jobs = max_jobs if reuse else 1
         self._entrypoint = entrypoint
         self._initializer = initializer
         self._entrypoint_wrapper = entrypoint_wrapper
@@ -396,6 +403,7 @@ class SpawnArtifactProcessingWorkerLauncher:
             sender = _WorkerResultSender(child_socket)
             process = _OwnedSpawnProcess(
                 target=_worker_loop if reuse else _run_spawned_worker,
+                kwargs={"max_jobs": self._max_jobs} if reuse else {},
                 args=(
                     entrypoint,
                     sender,
@@ -429,7 +437,7 @@ class SpawnArtifactProcessingWorkerLauncher:
                 await _complete_cleanup(cleanup_task)
                 raise
             handle = (
-                _ReusableHandle(process, receiver, self._idle, assignment, 1, type(wrapper))
+                _ReusableHandle(process, receiver, self._idle, assignment, self._max_jobs, type(wrapper))
                 if reuse
                 else _SpawnedWorkerHandle(process, receiver)
             )
@@ -649,9 +657,6 @@ class _SpawnedWorkerHandle:
         self._closed = True
 
 
-_MAX_JOBS_PER_CHILD = 8
-
-
 class _ReusableHandle(_SpawnedWorkerHandle):
     """One assignment owns the child until it fails, retires or hands off to the idle list."""
 
@@ -661,7 +666,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         receiver: socket.socket,
         idle: list[_ReusableHandle],
         assignment: ArtifactProcessingWorkAssignment,
-        jobs: int,
+        remaining_jobs: int,
         wrapper_type: type,
     ) -> None:
         super().__init__(process, receiver)
@@ -669,7 +674,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         self._key = (assignment.binding_name, assignment.artifact_family, assignment.supervisor_group)
         self._completion: ArtifactProcessingWorkerCompletion | None = None
         self._wrapper_type = wrapper_type
-        self._jobs = jobs
+        self._remaining_jobs = remaining_jobs
         self._assignment = assignment
 
     def available(self, assignment: ArtifactProcessingWorkAssignment, wrapper_type: type) -> bool:
@@ -725,7 +730,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
             if (
                 not isinstance(result, ArtifactProcessingWorkerCompletion)
                 or result.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED
-                or self._jobs >= _MAX_JOBS_PER_CHILD
+                or self._remaining_jobs <= 1
             ):
                 await _complete_cleanup(asyncio.create_task(self.retire()), propagate_cancellation=True)
             elif not defer_reuse:
@@ -742,7 +747,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         if self._closed:
             return
         successor = _ReusableHandle(
-            self._process, self._receiver, self._idle, self._assignment, self._jobs + 1, self._wrapper_type
+            self._process, self._receiver, self._idle, self._assignment, self._remaining_jobs - 1, self._wrapper_type
         )
         self._closed = True
         self._executor.shutdown(wait=False)
@@ -764,6 +769,8 @@ def _worker_loop(
     initializer: Callable[[], None] | None,
     collect_model_usage: bool,
     collect_provider_observations: bool,
+    *,
+    max_jobs: int,
 ) -> None:
     # Each job opens its own domain resources in a fresh context.
     wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
@@ -780,7 +787,7 @@ def _worker_loop(
 
     try:
         with wrapper.reuse_session() if wrapper is not None else nullcontext():
-            for i in range(_MAX_JOBS_PER_CHILD):
+            for i in range(max_jobs):
                 if i:
                     (size,) = _RESULT_LENGTH.unpack(read_exact(_RESULT_LENGTH.size))
                     _check_worker_result_size(size)
@@ -866,7 +873,8 @@ class _FamilyState:
     # The round in which each observed Scope was last scanned. Bounded like the observations it belongs to.
     pending_round: dict[str, int] = field(default_factory=dict)
     automatic_pending: bool = True
-    # Consume side.
+    # Consume side. At most one batch of locally popped hints is awaiting its claims.
+    claiming: set[str] = field(default_factory=set)
     consume_pending: bool = True
     next_pop_at: float = 0.0
     # Claims that a binding change could not end, by Scope. They are ended with their own token whether or not
@@ -913,7 +921,7 @@ class _FamilyState:
 
 
 class ArtifactProcessingSupervisor:
-    """One Lease and scheduling loop, with independent capacity for each Family."""
+    """One Lease, with independent Worker capacity for each Family."""
 
     def __init__(
         self,
@@ -962,6 +970,7 @@ class ArtifactProcessingSupervisor:
         self.holder_id = holder_id or str(uuid4())
         self._tick = oceanbase_tick_seconds
         self._lease_seconds = oceanbase_lease_seconds
+        self._next_lease_probe_at: float | None = None
         self._retry_base = retry_base_seconds
         self._retry_cap = retry_cap_seconds
         # Every node must derive the same due time from the same report, so the factor is a function of the row.
@@ -1001,6 +1010,8 @@ class ArtifactProcessingSupervisor:
         self._fence: ArtifactProcessingFence | None = None
         self._status = ArtifactProcessingSupervisorStatus.STANDBY
         self._wake = asyncio.Event()
+        self._discovery_wake = asyncio.Event()
+        self._discovery_task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._started = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -1146,6 +1157,7 @@ class ArtifactProcessingSupervisor:
             if binding_name is None or binding_name == name:
                 state.discovery_pending = True
                 state.consume_pending = True
+        self._discovery_wake.set()
         self._wake.set()
 
     async def replace_binding(self, name: str, binding: ArtifactProcessingBinding | None) -> None:
@@ -1161,6 +1173,8 @@ class ArtifactProcessingSupervisor:
         await asyncio.shield(done)
 
     async def _apply_binding_changes(self) -> None:
+        if not self._binding_changes.empty():
+            await self._stop_discovery()
         while not self._binding_changes.empty():
             name, binding, done = self._binding_changes.get_nowait()
             try:
@@ -1207,6 +1221,15 @@ class ArtifactProcessingSupervisor:
                         await self._lose_leadership()
                     if self._fence is None:
                         await self._acquire()
+                    if (
+                        self._queue.shared
+                        and self._families
+                        and self._fence is not None
+                        and self._discovery_task is None
+                    ):
+                        self._discovery_task = asyncio.create_task(
+                            self._run_discovery(), name=f"artifact-discovery-{self._supervisor_group}"
+                        )
                     # A node without the term still pops and runs what a shared queue holds.
                     await self._cycle()
                 except asyncio.CancelledError:
@@ -1237,15 +1260,45 @@ class ArtifactProcessingSupervisor:
         await self._lose_leadership()
         await self._stop_workers(tuple(self._families.values()))
 
+    async def _stay_standby(self) -> bool:
+        """A shared queue consumer can skip an election while another node holds a live term."""
+
+        if not self._queue.shared or self._lease_mode != "oceanbase":
+            return False
+        loop = asyncio.get_running_loop()
+        async with self._database.transaction() as connection:
+            # This unlocked read can only defer an election. Acquisition checks the term again under lock.
+            current = await self._leases.load(connection, self._supervisor_group)
+            if current is None:
+                return False
+            checked_at = loop.time()
+            delay = self._tick
+            if current.lease_expires_at is not None:
+                remaining = (current.lease_expires_at - await database_utc_now(connection)).total_seconds()
+                if remaining <= 0:
+                    return False
+                delay = min(delay, remaining)
+        self._next_lease_probe_at = checked_at + delay
+        return True
+
     async def _acquire(self) -> None:
+        # A Worker exit or queue notification still runs the consumption cycle immediately.
+        if self._next_lease_probe_at is not None and asyncio.get_running_loop().time() < self._next_lease_probe_at:
+            return
+        self._next_lease_probe_at = None
         await self._reap_orphans()
         if self._unconfirmed():
             # A running Worker's exit is confirmed by its own reaping in the next cycle.
             self._status = ArtifactProcessingSupervisorStatus.DEGRADED
             return
+        if await self._stay_standby():
+            self._status = ArtifactProcessingSupervisorStatus.STANDBY
+            return
         async with self._database.transaction() as connection:
-            # The same row lock the acquisition takes; this reads the term it is about to replace.
-            replaced = await self._leases.load(connection, self._supervisor_group, for_update=True)
+            # Only a local queue needs to know which term it replaces to decide whether to clear claims.
+            replaced = None
+            if not self._queue.shared:
+                replaced = await self._leases.load(connection, self._supervisor_group, for_update=True)
             if self._lease_mode == "single-process":
                 acquired = await self._leases.start_single_process_term(
                     connection, self.holder_id, supervisor_group=self._supervisor_group
@@ -1294,7 +1347,57 @@ class ArtifactProcessingSupervisor:
             self._record_failure(None, error, "lease_renewal")
             self._log_failure(None, None, error, "lease_renewal")
             self._lease_lost = True
+            if self._discovery_task is not None:
+                self._discovery_task.cancel()
             self._wake.set()
+
+    async def _stop_discovery(self) -> None:
+        task, self._discovery_task = self._discovery_task, None
+        if task is not None:
+            # An inner discovery timeout temporarily holds a cancel request during cleanup;
+            # always add our outer cancellation so timeout.__aexit__ cannot clear it.
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _run_discovery(self) -> None:
+        """One producer per shared-queue leader. Only the consumer owns Worker slots and claims."""
+
+        current = asyncio.current_task()
+        states = tuple(self._families.values())
+        try:
+            while not self._stop.is_set() and self._discovery_task is current:
+                self._discovery_wake.clear()
+                for state in states:
+                    if self._stop.is_set() or self._discovery_task is not current:
+                        return
+                    self._require_current_fence()
+                    await self._discover_if_due(state, owner=current)
+                if self._stop.is_set() or self._discovery_task is not current:
+                    return
+                states = states[1:] + states[:1]
+                delay = self._next_discovery_seconds(asyncio.get_running_loop().time())
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(max(delay, 0.001)):
+                        await self._discovery_wake.wait()
+        except ArtifactProcessingLeadershipLostError:
+            pass
+        except Exception as error:
+            self._record_failure(None, error, "supervisor")
+            self._log_failure(None, None, error, "supervisor")
+        finally:
+            # A failed producer cannot leave a silent leader renewing its lease indefinitely.
+            # An intentional stop detaches the task before cancelling and joining it.
+            if self._discovery_task is current:
+                self._lease_lost = True
+                self._wake.set()
+
+    async def _discover_if_due(self, state: _FamilyState, *, owner: asyncio.Task[None] | None = None) -> None:
+        now = asyncio.get_running_loop().time()
+        if state.discovery_pending or now >= state.next_discovery_at:
+            await self._produce_with_health(state, now)
+        if owner is not None and (self._stop.is_set() or self._discovery_task is not owner):
+            return
+        await self._observe_pending_requests(state)
 
     async def _cycle(self) -> None:
         await self._reap_orphans()
@@ -1309,10 +1412,8 @@ class ArtifactProcessingSupervisor:
             now = asyncio.get_running_loop().time()
             if state.unreleased and now >= state.next_release_at:
                 await self._release_unreleased(state)
-            if leading:
-                if state.discovery_pending or now >= state.next_discovery_at:
-                    await self._produce_with_health(state, now)
-                await self._observe_pending_requests(state)
+            if leading and not self._queue.shared:
+                await self._discover_if_due(state)
             if self._lease_lost:
                 raise ArtifactProcessingLeadershipLostError(self._supervisor_group, self.holder_id, 0)
             try:
@@ -1445,7 +1546,7 @@ class ArtifactProcessingSupervisor:
         for row in rows:
             state.requested_after = row.pending_sequence
             self._observe_pending(state, row.scope_id, row.requested_generation)
-            if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
+            if self._claim_in_flight(state, row, now):
                 state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
                 continue
             if row.report is not None and self._next_attempt_at(row) > now:
@@ -1454,10 +1555,15 @@ class ArtifactProcessingSupervisor:
                 continue
             ready.append(QueuedScope(row.scope_id, row.report_generation))
         if ready:
+            # A term lost mid-scan must not start a new put. Already published messages are hints, and
+            # a consumer still has to claim the intent row under its current report generation.
+            self._require_current_fence()
             await self._queue.put(binding.binding_name, ready, now)
+            state.consume_pending = True
+            if self._queue.shared:
+                self._wake.set()
             # A Scope already queued keeps its one message, so count the queue rather than the Scopes offered.
             state.queue_size = await self._queue.size(binding.binding_name)
-            state.consume_pending = True
             self._log_queued(binding, ready)
         if len(rows) < limit or state.requested_after >= upper:
             # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
@@ -1474,7 +1580,22 @@ class ArtifactProcessingSupervisor:
             state.pending_round = {key: seen for key, seen in state.pending_round.items() if key in retained}
         else:
             state.next_discovery_at = loop.time() + self._discovery_page_delay_seconds
-            self._wake.set()
+            if not self._queue.shared:
+                self._wake.set()
+
+    def _claim_in_flight(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime) -> bool:
+        if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
+            return True
+        if not self._queue.shared:
+            return False
+        # A local pop can overlap this snapshot. Avoid requeuing the batch while it claims or a stale
+        # unclaimed generation it already started. Peers can still take newer requests and expired claims.
+        local = state.running.get(row.scope_id)
+        return row.scope_id in state.claiming or (
+            local is not None
+            and row.claim_token is None
+            and row.requested_generation <= local.assignment.claimed_request_generation
+        )
 
     @staticmethod
     def _log_queued(binding: ArtifactProcessingBinding, items: Sequence[QueuedScope]) -> None:
@@ -1554,18 +1675,14 @@ class ArtifactProcessingSupervisor:
                         if row.scope_id not in state.running
                         and row.last_auto_scan_generation != persisted.scan_generation
                     )
-                    eligible = frozenset(candidates)
                     if candidates and binding.automatic_scope_filter is not None:
-                        eligible &= await binding.automatic_scope_filter(connection, candidates)
-                    for row in rows:
-                        # A full page of ineligible rows still advances discovery;
-                        # keep their dirty Source and request counters untouched.
-                        scan_after = row.pending_sequence
-                        if row.scope_id not in eligible:
-                            continue
-                        await self._intents.admit(
-                            connection, row.scope_id, binding.binding_name, persisted.scan_generation
-                        )
+                        eligible = await binding.automatic_scope_filter(connection, candidates)
+                        candidates = tuple(scope for scope in candidates if scope in eligible)
+                    if candidates:
+                        await self._intents.admit_many(connection, candidates, binding.binding_name, scan_generation)
+                    # Advance past the whole page even when no Scope qualified.
+                    if rows:
+                        scan_after = rows[-1].pending_sequence
                     scan_in_progress = len(rows) == self._discovery_page_size
                     if not scan_in_progress:
                         await self._binding_states.finish_scan(connection, binding.binding_name)
@@ -1580,9 +1697,10 @@ class ArtifactProcessingSupervisor:
         state.scan_generation = scan_generation
         state.scan_in_progress = scan_in_progress
         state.next_schedule_at = next_schedule_at
-        state.next_discovery_at = next_discovery_at
+        # Reaping a conflicting Worker may have brought the next scan forward during the transaction.
+        state.next_discovery_at = min(state.next_discovery_at, next_discovery_at)
         state.automatic_pending = False
-        if scan_in_progress:
+        if scan_in_progress and not self._queue.shared:
             self._wake.set()
 
     @staticmethod
@@ -1607,7 +1725,25 @@ class ArtifactProcessingSupervisor:
         state.next_pop_at = loop.time() + self._pop_interval
         items = await self._queue.pop(binding.binding_name, free)
         # The room they leave lets the next scan page follow its short delay.
+        if items and state.queue_size >= self._queue_limit:
+            self._discovery_wake.set()
         state.queue_size = max(0, state.queue_size - len(items))
+        if items:
+            if self._discovery_task is not None:
+                state.claiming.update(item.scope_id for item in items)
+            try:
+                await self._claim_batch(state, items)
+            finally:
+                state.claiming.clear()
+        if len(items) == free:
+            # The queue may hold more than this node had room for or could claim.
+            state.consume_pending = True
+            if self._used_workers(state) < binding.max_workers:
+                self._wake.set()
+
+    async def _claim_batch(self, state: _FamilyState, items: Sequence[QueuedScope]) -> None:
+        binding = state.binding
+        loop = asyncio.get_running_loop()
         # Claims and block checks of one pass share this allowance, so slow checks yield to the other
         # Families. It only decides whether the next message is started; each check keeps its own timeout.
         deadline = loop.time() + self._discovery_timeout_seconds
@@ -1630,11 +1766,6 @@ class ArtifactProcessingSupervisor:
             )
             running.task.add_done_callback(lambda _: self._wake.set())
             state.running[item.scope_id] = running
-        if len(items) == free:
-            # The queue may hold more than this node had room for or could claim.
-            state.consume_pending = True
-            if self._used_workers(state) < binding.max_workers:
-                self._wake.set()
 
     async def _claim(self, state: _FamilyState, item: QueuedScope) -> _RunningWorker | None:
         """Claim the intent row for one message, or drop the message."""
@@ -2118,7 +2249,7 @@ class ArtifactProcessingSupervisor:
                 raise
             raise _WorkerTerminationError(handle) from error
 
-    async def _reap(self, state: _FamilyState) -> None:  # noqa: C901 - distinct Worker exit outcomes
+    async def _reap(self, state: _FamilyState) -> None:  # noqa: C901
         for scope, running in tuple(state.running.items()):
             if running.unreaped is not None:
                 # The process could not be confirmed dead. Keep its slot and claim until it is.
@@ -2242,6 +2373,7 @@ class ArtifactProcessingSupervisor:
                         held_until = asyncio.get_running_loop().time() + _CONTROL_CONFLICT_RETRY_SECONDS
                         state.conflict_holds.append(held_until)
                         state.next_discovery_at = min(state.next_discovery_at, held_until)
+                        self._discovery_wake.set()
                         self._wake.set()
                     else:
                         self.wake(state.binding.binding_name)
@@ -2249,6 +2381,7 @@ class ArtifactProcessingSupervisor:
     async def _lose_leadership(self) -> None:
         """Stop producing. Workers that this node started keep their claims and run to their end."""
 
+        await self._stop_discovery()
         fence, self._fence = self._fence, None
         self._status = ArtifactProcessingSupervisorStatus.STANDBY
         self._lease_lost = False
@@ -2415,17 +2548,24 @@ class ArtifactProcessingSupervisor:
         # Backoff, claim expiry and block rechecks are found by the next scan; other nodes' puts by the next pop.
         wait = min(self._tick, self._scan_interval, self._pop_interval)
         now = asyncio.get_running_loop().time()
+        if self._next_lease_probe_at is not None:
+            wait = min(wait, self._next_lease_probe_at - now)
         for state in self._families.values():
             # A Family with a free Worker slot pops when its interval ends, not at the first wake after it. One
             # without a free slot pops when a Worker ends. A pop time already passed keeps the plain wait, so a
             # cycle that failed before popping is not retried at once.
             if self._used_workers(state) < state.binding.max_workers and state.next_pop_at > now:
                 wait = min(wait, state.next_pop_at - now)
-        if self._fence is not None and not self._lease_lost:
-            # An earlier scan for a Family that can put more: the next page, or a Scope whose claim is held briefly.
-            for state in self._families.values():
-                if state.queue_size < self._queue_limit:
-                    wait = min(wait, state.next_discovery_at - now)
+        if not self._queue.shared and self._fence is not None and not self._lease_lost:
+            wait = min(wait, self._next_discovery_seconds(now))
+        return wait
+
+    def _next_discovery_seconds(self, now: float) -> float:
+        # A full queue still needs periodic checks: another node may pop without waking this one.
+        wait = min(self._tick, self._scan_interval, self._pop_interval)
+        for state in self._families.values():
+            if state.queue_size < self._queue_limit:
+                wait = min(wait, state.next_discovery_at - now)
         return wait
 
     def _record_failure(
