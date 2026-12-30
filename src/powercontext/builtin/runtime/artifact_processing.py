@@ -170,7 +170,6 @@ class ArtifactProcessingBinding:
     max_workers: int = 1
     worker_timeout_seconds: float = 600.0
     automatic_processing_interval: timedelta | None = None
-    catchup_interval: timedelta | None = None
     cron: str | None = None
     timezone: str = "Asia/Shanghai"
     config_prefix: str | None = None
@@ -188,6 +187,8 @@ class ArtifactProcessingBinding:
     worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None
     work_failure: Callable[[AsyncConnection, str, str, str], Awaitable[None]] | None = None
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None
+
+    catchup_interval: timedelta | None = None
 
     def __post_init__(self) -> None:  # noqa: C901
         if not self.binding_name or self.binding_name != self.binding_name.strip():
@@ -1704,6 +1705,8 @@ class ArtifactProcessingSupervisor:
         state.scan_after = scan_after
         state.scan_generation = scan_generation
         state.scan_in_progress = scan_in_progress
+        if state.catchup_active and next_schedule_at is not None and not scan_in_progress:
+            next_discovery_at = min(next_discovery_at, next_schedule_at)
         state.next_schedule_at = next_schedule_at
         # Reaping a conflicting Worker may have brought the next scan forward during the transaction.
         state.next_discovery_at = min(state.next_discovery_at, next_discovery_at)
@@ -2300,15 +2303,6 @@ class ArtifactProcessingSupervisor:
                 if not completion.noop and state.binding.catchup_interval is not None:
                     state.catchup_active = True
                     state.automatic_pending = True
-                    catchup_at = (
-                        asyncio.get_running_loop().time() + state.binding.catchup_interval.total_seconds()
-                    )
-                    state.next_schedule_at = (
-                        catchup_at
-                        if state.next_schedule_at is None
-                        else min(state.next_schedule_at, catchup_at)
-                    )
-                    self._wake.set()
                 elif completion.noop:
                     state.catchup_active = False
             except ArtifactProcessingClaimLostError:

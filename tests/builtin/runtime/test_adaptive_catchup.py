@@ -1,10 +1,10 @@
-# Copyright 2026 Ant Group Co., Ltd.
+# Copyright (c) 2026 OceanBase.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#     http://www.apache.org/licenses/LICENSE-2.0
+# http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
@@ -14,22 +14,32 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from powercontext.builtin.inference import character_token_estimator
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
     ArtifactProcessingWorkAssignment,
-    _FamilyState,
+    ArtifactProcessingWorkerHandle,
     _schedule_deadline,
 )
 from powercontext.builtin.runtime.config import RuntimeConfig
+from powercontext.builtin.runtime.topic_memory_processing import (
+    TopicMemoryAtomicPublisher,
+    TopicMemoryProcessor,
+    TopicMemoryStageSet,
+    TopicMemoryWindowSelector,
+)
 from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor
+from tests.builtin.runtime.test_topic_memory_processing import _repositories
+from tests.builtin.runtime.test_topic_memory_scope import _assignment, _capture, _Probe
 
 
 class _DummyLauncher:
-    async def launch(self, assignment: ArtifactProcessingWorkAssignment):
+    async def start(self, assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerHandle:
         raise NotImplementedError
 
 
@@ -37,7 +47,7 @@ def _binding(*, interval_s: float = 60.0, catchup_s: float | None = 1.0) -> Arti
     return ArtifactProcessingBinding(
         binding_name="topic-memory-source-window",
         artifact_family="topic-memory",
-        launcher=_DummyLauncher(),  # type: ignore[arg-type]
+        launcher=_DummyLauncher(),
         automatic_processing_interval=timedelta(seconds=interval_s),
         catchup_interval=None if catchup_s is None else timedelta(seconds=catchup_s),
     )
@@ -91,47 +101,41 @@ def test_runtime_config_adaptive_catchup_defaults_and_overrides() -> None:
     assert custom.topic_memory_max_window_limit == 30
 
 
-def test_family_state_catchup_flag_defaults_false_and_clears_on_failure() -> None:
-    state = _FamilyState(binding=_binding())
-    assert state.catchup_active is False
-    state.catchup_active = True
-    # Simulating non-success outcome resets catchup so failure backoff is respected.
-    observed_outcome = "failure"
-    if observed_outcome != "success":
-        state.catchup_active = False
-    assert state.catchup_active is False
+@pytest.mark.parametrize(("maximum", "expected"), [(None, 2), (1, 2), (3, 3), (10, 4)])
+def test_window_scales_with_backlog(maximum: int | None, expected: int) -> None:
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            for number in range(1, 5):
+                await _capture(profile, sources, number, flush=number == 4)
+            probe = _Probe()
+            estimator = character_token_estimator()
+            stages = TopicMemoryStageSet(
+                probe=probe,
+                global_evolver=probe,
+                planner=probe,
+                evolver=probe,
+                temporary=probe,
+                reconciler=probe,
+                estimator=estimator,
+                input_tokens_limit=100_000,
+            )
+            processor = TopicMemoryScopeProcessor(
+                profile.database,
+                TopicMemoryProcessor(
+                    database=profile.database,
+                    sources=sources,
+                    topics=topics,
+                    stages=stages,
+                    publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                ),
+                TopicMemoryWindowSelector(profile.database, sources, estimator, context_window_tokens=100_000),
+                source_window_limit=2,
+                max_window_limit=maximum,
+            )
+            await processor.process(await _assignment(profile))
+            assert len(probe.inputs[0].evidence) == expected
+        finally:
+            await manager.__aexit__(None, None, None)
 
-
-def test_topic_memory_scope_processor_max_window_limit_validation_and_clamping() -> None:
-    class _Stub:
-        pass
-
-    proc = TopicMemoryScopeProcessor(
-        _Stub(),  # type: ignore[arg-type]
-        _Stub(),  # type: ignore[arg-type]
-        _Stub(),  # type: ignore[arg-type]
-        source_window_limit=8,
-        max_window_limit=25,
-    )
-    assert proc._source_window_limit == 8
-    assert proc._max_window_limit == 25
-
-    # max_window_limit smaller than source_window_limit is clamped up to source_window_limit.
-    proc_small = TopicMemoryScopeProcessor(
-        _Stub(),  # type: ignore[arg-type]
-        _Stub(),  # type: ignore[arg-type]
-        _Stub(),  # type: ignore[arg-type]
-        source_window_limit=10,
-        max_window_limit=5,
-    )
-    assert proc_small._max_window_limit == 10
-
-    # Disabled when max_window_limit is None.
-    proc_none = TopicMemoryScopeProcessor(
-        _Stub(),  # type: ignore[arg-type]
-        _Stub(),  # type: ignore[arg-type]
-        _Stub(),  # type: ignore[arg-type]
-        source_window_limit=8,
-        max_window_limit=None,
-    )
-    assert proc_none._max_window_limit is None
+    asyncio.run(scenario())

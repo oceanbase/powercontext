@@ -529,6 +529,35 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
     asyncio.run(scenario())
 
 
+def test_catchup_discovers_new_work_before_the_next_regular_scan(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "catchup") as profile:
+            await _request(profile.database, "memory-binding", "first", requested=False)
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={"first": gate})
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        "memory-binding",
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(hours=1),
+                        catchup_interval=timedelta(seconds=1),
+                    ),
+                ),
+                lease_mode="single-process",
+                scan_interval_seconds=60,
+            ):
+                await _wait(lambda: bool(launcher.assignments))
+                await _request(profile.database, "memory-binding", "late", requested=False)
+                gate.set()
+                await _wait(lambda: len(launcher.assignments) == 2)
+                assert launcher.assignments[-1].scope_id == "late"
+
+    asyncio.run(scenario())
+
+
 def test_worker_timeout_reclaims_slot_and_preserves_durable_intent(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "timeout") as profile:
