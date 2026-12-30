@@ -486,6 +486,11 @@ def create_server_app(  # noqa: C901
         Middleware(
             HttpRequestBodyLimitMiddleware,
             max_request_body_bytes=resolved.http.max_request_body_bytes,
+            # The Gateway quotes up to 16 MiB of JSON again, plus bindings and other metadata.
+            # An explicit deployment limit still applies to every check request.
+            check_max_body_bytes=(
+                None if "max_request_body_bytes" in resolved.http.model_fields_set else 40 * 1024 * 1024
+            ),
             plugin_api_max_body_bytes=resolved.plugin_api_max_body_bytes,
             dashboard_enabled=resolved.dashboard.enabled,
         ),

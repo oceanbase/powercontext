@@ -227,6 +227,17 @@ def test_public_bodyless_route_keeps_the_declared_body_limit() -> None:
     assert reads == 0
 
 
+@pytest.mark.parametrize("declared", [True, False])
+def test_explicit_request_limit_still_bounds_context_checks(declared: bool) -> None:
+    app = create_server_app(
+        settings=ServerSettings(http=HttpConfig(max_request_body_bytes=8), mcp=McpConfig(enabled=False))
+    )
+    headers = [(b"content-length", b"9")] if declared else []
+    output, reads = asyncio.run(_invoke(app, [b"x" * 9], headers=headers, path="/v1/context/check"))
+    assert output[0]["status"] == 413
+    assert reads == (0 if declared else 1)
+
+
 def test_dashboard_login_stops_reading_at_its_body_limit() -> None:
     app = create_server_app(
         settings=ServerSettings(dashboard=DashboardConfig(enabled=True), mcp=McpConfig(enabled=False))

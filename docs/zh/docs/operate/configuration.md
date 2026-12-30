@@ -76,7 +76,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_HTTP_PORT` | `8000` | TCP 监听端口；设置 `POWERCONTEXT_SERVER_HTTP_UDS` 时忽略；向导首次配置建议使用 `17429` |
 | `POWERCONTEXT_SERVER_HTTP_UDS` | 未设置 | Linux/macOS 的 HTTP Unix socket 绝对路径（不含 `..` 或 NUL，按文件系统编码不超过 103 字节）；启用后不创建 TCP 监听器 |
 | `POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME` | 未设置 | 私有 UDS 上可信代理的外部协议（`http` 或 `https`），须与 `POWERCONTEXT_SERVER_HTTP_UDS` 同配 |
-| `POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES` | `16777216` | 解析前允许的外部 HTTP 请求体字节上限（含分块上传），正整数 |
+| `POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES` | `16777216` | 解析前允许的外部 HTTP 请求体字节上限（含分块上传），正整数。序列化后的 `POST /v1/context/check` 请求默认上限为 40 MiB，显式设置的上限也适用于该路由。 |
 | `POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS` | `64` | 每进程并发外部 HTTP 请求上限（含流式响应），正整数 |
 | `POWERCONTEXT_SERVER_PLUGINS_DIR` | 未设置 | 插件目录，每个子目录为一个插件；见[编写插件](../develop/plugins.md) |
 | `POWERCONTEXT_SERVER_PLUGINS_RESCAN_SECONDS` | `60` | 插件目录扫描间隔秒数；`0` 表示仅启动时加载 |

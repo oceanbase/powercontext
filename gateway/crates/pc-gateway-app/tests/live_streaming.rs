@@ -661,7 +661,7 @@ async fn a_reply_too_large_to_capture_still_ends_at_its_protocol_end() {
     let large: &'static str = Box::leak(
         format!(
             "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n",
-            "x".repeat(2 * 1024 * 1024)
+            "x".repeat(pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT + 1)
         )
         .into_boxed_str(),
     );

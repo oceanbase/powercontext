@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from powercontext.http import ErrorDetail, ErrorResponse
-from powercontext.http._generated.operations import ENROLL_REMOTE_SKILL_TARGET
+from powercontext.http._generated.operations import CHECK_CONTEXT, ENROLL_REMOTE_SKILL_TARGET
 from powercontext.server.context import is_internal_bridge
 from powercontext.server.dashboard.session import DASHBOARD_SESSION_MAX_BODY_BYTES
 from powercontext.server.middleware import is_bodyless_public_request
@@ -96,17 +96,21 @@ class HttpRequestBodyLimitMiddleware:
         app: ASGIApp,
         *,
         max_request_body_bytes: int,
+        check_max_body_bytes: int | None = None,
         plugin_api_max_body_bytes: int | None = None,
         dashboard_enabled: bool = False,
     ) -> None:
         self.app = app
         self._max_body = max_request_body_bytes
+        self._check_max_body = check_max_body_bytes or max_request_body_bytes
         # Plugin routes declare their own limits under a separate deployment ceiling.
         self._plugin_max_body = plugin_api_max_body_bytes or max_request_body_bytes
         self._dashboard_enabled = dashboard_enabled
 
     def _limit(self, scope: Scope) -> int:
         path = scope["path"]
+        if scope["method"] == "POST" and path == CHECK_CONTEXT.path:
+            return self._check_max_body
         if path == ENROLL_REMOTE_SKILL_TARGET.path:
             return min(self._max_body, _REMOTE_ENROLLMENT_MAX_BODY_BYTES)
         if self._dashboard_enabled and scope["method"] == "POST" and path == "/dashboard/session":

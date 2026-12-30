@@ -40,7 +40,7 @@ const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_GATE_ERROR_BODY: usize = 8 * 1024;
 const MAX_IDLE_CONNECTIONS: usize = 8;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct UdsGateClient {
