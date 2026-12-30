@@ -70,6 +70,8 @@ Service ready.
 
 Remove the general `server db-migrate plan` and `apply` commands, including confirmation, backup, plan ID, evidence directory, lock and service management options. An obsolete invocation fails before connecting. Replace that deployment step with the normal startup command. Dedicated migrations for exceptional releases and scope archive operations remain separate. A scope archive is not a database restore point.
 
+Dedicated maintenance commands remain available. Use `powercontext server processing-migrate` to change Processing configuration and `powercontext server atomic-memory-rebuild-projection` to repair Atomic Memory projections. Both commands accept `--action plan`, `--action apply` and `--action verify`. A managed database must already be at the target revision. Stop all writers before applying changes and follow the recovery point and confirmation requirements for that operation. Never run these commands concurrently with startup migration.
+
 Use the original server configuration and address the intended instance. These checks are optional.
 
 | Command | Interpretation |

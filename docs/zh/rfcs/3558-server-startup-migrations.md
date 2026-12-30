@@ -70,6 +70,8 @@ Service ready.
 
 移除通用 `server db-migrate plan`、`apply` 及其确认、备份、计划编号、证据目录、互斥和服务管理选项。旧调用在连接数据库前失败。部署脚本应改为原有启动入口。特殊版本的专项迁移和 Scope 归档独立处理。Scope 归档不能代替数据库恢复点。
 
+专项维护仍通过独立命令执行。使用 `powercontext server processing-migrate` 切换 Processing 配置，使用 `powercontext server atomic-memory-rebuild-projection` 修复 Atomic Memory 投影。两者通过 `--action plan`、`--action apply` 和 `--action verify` 选择操作。受管库须先达到目标修订。执行写入前停稳全部写入方，按专项要求准备恢复点并完成确认。禁止与启动迁移并行执行。
+
 沿用原服务端配置并指向本次实例。下列检查按需执行。
 
 | 命令 | 结果含义 |
