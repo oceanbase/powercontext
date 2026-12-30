@@ -14,6 +14,8 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -1088,3 +1090,17 @@ def test_client_settings_hide_the_api_token(monkeypatch) -> None:
     assert settings.api_token is not None
     assert settings.api_token.get_secret_value() == "secret-token"
     assert "secret-token" not in repr(settings)
+
+
+@pytest.mark.parametrize("module", ["errors", "artifacts", "context", "sources", "triggers"])
+def test_public_submodule_is_available_on_first_access(module: str) -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import importlib, powercontext, sys; name = sys.argv[1]; "
+            "assert getattr(powercontext, name) is importlib.import_module('powercontext.' + name)",
+            module,
+        ],
+        check=True,
+    )

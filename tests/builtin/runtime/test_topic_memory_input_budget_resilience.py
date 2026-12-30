@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING, TopicMemoryContent
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryEvidence,
@@ -108,6 +110,7 @@ def test_stage_set_fits_reserves_http_envelope_safety_margin() -> None:
 
     assert unmargined.fits(payload, "probe") is True
     assert margined.fits(payload, "probe") is False
+    assert margined.fits(payload, "reconcile") is True
 
 
 def test_window_selector_adaptively_caps_dual_oversized_sources() -> None:
@@ -158,14 +161,17 @@ def test_window_selector_adaptively_caps_dual_oversized_sources() -> None:
     assert second_through == 3
 
 
-def test_global_evolver_budget_exceeded_falls_back_to_plan() -> None:
+@pytest.mark.parametrize("retry", [False, True])
+def test_global_evolver_budget_exceeded_falls_back_to_plan(retry: bool) -> None:
     class _BudgetOverflowGlobal:
         def __init__(self) -> None:
             self.calls = 0
 
         async def generate(self, value: TopicMemoryGlobalInput, /) -> GenerationResult[TopicMemoryGlobalOutput]:
             self.calls += 1
-            raise _budget_exceeded("topic_global", "global")
+            error = _budget_exceeded("topic_global", "global")
+            error.requests_sent = int(retry)
+            raise error
 
     async def run() -> tuple[int, int]:
         manager, profile, sources, topics = await _repositories()
@@ -227,6 +233,10 @@ def test_global_evolver_budget_exceeded_falls_back_to_plan() -> None:
         finally:
             await manager.__aexit__(None, None, None)
 
+    if retry:
+        with pytest.raises(InferenceBudgetExceededError):
+            asyncio.run(run())
+        return
     global_calls, cursor_pos = asyncio.run(run())
     assert global_calls == 1
     assert cursor_pos == 1
@@ -255,7 +265,8 @@ class _AdaptiveBisectStages:
                 )
             )
         if isinstance(value, TopicMemoryGlobalInput):
-            raise _budget_exceeded("topic_global", "global")
+            error = _budget_exceeded("topic_global", "global")
+            raise error
         if isinstance(value, TopicMemoryTemporaryInput):
             content_len = sum(len(item.content) for item in value.evidence)
             self.temp_lengths.append(content_len)

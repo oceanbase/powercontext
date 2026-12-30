@@ -45,8 +45,10 @@ Tauri automatically applies the checked-in macOS platform configuration. Windows
 
 ## Runtime deployment and recovery
 
+On supported macOS and Linux builds, the bundled Ops helper must accept protocol v2 `agent_discover` with `--host-only` and protocol v1 for Server operations. Read-only Agent discovery verifies the full packaged `ops/` tree against the pin on every launch and runs it in place with `-I -S -B` and a private working directory. It needs neither a Server binding nor a deployed copy. Verification and execution share a five-second deadline. Missing or untrusted Ops disables Agent management. An execution failure never selects another interpreter.
+
 On Windows, NSIS deploys the pinned Ops archive into `%LOCALAPPDATA%\PowerContext\Ops\bundles\<manifest-sha256>` before setup completes. Deployment verifies the archive and the extracted tree, publishes the helper atomically, and removes the installer payload. Desktop checks and runs that installed copy. If it is missing or damaged, rerun the trusted installer to repair it.
 
-On macOS, Desktop verifies the packaged `ops/` tree and deploys it to `PowerContext/Ops/bundles/<manifest-sha256>` under the current user's local data directory on first use. Later launches verify the packaged source and the matching deployed tree. Builds configured for external provisioning use the fixed `PowerContext/Ops/bundle` directory.
+For Server operations on macOS, Desktop verifies the packaged `ops/` tree and deploys it to `PowerContext/Ops/bundles/<manifest-sha256>` under the current user's local data directory on first use. Later launches verify the packaged source and the matching deployed tree. Builds configured for external provisioning use the fixed `PowerContext/Ops/bundle` directory.
 
 Both deployments use a private temporary directory and a cross-process lock. A damaged copy moves to `damaged-<uuid>` after its replacement passes verification. Desktop removal preserves independent helper copies, Ops references and journals, Server registration, and user data. Server installation and service changes still require the Desktop plan and approval flow.
