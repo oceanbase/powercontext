@@ -120,7 +120,7 @@ class NativeVectorEnablement:
         import copy
 
         from .mysql_native import Table, initialization_sql
-        from .mysql_schema import MySQLSchema, _without_native_defaults
+        from .mysql_schema import MySQLSchema
 
         self.target = target
         self.source_schema = MySQLSchema(
@@ -170,7 +170,7 @@ class NativeVectorEnablement:
             *self.target_schema.vector_tables,
             "pc_server_storage_profile",
         ):
-            self.statements.append(_without_native_defaults(creates[name]))
+            self.statements.append(creates[name])
             state["tables"][name] = copy.deepcopy(destination["tables"][name])
             self.prefixes.append(copy.deepcopy(state))
         self.new_tables = set(destination["tables"]) - set(source["tables"])
@@ -195,7 +195,7 @@ class NativeVectorEnablement:
 
     def apply(self, connection, guard):
         from .mysql_native import Table, _comment
-        from .mysql_schema import mysql_inventory
+        from .mysql_schema import execute_registered_ddl, mysql_inventory
         from .vector_profile import read_embedding_profile
 
         definitions = {}
@@ -215,7 +215,7 @@ class NativeVectorEnablement:
             statements[1] += " " + _comment(column_comment or self.embedding_comment)
         for expected_position in range(position, len(statements)):
             guard()
-            connection.exec_driver_sql(statements[expected_position])
+            execute_registered_ddl(connection, statements[expected_position])
             connection.commit()
             guard()
             if self.position(mysql_inventory(connection)) != expected_position + 1:

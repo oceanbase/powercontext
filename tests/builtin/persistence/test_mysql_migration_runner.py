@@ -1835,8 +1835,9 @@ def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarg
     scope_id = asyncio.run(seed())
 
     def annotate(connection, _identity, _guard):
-        connection.exec_driver_sql(
-            "ALTER TABLE pc_atomic_memory_current MODIFY COLUMN embedding BLOB DEFAULT NULL COMMENT 'Local vector'"
+        execute_registered_ddl(
+            connection,
+            "ALTER TABLE pc_atomic_memory_current MODIFY COLUMN embedding BLOB DEFAULT NULL COMMENT '100% coverage'",
         )
         connection.commit()
 
@@ -1880,7 +1881,7 @@ def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarg
         check_server_schema(connection, logical_references=mode == "logical")
         definitions = {}
         mysql_inventory(connection, definitions=definitions)
-        assert Table.reflect(definitions["pc_atomic_memory_current"]).comments["embedding"] == "Local vector"
+        assert Table.reflect(definitions["pc_atomic_memory_current"]).comments["embedding"] == "100% coverage"
         for name in (
             "pc_topic_memory_vector_topics",
             "pc_topic_memory_vector_chunks",
