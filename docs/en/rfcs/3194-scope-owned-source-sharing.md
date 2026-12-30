@@ -143,6 +143,23 @@ Sharing preserves the entire original and the origin, timing, and perspective of
 | Profile | Lin generally prefers text. Never attribute Chen's preference for voice to Lin |
 | Topic Memory | Organize development and testing around the login fix, retaining both roles |
 
+Lin has an indexing task in both the inventory and orders project groups. Only the inventory group
+reports that the index is ready.
+
+- Atomic Memory records facts from a single origin and automatically updates only memories from that
+  same origin. The orders task stays open. The recipient's private material counts as one origin.
+- Topic Memory can combine origins. An update must cite at least one item from an origin supporting the
+  existing topic. Inventory feedback alone cannot revise an orders-only topic. Within an origin the
+  model still needs to identify the specific matter.
+- Profile can combine current facts and enduring traits clearly attributed to the same person across
+  sources. For example, “Your adapter is at reception” can establish ownership. Omit the temporary
+  location. A single assignment does not establish a profession, skill or preference.
+
+In a Scope that has received shared material, an Atomic Memory or Topic Memory revision without direct
+evidence can inherit origins from up to four levels of parent revisions in the same family. Skip
+automatic updates if the origin remains unclear. If a topic update cites only undated backfills and
+each predates all known evidence from its own origin, keep the newer topic and advance the cursor.
+
 A new Artifact family consuming Content reuses the consuming Scope's window reads, reference resolution, evidence checks, and cursor commits. It applies its own policy to eligible material. No changes to the subscription endpoint or repeat delivery per family are required. The family's starting cursor determines where processing of historical inputs begins.
 
 ## Scopes used only for storage and distribution
@@ -288,11 +305,27 @@ Successful stop and purge return 200, including repeated purge. Read responses d
 
 **Delivery order does not determine which fact is newer.** Compare explicit effective or event time first, then original recording time. Without comparable times, use original positions only within the same originating Scope. Across origins, arrival order alone cannot justify replacing a fact. Apply this rule to [Atomic Memory time comparisons](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/artifacts/atomic_memory/extraction.py#L68) as well. If entry 52 in a delivery group says “a colleague will receive it”, backfilling entry 51 “I will sign for it myself” must not override it.
 
-Processors that support context may read at most one explicit predecessor for each eligible new input. A predecessor only helps interpret the current item. Incremental plugins receive only eligible Sources in the current window. Previously consumed context is never delivered again as new input.
+Processors that support context may read at most one explicit predecessor for each eligible new input. An explicit predecessor can serve as evidence for the current item. Incremental plugins receive only eligible Sources in the current window. Previously consumed context is never delivered again as new input.
 
 The application writes a confirmed SourceRef from the same originating Scope into `metadata.context_ref`, for example `{"source_type":"content","source_id":"Q"}`. For a reference, the consumer must already hold a reference to Q at or before the current window ceiling. The body must remain readable and eligible for processing. Apply the same checks to Q in the same Scope when processing originals.
 
-Count the predecessor against the same window's item, text, and model budgets. Deduplicate by original identity without recursion, automatic sharing, or new journal entries. With no eligible predecessor or insufficient budget, infer no commitment from an isolated “yes”. Retry temporary failures or corruption. Follow existing family rules for progress without a conclusion. A late predecessor never triggers replay of a consumed window.
+Count the explicit predecessor against the same window's item, text, and model budgets. Deduplicate by original identity without recursion, automatic sharing, or new journal entries. With no eligible predecessor or insufficient budget, infer no commitment from an isolated “yes”. Retry temporary failures or corruption. Follow existing family rules for progress without a conclusion. A late predecessor never triggers replay of a consumed window.
+
+Atomic Memory, Topic Memory and Profile each consume the receiving journal, prioritizing current messages
+and explicit links. When space permits, Atomic Memory labels the evidence IDs of current shared messages
+and linked predecessors, even without role information. When several people reply to the same message,
+the model should record each speaker's action separately.
+
+To interpret short replies such as “Done”, each family can look back over its last 10 consumed positions,
+including the cursor. For each origin and subject, select up to four earlier messages in original order.
+Skip messages already cited, unavailable messages and bodies over 2,048 characters. This read-only
+background takes no new-message slots, cannot be cited independently and never advances the cursor.
+Use `context_ref` for messages far apart.
+
+The delivery's `subject_id` identifies the person of interest. Optional `sender_id`, `mention_ids`
+and `reply_to_sender_id` help distinguish the speaker, people mentioned and reply recipient.
+Read-only background and role hints share the family's input budget, add at most 2,048 estimated
+input tokens and shrink or drop out when space is tight.
 
 Suppose a group discusses a Friday deadline, proposes Wednesday development and Thursday testing, then says “Agreed, @Lin.” If only the last message matches `related`, Lin receives only that message. When all three messages are suitable for Lin, capture the decision as one Source and tag Lin on it. For separate messages, deliver the proposal first and link the reply to it with `context_ref`. The worker never browses the group for extra context.
 
@@ -335,7 +368,7 @@ Existing `pc_sources` rows have null origin columns and `origin_key`. Existing b
 | Concurrency and retry | Concurrent one-time and subscription deliveries create one reference. Reciprocal subscriptions never loop. Permanent conflicts do not block later positions |
 | Subscription changes | Test a delayed subscription request after stop, stop retry after resubscription, lost notification, and restart. Revocation interrupts draining. A new grant does not restart a terminated revision |
 | Delivery and consumer permissions | Deny unauthorized deliveries. Neither delivery path stores grants on references. After revoking the delivery grant, existing references remain usable for reads, processing, commit, and review. An authorized retry reuses the same position. Deny reads after loss of read access to the consuming Scope |
-| Context and time | Missing context never expands access. Backfilled history never overrides newer facts. Exclude structured Work records |
+| Context and time | Deduplicate explicit links. Read-only background is not independently citable. Missing context never expands access. Undated older messages from the same origin cannot by themselves overwrite newer facts. Exclude structured Work records |
 | Purge and review | Cover purge between model turns, purge during generation, approval attempts after purge of an uncited input and restart, pending candidates with and without cursor advancement, and original identity replay |
 | Batch verification | Two revisions cite the same material in different orders. After purging one item, verification and rebuild preserve each revision’s citation order and remaining evidence |
 | Recovery and compatibility | Existing data remains readable. Purge retains tombstones and reference identities. Restore evidence, subscription grants, and both kinds of progress. Reject missing dependencies early |
