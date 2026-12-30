@@ -39,6 +39,7 @@ import type {
   ModelProtocol,
   OpsCapabilityModelSummary,
   OpsComponents,
+  OpsInspectionReply,
   OpsLocalModelStatusReply,
   OpsReferences,
   ProfileView,
@@ -200,7 +201,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { messages, type Language } from "./messages";
-import { AgentConnections } from "./AgentConnections";
+import { DiscoveredAgents } from "./DiscoveredAgents";
+import {
+  stoppedServiceEndpoint,
+  type AgentDiscovery,
+} from "./useAgentDiscovery";
 import { ConnectAgentDialog } from "./Overview";
 import { useConfirmation } from "./useConfirmation";
 import type { LocalServiceAction } from "./LocalServiceDeploymentDialog";
@@ -545,6 +550,7 @@ const copy = {
 } as const;
 
 type Props = {
+  discovery?: AgentDiscovery;
   state: DesktopState | null;
   language: Language;
   onState: (state: DesktopState) => boolean | void;
@@ -555,6 +561,7 @@ type Props = {
   onServiceOperation?: (action: LocalServiceAction) => void;
   localServiceRevision?: number;
   onCreateSpace?: (trigger: HTMLElement) => void;
+  onRenameSpace?: (trigger: HTMLElement) => void;
   model?: ServiceAgentWorkspaceModel;
   startOnLogin?: boolean;
   onStartOnLoginChange?: (enabled: boolean) => void;
@@ -567,9 +574,11 @@ type Props = {
   onLocalModelStatusChange?: (status: OpsLocalModelStatusReply) => void;
   modelConfigurationRequest?: "generation" | "embedding" | null;
   onModelConfigurationRequestHandled?: () => void;
+  onOpenDiagnostics?: () => void;
 };
 
 export function ServiceAgentWorkspace({
+  discovery,
   state,
   language,
   onState,
@@ -580,6 +589,7 @@ export function ServiceAgentWorkspace({
   onServiceOperation,
   localServiceRevision = 0,
   onCreateSpace,
+  onRenameSpace,
   model = buildServiceAgentWorkspaceModel(state),
   startOnLogin: controlledStartOnLogin,
   onStartOnLoginChange,
@@ -589,6 +599,7 @@ export function ServiceAgentWorkspace({
   onLocalModelStatusChange,
   modelConfigurationRequest = null,
   onModelConfigurationRequestHandled,
+  onOpenDiagnostics,
 }: Props) {
   const t = copy[language];
   const localService = model.simulated
@@ -602,6 +613,7 @@ export function ServiceAgentWorkspace({
   );
   const [internalLocalModelStatus, setInternalLocalModelStatus] =
     useState<OpsLocalModelStatusReply | null>(null);
+  const localActionsTrigger = useRef<HTMLButtonElement>(null);
   const [localServiceError, setLocalServiceError] = useState<string | null>(
     null,
   );
@@ -770,56 +782,65 @@ export function ServiceAgentWorkspace({
     });
   }, []);
 
-  const fetchRealOpsState = useCallback(async () => {
+  // An Agent refresh supersedes the inspection in a pending poll, but the
+  // poll still owns its independent references and model status.
+  const serviceInspection = useRef(0);
+  const [refreshingAgentService, setRefreshingAgentService] = useState(false);
+  const applyInspection = useCallback(
+    (request: number, reply: OpsInspectionReply | null) => {
+      if (request !== serviceInspection.current) return;
+      setRefreshingAgentService(false);
+      const current =
+        reply?.outcome === "succeeded" &&
+        (!reply.components?.installationObservation ||
+          hasPartialRegistration(reply.components));
+      setManagedServiceCurrent(current);
+      if (current) {
+        setOpsComponents(reply.components ?? null);
+      } else if (
+        reply?.bridgeError === "unavailable" ||
+        reply?.bridgeError === "unsupported_platform"
+      ) {
+        setOpsComponents(null);
+      }
+    },
+    [],
+  );
+
+  async function inspectService() {
+    const request = ++serviceInspection.current;
+    const reply = await opsApi.inspect().catch(() => null);
+    applyInspection(request, reply);
+    return reply;
+  }
+
+  const pendingSnapshot = useRef<number | null>(null);
+  const refreshRealOpsState = useCallback(async () => {
+    if (model.simulated) return;
+    const request = ++serviceInspection.current;
+    pendingSnapshot.current = request;
     const [inspectResult, referencesResult, statusResult] =
       await Promise.allSettled([
         opsApi.inspect(),
         opsApi.references(),
         opsApi.localModelStatus(),
       ]);
-    return { inspectResult, referencesResult, statusResult };
-  }, []);
-
-  const applyRealOpsSnapshot = useCallback(
-    ({
-      inspectResult,
-      referencesResult,
-      statusResult,
-    }: Awaited<ReturnType<typeof fetchRealOpsState>>) => {
-      const current =
-        inspectResult.status === "fulfilled" &&
-        inspectResult.value.outcome === "succeeded" &&
-        (!inspectResult.value.components?.installationObservation ||
-          hasPartialRegistration(inspectResult.value.components));
-      setManagedServiceCurrent(current);
-      if (inspectResult.status === "fulfilled") {
-        const reply = inspectResult.value;
-        if (current) {
-          setOpsComponents(reply.components ?? null);
-        } else if (
-          reply.bridgeError === "unavailable" ||
-          reply.bridgeError === "unsupported_platform"
-        ) {
-          setOpsComponents(null);
-        }
-      }
-      if (referencesResult.status === "fulfilled") {
-        setOpsReferences(referencesResult.value);
-      }
-      if (
-        statusResult.status === "fulfilled" &&
-        statusResult.value.outcome === "succeeded"
-      ) {
-        applyModelStatus(statusResult.value);
-      }
-    },
-    [applyModelStatus],
-  );
-
-  async function refreshRealOpsState() {
-    if (model.simulated) return;
-    applyRealOpsSnapshot(await fetchRealOpsState());
-  }
+    if (pendingSnapshot.current !== request) return;
+    pendingSnapshot.current = null;
+    applyInspection(
+      request,
+      inspectResult.status === "fulfilled" ? inspectResult.value : null,
+    );
+    if (referencesResult.status === "fulfilled") {
+      setOpsReferences(referencesResult.value);
+    }
+    if (
+      statusResult.status === "fulfilled" &&
+      statusResult.value.outcome === "succeeded"
+    ) {
+      applyModelStatus(statusResult.value);
+    }
+  }, [model.simulated, applyInspection, applyModelStatus]);
 
   useEffect(() => {
     if (model.simulated) {
@@ -827,21 +848,16 @@ export function ServiceAgentWorkspace({
       setOpsReferences(null);
       return;
     }
-    let cancelled = false;
-    let checking = false;
-    async function check() {
-      if (checking) return;
-      checking = true;
-      const snapshot = await fetchRealOpsState();
-      checking = false;
-      if (!cancelled) applyRealOpsSnapshot(snapshot);
+    function check() {
+      if (pendingSnapshot.current === null) void refreshRealOpsState();
     }
     setManagedServiceCurrent(false);
-    void check();
+    check();
     const timer = window.setInterval(check, 30_000);
     window.addEventListener("focus", check);
     return () => {
-      cancelled = true;
+      ++serviceInspection.current;
+      pendingSnapshot.current = null;
       window.clearInterval(timer);
       window.removeEventListener("focus", check);
     };
@@ -849,8 +865,7 @@ export function ServiceAgentWorkspace({
     model.simulated,
     localServiceRevision,
     state?.generation,
-    fetchRealOpsState,
-    applyRealOpsSnapshot,
+    refreshRealOpsState,
   ]);
 
   useEffect(() => {
@@ -1068,10 +1083,7 @@ export function ServiceAgentWorkspace({
     setLocalCheckResult("checking");
     if (!model.simulated) {
       try {
-        const inspectReply = await opsApi.inspect().catch(() => null);
-        if (inspectReply?.outcome === "succeeded") {
-          setOpsComponents(inspectReply.components ?? null);
-        }
+        const inspectReply = await inspectService();
         if (matchedLocalService) {
           const checked = await desktopApi.check(
             matchedLocalService.profile.id,
@@ -1504,6 +1516,7 @@ export function ServiceAgentWorkspace({
                               }
                             >
                               <Button
+                                ref={localActionsTrigger}
                                 size="icon-sm"
                                 variant="outline"
                                 aria-label={t.moreActions}
@@ -1513,28 +1526,23 @@ export function ServiceAgentWorkspace({
                               </Button>
                             </span>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
+                          <DropdownMenuContent
+                            align="end"
+                            onCloseAutoFocus={keepDialogFocus}
+                          >
                             {displayedLocalRunning ? (
                               <>
-                                {(model.simulated ||
-                                  Boolean(onCreateSpace)) && (
-                                  <>
-                                    <DropdownMenuItem
-                                      onSelect={(event) => {
-                                        if (
-                                          event.currentTarget instanceof
-                                          HTMLElement
-                                        )
-                                          onCreateSpace?.(event.currentTarget);
-                                      }}
-                                    >
-                                      {language === "zh"
-                                        ? "创建记忆空间"
-                                        : "Create memory space"}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuSeparator className="service-menu-separator" />
-                                  </>
-                                )}
+                                <SpaceMenuActions
+                                  language={language}
+                                  active={state?.active}
+                                  profile={
+                                    localService?.profile ??
+                                    matchedLocalService?.profile
+                                  }
+                                  trigger={localActionsTrigger}
+                                  onCreateSpace={onCreateSpace}
+                                  onRenameSpace={onRenameSpace}
+                                />
                                 {(model.simulated ||
                                   Boolean(matchedLocalService)) && (
                                   <DropdownMenuItem
@@ -1711,17 +1719,34 @@ export function ServiceAgentWorkspace({
                   )
                 }
                 onCreateSpace={onCreateSpace}
+                onRenameSpace={onRenameSpace}
               />
             ))}
           </div>
+          {onOpenDiagnostics && (
+            <div className="service-diagnostics-link">
+              <Button type="button" variant="text" onClick={onOpenDiagnostics}>
+                {language === "zh"
+                  ? "查看运行状态与会话诊断"
+                  : "View runtime status & session diagnostics"}
+              </Button>
+            </div>
+          )}
         </>
       )}
-      <AgentConnections
+      <DiscoveredAgents
         language={language}
-        endpoint={
-          state?.profiles.find(
-            (profile) => profile.id === state.active?.connectionId,
-          )?.endpoint
+        state={state}
+        discovery={discovery}
+        onRefreshService={() => {
+          if (model.simulated) return;
+          setRefreshingAgentService(true);
+          void inspectService();
+        }}
+        stoppedEndpoint={
+          managedServiceCurrent && !refreshingAgentService
+            ? stoppedServiceEndpoint(opsComponents)
+            : undefined
         }
       />
       {model.simulated && agentDialog && (
@@ -2281,6 +2306,48 @@ function ServiceMetadataCard({
   );
 }
 
+function keepDialogFocus(event: Event) {
+  // The dialog restores focus to the service button when it closes.
+  if (document.activeElement?.closest('[role="dialog"]'))
+    event.preventDefault();
+}
+
+function SpaceMenuActions({
+  language,
+  active,
+  profile,
+  trigger,
+  onCreateSpace,
+  onRenameSpace,
+}: Pick<Props, "language" | "onCreateSpace" | "onRenameSpace"> & {
+  active?: DesktopState["active"];
+  profile?: ProfileView;
+  trigger: React.RefObject<HTMLButtonElement | null>;
+}) {
+  if (!active || active.connectionId !== profile?.id) return null;
+  const rename = active.scope && onRenameSpace;
+  if (!onCreateSpace && !rename) return null;
+  return (
+    <>
+      {onCreateSpace && (
+        <DropdownMenuItem
+          onSelect={() => trigger.current && onCreateSpace(trigger.current)}
+        >
+          {language === "zh" ? "创建记忆空间" : "Create memory space"}
+        </DropdownMenuItem>
+      )}
+      {rename && (
+        <DropdownMenuItem
+          onSelect={() => trigger.current && rename(trigger.current)}
+        >
+          {language === "zh" ? "重命名当前空间" : "Rename current space"}
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator className="service-menu-separator" />
+    </>
+  );
+}
+
 function SavedService({
   profile,
   kind,
@@ -2298,6 +2365,7 @@ function SavedService({
   onAgentDeleted,
   onCaptureSaved,
   onCreateSpace,
+  onRenameSpace,
 }: {
   profile: ProfileView;
   kind: "local" | "remote";
@@ -2315,6 +2383,7 @@ function SavedService({
   onAgentDeleted: () => void;
   onCaptureSaved: (agentName: string, enabled: boolean) => void;
   onCreateSpace?: (trigger: HTMLElement) => void;
+  onRenameSpace?: (trigger: HTMLElement) => void;
 }) {
   const t = copy[language];
   const { confirm, confirmation } = useConfirmation(language);
@@ -2324,6 +2393,7 @@ function SavedService({
   >("idle");
   const [editOpen, setEditOpen] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
+  const moreActionsTrigger = useRef<HTMLButtonElement>(null);
   const [previewEdits, setPreviewEdits] =
     useState<Pick<ProfileView, "name" | "endpoint">>();
   const displayProfile =
@@ -2425,6 +2495,7 @@ function SavedService({
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
+                    ref={moreActionsTrigger}
                     size="icon-sm"
                     variant="outline"
                     aria-label={t.moreActions}
@@ -2433,7 +2504,10 @@ function SavedService({
                     <Ellipsis aria-hidden="true" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent
+                  align="end"
+                  onCloseAutoFocus={keepDialogFocus}
+                >
                   {onActivate &&
                     (state?.active?.connectionId !== profile.id ||
                       !state.active.scope) && (
@@ -2444,21 +2518,14 @@ function SavedService({
                         {t.useConnection}
                       </DropdownMenuItem>
                     )}
-                  {onCreateSpace && (
-                    <>
-                      <DropdownMenuItem
-                        onSelect={(event) => {
-                          if (event.currentTarget instanceof HTMLElement)
-                            onCreateSpace?.(event.currentTarget);
-                        }}
-                      >
-                        {language === "zh"
-                          ? "创建记忆空间"
-                          : "Create memory space"}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator className="service-menu-separator" />
-                    </>
-                  )}
+                  <SpaceMenuActions
+                    language={language}
+                    active={state?.active}
+                    profile={profile}
+                    trigger={moreActionsTrigger}
+                    onCreateSpace={onCreateSpace}
+                    onRenameSpace={onRenameSpace}
+                  />
                   <DropdownMenuItem onSelect={() => setEditOpen(true)}>
                     {t.editConnection}
                   </DropdownMenuItem>

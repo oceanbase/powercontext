@@ -45,6 +45,7 @@ export interface AgentCardState {
   serviceName?: string;
   serviceStopped?: boolean;
   detail?: ReactNode;
+  usage?: string;
 }
 
 export interface AgentConnectionsProps {
@@ -53,7 +54,11 @@ export interface AgentConnectionsProps {
   cards?: Partial<Record<string, AgentCardState>>;
   status?: "unavailable" | "checking" | "failed" | "unsupported" | "ready";
   onRefresh?: () => void;
-  renderCardAction?: (hostId: string) => ReactNode;
+  // Keep an active dialog mounted. Disable new checks and retries on stale evidence.
+  renderCardAction?: (
+    hostId: string,
+    state: { disabled: boolean },
+  ) => ReactNode;
   hosts?: readonly CardHost[];
 }
 
@@ -160,7 +165,9 @@ export function AgentConnections({
         ? "unknown"
         : status;
   const stale =
-    (status === "checking" || status === "failed") &&
+    (status === "checking" ||
+      status === "failed" ||
+      status === "unavailable") &&
     hosts.some((id) => cards?.[id]);
   return (
     <section
@@ -181,8 +188,8 @@ export function AgentConnections({
             <RefreshCw aria-hidden="true" />
             {status === "failed"
               ? zh
-                ? "重试"
-                : "Retry"
+                ? "重新检测 Agent"
+                : "Retry Agent detection"
               : zh
                 ? "刷新"
                 : "Refresh"}
@@ -213,7 +220,6 @@ export function AgentConnections({
                 ? Clock
                 : Info;
           const action =
-            status === "ready" &&
             card &&
             (id === "codex" || id === "minimax") &&
             ![
@@ -246,14 +252,20 @@ export function AgentConnections({
                   <Icon size={18} className="shrink-0" aria-hidden="true" />
                   <span>
                     <span className="sr-only">{host.name} </span>
-                    {t[state]}
+                    {card?.usage &&
+                    (state === "enabled" ||
+                      state === "mcp" ||
+                      state === "configured")
+                      ? card.usage
+                      : t[state]}
                   </span>
                 </div>
                 <p>{cardHint(state, host.name, language)}</p>
                 {card?.detail}
               </div>
               <footer className="flex flex-wrap items-center gap-4">
-                {action && renderCardAction?.(id)}
+                {action &&
+                  renderCardAction?.(id, { disabled: status !== "ready" })}
                 <Button
                   variant="outline"
                   aria-label={

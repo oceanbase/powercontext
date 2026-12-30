@@ -27,7 +27,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
-from typing import Any
+from typing import Any, ClassVar
 
 from powercontext.cli.authorization import (
     credential_path,
@@ -45,10 +45,11 @@ from powercontext.cli.guidance import (
 from powercontext.cli.installation import SetupError, publish
 from powercontext.cli.memory_protocol import installed_memory_protocol, read_plugin_memory_protocol
 from powercontext.cli.system import Diagnostic, DiagnosticStatus
-from powercontext.cli.transport import configure_connection, remove_connection
+from powercontext.cli.transport import configure_connection, reject_shared_server_url, remove_connection
 from powercontext.client.transport_policy import normalize_client_url
 
 OWNER_MARKER = ".powercontext-owned"
+_PLUGIN_METADATA = ".powercontext.json"
 DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
 _REQUIRED_FILES = (
     Path("plugin.json"),
@@ -104,6 +105,15 @@ def _read_json(path: Path) -> dict[str, Any]:
         return loaded if isinstance(loaded, dict) else {}
     except (OSError, UnicodeError, ValueError):
         return {}
+
+
+def saved_server_comes_first(plugin: Path) -> bool:
+    """Return whether the Hooks of this plugin copy use the saved Server before POWERCONTEXT_CLIENT_SERVER_URL.
+
+    Older copies read the variable first and declare nothing, so a missing declaration means the older order.
+    """
+    metadata = _read_json(plugin / _PLUGIN_METADATA).get("powercontext")
+    return isinstance(metadata, dict) and metadata.get("savedServerUrlFirst") is True
 
 
 def _is_owned_or_recognized(destination: Path) -> bool:
@@ -356,11 +366,15 @@ def _verify_mcp_and_credentials(home: Path, destination: Path) -> Diagnostic:
 
 @dataclass
 class AntigravityInstaller:
+    # The plugin decides whether POWERCONTEXT_CLIENT_SERVER_URL overrides the saved Server, so the installer checks it.
+    checks_shared_server_url: ClassVar[bool] = True
     capture_prompts: bool | None = None
 
-    def install(self, source: Any) -> dict[str, Any]:
+    def install(self, source: Any, *, connection: Any = None) -> dict[str, Any]:
         with source.package("antigravity") as plugin:
             _require_plugin_package(plugin)
+            if connection is not None and not saved_server_comes_first(plugin):
+                reject_shared_server_url(connection.server_url)
             destination = antigravity_plugin_dir()
             was_symlink = destination.is_symlink()
             if (destination.exists() or was_symlink) and not _is_owned_or_recognized(destination):
@@ -403,6 +417,8 @@ class AntigravityInstaller:
         if not (destination / OWNER_MARKER).is_file():
             raise SetupError("PowerContext is not installed in Antigravity; run powercontext setup antigravity")  # noqa: TRY003
         endpoint = normalize_client_url(connection.server_url).removesuffix("/mcp").rstrip("/")
+        if not saved_server_comes_first(destination):
+            reject_shared_server_url(endpoint)
         previous = _read_json(destination / "powercontext.json")
         capture = self.capture_prompts if self.capture_prompts is not None else previous.get("capture_prompts", True)
 
@@ -467,7 +483,7 @@ class AntigravityInstaller:
     def verify(self) -> dict[str, Diagnostic]:
         home = antigravity_home()
         destination = antigravity_plugin_dir()
-        protocol = read_plugin_memory_protocol(destination, ".powercontext.json")
+        protocol = read_plugin_memory_protocol(destination, _PLUGIN_METADATA)
         return {
             "antigravity": _verify_host(home),
             "plugin": _verify_plugin(home, destination),

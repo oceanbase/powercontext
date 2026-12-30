@@ -286,4 +286,4 @@ embedding_model = PydanticAIEmbeddingModel(
 
 生成或向量调用失败时，PowerContext 返回相应的推理错误。超时或模型服务暂时不可用时，不会提交部分 Memory revision。
 
-使用 `mode="auto"` 检索时，如果后端支持 FTS，查询向量生成暂时失败时可以回退到 FTS。显式指定 vector 或 hybrid 检索时，系统会报告能力缺失，不会自动切换检索模式。
+使用 `mode="auto"` 检索时，如果后端支持 FTS，查询向量生成暂时失败，或查询超过 embedding model 的长度上限时，可以回退到 FTS。显式指定 vector 或 hybrid 检索时，系统会报告能力缺失，不会自动切换检索模式。

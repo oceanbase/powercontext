@@ -146,12 +146,20 @@ If this computer has no local service, the local region separately shows its emp
 
 ### 6.4 Agent connections
 
-**Services & Agents** always shows [Codex](../docs/integrations/codex.md) and [MiniMax Code](../docs/integrations/minimax.md), even while detection is unavailable or the service is offline. Only a successful check can report a missing default configuration and show the official host installation link. Another profile may still exist. MCP configuration alone cannot confirm plugin enablement or memory use.
+**Home** and **Services & Agents** always show [Codex](../docs/integrations/codex.md) and [MiniMax Code](../docs/integrations/minimax.md), even while detection is unavailable or the service is offline. Only a successful check can report a missing default configuration and show the official host installation link. Another profile may still exist. MCP configuration alone cannot confirm plugin enablement or memory use.
+
+Desktop checks local defaults on entry, every 30 seconds while either page is open, and when focus returns. A focus refresh waits until at least ten seconds after the last check. Home checks the local service independently. An open health check stays active while its target remains unchanged. New checks and retries require current results. **Refresh** also requests host versions. If detection fails, the previous results stay visible with a stale indicator. A missing host in a partial response remains unconfirmed. A disabled plugin and a stopped local service have different labels. Desktop reports usage as unconfirmed until the service supports verified installation records.
 
 1. Choose **Get setup prompt** on the host card, including when using another profile. For other clients, choose **Connect another Agent** and select the host. Choose **Other MCP-compatible Agent** explicitly for generic guidance.
 2. Review the prompt. **Include service address** adds the active service base URL when available. A loopback address refers to the machine running the target client. Changing hosts clears this choice and the copy status.
 3. **Copy prompt** copies exactly the preview. It leaves the configuration and connection status unchanged. Paste it into the intended session. Check the target and shared settings before approving changes. Authorize only through a trusted credential interface.
 4. Save a memory and try finding it in a new session. Copying a prompt provides no evidence of a successful connection.
+
+### 6.5 Check one Agent
+
+When **Health check** appears on an Agent card, select it to check that host’s default configuration and the configured service. Only one check runs at a time. Closing the dialog cancels a pending check. Each probe has a 10-second limit and the entire request has a 20-second limit. Opening Desktop, switching windows and refreshing the cards do not start verification.
+
+Codex runs with an isolated PowerContext MCP entry, excluding unrelated servers. It uses a saved credential only when the selected MCP entry references it. For npm installations Desktop starts the launcher with a locally verified Node executable. Refreshing an unchanged card keeps its health check open. MiniMax Code loads a disposable plugin snapshot and reads enablement from a copy of the local database and its write-ahead log. If the default directory or service address (including the path prefix) changes after discovery, Desktop stops the check. Refresh the Agent list before trying again. The check leaves host settings unchanged. A successful check shows neither a memory match nor use of a result by the model. To test recall, save a memory and look for it in a new session.
 
 ## 7. Settings
 

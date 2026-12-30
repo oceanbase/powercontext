@@ -26,6 +26,12 @@ fn assert_at(body: &str, protocol: OutputProtocol, sse: bool, content: &str) {
 #[test]
 fn json_model_content_ignores_metadata_and_preserves_wire_offsets() {
     assert_at(
+        r#"{"choices":[{"message":{"content": [ {"type":"image","text":"DECOY"},{"type":"text","text":"你好"} ]}}]}"#,
+        OutputProtocol::OpenAiChat,
+        false,
+        "你好",
+    );
+    assert_at(
         r#"{"metadata":{"content":"DECOY"}, "choices":[{"message":{"role":"assistant","content":"你好\\nactual"}}]}"#,
         OutputProtocol::OpenAiChat,
         false,
