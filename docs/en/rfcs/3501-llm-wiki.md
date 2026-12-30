@@ -1,6 +1,6 @@
 ---
 title: "RFC 3501: Import LLM Wiki pages into PowerContext"
-description: "Import LLM Wiki pages directly into a Scope with one Artifact plugin and cite exact revisions in Prepared Context, with optional read-only sync."
+description: "Use one Artifact plugin to import pages through the LLM Wiki HTTP API into a Scope for offline retrieval and exact revision citations."
 ---
 
 - Proposal Name: `llm_wiki`
@@ -10,7 +10,7 @@ description: "Import LLM Wiki pages directly into a Scope with one Artifact plug
 
 # Summary
 
-Install one [Artifact plugin](../docs/develop/plugins.md) on the PowerContext Server. The user selects an [LLM Wiki](https://github.com/nashsu/llm_wiki) project directory and a destination Scope in the plugin UI. The plugin writes Markdown pages under `wiki/` directly as searchable `wiki-page` revisions. Prepared Context can return passages and exact revision references after LLM Wiki closes or the directory goes offline. The first release supports one-time import and manual re-import. Optional sync can reuse the same write path later.
+One [Artifact plugin](../docs/develop/plugins.md) on the PowerContext Server uses the [local LLM Wiki HTTP API](https://github.com/nashsu/llm_wiki/tree/v0.6.13#local-http-api--mcp-server--ai-agent-skill) to list projects, read selected Markdown pages and publish `wiki-page` revisions directly in a destination Scope. Users preview and import pages in the Dashboard without choosing a directory or installing a collector. After LLM Wiki closes, agents can still retrieve passages and cite exact revisions through Prepared Context. The first release supports manual import and re-import. Optional sync follows separately.
 
 # Motivation
 
@@ -18,20 +18,22 @@ A maintainer corrects a retry guide in LLM Wiki to distinguish connection refusa
 
 # Guide-level explanation
 
-1. Install the `llm-wiki` plugin on the Server and open its Dashboard import page. Choose the LLM Wiki project root containing `wiki/`, a destination Scope and a stable project key such as `gateway-guide`. Show the Scope title and ID. The directory can reside on the user's device. Import requires no local collector or code repository.
-2. Scan and preview locally. Send only the relative paths and digests needed for comparison to the plugin. Keep the page text local. Show new, changed and unchanged pages, ignored files, broken or ambiguous links and missing originals. Preview makes no writes. After confirmation, submit only selected changes. Repeat preview for files that change.
-3. Report published page IDs and revisions, unchanged pages, conflicts and failure reasons. Retry failed pages individually. Reuse the project key on re-import. Missing or unselected paths never imply deletion. Import leaves agent workspace bindings unchanged.
+Suppose you keep a project called “Gateway Guide” in LLM Wiki and want your agent to use it when answering questions.
 
-For example, importing `wiki/entities/retry.md` creates revision 1. Edit the “Timeout” section and import again. The page keeps its ID and advances to revision 2. The next query can find the new passage while earlier citations still open revision 1.
+1. **Connect once.** Enable the API in LLM Wiki under Settings → API + MCP and generate a token. An administrator installs `llm-wiki` on the PC Server and configures the connection and token for the importer. The default address `http://127.0.0.1:19828` must be reachable from the plugin process. If the PC Server runs on another machine, set up a protected connection first.
+2. **Choose a project.** Keep LLM Wiki running. Select the destination Scope in the PC Dashboard and open the plugin import page. PC lists the projects you can import. Choose “Gateway Guide” and select individual pages or all pages. PC reads only project and file listings at this stage.
+3. **Preview and confirm.** PC reads the selected pages and shows new, changed and unchanged pages and link issues. Preview does not persist page text. Check the Scope title and ID before confirming. Each page reports a revision, a reason for skipping, a conflict or a failure. Retry failed pages individually.
+
+The first import of `wiki/entities/retry.md` creates revision 1. Edit the “Timeout” section in LLM Wiki and import from the same project into the same Scope. PC saves revision 2 under the same page ID. Earlier citations still open revision 1. Unselected or missing pages stay unchanged. Import leaves agent workspace bindings intact.
 
 ```text
-LLM Wiki directory → plugin UI → preview and confirm → tx.put() → wiki-page revision
-Agent query → Prepared Context calls search_artifacts() → passage and revision reference
+Import    PC lists projects → user selects pages → preview and confirm → PC saves revisions
+Recall    Agent asks a question → PC searches saved pages → passage and revision reference
 ```
 
 ## Prepared Context
 
-Use [Codex](../docs/integrations/codex.md) with the plugin enabled, trusted hooks and prompt recall on. Configure Codex and the importer for the same Server. After publishing the pages, run the following in the Git checkout where the agent will use them. Set `PLUGIN_ROOT` to the installed Codex plugin directory and `IMPORT_SCOPE_ID` to the destination ID from the import report.
+This optional example uses [Codex](../docs/integrations/codex.md) with the plugin enabled, trusted hooks and prompt recall on. Configure Codex and the importer for the same Server. After publishing the pages, run the following in the Git checkout where the agent will use them. Set `PLUGIN_ROOT` to the installed Codex plugin directory and `IMPORT_SCOPE_ID` to the destination ID from the import report.
 
 Binding changes the shared workspace Scope for other supported hosts too. Skip the binding command if the checkout already resolves to the destination. Clear any explicit Scope override in the client configuration and start a fresh session so an older session binding cannot win.
 
@@ -73,18 +75,32 @@ Open the cited revision with `GET /v1/scopes/{scope_id}/artifacts/wiki-page/{art
 
 # Reference-level explanation
 
-## Direct import
+## LLM Wiki API
 
-The `llm-wiki` plugin declares `ArtifactPlugin(family="wiki-page", ...)`. It uses `PluginPages` for directory selection and preview and `PluginApi` for two authenticated routes. These proposed plugin routes are relative to `/v1/plugins/llm-wiki/api`. The Core HTTP contract stays unchanged.
+`llm-wiki` declares `ArtifactPlugin(family="wiki-page", ...)`. The Dashboard displays the import page via `PluginPages` and calls only this plugin's `PluginApi`. The Server plugin uses three GET endpoints from the [LLM Wiki v0.6.13 read API](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L763-L988).
 
-| Request | Input | Result |
-| --- | --- | --- |
-| `POST /scopes/{scope_id}/preview` | `project_key` and a batch of relative paths and digests of the original bytes | Per-page change type, base revision, governance generation and lifecycle, with base revision 0 for creation |
-| `POST /scopes/{scope_id}/import` | Project key, one relative path, complete Markdown, digest and the base state from preview | Page reference and revision after commit, or an unchanged, conflict or failure result |
+| Upstream request | How the plugin uses the response |
+| --- | --- |
+| `GET /api/v1/projects` | Read names and IDs from `projects[]`. Pin the selected ID so switching the current project cannot redirect the import. |
+| `GET /api/v1/projects/{id}/files?root=wiki&recursive=true&maxFiles=10000` | Walk `files` and directory `children` to list Markdown files under `wiki/` in relative path order, including top-level pages. |
+| `GET /api/v1/projects/{id}/files/content?path=wiki%2Fentities%2Fretry.md` | Encode the selected path as a query parameter. Check `projectId` and `path` before reading the `content` string. |
 
-The import UI reads regular UTF-8 files matching `wiki/**/*.md`, including top-level pages, in relative path order. Read only the selected directory and never follow symlinks. The Server receives relative paths and data and never opens a server file using a client-supplied path. Validate paths, encoding and size limits on both sides. Reject absolute paths, traversal, invalid encoding and oversized pages. Never truncate, execute front matter, fetch remote links or write into the project. Treat page text as untrusted evidence.
+The administrator specifies allowed PC users, upstream projects and destination Scopes per connection. Before contacting the upstream service, check the caller's `scope.read`, `scope.contribute` and access to the connection. List only authorized projects and verify the selected project on every subsequent request. Deny unapproved combinations by default. The Server holds the token and sends it as a `Bearer` credential in the [Authorization header](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L601-L619). Use only the administrator-configured endpoint and never follow redirects. An administrator can provide a secure tunnel across machines. `127.0.0.1` refers to the plugin's network environment. Keep tokens, absolute paths and raw upstream errors out of reports, logs and Artifacts.
 
-The plugin writes Artifacts directly in the request handler. It requires no Source plugin, Source records, `source_refs`, `on_sources`, schedule, `generate()` or background worker. Each published revision is itself the readable import snapshot.
+## Dashboard and publication
+
+The following proposed plugin routes are relative to `/v1/plugins/llm-wiki/api/scopes/{scope_id}`. The Core HTTP contract stays unchanged.
+
+| Plugin request | Behavior |
+| --- | --- |
+| `GET /projects` | Return authorized project names and a plugin-generated `project_key` for each. |
+| `GET /projects/{project_key}/pages` | Read the file tree and return selectable relative paths and ignored entries. |
+| `POST /preview` | Take a `project_key` and a batch of selected paths. Read each page and compare it with PC. Return its digest, change type, base revision, governance generation, lifecycle and warnings. Use base revision 0 for creation. |
+| `POST /import` | Take a `project_key`, one relative path, the preview digest and base state. Read the page again from upstream and return the reference and revision after commit. |
+
+Resolve the project key to an authorized upstream ID and encode it as a single path segment. Accept only canonical, listed paths under `wiki/`. Reject duplicate, conflicting, absolute or escaping paths. Clients cannot supply upstream addresses, arbitrary file paths or Markdown bodies. Validate the HTTP status, `ok`, response shape and project identity on every read. Treat listing limits, `truncated` set to true and interrupted requests as incomplete results. Report authentication failures, unavailable projects and failed reads while preserving committed revisions. Upstream v0.6.13 caps a listing at 10,000 nodes and page content at 2 MiB. Exceeding either returns HTTP 413. Respect PC write limits as well. Never import clipped text.
+
+The plugin writes Artifacts directly in its request handler. It requires no Source plugin, Source records, `source_refs`, `generate()` or background worker. Each published revision is the import snapshot. Import never calls a model, writes to LLM Wiki, executes front matter or fetches links.
 
 ## Page content and links
 
@@ -94,10 +110,10 @@ Mark pages under `wiki/sources/` as summaries. Treat paths in front matter as hi
 
 ## Identity and publication
 
-Identify a page by `(scope_id, project_key, relative_path)`. Preserve case in slash-separated paths relative to the project root and reject duplicate or conflicting paths during preview. Moving the directory preserves identity when the project key stays the same. A rename creates a new identity. The selected directory is independent of the workspace where an agent reads the pages.
+Derive an opaque `project_key` from a stable connection identifier and the [upstream project ID](https://github.com/nashsu/llm_wiki/blob/v0.6.13/src-tauri/src/api_server.rs#L773-L862). Token rotation preserves the connection identifier. Never use display names or `current` as identity. Upstream may fall back to a path as an ID. If moving a project changes the ID, require fresh user confirmation and never merge by name. Identify each page by `(scope_id, project_key, relative_path)`. Preserve case and use slash-separated relative paths. A rename creates a new page identity.
 
-1. Both routes check `scope.contribute` and `scope.read` for the current caller. The Server derives the page ID with `writer = ctx.writer(scope_id)` and `writer.stable_id(scope_id, project_key, relative_path)`. Preview uses `ctx.reads(scope_id)` to compare only visible pages. Neither a project key nor a client-provided base state grants access.
-2. Recompute the digest of the submitted Markdown bytes and reject a mismatch with the preview digest. Before replacing a page, check `ctx.require("artifact.write", scope_id, artifact_id=page_id)`. Handle one page per request. Inside `writer.transaction()`, use `tx.get(page_id)` to recheck the revision, `governance_generation` and lifecycle. A stale base, unknown predecessor or retired page prevents an ordinary import from overwriting the page. Require a fresh preview on conflict.
+1. The Server derives the page ID with `writer = ctx.writer(scope_id)` and `writer.stable_id(scope_id, project_key, relative_path)`. Preview uses `ctx.reads(scope_id)` to compare visible pages. Neither a project key nor a client-provided base state grants access.
+2. Before opening a write transaction, compute the digest over the UTF-8 encoding of the freshly fetched `content`, preserving line endings. Require a new preview for that page if the digest differs. Before replacing a page, check `ctx.require("artifact.write", scope_id, artifact_id=page_id)`. Handle one page per request. Inside `writer.transaction()`, use `tx.get(page_id)` to recheck the revision, `governance_generation` and lifecycle. A stale base, unknown predecessor or retired page prevents an ordinary import from overwriting the page. Require a fresh preview on conflict.
 3. Return the current reference for an active page with identical bytes. For a valid change, call `tx.put(page_id, content=..., expected_revision=base_revision)`. Store `project_key`, `relative_path`, `markdown`, `digest` and the importer ID from `request.caller.principal_id` in the revision. Report publication only after commit. Only one concurrent creation can create revision 1.
 4. If a response is lost, reconcile by page identity first. Return the reference without adding a revision if the active head already contains the same bytes. If a different edit has since landed, reject the stale request and never silently rebase it. Consecutive edits to one page must use the preceding committed revision. A → B → A retains three revisions under one ID. Other pages can succeed or fail independently.
 
@@ -107,28 +123,30 @@ Core gives `search_artifacts` the full request budget. It fits results in sectio
 
 `render_artifact()` reads the original text of the requested revision. After the page commits, the plugin indexes headings and paragraph spans by Scope, page ID and revision. In `search_artifacts()`, restrict candidates to authorized active heads before ranking by lexical matches. Return the best matching original passage per page, its revision reference and section heading. Recheck the head and lifecycle before returning a hit. If an index update fails, report that a rebuild is pending and exclude stale passages. Rebuild the derived index from published revisions without rereading the project or rewriting pages.
 
-Optional sync uses the same plugin and permission checks. Propose missing paths only after verifying the project root, completing a full scan and successfully processing every batch. After user confirmation, recheck absence and verify the confirmed revision, governance generation and `artifact.write` permission in the transaction before retiring the page with `tx.set_lifecycle`. Exclude retired pages from new searches while preserving historical references. A missing root, permission failure, cancellation or partial scan cannot authorize retirement. If a file returns, restore the same page ID after authorized confirmation.
+Optional sync reuses the same plugin read and write paths. Propose missing paths only after verifying a complete listing for the same connection and project and successfully processing every batch. After user confirmation, fetch a complete listing again to verify absence. Recheck `artifact.write` and verify the confirmed revision and governance generation in the transaction before retiring the page with `tx.set_lifecycle`. Exclude retired pages from new searches while preserving historical references. An offline API, missing project, permission failure, cancellation or incomplete result cannot authorize retirement. If a file returns, restore the same page ID after authorized confirmation.
 
 ## Acceptance
 
+- Install `llm-wiki` as the only Wiki plugin. With LLM Wiki running, verify project listing, nested file trees and paths containing Chinese characters and spaces. Change the current project and verify the chosen project remains pinned. Preview makes no writes. Confirmation yields a readable `wiki-page` revision without waiting for background processing.
+- Verify an unauthorized account cannot see the project or its contents or submit an import directly. Check that namesakes stay distinct, rotating a token creates no duplicates and citations expose no absolute local paths.
+- Simulate an invalid token, oversized listings and pages, mismatched project or path responses and an interrupted import. Reject invalid data, report failures per page and keep published revisions readable without triggering deletion.
 - From `wiki/concepts/guide.md`, resolve `[[entities/retry#Timeout|Retry]]` to `wiki/entities/retry.md` even with a nested namesake. Keep `[[deleted/timeout]]` unresolved when only `wiki/archive/timeout.md` exists.
-- Install `llm-wiki` as the only Wiki plugin. Select an LLM Wiki directory independent of any code repository. Verify preview makes no writes and a confirmed import yields a readable `wiki-page` revision without waiting for background processing. History requires no Source references.
 - With access control enabled, a second contributor without page write access cannot replace or retire a page. Concurrent first imports create only one revision. Retire and restore a page between preview and write and verify the stale change is rejected.
 - Reject an update based on revision 1 before that revision commits. When two editors submit different changes against the same base, only one succeeds and the other must preview again. Reject a file that changes after preview.
 - Set the entry cap to 8. Check that 6 + 2 + 2 fails and 4 + 2 + 2 passes validation. With a 1,500-byte budget, put Memory first and force a Wiki clip before “DO NOT RETRY”. Verify the truncation marker and recover the full warning via the citation.
 - Import a pages-only fixture with a manual correction, front matter, aliases, a summary and a broken link. Compare the snapshot byte for byte and verify warnings without any model call.
 - Drop the response after commit, retry identical content and verify one revision. Apply B then A and verify revisions 1, 2 and 3 under one ID.
 - With the project offline, run the example against a real Server and a configured host. Verify the corrected passage, byte budget, exact revision after another edit and zero matching evidence in an unrelated Scope. Test a budget too small for a citation.
-- Simulate an index update failure after commit. Verify stale passages are excluded. Disconnect the project, rebuild the index and verify the new passage is searchable without adding a revision.
+- Simulate an index update failure after commit. Verify stale passages are excluded. Close LLM Wiki, rebuild the index and verify the new passage is searchable without adding a revision.
 - For sync, interrupt a multi-batch scan and verify existing hits remain. Complete the scan, confirm one deletion and verify only that page disappears from new searches.
 
 # Drawbacks
 
-Full scans read all selected bytes. History consumes storage proportional to changed page sizes. Measure scan time, retained bytes and prepare latency on representative projects. Path identity splits history on rename. Read-only import still copies content into the destination Scope, so preview must make the access boundary visible.
+Preview reads each selected page and confirmation reads it again. Large projects require many HTTP requests. History consumes storage proportional to changed page sizes. Measure preview time, request count, storage and retrieval latency on representative projects. Renaming a page splits its history. Preview should explain that import copies content into the destination Scope and show who can access it.
 
 # Rationale and alternatives
 
-Each page already contains the text to cite. Direct writes give each committed change a readable revision without asynchronous delivery or cross-window replay. Generic Markdown ingestion needs extra rules for aliases and source summaries. A separate MCP lookup requires another agent action and a live service. Rebuilding from raw files cannot recover all manual edits.
+The existing API lists registered projects without requiring a shared filesystem. Committing whole pages preserves manual edits and lets agents query PC offline. Live search or MCP alone depends on a running service and may not resolve earlier citations. Derive links and backlinks from imported revisions to keep them consistent with the cited text.
 
 # Prior art
 
@@ -136,7 +154,7 @@ See [RFC 2549](2549-plugin-interfaces.md) and [RFC 2570](2570-knowledge-base.md)
 
 # Unresolved questions
 
-How should directory selection be verified across hosts? What preview batch sizes and per-page limits work for large wikis?
+What limits should apply to preview batches and concurrent reads for large projects? How should users confirm and retain a historical mapping when a path-based upstream project ID changes?
 
 # Future possibilities
 
