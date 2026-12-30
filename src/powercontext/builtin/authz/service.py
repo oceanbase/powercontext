@@ -1015,9 +1015,10 @@ class AccessControlService:
                 policy_revision="pending",
                 idempotency_key=key,
             )
-            created = await _access_call(self._relationship_writer().create_binding(binding))
-            if created.binding_id == binding.binding_id:
-                await _access_call(self._record_relationship(created, principal=actor, context=context))
+            async with self._binding_change() as access:
+                created = await access._relationship_writer().create_binding(binding)
+                if created.binding_id == binding.binding_id:
+                    await access._record_relationship(created, principal=actor, context=context)
 
     async def check(
         self,
@@ -1477,8 +1478,9 @@ class AccessControlService:
             policy_revision="pending",
             idempotency_key=request.idempotency_key,
         )
-        created = await _access_call(self._relationship_writer().create_binding(candidate))
-        await _access_call(self._record_relationship(created, principal=actor, context=context))
+        async with self._binding_change() as access:
+            created = await access._relationship_writer().create_binding(candidate)
+            await access._record_relationship(created, principal=actor, context=context)
         return created
 
     async def revoke_binding(
@@ -1504,23 +1506,20 @@ class AccessControlService:
             _administrative_checks(binding.resource, deployment_id=self.deployment_id),
             context=context,
         )
-        revoked = await _access_call(
-            self._relationship_writer().revoke_binding(
+        async with self._binding_change() as access:
+            revoked = await access._relationship_writer().revoke_binding(
                 binding_id,
                 expected_version=expected_version,
                 idempotency_key=idempotency_key,
                 revoked_at=self._clock(),
                 revoked_by=actor,
             )
-        )
-        await _access_call(
-            self._record_relationship(
+            await access._record_relationship(
                 revoked,
                 principal=actor,
                 context=context,
                 expected_version=expected_version,
             )
-        )
         return revoked
 
     async def replace_binding(
@@ -1552,22 +1551,19 @@ class AccessControlService:
             _administrative_checks(current.resource, deployment_id=self.deployment_id),
             context=context,
         )
-        changed = await _access_call(
-            self._relationship_writer().replace_binding(
+        async with self._binding_change() as access:
+            changed = await access._relationship_writer().replace_binding(
                 request,
                 actor=actor,
                 changed_at=self._clock(),
             )
-        )
-        await _access_call(
-            self._record_relationship(
+            await access._record_relationship(
                 changed.previous,
                 principal=actor,
                 context=context,
                 expected_version=request.expected_version,
             )
-        )
-        await _access_call(self._record_relationship(changed.current, principal=actor, context=context))
+            await access._record_relationship(changed.current, principal=actor, context=context)
         return changed
 
     def _relationship_reader(self) -> RelationshipReader:
@@ -1579,6 +1575,24 @@ class AccessControlService:
         if self.relationships is None or not self.provider_capabilities.relationship_management:
             raise AccessUnavailableError("relationship_management_unavailable")
         return self.relationships
+
+    @asynccontextmanager
+    async def _binding_change(self) -> AsyncIterator[AccessControlService]:
+        """Commit a Binding change together with its audit event when one repository stores both."""
+        from powercontext.builtin.authz.repository import RelationalAccessRepository
+
+        writer = self._relationship_writer()
+        try:
+            if type(writer) is RelationalAccessRepository and self.audit is writer and writer._bound_connection is None:
+                async with writer._database.transaction() as connection:
+                    yield self.with_connection(connection)
+            else:
+                # Either the caller's transaction covers both, or separate stores cannot share one.
+                yield self
+        except AccessControlError:
+            raise
+        except Exception as error:
+            raise AccessUnavailableError() from error
 
     @asynccontextmanager
     async def defer_decision_audit(self, *, preserve_ingress: bool = False) -> AsyncIterator[None]:
