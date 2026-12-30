@@ -1549,7 +1549,7 @@ class ArtifactProcessingSupervisor:
             if self._claim_in_flight(state, row, now):
                 state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
                 continue
-            if row.report is not None and self._next_attempt_at(row) > now:
+            if row.report is not None and self.next_attempt_at(row) > now:
                 category = "blocked" if row.report.category == "blocked" else "retry_wait"
                 state.round_counts[category] = state.round_counts.get(category, 0) + 1
                 continue
@@ -1616,7 +1616,7 @@ class ArtifactProcessingSupervisor:
                     },
                 )
 
-    def _next_attempt_at(self, row: StoredProcessingSchedule) -> datetime:
+    def next_attempt_at(self, row: StoredProcessingSchedule) -> datetime:
         return next_attempt_at(
             cast(ProcessingReport, row.report),
             row.scope_id,
@@ -2711,6 +2711,13 @@ class ArtifactProcessingSupervisors:
     @property
     def binding_families(self) -> dict[str, str]:
         return {name: family for item in self.supervisors for name, family in item.binding_families.items()}
+
+    def next_attempt_at(self, row: StoredProcessingSchedule) -> datetime:
+        """Project a stored report using the same schedule as its dispatch controller."""
+        for controller in self.supervisors:
+            if row.binding_name in controller._families:
+                return controller.next_attempt_at(row)
+        return next_attempt_at(cast(ProcessingReport, row.report), row.scope_id)
 
     def observe_scope(self, scope_id: str) -> tuple[ProcessingObservation, ...]:
         return tuple(row for supervisor in self.supervisors for row in supervisor.observe_scope(scope_id))

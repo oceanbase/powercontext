@@ -516,6 +516,56 @@ def test_retry_removes_current_block_from_projection(tmp_path):
     asyncio.run(scenario())
 
 
+def test_processing_status_and_stats_recompute_persisted_retry_with_current_cap(tmp_path):
+    from powercontext.builtin.persistence.processing_intents import FailureReport
+    from powercontext.builtin.persistence.supervision import database_utc_now
+    from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
+    from tests.builtin.runtime.test_processing_scheduler import _Launcher
+
+    async def scenario():
+        async with _runtime(tmp_path) as (runtime, scopes):
+            database = runtime.primary_database
+            scope = scopes[0]
+            binding = FAMILY_BINDINGS["memory"]
+            intents = ArtifactProcessingIntentRepository()
+            async with database.transaction() as connection:
+                await intents.request(connection, scope, binding)
+                await claim_intent(connection, scope, binding, "worker")
+                await intents.release(
+                    connection,
+                    scope,
+                    binding,
+                    "worker",
+                    report=FailureReport(
+                        failures=7,
+                        failed_at=await database_utc_now(connection),
+                        request_generation=1,
+                        error_code="worker_timeout",
+                        stage="worker",
+                        worker_id="worker",
+                    ),
+                )
+            for cap in (600, 3):
+                controller = ArtifactProcessingSupervisor(
+                    database=database,
+                    bindings=(ArtifactProcessingBinding(binding, "memory", _Launcher(database)),),
+                    lease_mode="single-process",
+                    retry_cap_seconds=cap,
+                )
+                supervisors = ArtifactProcessingSupervisors((controller,))
+                async with database.transaction() as connection:
+                    status = await ProcessingStatusInspector().status(
+                        connection, scope, "memory", supervisors=supervisors
+                    )
+                stats = await observe_processing(database, (scope,), supervisors)
+                for observation in (status.executor, next(item for item in stats[scope] if item.binding == binding)):
+                    assert observation is not None and observation.state == "retry_wait"
+                    assert observation.next_check_seconds is not None
+                    assert cap - 2 < observation.next_check_seconds <= cap
+
+    asyncio.run(scenario())
+
+
 def test_executor_state_is_read_from_the_intent_row_and_local_samples_only_add_timing(tmp_path, monkeypatch):
     async def scenario():
         async with _runtime(tmp_path) as (runtime, scopes):

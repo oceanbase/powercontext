@@ -94,6 +94,39 @@ raise ImportError("missing dependency")
 """
 
 
+def test_plugin_only_supervisor_uses_configured_retry_deadline(tmp_path):
+    plugins = tmp_path / "plugins"
+    failing = NOTES.replace('text = source.projection["content"]', 'raise RuntimeError("unavailable")')
+    write_plugin(plugins, "notes", failing)
+
+    async def scenario():
+        env = {"POWERCONTEXT_SERVER_RUNTIME_FAILURE_BACKOFF_MAX_SECONDS": "3"}
+        async with running_server(tmp_path, plugins, extra_env=env) as client:
+            scope = await create_scope(client, "plugin-backoff")
+            await capture(client, scope, "deploy", "Deploys go to the east region")
+
+            async def status():
+                response = await client.post(
+                    "/v1/stats",
+                    json={
+                        "selection": {"mode": "exact", "scope_ids": [scope]},
+                        "include_processing": True,
+                    },
+                )
+                assert response.status_code == 200
+                return next(
+                    (row for row in response.json()["by_scope"][0]["processing"] if row["family"] == "notes"), {}
+                )
+
+            failed = await wait_for(status, lambda row: row.get("state") == "retry_wait", log=tmp_path / "server.log")
+            assert 0 < failed["next_check_seconds"] <= 3
+            await wait_for(
+                status, lambda row: (row.get("retry_failures") or 0) >= 2, seconds=20, log=tmp_path / "server.log"
+            )
+
+    asyncio.run(scenario())
+
+
 def test_server_loads_plugins_dispatches_on_sources_and_serves_the_artifact_api(tmp_path):
     plugins = tmp_path / "plugins"
     write_plugin(plugins, "notes", NOTES)
