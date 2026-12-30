@@ -51,6 +51,39 @@ print(json.dumps(dict(executable=sys.executable, prefix=sys.prefix,
                      platform=sys.platform, architecture=platform.machine())))
 """
 
+_WINDOWS_BYTECODE = r"""
+import importlib.util
+from pathlib import Path
+import py_compile
+
+# Ops is started independently for each request. Use the packaged interpreter
+# to precompile its import-heavy modules without embedding a build-host path.
+root = str(Path.cwd())
+if not root.startswith('\\\\?\\'):
+    root = '\\\\?\\UNC\\' + root[2:] if root.startswith('\\\\') else '\\\\?\\' + root
+root = Path(root)
+
+def units(path):
+    return len(str(path).encode('utf-16-le')) // 2
+
+# A cache path must fit within the existing inventory's Windows path budget.
+max_relative_units = max(units(path.relative_to(root)) for path in root.rglob('*') if path.is_file())
+for name in ('powercontext', 'sqlalchemy', 'pydantic', 'pydantic_settings', 'pyobvector'):
+    for source in (root / 'packages' / name).rglob('*.py'):
+        if 'migrations' in source.relative_to(root).parts:
+            continue
+        cache = Path(importlib.util.cache_from_source(str(source)))
+        if units(cache.relative_to(root)) > max_relative_units or units(cache.name) > 255:
+            continue
+        py_compile.compile(
+            str(source),
+            cfile=str(cache),
+            dfile=source.relative_to(root).as_posix(),
+            doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+        )
+"""
+
 
 def _runtime_python(runtime: Path, relative: str) -> Path:
     python = runtime / relative
@@ -132,6 +165,14 @@ def build(args: argparse.Namespace) -> None:
     )
     entry = output / "entry.py"
     entry.write_text(_ENTRY, encoding="utf-8")
+    if identity["platform"] == "win32":
+        subprocess.run(  # noqa: S603 - compile with the interpreter verified above
+            [str(python), "-I", "-S", "-B", "-c", _WINDOWS_BYTECODE],
+            cwd=output,
+            env=environment,
+            check=True,
+            timeout=600,
+        )
     check = subprocess.run(  # noqa: S603 - verify the copied bundle, never the source checkout
         [str(python), "-I", "-S", "-B", str(entry), "--help"],
         cwd=output,

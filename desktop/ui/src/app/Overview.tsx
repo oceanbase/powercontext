@@ -29,7 +29,6 @@ import {
   useState,
 } from "react";
 import { setupPrompt } from "./agent-catalog";
-import { AgentSetupDialog } from "./AgentSetupDialog";
 import { isTauri } from "@tauri-apps/api/core";
 import type {
   Authentication,
@@ -134,7 +133,6 @@ export type AgentBinding = {
 function AgentConnectionGuide({
   language,
   agent,
-  bindingUnchecked,
   onConnect,
   onManage,
   onCaptureSaved,
@@ -142,7 +140,6 @@ function AgentConnectionGuide({
 }: {
   language: Language;
   agent?: string;
-  bindingUnchecked: boolean;
   onConnect?: () => void;
   onManage: () => void;
   onCaptureSaved: () => void;
@@ -231,23 +228,11 @@ function AgentConnectionGuide({
         <AgentSetupIllustration />
       </div>
       <div className="agent-setup-copy">
-        <h2 id="agent-setup-title">
-          {bindingUnchecked ? t.agentBindingUnchecked : t.agentSetupTitle}
-        </h2>
-        <p>
-          {bindingUnchecked
-            ? language === "zh"
-              ? "选择你正在使用的 Agent，获取接入提示词。"
-              : "Choose the Agent you use to get a setup prompt."
-            : t.agentSetupHint}
-        </p>
+        <h2 id="agent-setup-title">{t.agentSetupTitle}</h2>
+        <p>{t.agentSetupHint}</p>
         {onConnect && (
           <Button size="sm" onClick={onConnect}>
-            {bindingUnchecked
-              ? language === "zh"
-                ? "获取接入提示词"
-                : "Get setup prompt"
-              : t.configureAgent}
+            {t.configureAgent}
           </Button>
         )}
       </div>
@@ -612,7 +597,6 @@ const copy = {
     noAgentsHint: "完成 Agent 接入并开始新会话后，读取和写入活动会显示在这里。",
     connectAgent: "接入 Agent",
     agentSetupTitle: "尚未连接本地 Agent",
-    agentBindingUnchecked: "Agent 连接未检查",
     agentSetupHint: "配置一个 Agent 后，它会在当前空间开始读取和写入记忆。",
     configureAgent: "连接本地 Agent",
     connectedAgent: "已连接",
@@ -684,7 +668,6 @@ const copy = {
       "After connecting an Agent and starting a new session, read and write activity will appear here.",
     connectAgent: "Connect Agent",
     agentSetupTitle: "No local Agent connected",
-    agentBindingUnchecked: "Agent connection unchecked",
     agentSetupHint:
       "Configure an Agent to start reading and writing memory in this Space.",
     configureAgent: "Connect local Agent",
@@ -1828,19 +1811,20 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
         )}
       </header>
       <div
-        className="dashboard-first-row"
+        className={preview ? "dashboard-first-row" : "mb-4"}
         data-agent-connected={Boolean(currentBinding?.agent)}
         data-empty={isEmptyOverview}
       >
-        <AgentConnectionGuide
-          language={language}
-          agent={currentBinding?.agent}
-          bindingUnchecked={!preview}
-          onConnect={() => setAgentDialogMode("connect")}
-          onManage={() => setAgentDialogMode("change")}
-          onCaptureSaved={() => setAgentSuccess("captureSaved")}
-          onDeleted={() => setAgentSuccess("deleted")}
-        />
+        {preview && (
+          <AgentConnectionGuide
+            language={language}
+            agent={currentBinding?.agent}
+            onConnect={() => setAgentDialogMode("connect")}
+            onManage={() => setAgentDialogMode("change")}
+            onCaptureSaved={() => setAgentSuccess("captureSaved")}
+            onDeleted={() => setAgentSuccess("deleted")}
+          />
+        )}
         {summary && (
           <section
             className="memory-summary-card"
@@ -1956,17 +1940,6 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
           className="rounded-none border-x-0 py-12"
           kind="empty"
           title={t.initial}
-        />
-      )}
-      {!preview && agentDialogMode && (
-        <AgentSetupDialog
-          language={language}
-          endpoint={
-            state?.profiles.find(
-              (profile) => profile.id === active?.connectionId,
-            )?.endpoint
-          }
-          onClose={() => setAgentDialogMode(null)}
         />
       )}
       {preview && agentDialogMode && (

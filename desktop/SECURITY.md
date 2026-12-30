@@ -52,7 +52,7 @@ Framework references: [Tauri capabilities](https://v2.tauri.app/security/capabil
 
 ## Independent Ops boundary
 
-Only the packaged main window may use the seven fixed Ops commands and the retained-reference reader. Inputs are typed
+Only the packaged main window may use the fixed Ops commands and the retained-reference reader. Inputs are typed
 operation/options or native-issued approval/reference IDs; executable, binding paths, URLs, service names, and complete
 plans cannot cross renderer IPC. The main window receives validated progress through `ops-progress`; no global
 renderer event-emission permission is granted. Preflight retains the exact plan for ten minutes and apply/resume consume
@@ -67,6 +67,12 @@ Native code writes private files atomically (0600/0700 on POSIX; current-user pr
 links/reparse points, and validates ownership/protection on existing control files. This same-user bridge is not a
 privilege boundary against another process running as that user.
 
+Read-only Agent discovery uses a separate two-slot lane. Identical in-flight requests share one five-second deadline,
+including complete bundle verification. When packaged, the pinned helper runs in place in host-only mode with a private
+working directory. Discovery never accepts a target or endpoint from the renderer. Validated service bases and profile
+matches are display data only. No profile credential is selected. An expired discovery child can be terminated without
+signalling a Server operation. Discovery results never enter session observations.
+
 The native reference file stores operation IDs, binding fingerprints and the approved action/options before dispatch. It stores no outcome, raw plan, endpoint, path or credential. Legacy references without action metadata remain queryable but cannot authorize resume. Resume must match the retained action/options. Progress is correlated to the native approval ID as well as operation/attempt. Ops journals and locks
 
 The native reference file stores only operation IDs and binding fingerprints before dispatch. Ops journals and locks
@@ -77,17 +83,19 @@ identity, sequence or enums never reach the renderer; valid structured nonzero e
 Nonblocking drains finish at helper exit even when a descendant holds a pipe open.
 
 Timeout/lost response/Quit retain the operation reference and report unknown. Normal Quit closes admission and waits
-at most two seconds without signalling Ops, Server or manager processes. Pipe closure can produce a durable safe-boundary
+at most two seconds without signalling Server Ops, Server or manager processes. Pipe closure can produce a durable safe-boundary
 progress failure; accepted work may continue. Cancellation calls Ops and does not imply rollback. Recovery reads the
 existing operation, then requires a newly approved plan; no automatic replay or parallel outcome journal exists.
 
 See [Local Server Ops](../docs/en/docs/operate/local-server-ops.md#desktop-native-bridge) for the exact optional Tauri
-resource configuration, producer pins, stable paths and recovery API. The bridge does not ship production resources or
-an installation wizard. Real service mutations, signing/notarization and clean-machine acceptance require separate
+resource configuration, producer pins, stable paths and recovery API. A provisioned Desktop build uses this bridge for
+managed installation and lifecycle controls. Distribution, signing, notarization and clean-machine acceptance require
 platform evidence.
 
 ## Explicit local connection handoff
 
 `connect_local_server` accepts only the current context generation. It obtains the endpoint through trusted native Ops, requires an owned/current registration, active process, valid configuration, present runtime, responding service and installation identity. It matches the observed resource ID/digest to the pinned catalog, verifies its canonical `qualification_ref` (rejecting empty or `unqualified-candidate:` values) and pinned Server version, and verifies Server protocol/capability discovery and `get_connection_identity`. The discovery package version, identity, basic Memory operation set and exact public default Scope must pass before a local activation is published. Pending or failed discovery/Scope reads expose no active local context and cannot replace a newer context. Existing Bearer/CA profiles are not overwritten. Page opening and application reopen never invoke this command.
+
+After an approved installation or start, the connection handoff can consume the matching, short-lived native result once Ops has verified readiness. A subsequent approved service change invalidates that result. An explicit connection or retry without a fresh result inspects the current service through Ops.
 
 Local handoff completion preserves newer navigation and editor intent.

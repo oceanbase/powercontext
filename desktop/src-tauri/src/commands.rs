@@ -17,14 +17,14 @@
 use crate::{
     connections::{
         profiles::ProfileInput,
-        session::{ConnectionManager, DesktopState},
+        session::{ConnectionManager, DesktopState, ScopeMutationResult},
     },
     error::SafeError,
     ipc::authorize_window,
     session_observations::{SessionObservations, SessionSummary},
     transport::{
         ApiFailure,
-        wire::{ScopeDescriptor, ScopePage},
+        wire::{ScopeDescriptor, ScopeExternalReference, ScopePage},
     },
 };
 pub struct HostState {
@@ -123,8 +123,11 @@ pub async fn retry_connection<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
     generation: u32,
+    recheck_active: Option<bool>,
 ) -> Result<DesktopState, ApiFailure> {
-    manager(&window, &state)?.retry_connection(generation).await
+    manager(&window, &state)?
+        .retry_connection(generation, recheck_active.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
@@ -189,6 +192,58 @@ pub async fn select_scope<R: tauri::Runtime>(
 ) -> Result<DesktopState, ApiFailure> {
     manager(&window, &state)?
         .select_scope(generation, &id)
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn create_scope<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    title: String,
+    summary: String,
+    idempotency_key: String,
+    parent_scope_id: Option<String>,
+    context_references: Option<Vec<String>>,
+) -> Result<ScopeMutationResult, ApiFailure> {
+    manager(&window, &state)?
+        .create_scope(
+            generation,
+            &title,
+            &summary,
+            &idempotency_key,
+            parent_scope_id.as_deref(),
+            context_references.as_deref(),
+        )
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn update_scope<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    scope_id: String,
+    expected_version: i64,
+    title: String,
+    summary: String,
+    parent_scope_id: Option<String>,
+    context_references: Option<Vec<String>>,
+    external_references: Option<Vec<ScopeExternalReference>>,
+) -> Result<ScopeMutationResult, ApiFailure> {
+    manager(&window, &state)?
+        .update_scope(
+            generation,
+            &scope_id,
+            expected_version,
+            &title,
+            &summary,
+            parent_scope_id.as_deref(),
+            context_references.as_deref(),
+            external_references.as_deref(),
+        )
         .await
 }
 
@@ -372,6 +427,46 @@ pub async fn ops_references<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || host.references())
         .await
         .map_err(|_| crate::ops_bridge::OpsBridgeError::ProcessFailure)?
+}
+#[tauri::command]
+pub async fn ops_agent_verify<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    input: crate::ops_bridge::AgentVerifyInput,
+) -> Result<crate::ops_bridge::AgentVerifyReply, crate::ops_bridge::OpsBridgeError> {
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    state.agent_verify(input).await
+}
+
+#[tauri::command]
+pub fn ops_cancel_agent_verify<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    input: crate::ops_bridge::AgentVerifyInput,
+) -> Result<(), crate::ops_bridge::OpsBridgeError> {
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    state.cancel_agent_verify(input)
+}
+
+#[tauri::command]
+pub async fn ops_agent_discover<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    connections: tauri::State<'_, HostState>,
+    input: crate::ops_bridge::AgentDiscoverInput,
+) -> Result<crate::ops_bridge::AgentDiscoveryReply, crate::ops_bridge::OpsBridgeError> {
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    let mut reply = state.agent_discover(input).await?;
+    // Each subscriber projects against its current profiles, even for a shared read.
+    if let Ok(manager) = &connections.manager
+        && let Ok(snapshot) = manager.state()
+    {
+        reply.correlate(
+            &snapshot.profiles,
+            snapshot.active.as_ref().map(|a| a.connection_id.as_str()),
+        );
+    }
+    Ok(reply)
 }
 #[tauri::command]
 pub async fn ops_inspect<R: tauri::Runtime>(

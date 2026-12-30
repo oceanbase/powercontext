@@ -25,7 +25,7 @@ from email.message import Message
 from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -403,7 +403,9 @@ def test_codex_diagnostics_probe_without_url_mismatched_stored_authorization(
         assert "POWERCONTEXT_CODEX_AUTHORIZATION" in diagnostics["mcp_tools"].detail
     assert credential.read_bytes() == original_credential
     assert "saved-token" not in json.dumps({key: value.as_json() for key, value in diagnostics.items()})
-    probe.assert_called_once_with(authorization=None)
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, plugin_version=ANY, authorization=None
+    )
 
 
 @pytest.mark.parametrize(
@@ -447,15 +449,19 @@ def test_codex_app_server_probe_controls_process_authorization(
         def wait(self, timeout: float) -> int:
             return 0
 
-    popen = Mock(return_value=Process())
+    from contextlib import nullcontext
+
+    popen = Mock(return_value=nullcontext(Process()))
     if process_env is not None:
         monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", process_env)
     monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
     monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli.subprocess, "Popen", popen)
+    monkeypatch.setattr(system_cli, "probe_process", popen)
 
     status = (
-        _probe_codex_mcp_status() if authorization is None else _probe_codex_mcp_status(authorization=authorization)
+        _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp")
+        if authorization is None
+        else _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp", authorization=authorization)
     )
 
     assert set(status["tools"]) == {"remember_memory", "search_memory"}
@@ -672,7 +678,12 @@ def test_codex_diagnostics_authorization_precedence(
     if detail_substring is not None:
         assert detail_substring in diagnostics["authorization"].detail
     assert diagnostics["mcp_tools"].status is DiagnosticStatus.OK
-    probe.assert_called_once_with(authorization=expected_probed)
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp",
+        credential_file=ANY,
+        plugin_version=ANY,
+        authorization=expected_probed,
+    )
     report = json.dumps(diagnostics["authorization"].as_json())
     for secret in ("saved-token", "old-token", "replacement-token"):
         assert secret not in report
@@ -725,7 +736,12 @@ def test_codex_diagnostics_probe_the_native_credential_helper_without_injecting_
 
     assert diagnostics["authorization"].ok
     assert diagnostics["mcp_tools"].ok
-    probe.assert_called_once_with(authorization="Bearer override-test-token" if process_override else None)
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp",
+        credential_file=ANY,
+        plugin_version=ANY,
+        authorization="Bearer override-test-token" if process_override else None,
+    )
     report = json.dumps({key: value.as_json() for key, value in diagnostics.items()})
     assert "saved-test-token" not in report
     assert "override-test-token" not in report
@@ -1167,7 +1183,7 @@ def test_codex_batch_runners_reject_unsafe_executable_path(
         elif runner == "mcp":
             _run_codex_mcp_list()
         else:
-            _probe_codex_mcp_status()
+            _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp")
 
     assert not marker.exists()
 

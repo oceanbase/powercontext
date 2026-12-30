@@ -14,11 +14,12 @@
 
 """Repository-wide pytest collection controls."""
 
+import gc
 import hashlib
 import importlib.util
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -188,6 +189,32 @@ def pytest_configure(config: pytest.Config) -> None:
     if not 0 <= index < count:
         message = "--ci-shard-index must be between 0 and --ci-shard-count minus 1"
         raise pytest.UsageError(message)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection() -> Generator[None, object, object]:
+    """Keep the collected suite out of garbage collections.
+
+    Every xdist worker holds all tests and the modules they import: about a million objects that live until the end.
+    A full garbage collection visits each of them. On a busy CI runner that pauses a test for seconds, longer than
+    many of the deadlines and delays under test.
+    """
+    gc.disable()
+    try:
+        result = yield
+        gc.collect()
+        gc.freeze()
+        # Full collections run in pytest_runtest_logfinish. Only a test that leaves millions of objects starts its own.
+        gc.set_threshold(2000, 10, 100)
+        return result
+    finally:
+        gc.enable()
+
+
+def pytest_runtest_logfinish() -> None:
+    """Run full garbage collections between tests, where their pause cannot fail one."""
+    if gc.get_count()[2] >= 20:
+        gc.collect()
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
