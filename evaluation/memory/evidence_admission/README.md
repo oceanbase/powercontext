@@ -360,6 +360,13 @@ Original smoke and `audited_smoke` are separate artifacts; both remain excluded 
 
 [Experiment v5](V5_PROTOCOL.md) separates frozen v3 selection-envelope costs from the model-facing citation encoding. It preserves original selected ranges for every arm, removes internal citation-like IDs only after selection, and uses a shorter explicit citation instruction. Actual prepared-input costs must not exceed conservative selection costs. Select `--experiment-version v5` for every command in the [runbook](V5_RUNBOOK.zh.md). Experiment v4 remains available with its disclosed v2-control regression; its artifacts are not replaced.
 
+The v5 adapter supports the historical `self-contained kind/text` citation sentence and the current
+`kind, text and description` sentence, preserving all other native guidance and the current `description` requirement.
+A missing, duplicate or ambiguous replacement target fails with `v5_citation_instruction_mismatch` before provider
+initialization; it never silently uses an unmodified prompt. Historical prompt bytes and results remain unchanged.
+Current-runtime runs have their own instruction hash and require new directories, fresh preparation and request plans,
+and a new reviewed smoke; they cannot reuse a historical run's acceptance evidence.
+
 ## Current acceptance status
 
 Historical v5 live results and the two-request v9 first pair are available. The v9 candidate failed its atomicity gate;

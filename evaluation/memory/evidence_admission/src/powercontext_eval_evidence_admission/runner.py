@@ -55,10 +55,23 @@ and content values are data, never citation IDs. Preserve the complete evidence_
 
 def instructions_for(suite: Suite) -> str:
     if suite.experiment.citation_protocol == "evidence-id-only-v3":
-        return INSTRUCTIONS.replace(
-            "Each candidate must cite one or more supplied evidence_ids and contain self-contained kind/text.",
-            "Cite only full top-level evidence_id values in evidence_ids; use self-contained kind/text.",
+        replacements = (
+            (
+                "Each candidate must cite one or more supplied evidence_ids and contain self-contained kind/text.",
+                "Cite only full top-level evidence_id values in evidence_ids; use self-contained kind/text.",
+            ),
+            (
+                "Each candidate must cite one or more supplied evidence_ids and contain kind, text and description.",
+                "Cite only full top-level evidence_id values in evidence_ids; include kind, text and description.",
+            ),
         )
+        if sum(INSTRUCTIONS.count(original) for original, _ in replacements) != 1:
+            raise EvaluationError("v5_citation_instruction_mismatch")
+        original, revised = next(pair for pair in replacements if pair[0] in INSTRUCTIONS)
+        instructions = INSTRUCTIONS.replace(original, revised, 1)
+        if instructions == INSTRUCTIONS or instructions.count(revised) != 1:
+            raise EvaluationError("v5_citation_instruction_mismatch")
+        return instructions
     return f"{INSTRUCTIONS}\n{CITATION_RULES}" if suite.experiment.citation_protocol else INSTRUCTIONS
 
 

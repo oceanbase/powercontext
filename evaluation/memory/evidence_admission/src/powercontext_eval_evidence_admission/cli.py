@@ -241,6 +241,7 @@ async def live_generator(
     key = os.environ.get(token_env)
     if not key or not model.strip() or max_requests < 1:
         raise EvaluationError("missing_live_configuration")
+    instructions = instructions_for(suite)
     async with AsyncExitStack() as resources:
         if provider is Provider.OPENAI:
             from openai import AsyncOpenAI, DefaultAsyncHttpxClient
@@ -269,7 +270,7 @@ async def live_generator(
             selected = AnthropicModel(model, provider=AnthropicProvider(anthropic_client=anthropic_sdk))
         generator = PydanticAIStructuredGenerator(
             model=selected,
-            instructions=instructions_for(suite),
+            instructions=instructions,
             input_type=AtomicMemoryExtractionInput,
             output_type=AtomicMemoryExtractionOutput,
             limits=InferenceLimits(
