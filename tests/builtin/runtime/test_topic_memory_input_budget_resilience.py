@@ -51,7 +51,7 @@ from tests.builtin.runtime.test_topic_memory_processing import _assignment, _Que
 from tests.processing_claims import hold_claim
 
 
-def _budget_exceeded(operation: str, stage: str) -> InferenceBudgetExceededError:
+def _budget_exceeded(operation: str, stage: str, *, correction: bool = False) -> InferenceBudgetExceededError:
     return InferenceBudgetExceededError(
         AdmissionDecision(
             allowed=False,
@@ -62,7 +62,7 @@ def _budget_exceeded(operation: str, stage: str) -> InferenceBudgetExceededError
             limit_value=100_000,
             estimator_id="character:weighted",
             estimator_version="1",
-            phase="initial_dispatch",
+            phase="retry_dispatch" if correction else "initial_dispatch",
         )
     )
 
@@ -161,8 +161,18 @@ def test_window_selector_adaptively_caps_dual_oversized_sources() -> None:
     assert second_through == 3
 
 
-@pytest.mark.parametrize("retry", [False, True])
-def test_global_evolver_budget_exceeded_falls_back_to_plan(retry: bool) -> None:
+@pytest.mark.parametrize("retry_stage", [None, "global", "planner"])
+def test_only_unsent_initial_budget_rejections_allow_fallback(retry_stage: str | None) -> None:
+    class _Planner:
+        async def generate(self, value: object, /) -> GenerationResult[TopicMemoryPlannerOutput]:
+            if retry_stage == "planner":
+                error = _budget_exceeded("topic_planner", "planner", correction=True)
+                error.requests_sent = 1
+                raise error
+            return GenerationResult(
+                output=TopicMemoryPlannerOutput(items=(TopicMemoryPlanItem(probe_ids=("probe-0001",)),))
+            )
+
     class _BudgetOverflowGlobal:
         def __init__(self) -> None:
             self.calls = 0
@@ -170,7 +180,7 @@ def test_global_evolver_budget_exceeded_falls_back_to_plan(retry: bool) -> None:
         async def generate(self, value: TopicMemoryGlobalInput, /) -> GenerationResult[TopicMemoryGlobalOutput]:
             self.calls += 1
             error = _budget_exceeded("topic_global", "global")
-            error.requests_sent = int(retry)
+            error.requests_sent = int(retry_stage == "global")
             raise error
 
     async def run() -> tuple[int, int]:
@@ -192,7 +202,6 @@ def test_global_evolver_budget_exceeded_falls_back_to_plan(retry: bool) -> None:
             probe_out = TopicMemoryProbeOutput(
                 probes=(TopicMemoryProbe(query="fallback observation", evidence_ids=("evidence-0001",)),)
             )
-            plan_out = TopicMemoryPlannerOutput(items=(TopicMemoryPlanItem(probe_ids=("probe-0001",)),))
             evolve_out = TopicMemoryEvolveOutput(
                 proposal=TopicMemoryProposal(
                     content=_content("Fallback Topic", "Recovered via _plan after global budget overflow"),
@@ -202,7 +211,7 @@ def test_global_evolver_budget_exceeded_falls_back_to_plan(retry: bool) -> None:
             stages = TopicMemoryStageSet(
                 probe=_QueueGenerator(probe_out),
                 global_evolver=global_stage,  # type: ignore[arg-type]
-                planner=_QueueGenerator(plan_out),
+                planner=_Planner(),
                 evolver=_QueueGenerator(evolve_out),
                 temporary=_QueueGenerator(),
                 reconciler=_QueueGenerator(TopicMemoryReconcileOutput()),
@@ -224,6 +233,16 @@ def test_global_evolver_budget_exceeded_falls_back_to_plan(retry: bool) -> None:
                     TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
                     assignment.worker_id,
                 )
+            if retry_stage:
+                with pytest.raises(InferenceBudgetExceededError) as rejected:
+                    await processor.process(assignment)
+                assert rejected.value.decision.stage == retry_stage
+                async with profile.database.transaction() as connection:
+                    cursor = await SourceCursorRepository().load(
+                        connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+                    )
+                assert cursor is None or cursor.cursor.sequence == 0
+                return global_stage.calls, 0
             await processor.process(assignment)
 
             async with profile.database.transaction() as connection:
@@ -233,13 +252,9 @@ def test_global_evolver_budget_exceeded_falls_back_to_plan(retry: bool) -> None:
         finally:
             await manager.__aexit__(None, None, None)
 
-    if retry:
-        with pytest.raises(InferenceBudgetExceededError):
-            asyncio.run(run())
-        return
     global_calls, cursor_pos = asyncio.run(run())
     assert global_calls == 1
-    assert cursor_pos == 1
+    assert cursor_pos == (0 if retry_stage else 1)
 
 
 class _AdaptiveBisectStages:
