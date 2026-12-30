@@ -114,7 +114,7 @@ def _compress_value(value: Any, depth: int, max_line_chars: int, max_code_block_
 
 def _compress_string(text: str, depth: int, max_line_chars: int, max_code_block_chars: int) -> str:
     stripped = text.lstrip()
-    if len(text) > max_line_chars and stripped[:1] in {"{", "["}:
+    if stripped[:1] in {"{", "["}:
         try:
             parsed = json.loads(text)
         except ValueError:
@@ -122,6 +122,8 @@ def _compress_string(text: str, depth: int, max_line_chars: int, max_code_block_
         else:
             if isinstance(parsed, (dict, list)):
                 compacted = _compress_value(parsed, depth + 1, max_line_chars, max_code_block_chars)
+                if compacted == parsed:
+                    return text
                 return json.dumps(compacted, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return precompress_source_text(text, max_line_chars=max_line_chars, max_code_block_chars=max_code_block_chars)
 

@@ -144,6 +144,57 @@ def test_precompress_value_keeps_json_string_carriers_parseable_and_time_qualifi
     assert source_time_literals({"content": compacted, "source_type": "content"}) == ("2026-01-01T00:00:00Z",)
 
 
+def test_short_json_carrier_with_fenced_code_preserves_time_check_and_rejects_undated(tmp_path) -> None:
+    fenced = "```yaml\n" + ("a=1; " * 78) + "\n```"
+    carrier = json.dumps(
+        {
+            "statement": f"Cedar uses gzip. {fenced}",
+            "effective_at": "2026-05-01",
+        },
+        ensure_ascii=False,
+    )
+    assert len(carrier) < 500
+    assert len(fenced) > 400
+
+    compacted = precompress_source_value(carrier)
+    parsed = json.loads(compacted)
+    assert parsed["effective_at"] == "2026-05-01"
+    assert "[code_folded," in parsed["statement"]
+    assert source_time_literals(compacted) == ("2026-05-01",)
+
+    class _UndatedReplyPipeline:
+        async def generate(self, request):
+            return GenerationResult(
+                output=AtomicMemoryExtractionOutput(
+                    candidates=(
+                        AtomicMemoryCandidate(
+                            kind="fact",
+                            text="Cedar uses gzip.",
+                            evidence_ids=(request.evidence[0].evidence_id,),
+                            description="Undated candidate",
+                        ),
+                    )
+                )
+            )
+
+    from powercontext.builtin.inference.errors import InvalidInferenceOutputError
+
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'short-json-fence.db'}")
+        async with SQLiteProfile.open(config, tables=BUILTIN_TABLES) as profile:
+            contexts = await _atomic_contexts(profile, precompress=True, pipeline=_UndatedReplyPipeline())
+            scope = (
+                await contexts.scopes.create(ScopeDraft(title="Time", summary="Time", idempotency_key=str(uuid4())))
+            ).scope_id
+            await contexts.records.create_source(scope, "content", carrier)
+            context = await contexts.get(scope)
+            with pytest.raises(InvalidInferenceOutputError, match="time qualifiers"):
+                await context.triggers.flush(limit=100)
+            assert (await contexts.atomic_memory.for_scope(scope).list()).items == ()
+
+    asyncio.run(scenario())
+
+
 def test_precompress_value_terminates_on_deep_and_cyclic_containers() -> None:
     deep: dict[str, Any] = {"shallow": "A" * 600}
     node: dict[str, Any] = deep
