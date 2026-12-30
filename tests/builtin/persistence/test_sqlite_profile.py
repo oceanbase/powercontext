@@ -28,7 +28,7 @@ import anyio
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import Connection as SyncConnection
-from sqlalchemy import create_engine, event, func, insert, select
+from sqlalchemy import create_engine, event, func, insert, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import QueuePool
@@ -855,18 +855,162 @@ def test_failed_cursor_cleanup_preserves_the_statement_error(tmp_path, monkeypat
             await connection.exec_driver_sql("INSERT INTO probe VALUES (1)")
             await connection.commit()
             driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
-            original_execute = driver._execute
 
-            async def unavailable_close(fn, *args, **kwargs):
-                if isinstance(getattr(fn, "__self__", None), sqlite3.Cursor) and fn.__name__ == "close":
+            class UnclosableCursor(sqlite3.Cursor):
+                def close(self) -> None:
                     raise RuntimeError("cursor cleanup unavailable")  # noqa: TRY003
-                return await original_execute(fn, *args, **kwargs)
 
+            open_native = partial(driver._conn.cursor, UnclosableCursor)
             with monkeypatch.context() as patch:
-                patch.setattr(driver, "_execute", unavailable_close)
+                patch.setattr(driver, "_connection", SimpleNamespace(cursor=open_native))
                 with pytest.raises(IntegrityError, match="UNIQUE constraint failed"):
                     await connection.exec_driver_sql("INSERT INTO probe VALUES (1)")
             await connection.rollback()
             assert (await connection.exec_driver_sql("SELECT value FROM probe")).scalar_one() == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 50])
+def test_statements_report_every_row(count) -> None:
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=()) as profile,
+            profile.database.transaction() as connection,
+        ):
+            values = list(range(count))
+            await connection.exec_driver_sql("CREATE TABLE probe (value INTEGER PRIMARY KEY)")
+            if values:
+                added = await connection.exec_driver_sql("INSERT INTO probe VALUES (?)", [(value,) for value in values])
+                assert added.rowcount == count
+            select_all = text("SELECT value FROM probe ORDER BY value")
+            assert (await connection.scalars(select_all)).all() == values
+            for size in (1, 2, 7):
+                stream = await connection.stream_scalars(select_all, execution_options={"yield_per": size})
+                assert [value async for value in stream] == values
+            moved = await connection.exec_driver_sql("UPDATE probe SET value = value + 100 RETURNING value")
+            assert sorted(moved.scalars()) == [value + 100 for value in values]
+            assert (await connection.exec_driver_sql("DELETE FROM probe")).rowcount == count
+
+    asyncio.run(scenario())
+
+
+def test_raw_driver_cursor_keeps_the_driver_api() -> None:
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=()) as profile,
+            profile.database.engine.connect() as connection,
+        ):
+            driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
+            async with driver.cursor() as cursor:
+                assert (cursor.rowcount, cursor.lastrowid, cursor.description) == (-1, None, None)
+                assert await cursor.fetchmany() == []
+                await cursor.executescript(
+                    "CREATE TEMP TABLE probe (value INTEGER); INSERT INTO probe VALUES (1), (2), (3);"
+                )
+            async with driver.cursor() as cursor:
+                cursor.row_factory = sqlite3.Row
+                cursor.arraysize = 3
+                # Both settings belong to the cursor, not to one statement.
+                for _ in range(2):
+                    await cursor.execute("SELECT value FROM probe ORDER BY value")
+                    assert [row["value"] for row in await cursor.fetchmany()] == [1, 2, 3]
+
+    asyncio.run(scenario())
+
+
+def test_closing_a_stream_early_ends_its_statement() -> None:
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=()) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await connection.exec_driver_sql("CREATE TABLE probe (value INTEGER PRIMARY KEY)")
+            await connection.exec_driver_sql("INSERT INTO probe VALUES (?)", [(value,) for value in range(10)])
+            async with connection.stream(text("SELECT value FROM probe"), execution_options={"yield_per": 1}) as rows:
+                assert await rows.fetchone() is not None
+                # Closing must not depend on the cursor being collected.
+                retained = tuple(connection.info["_powercontext_sqlite_cursors"])
+            assert retained
+            # SQLite refuses to drop a table while a statement still reads it.
+            await connection.exec_driver_sql("DROP TABLE probe")
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_read_with_remaining_rows_leaves_the_connection_usable() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=()) as profile:
+            async with profile.database.transaction() as connection:
+                await connection.exec_driver_sql("CREATE TABLE probe (value INTEGER PRIMARY KEY)")
+                await connection.exec_driver_sql("INSERT INTO probe VALUES (?)", [(value,) for value in range(10)])
+                driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
+            loop = asyncio.get_running_loop()
+
+            async def read() -> None:
+                async with profile.database.transaction() as connection:
+                    await connection.exec_driver_sql("SELECT cancel_at_second(value) FROM probe ORDER BY value")
+
+            def cancel_at_second(value: int) -> int:
+                if value == 1:
+                    loop.call_soon_threadsafe(reading.cancel)
+                return value
+
+            await driver.create_function("cancel_at_second", 1, cancel_at_second)
+            reading = asyncio.create_task(read())
+            with pytest.raises(asyncio.CancelledError):
+                await reading
+            # The in-memory profile reuses this connection for every transaction.
+            async with profile.database.transaction() as connection:
+                await connection.exec_driver_sql("DROP TABLE probe")
+
+    asyncio.run(scenario())
+
+
+def test_statement_on_a_closed_driver_reports_a_lost_connection(tmp_path) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'closed.db'}")
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            async with profile.database.engine.connect() as connection:
+                driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
+                await driver.close()
+                with pytest.raises(OperationalError) as raised:
+                    await connection.exec_driver_sql("SELECT 1")
+                assert raised.value.connection_invalidated
+            # The pool replaces the lost connection.
+            await profile.database.ping()
+
+    asyncio.run(scenario())
+
+
+def test_short_statement_waits_for_the_sqlite_worker_once(monkeypatch) -> None:
+    # A write transaction holds SQLite's only writer lock during every wait, so
+    # an additional wait per statement delays all other writers.
+    statements = (
+        "INSERT INTO probe VALUES (1)",
+        "UPDATE probe SET value = 2 WHERE value = 1",
+        "SELECT value FROM probe",
+        "DELETE FROM probe RETURNING value",
+    )
+
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=()) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await connection.exec_driver_sql("CREATE TABLE probe (value INTEGER PRIMARY KEY)")
+            driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
+            execute = driver._execute
+            waits = []
+
+            async def count_wait(*args, **kwargs):
+                waits.append(args)
+                return await execute(*args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(driver, "_execute", count_wait)
+                for statement in statements:
+                    await connection.exec_driver_sql(statement)
+            assert len(waits) == len(statements)
 
     asyncio.run(scenario())
