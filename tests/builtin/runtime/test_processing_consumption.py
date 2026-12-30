@@ -1577,11 +1577,19 @@ def test_lifting_an_unblocked_queued_scope_keeps_fifo_order(tmp_path, queue_kind
                 if queue_kind == "memory"
                 else DatabaseArtifactProcessingQueue(profile.database)
             )
-            async with _supervisor(profile, launcher, queue=queue):
+            # Establish FIFO before discovery and consumption can run concurrently.
+            async with profile.database.transaction() as connection:
+                intents = ArtifactProcessingIntentRepository()
+                queued = []
+                for scope in scopes:
+                    row = await intents.schedule(connection, scope, BINDING)
+                    assert row is not None
+                    queued.append(QueuedScope(scope, row.report_generation))
+                put_at = await database_utc_now(connection)
+            await queue.put(BINDING, queued, put_at)
+            async with _supervisor(profile, launcher, queue=queue) as supervisor:
                 await _wait(lambda: len(launcher.assignments) == 1)
-                async with asyncio.timeout(5):
-                    while await queue.size(BINDING) != 6:  # noqa: ASYNC110 - observe discovery filling the queue
-                        await asyncio.sleep(0.005)
+                assert launcher.assignments[0].scope_id == scopes[0]
                 # Dream admission lifts the block before requesting another generation.
                 async with profile.database.transaction() as connection:
                     intents = ArtifactProcessingIntentRepository()
@@ -1590,6 +1598,7 @@ def test_lifting_an_unblocked_queued_scope_keeps_fifo_order(tmp_path, queue_kind
                 gate.set()
                 await _wait(lambda: len(launcher.assignments) == len(scopes))
                 assert [work.scope_id for work in launcher.assignments] == scopes
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == len(scopes))
 
     asyncio.run(scenario())
 
