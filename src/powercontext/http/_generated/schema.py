@@ -4495,6 +4495,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
                 },
                 "security": [],
             }
@@ -4672,6 +4673,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
                 },
                 "security": [{"TargetBearerAuth": []}],
             }
@@ -4706,6 +4708,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
                 },
                 "security": [{"TargetBearerAuth": []}],
             }
@@ -4737,6 +4740,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
                 },
                 "security": [{"TargetBearerAuth": []}],
             }
@@ -17613,8 +17617,29 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
             },
             "Unavailable": {
-                "description": "A required Runtime binding or dependency is unavailable.",
-                "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                "description": "A required Runtime binding or "
+                "dependency is unavailable, HTTP "
+                "admission rejected the request at "
+                "capacity (error code "
+                "server_overloaded), or a lock "
+                "conflict with another database write "
+                "stopped the request before it stored "
+                "anything (error code "
+                "storage_lock_contention).",
+                "headers": {
+                    "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                    "Retry-After": {
+                        "description": "Seconds "
+                        "to wait "
+                        "before "
+                        "retrying "
+                        "after "
+                        "server_overloaded "
+                        "or "
+                        "storage_lock_contention.",
+                        "schema": {"type": "integer", "minimum": 1.0},
+                    },
+                },
                 "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
             },
             "InternalError": {

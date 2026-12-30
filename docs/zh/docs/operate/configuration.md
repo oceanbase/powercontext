@@ -117,7 +117,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | 每个 OceanBase 或 seekDB 引擎可保留并复用的最大连接数（正整数） |
 | `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | 连接池满时，每个引擎可额外创建的最大连接数（非负整数） |
 | `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | OceanBase 或 seekDB 的所有连接都被占用时，等待空闲连接的秒数（有限正数，可用小数） |
-| `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数（与用量记账预算独立） |
+| `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数，超时后请求通常返回 `503`（与用量记账预算独立） |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | 非活动 scope composition 缓存上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 单次处理的 Source 位置上限（Memory 超时自动缩窗） |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | 单 Artifact 标签上限（`1`–`256`） |
@@ -247,7 +247,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 ### 模型用量记账与锁超时
 
 - **异步有界记账**：每 Runtime 持有有界队列（默认 256 条），接收无 I/O，后台消费者每批最多合并 32 条在独立事务写入（按 Scope、日期、purpose、operation 累加）；队满或写库失败仅记诊断日志，不阻断业务请求。OceanBase 首次事务使用完整写入预算，SQLite 确认回滚后可在剩余预算内重试。
-- **读取与关闭排空**：普通请求不等待落库；统计查询按 `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` 等待本进程已收记录（不排空其他 Server 副本）；关闭时先停生产者，留出一个写入加一个 flush 预算排空。SQLite 业务写入若遇锁竞争报 `database is locked`，请调大 `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS`。
+- **读取与关闭排空**：普通请求不等待落库；统计查询按 `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` 等待本进程已收记录（不排空其他 Server 副本）；关闭时先停生产者，留出一个写入加一个 flush 预算排空。SQLite 业务写入等锁超时返回 `503`（`storage_lock_contention`）与 `Retry-After: 1`，客户端可以重发；如果请求此前已保存内容，则返回 `500`；访问控制自身的写入等锁超时则返回 `access_unavailable`。若经常出现，请调大 `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS`。
 
 ### Topic 处理额度与模型参数白名单
 

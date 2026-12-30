@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
-from collections.abc import AsyncIterator, Callable, Collection
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from collections.abc import AsyncIterator, Callable, Collection, Iterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, nullcontext
+from contextvars import ContextVar
 from sqlite3 import (
     SQLITE_AUTH,
     SQLITE_CANTOPEN,
@@ -33,6 +35,9 @@ from typing import Any
 
 from aiosqlite import Connection as SQLiteConnection
 from aiosqlite import Cursor as SQLiteCursor
+from sqlalchemy import Table, event
+from sqlalchemy.engine import Connection
+from sqlalchemy.engine.default import DefaultExecutionContext
 from sqlalchemy.exc import DBAPIError, OperationalError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -42,6 +47,11 @@ from powercontext.builtin.persistence.errors import DatabaseClosedError, Persist
 # Repositories that read a whole Scope selection in one statement chunk it to stay
 # below the lowest bind-parameter ceiling across the supported backends.
 SELECTION_BATCH_SIZE = 500
+
+# Statements that store nothing; a raw WITH statement in this package only reads. Any other statement counts as a write.
+_READ = re.compile(
+    r"\s*(?:SELECT|WITH|VALUES|EXPLAIN|PRAGMA|SHOW|SET|BEGIN|START|SAVEPOINT|RELEASE|ROLLBACK)\b", re.IGNORECASE
+)
 
 
 class ModelUsageAttemptExpired(TimeoutError):
@@ -84,6 +94,87 @@ async def begin_mysql_read_snapshot(connection: AsyncConnection) -> None:
         # cancelled. Pool rollback alone does not consume that setting.
         await connection.invalidate()
         raise
+
+
+class _TrackedWork:
+    """What one unit of work, such as an HTTP request and the tasks it starts, may have stored."""
+
+    def __init__(self, ignored: Collection[Table]) -> None:
+        self.ignored = frozenset(ignored)
+        self.may_have_committed = False
+
+
+_TRACKED_WORK: ContextVar[_TrackedWork | None] = ContextVar("powercontext_tracked_work", default=None)
+
+
+@contextmanager
+def track_committed_writes(*, ignoring: Collection[Table] = ()) -> Iterator[None]:
+    """Remember whether the enclosed work commits a write to any table outside ``ignoring``.
+
+    Such a write also counts for tracked work around this block, for example a request that calls the Server in process.
+    """
+
+    work = _TrackedWork(ignoring)
+    token = _TRACKED_WORK.set(work)
+    try:
+        yield
+    finally:
+        _TRACKED_WORK.reset(token)
+        if work.may_have_committed:
+            mark_committed_write()
+
+
+def mark_committed_write() -> None:
+    """Record that the tracked work may have committed a write, for example in another process."""
+
+    work = _TRACKED_WORK.get()
+    if work is not None:
+        work.may_have_committed = True
+
+
+def nothing_committed() -> bool:
+    """Whether the tracked work has certainly stored nothing, so that repeating it is safe."""
+
+    work = _TRACKED_WORK.get()
+    return work is not None and not work.may_have_committed
+
+
+class _TransactionWrites:
+    """Notice the writes of one transaction, and record them in the tracked work once they may be committed."""
+
+    def __init__(self, connection: AsyncConnection) -> None:
+        self._wrote = False
+        work = _TRACKED_WORK.get()
+        if work is not None and not work.may_have_committed:
+            self._ignored = work.ignored
+            event.listen(connection.sync_connection, "after_cursor_execute", self._executed)
+
+    def _executed(
+        self,
+        connection: Connection,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: DefaultExecutionContext,
+        executemany: bool,
+    ) -> None:
+        if context.isinsert or context.isupdate or context.isdelete:
+            self._wrote |= getattr(context.invoked_statement, "table", None) not in self._ignored
+        elif not _READ.match(statement):
+            self._wrote = True
+
+    @contextmanager
+    def committing(self) -> Iterator[None]:
+        rolled_back = False
+        try:
+            yield
+        except DBAPIError as error:
+            rolled_back = is_transaction_contention(error)
+            raise
+        finally:
+            # After any other failed commit, the writes may still be stored.
+            if self._wrote and not rolled_back:
+                mark_committed_write()
 
 
 class AsyncDatabase:
@@ -149,6 +240,7 @@ class AsyncDatabase:
             return
         context = self._transaction(consistent_snapshot=consistent_snapshot)
         connection = await context.__aenter__()
+        writes = _TransactionWrites(connection)
         sqlite_stop = None
         sqlite_cursors: Collection[SQLiteCursor] | None = None
         info: dict[str, Any] | None = None
@@ -179,7 +271,8 @@ class AsyncDatabase:
             await _finish_transaction(context, connection, interrupted, sqlite_stop, sqlite_cursors)
             raise interrupted
         try:
-            await context.__aexit__(None, None, None)
+            with writes.committing():
+                await context.__aexit__(None, None, None)
         finally:
             # The commit itself can be cancelled, and its error handler records the
             # mark after the check above; clear it so the next borrower of this

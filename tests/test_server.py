@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shlex
+import sqlite3
 import sys
 import weakref
 from datetime import datetime, timedelta
@@ -27,6 +28,7 @@ from typing import NoReturn
 
 import httpx
 import httpx2
+import pymysql
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
@@ -34,6 +36,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from sqlalchemy.exc import OperationalError
 
 from powercontext.builtin.artifacts.experience import ExperienceCandidateInput
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
@@ -1441,6 +1444,36 @@ def test_application_failure_log_uses_operation_context(caplog) -> None:
     assert record.unit == "application"
     assert record.error_code == "internal_error"
     assert record.exc_info is not None
+
+
+@pytest.mark.parametrize(
+    ("driver_error", "status_code", "error_code"),
+    [
+        pytest.param(pymysql.err.OperationalError(1205, "private"), 503, "storage_lock_contention", id="lock-timeout"),
+        pytest.param(pymysql.err.OperationalError(1213, "private"), 503, "storage_lock_contention", id="deadlock"),
+        # The reply to a COMMIT can be lost with the connection, so a repeat could store the request twice.
+        pytest.param(pymysql.err.OperationalError(2013, "private"), 500, "internal_error", id="lost-connection"),
+        pytest.param(sqlite3.OperationalError("private"), 500, "internal_error", id="other"),
+    ],
+)
+def test_only_a_lost_database_lock_is_answered_as_retryable(
+    caplog, driver_error: Exception, status_code: int, error_code: str
+) -> None:
+    error = OperationalError("UPDATE private", {}, driver_error)
+
+    def fail() -> Capabilities:
+        raise error
+
+    with caplog.at_level(logging.ERROR, logger="powercontext.server.app"):
+        response = TestClient(create_app(capability_provider=fail), raise_server_exceptions=False).get(
+            "/v1/capabilities"
+        )
+
+    assert (response.status_code, response.json()["error"]["code"]) == (status_code, error_code)
+    assert response.headers.get("Retry-After") == ("1" if status_code == 503 else None)
+    assert "private" not in response.text
+    record = next(record for record in caplog.records if record.event == "application.operation.completed")
+    assert (record.status_code, record.error_code) == (status_code, error_code)
 
 
 @pytest.mark.parametrize(

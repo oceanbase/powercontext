@@ -15,11 +15,14 @@
 """User changes on plugin families apply to the revision the caller read and report the revision they wrote."""
 
 import asyncio
+import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
-from tests.e2e.plugin_server import create_scope, running_server, wait_for
+from tests.e2e.plugin_server import create_scope, items, running_server, wait_for
 
-# Each user-change method can pause at a gate so the test commits a competing write at that moment.
+# Each user-change method can pause at a gate so the test commits a competing write or takes a lock at that moment.
 PLUGIN = """
 import asyncio
 from pathlib import Path
@@ -43,8 +46,12 @@ class Notes:
         return Rendering(text=request.artifact.content["text"])
 
     async def create_artifact(self, request, writer):
+        content = dict(request.content)
+        hold = content.pop("hold", False)
         async with writer.transaction() as tx:
-            await tx.put(request.artifact_id, content=request.content)
+            await tx.put(request.artifact_id, content=content)
+        if hold:
+            await gate("created")
 
     async def update_artifact(self, request, writer):
         content = dict(request.content)
@@ -74,12 +81,54 @@ plugin = ArtifactPlugin(family="notes", setup=setup)
 """
 
 
-def test_user_changes_apply_to_the_read_revision_and_report_their_own_write(tmp_path: Path):
-    plugins = tmp_path / "plugins"
-    gates = tmp_path / "gates"
+def _install_plugin(tmp_path: Path) -> tuple[Path, Path]:
+    plugins, gates = tmp_path / "plugins", tmp_path / "gates"
     gates.mkdir()
     (plugins / "notes").mkdir(parents=True)
     (plugins / "notes" / "plugin.py").write_text(PLUGIN.format(gates=str(gates)), encoding="utf-8")
+    return plugins, gates
+
+
+def test_a_stored_artifact_whose_revision_cannot_be_read_does_not_invite_a_repeat(tmp_path: Path):
+    """The plugin commits in its own process, so the Server can lose the database lock only after the create."""
+
+    plugins, gates = _install_plugin(tmp_path)
+    database = tmp_path / "server.db"
+    # Under a rollback journal, another process that commits also stops reads.
+    settings = {"kind": "sqlite", "url": f"sqlite+aiosqlite:///{database}", "journal_mode": "DELETE"}
+    environment = {
+        "POWERCONTEXT_SERVER_DATABASE": json.dumps(settings | {"busy_timeout_ms": 500}),
+        "POWERCONTEXT_SERVER_ACCESS_MODE": "disabled",
+    }
+
+    async def scenario():
+        async with running_server(tmp_path, plugins, extra_env=environment) as client:
+            scope = await create_scope(client, "plugin-unreadable-create")
+            create = asyncio.create_task(
+                client.post(
+                    f"/v1/scopes/{scope}/artifacts",
+                    json={"family": "notes", "content": {"text": "Deploy on Fridays", "hold": True}},
+                    # Uvicorn drops the connection after an unexpected failure, so later requests must not reuse it.
+                    headers={"Connection": "close"},
+                )
+            )
+            stored = gates / "created.waiting"
+            await wait_for(lambda: asyncio.sleep(0, stored.exists()), bool, log=tmp_path / "server.log")
+            with closing(sqlite3.connect(database, isolation_level=None)) as holder:
+                holder.execute("BEGIN EXCLUSIVE")
+                (gates / "created.open").touch()
+                answer = await create
+                holder.execute("ROLLBACK")
+
+            assert (answer.status_code, answer.json()["error"]["code"]) == (500, "internal_error"), answer.text
+            assert "Retry-After" not in answer.headers
+            assert len(await items(client, scope, "notes")) == 1
+
+    asyncio.run(scenario())
+
+
+def test_user_changes_apply_to_the_read_revision_and_report_their_own_write(tmp_path: Path):
+    plugins, gates = _install_plugin(tmp_path)
     log = tmp_path / "server.log"
 
     async def scenario():

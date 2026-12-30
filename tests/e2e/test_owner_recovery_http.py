@@ -90,8 +90,8 @@ class _InterruptedRelationships:
 
 
 @asynccontextmanager
-async def _server(tmp_path, *, interrupted=False, collaborative_profiles=False):
-    primary = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'domain.db'}")
+async def _server(tmp_path, *, interrupted=False, collaborative_profiles=False, busy_timeout_ms=5_000):
+    primary = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'domain.db'}", busy_timeout_ms=busy_timeout_ms)
     external = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'relationships.db'}")
     async with open_builtin_access_control(
         external, bootstrap_administrators=(ALICE,), deployment_id="external-test"
@@ -164,6 +164,39 @@ def test_http_creation_and_restart_recover_the_original_owner(tmp_path):
             audit = await access.audit.list_audit(resource=resource, limit=100)
             owners = [record for record in audit if record.reason_code == "artifact-owner-established"]
             assert len(owners) == 1 and owners[0].principal == ALICE
+
+    asyncio.run(scenario())
+
+
+def test_a_lock_timeout_after_the_commit_does_not_invite_a_second_create(tmp_path, monkeypatch):
+    """Delivery runs after the domain commit, so its lost lock is a pending owner and not a rolled-back create."""
+
+    async def scenario():
+        async with _server(tmp_path, busy_timeout_ms=50) as (app, client, access):
+            scope_id = await _scope(client)
+            deliver = access.relationships.establish_artifact_owner
+            with closing(sqlite3.connect(tmp_path / "domain.db", isolation_level=None)) as holder:
+
+                async def deliver_then_lose_the_lock(relation):
+                    established = await deliver(relation)
+                    holder.execute("BEGIN IMMEDIATE")
+                    return established
+
+                monkeypatch.setattr(access.relationships, "establish_artifact_owner", deliver_then_lose_the_lock)
+                response = await client.post(
+                    f"/v1/scopes/{scope_id}/artifacts",
+                    json={"family": "profile", "content": {"content": "# Kept once"}},
+                )
+                monkeypatch.undo()
+                holder.execute("ROLLBACK")
+
+            assert response.status_code == 503, response.text
+            assert response.json()["error"]["code"] == "access_unavailable"
+            assert "Retry-After" not in response.headers
+            assert len(await app.state.application.records.for_scope(scope_id).logical_artifacts()) == 1
+            for operation in await app.state.owner_recovery.pending():
+                await app.state.owner_recovery.replay(operation.operation_id)
+            assert await app.state.owner_recovery.pending() == ()
 
     asyncio.run(scenario())
 

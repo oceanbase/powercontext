@@ -2970,6 +2970,7 @@ ENROLL_REMOTE_SKILL_TARGET = Operation[EnrollRemoteSkillTargetRequest, RemoteSki
         409: {"$ref": "#/components/responses/Conflict"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
         500: {"$ref": "#/components/responses/InternalError"},
+        503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=None,
 )
@@ -3092,6 +3093,7 @@ RECONCILE_REMOTE_SKILLS = Operation[ReconcileRemoteSkillsRequest, ReconcileRemot
         409: {"$ref": "#/components/responses/Conflict"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
         500: {"$ref": "#/components/responses/InternalError"},
+        503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=None,
 )
@@ -3115,6 +3117,7 @@ DOWNLOAD_REMOTE_SKILL_PACKAGE = Operation[DownloadRemoteSkillPackageRequest, Ski
         409: {"$ref": "#/components/responses/Conflict"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
         500: {"$ref": "#/components/responses/InternalError"},
+        503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=None,
 )
@@ -3138,6 +3141,7 @@ RECORD_REMOTE_SKILL_RECEIPT = Operation[RecordRemoteSkillReceiptRequest, RemoteS
         409: {"$ref": "#/components/responses/Conflict"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
         500: {"$ref": "#/components/responses/InternalError"},
+        503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=None,
 )
