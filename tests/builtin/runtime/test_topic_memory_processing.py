@@ -3220,10 +3220,29 @@ def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_bu
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("invalid_final", [False, True])
-@pytest.mark.parametrize("reduce_limit", [None, 1], ids=["default-reduce", "unused-reduce"])
+class _FrontierReducer:
+    def __init__(self):
+        self.calls = 0
+
+    async def generate(self, value, /):
+        from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryReductionOutput
+
+        self.calls += 1
+        return GenerationResult(
+            output=TopicMemoryReductionOutput(
+                covered_indices=tuple(range(len(value.probes or value.temporary))),
+                probe=value.probes[0] if value.probes else None,
+                temporary=value.temporary[0].model_copy(update={"proposal_id": None}) if value.temporary else None,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("invalid_final", "reduce_limit", "large_frontier"),
+    [(False, None, False), (True, None, False), (False, 1, False), (True, 1, False), (False, None, True)],
+)
 def test_oversized_source_temporary_fragments_publish_atomically_with_original_lineage(
-    invalid_final, reduce_limit
+    invalid_final, reduce_limit, large_frontier
 ) -> None:
     class Planner:
         async def generate(self, value: TopicMemoryPlannerInput, /):
@@ -3250,6 +3269,8 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
         manager, profile, sources, topics = await _repositories()
         try:
             original = '界\\"\n' * 50_000 + "END-OF-EVIDENCE"
+            if large_frontier:
+                original = "界" * 2_400_000
             async with profile.database.transaction() as connection:
                 source = await sources.add(
                     connection,
@@ -3262,6 +3283,7 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 TopicMemoryProbeOutput(probes=(TopicMemoryProbe(query="segmented", evidence_ids=("evidence-0001",)),))
             )
             temporary = TemporaryGenerator(proposal)
+            reducer = _FrontierReducer()
             evolver = _RepeatingGenerator(TopicMemoryEvolveOutput(proposal=proposal))
             stages = TopicMemoryStageSet(
                 probe=probe,
@@ -3272,7 +3294,11 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 reconciler=_QueueGenerator(),
                 estimator=character_token_estimator(),
                 input_tokens_limit=100_000,
-                stage_input_tokens_limits={} if reduce_limit is None else {"reduce": reduce_limit},
+                stage_input_tokens_limits={"temporary": 20_000}
+                if large_frontier
+                else ({} if reduce_limit is None else {"reduce": reduce_limit}),
+                http_envelope_safety_ratio=0.85 if large_frontier else 1.0,
+                reducer=reducer if large_frontier else None,
             )
             processor = TopicMemoryProcessor(
                 database=profile.database,
@@ -3282,14 +3308,17 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
             assignment = _assignment()
-            with pytest.raises(RuntimeError, match="temporary generation unavailable"):
-                await processor.process(assignment)
-            async with profile.database.transaction() as connection:
-                assert (
-                    await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
-                    is None
-                )
-                assert await topics.browse_current(connection, "scope-a", limit=10) == ()
+            # A failed attempt also spends durable reservations. Exercise the large frontier in a single attempt.
+            if not large_frontier:
+                with pytest.raises(RuntimeError, match="temporary generation unavailable"):
+                    await processor.process(assignment)
+                async with profile.database.transaction() as connection:
+                    assert (
+                        await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+                        is None
+                    )
+                    assert await topics.browse_current(connection, "scope-a", limit=10) == ()
+                reducer.calls = 0
             temporary.fail_tail = False
             temporary.inputs.clear()
             probe.inputs.clear()
@@ -3316,6 +3345,8 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 temporary.inputs.clear()
                 probe.inputs.clear()
             assert (await processor.process(assignment)).outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+            # Include the Planner and Evolve reservations in the frontier budget.
+            assert (len(probe.inputs) + len(temporary.inputs) + reducer.calls + 2) * stages.max_requests <= 512
             for inputs, stage in ((probe.inputs, "probe"), (temporary.inputs, "temporary")):
                 assert len(inputs) > 1
                 requests = cast(list[TopicMemoryProbeInput | TopicMemoryTemporaryInput], inputs)

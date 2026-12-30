@@ -1067,7 +1067,12 @@ class TopicMemoryProcessor:
         fragment_size = len(item.content)
         while offset < len(item.content):
             size = min(fragment_size, len(item.content) - offset)
-            while size:
+            # Refine the first fit instead of carrying a half-empty batch size
+            # through the frontier. Reuse it until the content density changes.
+            upper = size
+            best = None
+            lower = 0
+            while lower < upper:
                 fragment = item.model_copy(
                     update={
                         "content": item.content[offset : offset + size],
@@ -1080,18 +1085,23 @@ class TopicMemoryProcessor:
                     }
                 )
                 if self._evidence_batch_fits((fragment,), stage):
-                    yield fragment
-                    offset += size
-                    fragment_size = size
-                    break
-                size //= 2
-            else:
+                    best = fragment
+                    lower = size
+                    if upper - lower <= lower // 100:
+                        break
+                else:
+                    upper = size - 1
+                size = (lower + upper + 1) // 2
+            if best is None:
                 value = (
                     TopicMemoryProbeInput(evidence=(item,))
                     if stage == "probe"
                     else TopicMemoryTemporaryInput(work_id="work-batch", evidence=(item,))
                 )
                 raise self._input_budget_error(value, stage, input_item_count=1)
+            yield best
+            offset += lower
+            fragment_size = lower
 
     def _evidence_batch_fits(
         self,
