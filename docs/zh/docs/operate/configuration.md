@@ -483,7 +483,7 @@ export POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
 export POWERCONTEXT_SERVER_DATABASE_URL="$OCEANBASE_URL"
 ```
 
-- **自动建库边界**：seekDB 启动与 OceanBase Python SDK 会创建缺失目标库；完整 OceanBase Server 须先准备数据库并执行显式迁移后再启动。seekDB 未配库名且旧 `test` 库含 PowerContext 表时会要求显式指定库名。详见[安装与运行](../get-started/install-and-run.md)。
+- **自动建库边界**：嵌入式 seekDB 启动与 OceanBase Python SDK 可创建缺失目标库。完整 OceanBase Server 要求数据库预先存在。支持[启动时升级](upgrade.md)的版本由首个主 Server 初始化或迁移表结构，旧版须在启动前执行[显式迁移](database-migrations.md)。嵌入式 seekDB 未配库名且旧 `test` 库含 PowerContext 表时会要求显式指定库名。详见[安装与运行](../get-started/install-and-run.md)。
 
 <details>
 <summary>展开查看 OceanBase / seekDB 原生全文过滤与 SPACE 分词器兼容规则</summary>

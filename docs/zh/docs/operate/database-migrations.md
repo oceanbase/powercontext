@@ -216,41 +216,43 @@ make release-check
 
 ## Processing 配置维护
 
-`--bundle processing` 在已升级到当前 revision 的受管 Server 库上执行离线所有权配置切换。它不推进 `pc_schema_revision`，每次切换须指定新的 `--migration-id`：
+支持[启动时升级](upgrade.md)的版本仍提供 `server processing-migrate`。先按原配置完成整库升级，再停稳所有写入方，用新配置离线切换 Supervisor 模式或处理 Family。每次切换使用新的 `--migration-id`，不推进 `pc_schema_revision`。
+
+下例使用 SQLite。复核 `plan` 返回的 `plan_id` 后，用它替换 `PLAN_ID`。只有计划说明需要变更且备份方式可用时才执行 `apply`。
 
 ```bash
-powercontext server db-migrate plan --bundle processing --env-file .env \
+powercontext server processing-migrate --action plan --env-file .env \
   --migration-id global-to-dedicated-1 --backup auto
-powercontext server db-migrate apply --bundle processing --env-file .env \
+powercontext server processing-migrate --action apply --env-file .env \
   --migration-id global-to-dedicated-1 --backup auto --plan-id PLAN_ID \
   --maintenance-confirmed --yes
-powercontext server db-migrate verify --bundle processing --env-file .env \
+powercontext server processing-migrate --action verify --env-file .env \
   --migration-id global-to-dedicated-1
 ```
 
-- **前置与锁协调**：执行前须自行停止全部写入者并暂停自动重启；操作复用结构迁移的目标锁、备份策略与维护连接。OceanBase 须指定固定维护主机、`--evidence-dir` 与 `--lock-coordination single-host`，上次运行未结束时需传入准确确认 token。
+- **前置与锁协调**：执行前须自行停止全部写入者并暂停自动重启；专项操作使用独立的离线维护流程。通过 OceanBase 连接的部署须在同一台固定主机上为每一步指定相同的 `--evidence-dir` 与 `--lock-coordination single-host`。若提示上次运行未结束，须由 DBA 确认远端操作已经结束后再使用对应 token。自动备份不可用时，停写并验证[手动备份](database-backup-recovery.md)，用 `--backup manual` 重新生成计划，执行时使用相同策略并加 `--backup-confirmed`。
 - **单事务与幂等恢复**：所有权声明与租约撤销在同一事务中提交，提交前失败整体回滚。中断后保留原配置、迁移 ID、备份策略与证据目录继续；配置已匹配时只读返回，成功后重试不再撤销租约。
 - **前置证据与向量校验**：接受操作前校验原迁移证据、revision 校验和以及数据库保存的 embedding profile。Atomic Memory 投影维护即使命令行遗漏 embedding 配置，也会在生成计划前拒绝向量存储；Processing 配置维护只接受创建这些向量的 Embedding 设置，profile 缺失或与库中不一致时，在写入任何内容前以 `embedding_profile_mismatch` 停止。
 
 ## Atomic Memory 投影维护
 
-`--bundle atomic-projection` 修复受管 Server 库的 Atomic Memory current 行与 SQLite FTS 辅助索引，适用于无向量配置（含独立 Code 缓存）。
+支持[启动时升级](upgrade.md)的版本仍提供 `server atomic-memory-rebuild-projection`，用于修复当前修订的受管 Server 库中的 Atomic Memory current 行与 SQLite FTS 辅助索引，适用于无向量配置（含独立 Code 缓存）。按 [Processing 配置维护](#processing-配置维护)的要求停写并协调备份与维护主机。下例使用 SQLite，复核修复计划后用其 `plan_id` 替换 `PLAN_ID`。
 
 该操作保留 revision、不可变正文与历史、生命周期、正式标签、权限及 Source/Processing 状态：
 
 ```bash
-powercontext server db-migrate plan --bundle atomic-projection --env-file .env --backup auto
-powercontext server db-migrate apply --bundle atomic-projection --env-file .env \
+powercontext server atomic-memory-rebuild-projection --action plan --env-file .env --backup auto
+powercontext server atomic-memory-rebuild-projection --action apply --env-file .env \
   --backup auto --plan-id PLAN_ID --maintenance-confirmed --yes
-powercontext server db-migrate verify --bundle atomic-projection --env-file .env
+powercontext server atomic-memory-rebuild-projection --action verify --env-file .env
 ```
 
 - **执行边界**：`plan` 与 `verify` 只读；`apply` 仅修复派生行并在完整 Server 校验通过后提交，权威数据损坏或结构未登记时拒绝执行。索引已就绪时只读返回。
 - **中断恢复与锁**：提交前中断自动回滚，恢复时沿用新计划与原产物、配置、备份策略及证据目录。若存在未完成的其他维护须先完成原操作。OceanBase 同样要求单机维护协调与确认 token。
-- **扫描范围与兼容入口**：停服执行全量键集分页扫描，不登记向量 profile 切换或嵌入式 seekDB Code 配置。受管库上的 `server atomic-memory-rebuild-projection` 转发到此 bundle，支持 `--action plan/apply/verify` 及相同的确认与备份参数。
+- **扫描范围**：停服执行全量键集分页扫描，不登记向量 profile 切换或嵌入式 seekDB Code 配置。
 
 > [!NOTE]
-> `--bundle processing` 与 `--bundle atomic-projection` 的证据准入均使用内置 Source registry。若部署注册了自定义 native `SourceDefinitionRegistry` 且需要与运行时 `AtomicMemory.evidence` 一致的判定结果，请通过 Python API 传入 `sources=<configured repository>` 执行重建。
+> 这两项专项维护的证据准入均使用内置 Source registry。若部署注册了自定义 native `SourceDefinitionRegistry` 且需要与运行时 `AtomicMemory.evidence` 一致的判定结果，请通过 Python API 传入 `sources=<configured repository>` 执行重建。
 
 ## Topic Memory 恢复 bundle
 

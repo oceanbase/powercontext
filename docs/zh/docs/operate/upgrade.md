@@ -9,6 +9,10 @@ description: 停写、换包、启动，识别升级状态并在中断后安全�
 
 ## 升级前准备
 
+若由 Ops 管理安装，请先核对[目标版本兼容性](managed-local-server.md#数据库兼容与准入边界)。
+
+**使用旧 Candidate 表的部署**（如 1.3.0 的 `pc_artifact_candidate_versions`）须在停服前暂停新 Dream 请求，让旧版处理完所有 `queued` 和 `running` 任务。否则迁移会返回 `dream_tasks_require_drain`。详见 [Dream 协调升级](../workflows/review-dream-revisions.md#协调升级)。
+
 PowerContext 升级不自动备份或还原数据库。启动新版本前，如需回退，请先参考 [数据库备份与恢复](./database-backup-recovery.md) 手工创建恢复点。
 
 先核对进程环境与 Server 配置文件指向同一个数据库。若 `POWERCONTEXT_SERVER_DATABASE_*` 或 `POWERCONTEXT_HOME` 冲突，先消除冲突，再启动或诊断。个人服务必须指向原库的绝对路径。SQLite 用 `POWERCONTEXT_SERVER_DATABASE_URL` 指定原数据库文件，嵌入式 seekDB 用 `POWERCONTEXT_SERVER_DATABASE_PATH` 指定原数据目录。原来使用相对路径时，请按服务进程的工作目录核实原库位置。无法确认时停止升级。
@@ -40,8 +44,6 @@ PowerContext 升级不自动备份或还原数据库。启动新版本前，如�
 
 如果服务登记仍指向旧解释器，不要直接启动旧程序。核对安装环境和数据库配置，按[个人服务部署说明](deploy-server.md#运行持久个人-server)重新登记。升级期间沿用原有向量配置。已有库首次开启向量，请在升级后单独执行[在线向量补算](vector-backfill.md)流程。该流程不支持切换已有模型。
 
-由 Ops 管理的安装，更新前先检查[目标版本兼容性](managed-local-server.md#数据库兼容与准入边界)。
-
 ## 多实例部署
 
 1. 暂停 Worker、定时任务和自动拉起。停止所有写入并关闭共享数据库的全部实例。
@@ -52,6 +54,8 @@ PowerContext 升级不自动备份或还原数据库。启动新版本前，如�
 升级锁不能阻止业务写入。不支持滚动升级。B 应使用与 A 相同的版本和存储配置。
 
 ## 迁移诊断
+
+切换 [Processing 配置](database-migrations.md#processing-配置维护)或[修复 Atomic Memory 投影](database-migrations.md#atomic-memory-投影维护)需要单独的离线维护。常规升级无需这些步骤。
 
 通用 `powercontext server db-migrate plan` 与 `powercontext server db-migrate apply` 已移除。请使用 `powercontext server db-migrate status` 和 `powercontext server db-migrate verify` 查看状态并诊断问题。
 

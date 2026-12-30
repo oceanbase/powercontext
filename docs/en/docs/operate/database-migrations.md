@@ -364,24 +364,21 @@ Code caches on SQLite/OceanBase do not change the main database layout.
 
 ## Processing configuration maintenance
 
-`--bundle processing` registers an offline ownership-configuration operation on a complete, current Server database.
-It does not advance `pc_schema_revision` or adopt an older schema. Complete the full Server upgrade first.
-Use the deployment's new configuration and a new migration ID for each mode switch:
+Releases with [startup migration](upgrade.md) still provide `server processing-migrate`. Complete the full Server upgrade with the original configuration. Stop all writers and use the new configuration for an offline switch of Supervisor mode or processing families. Each switch needs a new `--migration-id` and leaves `pc_schema_revision` unchanged.
+
+This example uses SQLite. Review the plan and replace `PLAN_ID` with its `plan_id`. Run `apply` only when the plan requires changes and the backup policy is available.
 
 ```bash
-powercontext server db-migrate plan --bundle processing --env-file .env \
+powercontext server processing-migrate --action plan --env-file .env \
   --migration-id global-to-dedicated-1 --backup auto
-powercontext server db-migrate apply --bundle processing --env-file .env \
+powercontext server processing-migrate --action apply --env-file .env \
   --migration-id global-to-dedicated-1 --backup auto --plan-id PLAN_ID \
   --maintenance-confirmed --yes
-powercontext server db-migrate verify --bundle processing --env-file .env \
+powercontext server processing-migrate --action verify --env-file .env \
   --migration-id global-to-dedicated-1
 ```
 
-The operation uses the same target lock, backup policies, backend connections, and stopped-writer declarations as
-schema migration. OceanBase still requires one fixed maintenance host, `--evidence-dir`, and
-`--lock-coordination single-host`; recovery requires the exact previous-run acknowledgment when reported.
-Local service switching is not part of this operation. Stop all writers and automatic restarts before applying.
+These offline jobs use their own maintenance procedure. Stop all writers and automatic restarts. For OceanBase connections, run every step on one fixed host with the same `--evidence-dir` and `--lock-coordination single-host`. If prompted about a previous run, use its token only after a DBA confirms that remote work has ended. If automatic backup is unavailable, verify a [manual backup](database-backup-recovery.md) while writes are stopped. Review a new plan with `--backup manual`, then apply with the same policy and `--backup-confirmed`.
 
 All mode-switch phases commit together. Failure before commit rolls back the ownership declaration and lease
 invalidation together. Reopen the plan after an interruption and resume with the original configuration, migration ID,
@@ -396,15 +393,17 @@ or different profile stops it with `embedding_profile_mismatch` before anything 
 
 ## Atomic Memory projection maintenance
 
-`--bundle atomic-projection` repairs the current Atomic Memory rows and SQLite FTS helper on a current managed
+Releases with [startup migration](upgrade.md) still provide `server atomic-memory-rebuild-projection`. Follow the [Processing maintenance](#processing-configuration-maintenance) requirements for stopped writers, backups and host coordination. The example uses SQLite. Review the repair plan and replace `PLAN_ID` with its `plan_id`.
+
+The command repairs the current Atomic Memory rows and SQLite FTS helper on a current managed
 Server database in the registered no-vector configuration, including Code with a separate cache on SQLite/OceanBase. It preserves the Server revision,
 immutable content/history, lifecycle, formal tags, permissions and Source/Processing state.
 
 ```bash
-powercontext server db-migrate plan --bundle atomic-projection --env-file .env --backup auto
-powercontext server db-migrate apply --bundle atomic-projection --env-file .env \
+powercontext server atomic-memory-rebuild-projection --action plan --env-file .env --backup auto
+powercontext server atomic-memory-rebuild-projection --action apply --env-file .env \
   --backup auto --plan-id PLAN_ID --maintenance-confirmed --yes
-powercontext server db-migrate verify --bundle atomic-projection --env-file .env
+powercontext server atomic-memory-rebuild-projection --action verify --env-file .env
 ```
 
 The operation shares Processing maintenance's target lock, backup, stopped-writer declarations and durable recovery
@@ -416,8 +415,7 @@ OceanBase requires the same fixed-host coordination and previous-run acknowledgm
 
 Inspection and repair scan the relevant Atomic history, heads, tags, lineage and current projection. Keyset batches
 bound row buffering; this is an offline whole-projection operation. It does not register vector-profile changes or
-embedded seekDB Code configurations. The compatibility command `server atomic-memory-rebuild-projection` delegates managed
-databases to this bundle and supports `--action plan/apply/verify` with the same confirmation and backup options.
+embedded seekDB Code configurations.
 
 Both maintenance entry points run from the migration bundle and therefore admit evidence against the builtin Source
 registry; they do not receive a host's code-supplied `SourceDefinitionRegistry`. The runtime evidence read path

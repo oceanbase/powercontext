@@ -119,7 +119,7 @@ Admission performs no initialization, migration, restoration, model call, HTTP s
 | Unknown schema, empty existing file, older layout, future revision, unsupported profile, or missing target helper | Block startup and preserve storage. |
 | Interrupted maintenance/restore, rollback journal, active maintenance lock, orphan sidecars, unsafe location, or changing source | Block startup and preserve recovery evidence. |
 
-Ops updates and program repair cannot bypass `database_migration_required`. Use a tool that supports the target release and its upgrade path. Otherwise, keep writers stopped and follow the manual procedure for the original deployment. Check the [startup migration guide](upgrade.md) or [earlier release instructions](database-migrations.md) as appropriate.
+`database_migration_required` means the target release still needs a database migration. Ops admission is read-only. Updates and program repair cannot perform the migration. Use a tool that explicitly supports this managed installation and target release, then run admission again. If no compatible tool is available, defer the package change. If maintenance has begun, keep writers stopped and preserve the original configuration, data and recovery evidence. Do not use a global `powercontext` installation to take over the managed service.
 
 `database_recovery_required` indicates unfinished recovery and `database_configuration_mismatch` indicates conflicting settings. `database_compatibility_unknown` means the exact target could not establish compatibility. A revision marker or partial domain check is insufficient.
 

@@ -251,8 +251,11 @@ lists each affected `table.column`, its actual collation, and the required colla
 URL or credentials.
 
 Do not alter these columns in place. They participate in primary keys, foreign keys, and indexes, and an earlier
-case-insensitive deployment may already have treated distinct identities as the same value. Use a new empty database
-so the previous database remains available for recovery:
+case-insensitive deployment may already have treated distinct identities as the same value.
+
+**Releases with startup migration** offer only read-only `db-migrate status` and `verify`. Neither initializes an offline repair database. Starting an empty database can create backfill state that interferes with the import. Keep writers stopped, preserve the original database and a [verified backup](database-backup-recovery.md), and work with your DBA to validate a release-specific repair in isolation.
+
+**The procedure below applies only to earlier releases that support `db-migrate plan/apply`.**
 
 1. Stop the Server and every process that writes to the database.
 2. Take and verify a full recoverable backup using your normal OceanBase backup procedure.

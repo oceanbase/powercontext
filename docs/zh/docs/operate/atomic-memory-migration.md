@@ -33,7 +33,7 @@ description: "备份数据库后，将旧版 Memory 集合离线转换为 Atomic
 
 ### 受管数据库与未受管数据库入口
 
-- **受管数据库**：若数据库已包含 `pc_schema_revision` 或 Server 身份标记，以下 `plan`、`apply`、`verify` 命令会自动转发到 `server db-migrate --bundle server`，由共享框架校验已登记的 `1.3.0` / `1.4.0` 来源并使用统一的维护锁、备份策略与恢复证据。变更时需审阅计划后传入 `--plan-id`、显式 `--backup`、`--yes` 与 `--maintenance-confirmed`（OceanBase 需同时遵守[数据库迁移](./database-migrations.md)的固定维护主机与证据目录要求）；已就绪数据库保持只读。注意 `--decisions` 与 `--owner-decisions` 仅适用于未受管数据库，在受管路径上会被拒绝。
+- **受管数据库**：若数据库已包含 `pc_schema_revision` 或 Server 身份标记，`server atomic-memory-migrate` 的 `plan`、`apply`、`verify` 会调用整库维护逻辑。不要与[启动时升级](upgrade.md)并行执行。共享框架校验已登记的 `1.3.0` / `1.4.0` 来源并使用统一的维护锁、备份策略与恢复证据。变更时需审阅计划后传入 `--plan-id`、显式 `--backup`、`--yes` 与 `--maintenance-confirmed`（OceanBase 需同时遵守[数据库迁移](./database-migrations.md)的固定维护主机与证据目录要求）；已就绪数据库保持只读。注意 `--decisions` 与 `--owner-decisions` 仅适用于未受管数据库，在受管路径上会被拒绝。
 - **未受管数据库**：以下流程直接完成领域独立转换。若后台处理调度 schema 尚未升级，请先完成[Artifact 后台处理状态迁移](./artifact-processing-migration.md)。
 
 ### 执行步骤（未受管数据库）
@@ -162,7 +162,7 @@ powercontext server atomic-memory-migrate --action apply --env-file .env --maint
 
 ## 重建当前检索投影
 
-- **受管数据库**：命令自动转发到 [`db-migrate --bundle atomic-projection`](./database-migrations.md#atomic-memory-投影维护)，需传入 `--plan-id`、显式 `--backup`、`--yes` 与 `--maintenance-confirmed`。已登记的无向量修复保留恢复点并在单事务内完成（该入口不登记向量 profile 切换）。
+- **受管数据库**：按[投影维护](./database-migrations.md#atomic-memory-投影维护)使用 `server atomic-memory-rebuild-projection --action plan` 查看计划，执行 `--action apply` 时需传入 `--plan-id`、显式 `--backup`、`--yes` 与 `--maintenance-confirmed`。已登记的无向量修复保留恢复点并在单事务内完成（该入口不登记向量 profile 切换）。
 - **未受管数据库**：更换 embedding 模型、profile、维度或归一化方式，或修复检索数据时，先备份数据库并停止所有服务与写入，再执行：
 
 ```shell

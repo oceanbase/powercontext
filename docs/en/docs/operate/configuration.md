@@ -874,14 +874,13 @@ Queries containing Analyzer terms omitted by the SPACE parser, such as `com`, al
 for search, complete enumeration, and recovery. The threshold still counts every distinct Analyzer term.
 This selection requires no new setting, table, or index migration; the existing `SPACE` full-text index is reused.
 
-seekDB startup and OceanBase Python SDK initialization create a missing selected database before initializing tables and reuse existing databases
+Embedded seekDB startup and OceanBase Python SDK initialization create a missing selected database before initializing tables and reuse existing databases
 without issuing a database-creation statement. Missing-database creation failures include manual provisioning guidance;
 other connection errors do not trigger fallback. seekDB detects PowerContext-named tables in the old `test` database
 when no name was explicitly configured and requires an explicit choice before initializing a new database.
 Both backends reject database names containing backticks during configuration validation, before any database writes.
 Choose a name without backticks, such as `team_context`.
-Full OceanBase Server deployments require a prepared database and explicit Server schema maintenance before startup;
-database auto-provisioning does not replace that admission contract.
+Full OceanBase Server deployments require an existing database. For releases with [startup migration](upgrade.md), the first main Server initializes or migrates the tables. Earlier releases require [explicit migration](database-migrations.md) before startup.
 See [Install and run](../get-started/install-and-run.md) for custom names, permissions, and old seekDB data handling.
 
 ### OceanBase and seekDB connection pools

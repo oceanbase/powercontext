@@ -9,6 +9,10 @@ description: Stop writers, update the package, restart the Server and safely res
 
 ## Before You Upgrade
 
+For Ops-managed installations, check [target version compatibility](managed-local-server.md#database-compatibility-boundary) first.
+
+**Deployments using the legacy Candidate table** (`pc_artifact_candidate_versions`, as in 1.3.0) must pause new Dream requests and let the old release finish all `queued` and `running` tasks before shutdown. Otherwise migration fails with `dream_tasks_require_drain`. See [Coordinated upgrade](../workflows/review-dream-revisions.md#coordinated-upgrade).
+
 PowerContext does not create or restore backups automatically during upgrades. Before starting the new version, create a recovery point if you need rollback following [Database Backup and Recovery](./database-backup-recovery.md).
 
 Confirm the process environment and Server file point to the same database. Resolve conflicting `POWERCONTEXT_SERVER_DATABASE_*` settings or `POWERCONTEXT_HOME` overrides before starting or diagnosing the Server. For personal services, use the absolute path of the original SQLite file in `POWERCONTEXT_SERVER_DATABASE_URL` or the original embedded seekDB directory in `POWERCONTEXT_SERVER_DATABASE_PATH`. Resolve any relative path from the service's working directory. If you cannot identify the original data, stop here.
@@ -40,8 +44,6 @@ Startup runs required database migrations automatically. For foreground or conta
 
 If the service still points to an old interpreter, check the environment and target database, then [update the registration](deploy-server.md#run-a-persistent-personal-server) before starting. Keep the original embedding configuration throughout the upgrade. To enable vectors for the first time on an existing database, follow [Online vector backfill](vector-backfill.md) separately. This procedure does not switch existing models.
 
-For Ops-managed installations, check [target version compatibility](managed-local-server.md#database-compatibility-boundary) before updating.
-
 ## Multi-Instance Deployments
 
 1. Pause workers, scheduled writers and automatic restarts. Stop all writes and shut down every instance sharing the database.
@@ -52,6 +54,8 @@ For Ops-managed installations, check [target version compatibility](managed-loca
 The migration lock cannot block business writes. Rolling upgrades are unsupported. Use the same release and storage configuration on B.
 
 ## Diagnostics
+
+[Processing configuration changes](database-migrations.md#processing-configuration-maintenance) and [Atomic Memory projection repairs](database-migrations.md#atomic-memory-projection-maintenance) are separate offline operations. Skip them for a routine upgrade.
 
 The generic `powercontext server db-migrate plan` and `powercontext server db-migrate apply` commands are removed from the standard upgrade path. Use `powercontext server db-migrate status` and `powercontext server db-migrate verify` to inspect state and diagnose issues.
 

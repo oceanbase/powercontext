@@ -17,6 +17,8 @@ Use this guide before the first new Server starts. Select the method for your ac
 
 Use the [SQLite backup API](https://www.sqlite.org/backup.html) through the CLI. Copying only a live main file can miss committed [WAL](https://www.sqlite.org/wal.html) data. The example fails if the destination directory exists. Run each shell block separately and stop on any error.
 
+Stop all writers and keep the source file in place. With WAL, SQLite may need to create or open the `-shm` and `-wal` sidecars even for an integrity check. Use an account that can write to the directories. The example opens existing files with `mode=rw` to prevent accidental creation and sets `query_only` on the connection reading each database. Keep the original WAL files with the source. Use URI-escaped paths if the filename contains `?`, `#` or `%`.
+
 ```bash
 (
   set -eu
@@ -25,8 +27,9 @@ Use the [SQLite backup API](https://www.sqlite.org/backup.html) through the CLI.
   test -f "$src"
   mkdir /backups/pc-sqlite-001
   cd /backups/pc-sqlite-001
-  sqlite3 -readonly "$src" ".backup snapshot.db"
-  test "$(sqlite3 -readonly snapshot.db 'PRAGMA integrity_check')" = ok
+  sqlite3 -bail -cmd 'PRAGMA query_only=ON' "file:$src?mode=rw" ".backup snapshot.db"
+  check=$(sqlite3 -bail -cmd 'PRAGMA query_only=ON' 'file:snapshot.db?mode=rw' 'PRAGMA integrity_check')
+  test "$check" = ok
   shasum -a 256 snapshot.db > SHA256
 )
 ```
@@ -41,8 +44,10 @@ To rehearse, verify the checksum and restore into a fresh directory without stal
   shasum -a 256 -c SHA256
   mkdir /rehearsal/pc-sqlite-001
   dest=/rehearsal/pc-sqlite-001/powercontext.db
-  sqlite3 "$dest" ".restore snapshot.db"
-  sqlite3 -readonly "$dest" 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
+  sqlite3 -bail "$dest" ".restore snapshot.db"
+  check=$(sqlite3 -bail -cmd 'PRAGMA query_only=ON' "file:$dest?mode=rw" 'PRAGMA integrity_check; PRAGMA foreign_key_check;')
+  printf '%s\n' "$check"
+  test "$check" = ok
 )
 ```
 

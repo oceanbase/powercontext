@@ -9,7 +9,7 @@ description: "在启动 Supervisor 前迁移已有的 Artifact 后台处理状�
 
 ## 适用范围与入口
 
-- **受管数据库**：含有 `pc_schema_revision` 表的数据库自动转发至[Processing 配置维护](database-migrations.md#processing-配置维护)，`plan`/`apply`/`verify` 使用统一响应格式。自动化 `apply` 须传入审阅后的 `--plan-id`、明确 `--backup` 策略与 `--yes`，并遵守 `db-migrate` 备份声明与 OceanBase 协调选项。
+- **受管数据库**：含有 `pc_schema_revision` 表的数据库自动转发至[Processing 配置维护](database-migrations.md#processing-配置维护)，`plan`/`apply`/`verify` 使用统一响应格式。自动化 `apply` 须传入审阅后的 `--plan-id`、明确 `--backup` 策略与 `--yes`，并遵守该专项操作的备份声明与 OceanBase 协调要求。
 - **未就绪整库升级**：尚未完成整库升级，或已有 Server 身份标记但未登记 revision 的数据库，须先完成整库升级。
 - **未受管 SDK 存储**：以下独立命令仅适用于不含上述归属标记的未受管存储。显式 `--env-file` 优先级最高，未指定时查找当前目录 `.env`；所有权检查与执行须使用同一份配置。
 

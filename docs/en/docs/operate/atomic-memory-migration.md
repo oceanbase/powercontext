@@ -47,8 +47,7 @@ collapse that code to a generic `invalid_request` or encourage automatic retries
 
 ## Run the maintenance task
 
-On a database with `pc_schema_revision` or a Server identity marker, this compatibility command delegates
-`plan`, `apply` and `verify` to `server db-migrate --bundle server`. The shared framework validates registered
+On a database with `pc_schema_revision` or a Server identity marker, `server atomic-memory-migrate` uses the full Server maintenance procedure for `plan`, `apply` and `verify`. Do not run it alongside [startup migration](upgrade.md). The shared framework validates registered
 1.3.0 and 1.4.0 sources; the identity marker selects this path without accepting unknown layouts or configurations. It returns the shared plan/result format
 and uses the same maintenance lock, backup policy and recovery evidence. Review the plan, then pass its `--plan-id`,
 an explicit `--backup` policy, `--yes` and `--maintenance-confirmed` when changes are required. OceanBase also requires
@@ -275,8 +274,7 @@ Memory content restoration is a separate operation.
 
 ## Rebuild the current search projection
 
-On managed Server storage, this command delegates to
-[`db-migrate --bundle atomic-projection`](./database-migrations.md#atomic-memory-projection-maintenance).
+On managed Server storage, follow [projection maintenance](./database-migrations.md#atomic-memory-projection-maintenance) with `server atomic-memory-rebuild-projection`.
 Use `--action plan` to inspect without writes, then apply with `--plan-id`, explicit `--backup`, `--yes` and
 `--maintenance-confirmed`. The registered no-vector repair retains a recovery point, commits the complete repair
 in one transaction and returns the shared Server result. `--action verify` checks current readiness; an already

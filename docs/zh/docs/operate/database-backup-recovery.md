@@ -17,6 +17,8 @@ description: 在升级前准备 SQLite、seekDB、OceanBase 或 OceanSeek 的恢
 
 通过命令行使用 [SQLite 备份接口](https://www.sqlite.org/backup.html)。只复制运行中的主文件可能遗漏已提交的 [WAL](https://www.sqlite.org/wal.html) 数据。目标目录已存在时示例会退出。每个命令块独立执行，报错即停止。
 
+停稳所有写入方，保持源文件原位。WAL 模式下，即使只检查完整性，SQLite 也可能需要创建或打开 `-shm` 和 `-wal` 辅助文件。请使用对目录有写权限的账号。示例以 `mode=rw` 打开已有文件，避免误建空库，并为读取数据库的连接设置 `query_only`。请保留源库原有的 WAL 文件。文件名包含 `?`、`#` 或 `%` 时，先对 URI 中的路径进行转义。
+
 ```bash
 (
   set -eu
@@ -25,8 +27,9 @@ description: 在升级前准备 SQLite、seekDB、OceanBase 或 OceanSeek 的恢
   test -f "$src"
   mkdir /backups/pc-sqlite-001
   cd /backups/pc-sqlite-001
-  sqlite3 -readonly "$src" ".backup snapshot.db"
-  test "$(sqlite3 -readonly snapshot.db 'PRAGMA integrity_check')" = ok
+  sqlite3 -bail -cmd 'PRAGMA query_only=ON' "file:$src?mode=rw" ".backup snapshot.db"
+  check=$(sqlite3 -bail -cmd 'PRAGMA query_only=ON' 'file:snapshot.db?mode=rw' 'PRAGMA integrity_check')
+  test "$check" = ok
   shasum -a 256 snapshot.db > SHA256
 )
 ```
@@ -41,8 +44,10 @@ description: 在升级前准备 SQLite、seekDB、OceanBase 或 OceanSeek 的恢
   shasum -a 256 -c SHA256
   mkdir /rehearsal/pc-sqlite-001
   dest=/rehearsal/pc-sqlite-001/powercontext.db
-  sqlite3 "$dest" ".restore snapshot.db"
-  sqlite3 -readonly "$dest" 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
+  sqlite3 -bail "$dest" ".restore snapshot.db"
+  check=$(sqlite3 -bail -cmd 'PRAGMA query_only=ON' "file:$dest?mode=rw" 'PRAGMA integrity_check; PRAGMA foreign_key_check;')
+  printf '%s\n' "$check"
+  test "$check" = ok
 )
 ```
 
