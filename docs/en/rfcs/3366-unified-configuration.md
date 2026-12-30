@@ -43,7 +43,7 @@ The design makes the following choices.
 | Classification | A separate `section` column identifies the owning module |
 | Scope | The whole deployment shares `global` settings. Each `config_id` has independent `server` settings. Each writable parameter has exactly one scope, with no inheritance or overrides |
 | Update behavior | `dynamic`, `static`, `readonly` |
-| Reads | In each Server process, ConfigManager refreshes a snapshot of the dynamic configuration. Business requests and task dispatch use that snapshot. Each Supervisor applies scheduling rules independently |
+| Reads | In each Server process, ConfigManager refreshes a snapshot of the dynamic configuration. Ordinary business requests and task dispatch use that snapshot. Each Supervisor applies scheduling rules independently |
 | Sensitive information | Processes read it as needed from existing protected sources. The unified interface never accepts, stores, or displays it |
 | Compatibility | The shared configuration and each instance configuration initialize independently. Each uses explicit settings on first initialization and product defaults for the rest. Subsequent startups ignore the corresponding deployment inputs and preserve existing records |
 
@@ -569,7 +569,11 @@ In PC, `server.admin` does not imply `server.observe` or `scope.read`. The propo
 
 Users with only `server.admin` can view and change managed parameters in the UI. Viewing pending restart information and runtime diagnostics also requires `server.observe`. Users with only `server.observe` can view disclosable settings and runtime status but cannot modify parameters. Both the UI and write responses return only fields the current user may view.
 
-Personal deployments with authentication disabled allow writes only through a trusted local management interface. If the system cannot verify that boundary, it rejects the write. The proposal adds no anonymous remote writes.
+With access control enabled, only users with `server.admin` can view or change the Scope lists for automatic approval of Experience and Skill (`experience_auto_approve_scopes` and `skill_auto_approve_scopes`). For users with only `server.observe`, both list and name-filtered queries omit these parameters. Error messages must not reveal the Scope IDs in either list.
+
+Managing these lists grants no read access to the listed Scopes. With access control enabled, automatic approval still requires the background principal to have permission to review the Scope and read the evidence. Candidates remain pending if those permissions are missing.
+
+Personal deployments with authentication disabled allow users to view these lists or write configuration only through a trusted local management interface. If the system cannot verify that boundary, it rejects these operations. The proposal adds no anonymous remote writes.
 
 See [Existing Access permission boundaries](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/rfcs/1396_handoff_access_control.md).
 
@@ -601,7 +605,8 @@ Processes read static parameters when initializing components. For example, a qu
 
 #### When components adopt new values
 
-- **Business requests** use the snapshot held by the process when the request begins, without querying the parameter table. For example, a single `prepare` request uses the same snapshot across Scopes and rounds of recall. If a refresh occurs during the request, only subsequent requests use the new snapshot.
+- **Ordinary business requests** use the snapshot held by the process when the request begins, without querying the parameter table. For example, a single `prepare` request uses the same snapshot across Scopes and rounds of recall. If a refresh occurs during the request, only subsequent requests use the new snapshot.
+- **When creating a Dream task**, the Server reads `dream_max_pending_per_scope` and `dream_budget` from the same snapshot taken at the start of the request. The admission transaction still counts pending tasks per Scope and saves the budget with the task on acceptance. Repeated requests return the original task. Accepted tasks keep their original budgets.
 - **At task dispatch**, the scheduling process reads the required dynamic business parameters from its current snapshot and passes them to the Worker with the task. Later refreshes have no effect on that execution.
 - **Supervisors** start work only after applying their initial rules. After a snapshot refresh, each Supervisor independently applies the new rules before its next scheduling cycle. It updates its recorded revisions only after successfully applying the rules or confirming they are unchanged. A Supervisor that fails to apply the rules keeps retrying even if the snapshot stays the same.
 
@@ -610,6 +615,12 @@ Processes read static parameters when initializing components. For example, a qu
 Section 9.5 covers failures during the initial load, snapshot refresh, or application of scheduling rules.
 
 Configuration checks run independently of business scheduling. Each Server process checks configuration revisions periodically even while idle. The check itself never triggers a business scan. This adds idle revision queries to [the current SQLite scheduling behavior](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/rfcs/1515_artifact_processing_supervisor.md#L464-L474). Section 14.1 covers the interval and overhead.
+
+#### How to avoid deleting decision observations prematurely
+
+When appending an observation, first use `decision_observation_retention_days` from the snapshot to check for expired records in the current Scope. If the value is `null`, skip pruning immediately. If no records have expired, there is no need to query the configuration table either.
+
+Only if the check finds expired records does the same transaction that appended the observation lock and read the latest retention period from the primary database. Recalculate the deletion cutoff using that value. If the latest value is `null` or cannot be confirmed, skip pruning and keep the new observation.
 
 ### 8.4 How does Server determine whether a restart is pending for a static parameter?
 
@@ -627,7 +638,7 @@ For example, a process starts with instance configuration revision 4. The queue 
 
 ### 9.1 Configuration synchronization
 
-**Replicas connected to the same primary database share the `global` configuration. Replicas using the same `config_id` also share the same `server` configuration.** Dynamic configuration is eventually consistent. Each process refreshes its own snapshot from the primary database without having to notify other processes.
+**Replicas connected to the same primary database share the `global` configuration. Replicas using the same `config_id` also share the same `server` configuration.** Each process refreshes its own snapshot from the primary database without having to notify other processes. Dynamic configuration is eventually consistent by default. Before deleting decision observations, confirm the latest retention policy as described in Section 8.3.
 
 SQLite and embedded SeekDB use a single host with the `all` role. API requests and background scheduling share a single snapshot in that process. OceanBase also supports separate `api` and `background` processes, each with its own snapshot. Splitting these responsibilities across processes leaves parameter scopes unchanged. Process roles are independent of the `global` and `dedicated` scheduling modes.
 
@@ -642,6 +653,12 @@ Subsequent changes go through the unified management interface.
 For example, after an administrator changes the global recall weights, API replicas that have refreshed their snapshots use the new weights for hybrid searches that rely on defaults. Replicas still awaiting a refresh use the old weights. Once all processes have refreshed, new requests and newly dispatched tasks that rely on those defaults use the same weights.
 
 For example, after a change to the shared Generation model, all API and background processes that use it must restart and pass validation. During a rolling restart, replicas that have restarted use the new model, while the others still use the old one. If only the independent Rerank endpoint for `server-a` changes, only the affected processes using that instance configuration need to restart.
+
+**Coordinating restarts for static parameters.** All API and background processes must use the same automatic approval lists. Processes that issue or verify Memory restoration preview tokens must share the same signing key and key ID. Operators should coordinate restarts of the affected processes to avoid applying different rules concurrently.
+
+Operators should also coordinate restarts when the deployment cannot tolerate temporary differences in the Source content limit, the per-Artifact Tag limit, or the Memory write gate's enabled state, mode, hold decision or threshold. When changing a model, endpoint or credentials, verify the destination and credentials before restarting as described in Section 10.3. Changes to processing capabilities still require the maintenance procedures in Section 12.4.
+
+Unified configuration management does not orchestrate restarts. A Supervisor may cancel in-flight Worker tasks during shutdown. Operators cannot assume that all tasks will finish before shutdown.
 
 Dashboard and Desktop submit changes through Core and query parameter values and pending restart status as needed. ~~Gateway reads approved shared parameters from Core at startup and applies changes on restart.~~ Gateway retains its own deployment settings (Section 11.4).
 
@@ -679,7 +696,7 @@ PC currently sets the Worker configuration when [assembling background processor
 
 In the example from Section 7.3, the default vector weight for hybrid search becomes 1.5 for Topic Memory tasks dispatched after the process refreshes its snapshot. Previously dispatched tasks keep their original values. The relevant Supervisor independently applies the Memory concurrency limit changed in the same batch.
 
-The Worker keeps its settings stable throughout that execution. Even when reusing a Worker process, the dispatching process obtains the settings for each task at dispatch as described in the table above. Retries, recovery, and takeover across processes must first honor persisted inputs, budgets, progress, and task commitments. At redispatch, only dynamic parameters left open by the task contract take their values from the current snapshot.
+The Worker keeps the task parameters it received at dispatch throughout that execution. To prune decision observations, the Worker first checks for expired records using the retention period received at dispatch, then confirms the latest policy before deletion as described in Section 8.3. Even when reusing a Worker process, the dispatching process obtains the settings for each task at dispatch as described in the table above. Retries, recovery, and takeover across processes must first honor persisted inputs, budgets, progress, and task commitments. At redispatch, only dynamic parameters left open by the task contract take their values from the current snapshot.
 
 See [Topic Memory background processing](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/topic_memory_processing.py) and [Search fusion rules](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/persistence/topic_memory.py).
 
@@ -698,7 +715,7 @@ See [Background processing and scheduling contract](https://github.com/oceanbase
 ### 9.5 Failures when applying parameters
 
 - If ConfigManager fails to load the initial dynamic configuration, Server cannot become ready.
-- If a revision check fails, a required record is missing, or a parameter read fails at runtime, ConfigManager keeps the last successfully loaded snapshot and its revisions. It retries periodically and reports the problem until it recovers. New requests and newly dispatched tasks continue to use that snapshot.
+- If a revision check fails, a required record is missing, or a parameter read fails at runtime, ConfigManager keeps the last successfully loaded snapshot and its revisions. It retries periodically and reports the problem until it recovers. Ordinary business requests and newly dispatched tasks continue to use that snapshot.
 - If a Supervisor fails to apply its initial rules, it suspends scanning, queueing, and dispatch. If it fails to apply subsequent changes, it keeps its existing rules and applied revisions and retries independently. Other Supervisors are unaffected. A new Leader must still meet the requirements in Section 9.4.
 - If the snapshot cannot supply the valid parameters a task requires, suspend dispatch and preserve the task and its remaining budget. This does not count as a Worker execution.
 - If static parameters required at startup cannot load, the relevant components cannot become ready.
@@ -773,7 +790,8 @@ The deployment environment always supplies the settings needed to connect to the
 | Profile scheduling toggle `profile_schedule_enabled` | Loaded at startup | `global`, static | Apply the new toggle after restart. Automatic scheduling still requires the Scope's Profile Policy to allow it |
 | Profile schedule `profile_cron` and `profile_timezone` | Loaded at startup | `global`, dynamic candidates | When scheduling is enabled, use the new rules to calculate the next trigger time |
 | Worker timeout | Configured per Family and loaded at startup | Proposed for `server`, dynamic candidate | Preserve established deadlines and budgets during takeover and retries |
-| Dream pending task limit and budgets | Loaded at startup | `global`, dynamic candidates | Apply the new limit and budgets when accepting new requests. Existing tasks keep their persisted budgets |
+| Dream pending task limit and budget | Loaded at startup | `global`, dynamic | Read both from the same snapshot taken at the start of the request, as described in Section 8.3 |
+| Decision observation retention period `decision_observation_retention_days` | Loaded at startup. Prune when appending records | `global`, dynamic | Use the snapshot to decide whether pruning is needed and confirm the latest policy before deletion, as described in Section 8.3 |
 | Source processing window limits for Memory, Experience, Profile, and Topic Memory | Loaded at startup | `global`, dynamic candidates | Apply the limits only to new windows. Preserve existing processing ranges and progress |
 | Scope cache capacity `scope_cache_size` | Loaded at startup | `server`, dynamic candidate | Adjust the in-process Scope cache limit for each instance |
 | Statistics queue capacity and generation concurrency `generation_concurrency` | Loaded at startup | `server`, static | Initialize resources with the new capacity and concurrency limit after restart |
@@ -1138,7 +1156,7 @@ This proposal draws on how OceanBase parameter management separates parameter de
 | Parameter names | Flat, globally unique names with distinct names for each Family | Query directly by existing names without a separate Family identifier |
 | Scope | Each writable parameter has a fixed scope of `global` or `server`. The latter uses `config_id` | No inheritance or override precedence. Revisit storage if Scope-specific assignments become necessary |
 | Independent instance settings | Operators specify a stable `config_id`. Omitting it selects the shared `default` instance configuration | Support individual settings and sharing within groups. Assign identifiers to distinct instance configurations before upgrading |
-| Reads | Each Server process refreshes its dynamic configuration snapshot when revisions change. Business requests and task dispatch read directly from that snapshot | Avoid a database query for each request or task. Replicas may briefly use different revisions |
+| Reads | Each Server process refreshes its dynamic configuration snapshot when revisions change. Ordinary business requests and task dispatch read directly from that snapshot | Avoid a database query for each request or task. Replicas may briefly use different revisions |
 | History | No separate history table for now | Limit the complexity of storage and recovery |
 | Sensitive credentials | Excluded entirely from unified management | Reuse existing deployment and local credential paths |
 | Live updates | Enable one parameter at a time | Manage resource lifecycles and operational risks |
@@ -1166,7 +1184,7 @@ A had lower median latency on both backends, with no consistent advantage in tai
 
 ### 14.2 Why use a snapshot for business requests and task dispatch?
 
-Business requests and task dispatch share a snapshot within each process. This avoids querying the parameter table for each parameter, request, or task. The number of routine revision queries depends on the process count and the check interval, regardless of request or task volume.
+Ordinary business requests and task dispatch share a snapshot within each process. The number of periodic revision queries depends on the process count and the check interval. Creating a Dream task requires no additional configuration queries. Pruning decision observations requires one additional policy query only when the snapshot-based check finds expired records.
 
 The tradeoff is that processes still check revisions while idle, and new requests that arrive after a save may briefly use the previous values. The proposed 5-second check interval does not guarantee that all replicas will apply a change within 5 seconds. This refresh mechanism is unsuitable for parameters that every replica must apply immediately after a commit.
 
@@ -1188,4 +1206,4 @@ All onboarded parameters use consistent names and a single management interface.
 
 Prompts, Profile Policy, collection targets, and access control retain their existing persistence, permission, and version mechanisms.
 
-Each managed Server primary database gains only two configuration tables. ConfigManager refreshes a dynamic configuration snapshot in each Server process. Business requests and task dispatch share the snapshot within that process. Each Supervisor applies its scheduling rules independently. Recall weights can be set only in the `global` scope. Model and vector space changes remain subject to existing compatibility constraints.
+Each managed Server primary database gains only two configuration tables. ConfigManager refreshes a dynamic configuration snapshot in each Server process. Ordinary business requests and task dispatch share the snapshot within that process. Each Supervisor applies its scheduling rules independently. Recall weights can be set only in the `global` scope. Model and vector space changes remain subject to existing compatibility constraints.
