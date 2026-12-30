@@ -27,6 +27,7 @@ from uuid import uuid4
 
 import pytest
 import typer
+from click import unstyle
 from pymysql.err import OperationalError as MySQLError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -114,9 +115,10 @@ def test_retired_upgrade_interface_is_rejected_before_loading_configuration(tmp_
     assert result.exit_code == 2, result.output
     assert "No such" in result.output
     if arguments[0] in {"plan", "apply"}:
-        assert "powercontext service start" in result.stderr
-        assert "powercontext server run --env-file PATH" in result.stderr
-        assert "db-migrate status" in result.stderr
+        stderr = unstyle(result.stderr)
+        assert "powercontext service start" in stderr
+        assert "powercontext server run --env-file PATH" in stderr
+        assert "db-migrate status" in stderr
         assert not result.stdout
     assert not list(tmp_path.iterdir())
 

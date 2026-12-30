@@ -21,7 +21,6 @@ import subprocess
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from importlib.metadata import version
 from pathlib import Path
 from threading import Event
 
@@ -52,9 +51,13 @@ from powercontext.service.model import (
 from powercontext.service.probe import probe_readiness
 from tests.test_service import FakeAdapter, _definition, _LivenessHandler, _manager_probe, _secure_windows_file, _serve
 
+UPGRADE_VERSION = "1.6.5"
+
 
 @pytest.fixture
 def registered_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # A shallow checkout can report a version older than the simulated registration.
+    monkeypatch.setattr("powercontext.service.controller.version", lambda _: UPGRADE_VERSION)
     for name in tuple(os.environ):
         if name == "POWERCONTEXT_HOME" or name.startswith("POWERCONTEXT_SERVER_"):
             monkeypatch.delenv(name)
@@ -125,7 +128,7 @@ def test_in_place_upgrade_binds_a_legacy_registration_to_its_native_identifier(r
     assert controller.maintenance_summary().target_definition.service_identifier == adapter.identifier
     assert controller.start().ok
     assert adapter.definition == replace(
-        original, package_version=version("powercontext"), service_identifier=adapter.identifier
+        original, package_version=UPGRADE_VERSION, service_identifier=adapter.identifier
     )
     assert controller.start().ok
 
