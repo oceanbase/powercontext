@@ -1,0 +1,115 @@
+tests/e2e/test_source_citation_locators.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 76-77
+tests/builtin/runtime/test_processing_scan_rollback.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 36-38
+tests/test_access_control.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 43,884-942
+  s_0775e71aa8f89c::t_f781c8e6fbcd8d 943-944
+src/powercontext/builtin/persistence/migrations/server_resources/manifest.json
+  s_0775e71aa8f89c::t_31cac6f178f3ad 82,137
+src/powercontext/builtin/persistence/migrations/server_resources/schemas/mysql-000.json
+  s_0775e71aa8f89c::t_31cac6f178f3ad 14-16,598-1466
+tests/builtin/runtime/test_profile_automatic_admission.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 68-70
+src/powercontext/builtin/persistence/processing_intents.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 38,681,683-696,698-702,704-707,709-713,715,717-722,725,727,729-730
+scripts/ci_nightly_report.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 16,33-48,61-73,218-530,536-539,545-567
+tests/e2e/gateway_core_process.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 25-73,75,122,132-143
+src/powercontext/builtin/persistence/migrations/server_resources/versions/000.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 15
+.github/workflows/nightly-report.yml
+  s_0775e71aa8f89c::t_31cac6f178f3ad 11,17-22,64-78
+tests/builtin/runtime/test_processing_standby_lease.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 1-105
+tests/builtin/runtime/test_processing_consumption.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 28,34,41,763-938,1013,1015,1026-1027,1403-1404,1419,1422,1564-1744,1746
+  s_0775e71aa8f89c::t_1467c48822eb06 1745
+tests/evaluation/gateway/compare.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 84,87,89-93,116,253-254
+tests/e2e/gateway_process_fixture.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 196,209,254
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_7024f63633d8f7 7
+  s_0775e71aa8f89c::t_5f96f20bdaa98f 6
+docs/zh/development/ci-scope.md
+  s_0775e71aa8f89c::t_31cac6f178f3ad 33,36,153,188,198,200,202
+docs/en/docs/operate/configuration.md
+  s_0775e71aa8f89c::t_31cac6f178f3ad 231
+docs/en/development/ci-scope.md
+  s_0775e71aa8f89c::t_31cac6f178f3ad 29,33,36,149,184,194,196,198
+tests/builtin/persistence/test_processing_intents.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 204-269
+src/powercontext/builtin/persistence/migrations/server_resources/mysql/versions/000.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 15
+.github/workflows/master.yml
+  s_0775e71aa8f89c::t_31cac6f178f3ad 398,860,1900
+src/powercontext/builtin/authz/repository.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 30,127-135,759,767,796,804,860,868,1008-1032,1034,1037-1048,1086,1088-1090,1092-1094
+tests/evaluation/gateway/test_benchmark.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 528-529,701-708,726,833-843,1057-1117
+src/powercontext/builtin/persistence/migrations/server_resources/schemas/sqlite-000.json
+  s_0775e71aa8f89c::t_31cac6f178f3ad 3-5
+src/powercontext/builtin/persistence/migrations/server_sources/1.4.0/manifest.json
+  s_0775e71aa8f89c::t_31cac6f178f3ad 81,136
+.github/ci-paths.toml
+  s_0775e71aa8f89c::t_31cac6f178f3ad 9-19,26-28,32,52,54,56,60-62,64-68,78-116,129,147,175-176,182-184,190-193,195-196,215,224-225,233-236,246,250,252-257,261-262,264-265,274-276,278,323,331-354,356,358-368,370-376,378-385,409,416-417,440-441
+tests/e2e/test_access_control_http.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 518-590,1092-1101
+  s_0775e71aa8f89c::t_7de7392c3c9df4 1102-1103
+docs/zh/development/releasing.md
+  s_0775e71aa8f89c::t_31cac6f178f3ad 289-290
+docs/zh/docs/operate/configuration.md
+  s_0775e71aa8f89c::t_31cac6f178f3ad 165
+src/powercontext/builtin/runtime/processing_database_queue.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 22,25,28,30,34,36-49,62,95-100,103,126-160
+  s_0775e71aa8f89c::t_48c374a87fb3dc 161
+Makefile
+  s_0775e71aa8f89c::t_31cac6f178f3ad 27,43,47-48
+  s_0775e71aa8f89c::t_5203e19f40f283 49
+docs/zh/development/gateway-benchmark.md
+  s_0775e71aa8f89c::t_31cac6f178f3ad 58-59,69-80
+src/powercontext/builtin/runtime/artifact_processing.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 346-348,368,370-371,374,406,440,669,677,733,750,772-773,790,876-877,924,973,1013-1014,1160,1176-1177,1224-1232,1263-1283,1285-1288,1294-1296,1298-1301,1350-1351,1354-1401,1415-1416,1549,1558-1560,1562-1564,1583-1598,1679-1685,1700-1701,1703,1728-1729,1731-1746,2252,2376,2384,2551-2552,2559-2568
+tests/evaluation/gateway/benchmark.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 491-527,665,668,687-690,715,728-729,738,748,818-819,841-842,914-923,934-936,994-996,1023-1024
+tests/test_ci_changes.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 19,28,41-43,53-55,77-80,105,136-139,152,169-171,192-204,231,233-314,317-329,332-376,459,501,509-512,612,614,616,832-853
+tests/test_ci_nightly_report.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 26,172-176,179-719
+tests/builtin/runtime/test_artifact_processing.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 1058-1062,1067-1068
+tests/e2e/test_processing_nodes_oceanbase.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 22,47,283-314
+  s_0775e71aa8f89c::t_0b0b8bdbfd89b6 315-316
+docs/en/development/releasing.md
+  s_0775e71aa8f89c::t_31cac6f178f3ad 319-321
+.github/workflows/installation.yml
+  s_0775e71aa8f89c::t_31cac6f178f3ad 29
+docs/en/development/gateway-benchmark.md
+  s_0775e71aa8f89c::t_31cac6f178f3ad 59-60,70-81
+scripts/ci_changes.py
+  s_0775e71aa8f89c::t_31cac6f178f3ad 56-105,264-278,290-294,297-299,331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "419dafbbfdd6598b176300fff3e85f4e2bc6f6e3",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_189c2eb594e4ad": 1,
+    "t_31cac6f178f3ad": 16,
+    "t_7024f63633d8f7": 16
+  }
+}
