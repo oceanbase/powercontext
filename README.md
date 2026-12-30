@@ -134,12 +134,12 @@ Install PowerContext on this machine by following https://powercontext.oceanbase
 <details>
 <summary><b>Install it yourself</b></summary>
 
-You need Python 3.11+, Git, and [uv](https://docs.astral.sh/uv/getting-started/installation/), plus the CLI of any Agent you want to connect. This setup pins **PowerContext 1.6.4** for macOS and Linux; Windows support is experimental. The [installation script](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script) can also provision Python and uv.
+You need Python 3.11+, Git, and [uv](https://docs.astral.sh/uv/getting-started/installation/), plus the CLI of any Agent you want to connect. This setup pins **PowerContext 1.6.5** for macOS and Linux; Windows support is experimental. The [installation script](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script) can also provision Python and uv.
 
 Choose **Basic memory** in the wizard to try explicit saves and recall without a separate Server model API. Automatic extraction requires **Full memory** with Generation and Embedding credentials. SQLite is a simple first storage choice.
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.4"
+uv tool install --force "powercontext[cli,server]==1.6.5"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language en --output .env
 powercontext config validate --env-file .env
@@ -164,7 +164,7 @@ Follow **`.env.next-steps.md`** to create and bind your Scope, using the real `s
 For Codex, install the matching integration:
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.4
+powercontext setup codex --env-file .env --ref powercontext-v1.6.5
 powercontext doctor codex
 ```
 
@@ -240,6 +240,7 @@ maintainer's approval.
 
 ## News
 
+- **2026-12-30 · [v1.6.5](https://powercontext.oceanbase.io/en/changelog/v1.6.5/)** — When you first enable embeddings, PowerContext can now backfill vectors for existing Atomic and Topic Memories while the Server is running. Atomic Memory search reports scores by channel and supports a minimum vector similarity. OpenCode 2.x joins 1.x, and you can create and rename memory spaces in Desktop. Existing managed databases require an offline migration.
 - **2026-12-23 · [v1.6.4](https://powercontext.oceanbase.io/en/changelog/v1.6.4/)** — OceanBase deployments can distribute background work across processes. Gateway supports multiple API and subscription channels. Bind a workspace to a Scope to share project memories across supported agents. Desktop lets you edit or forget individual Atomic Memories. Hybrid search on OceanBase and seekDB makes fewer database round trips. Knowledge bases can import HTML. Existing managed databases require an offline migration.
 - **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/en/changelog/v1.6.3/)** — Under identical load test conditions, Memory processing throughput increased by **640%** in PowerContext v1.6.3 compared with v1.6.2. P95 latency dropped by **at least 96%** for both writes and recall. You can customize prompts for memory extraction and Profile generation per Scope and check request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive.
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — Introduce PC-Mate, an independently deployed maintainer agent that connects GitHub and Feishu discussions to repository work and opens pull requests when explicitly enabled. Improve Gateway recall, Desktop usability, and memory processing reliability; default Server Docker images and Agent installation guidance to embedded seekDB.

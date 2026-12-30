@@ -56,6 +56,8 @@ def release_repo(tmp_path: Path) -> Path:
     source = Path(__file__).parents[1]
     for relative in (
         "scripts/release_version.py",
+        "docker/.env.example",
+        "docker/README.md",
         "release/upgrade-support.json",
         "openapi/powercontext.yaml",
         *INSTALL_PAGES,
@@ -91,10 +93,16 @@ def test_release_updates_installation_references_and_preserves_history(release_r
     preserved = {relative: (release_repo / relative).read_bytes() for relative in HISTORICAL_AND_INDEPENDENT_FILES}
     original_target = json.loads((release_repo / "release/upgrade-support.json").read_text())["target_version"]
     upgrade_guide = (release_repo / "tests/release_upgrades/README.md").read_text(encoding="utf-8")
+    docker_guide = (release_repo / "docker/README.md").read_text(encoding="utf-8")
     for version in ("1.2.0", "1.3.0a1", "1.3.0b1", "1.3.0rc1", "1.3.0", "1.2.0"):
         result = run_release(release_repo, "--write", "--version", version)
         assert result.returncode == 0, result.stderr
         assert f"  version: {version}\n" in (release_repo / "openapi/powercontext.yaml").read_text(encoding="utf-8")
+        compose_env = (release_repo / "docker/.env.example").read_text(encoding="utf-8")
+        assert f"PC_VERSION={version}" in compose_env.splitlines()
+        assert (release_repo / "docker/README.md").read_text(encoding="utf-8") == docker_guide.replace(
+            f"version={original_target}\n", f"version={version}\n", 1
+        )
         for relative in INSTALL_PAGES:
             content = (release_repo / relative).read_text(encoding="utf-8")
             assert set(re.findall(r"powercontext\[[^\]\n]+\]==([^\s\"`]+)", content)) == {version}, relative

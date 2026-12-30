@@ -6,9 +6,9 @@ embedded seekDB Code configurations. Missing full migration integration (#2154) 
 
 ## Reviewed sources and current target
 
-The declared target release is **1.6.4**. Public migration output maps the two source baselines to
+The declared target release is **1.6.5**. Public migration output maps the two source baselines to
 `v1_3_0_000` / `v1_4_0_000` and the shared steps to `v1_4_1_001`–`v1_4_1_006`, followed by
-`v1_5_0_001`–`v1_5_0_006`, `v1_6_0`, `v1_6_3` and `v1_6_4`. The suite checks the first three `v1_4_1_*` display names while retaining
+`v1_5_0_001`–`v1_5_0_006`, `v1_6_0`, `v1_6_3`, `v1_6_4` and `v1_6_5`. The suite checks the first three `v1_4_1_*` display names while retaining
 the original revision IDs in execution and recovery evidence.
 
 The `automatic_sources` policy uses `strategy: "fixed-version"` and `source_version: "1.3.0"`.
@@ -53,7 +53,8 @@ This is not a production upgrade procedure.
 `backend`, `configuration`, and `suite`; overlapping cases fail. Optional features that create persistent objects
 require additional profiles. The fixed CI baseline and advertised upgrade support must stay consistent.
 
-PR/master and publication CI start an isolated OceanBase CE container using the image and MySQL tenant setup from
+PR and master push checks select only the four SQLite cases, even with `ci:full`. They cannot authorize publication.
+Nightly and release workflows run the full matrix. OceanBase cases start an isolated CE container using the image and MySQL tenant setup from
 the existing E2E workflow. They wait for SQL readiness and adequate datafile capacity before testing, save diagnostics,
 and remove the container even when a check fails. No external database credentials are needed. Embedded seekDB
 runs directly in a temporary runner directory. A backend startup failure fails the job instead of skipping it.
