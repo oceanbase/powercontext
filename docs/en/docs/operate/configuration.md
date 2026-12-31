@@ -225,6 +225,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_MAX_WORKERS` | `10` | Topic Worker quota; `ARTIFACT_PROCESSING_MAX_WORKERS` is its compatibility alias |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_GENERATION_CONCURRENCY` | `1` | Per-Worker concurrent Topic generation requests (`1..64`). Defaults to `1` so `TOPIC_MEMORY_MAX_WORKERS` bounds background provider concurrency; raising it allows up to `TOPIC_MEMORY_MAX_WORKERS × TOPIC_MEMORY_GENERATION_CONCURRENCY` concurrent Topic model calls |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Scope invocation timeout, including child startup; old `ARTIFACT_PROCESSING_WORKER_TIMEOUT_SECONDS` is its alias |
+| `POWERCONTEXT_SERVER_RUNTIME_FAILURE_BACKOFF_MAX_SECONDS` | `600` | Maximum exponential retry backoff in seconds after consecutive background processing failures (positive finite number; set identically on all processes in a deployment) |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` (see [Deployment layouts](#deployment-layouts)) |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` owns one Lease; `dedicated` owns one Lease per registered Family |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | inferred from models | JSON Family list; API-only instances can declare capabilities without model credentials |
@@ -548,7 +549,11 @@ a generation model with an in-memory SQLite database is rejected before processi
 `POWERCONTEXT_SERVER_DATABASE_URL`, such as `sqlite+aiosqlite:////srv/powercontext/runtime.db`.
 
 A Scope whose processing fails is retried after a backoff that starts at 30 seconds, doubles with each consecutive
-failure, and stops growing at 30 minutes. A Scope that a domain check reports as blocked is checked again every
+failure, and stops growing at `POWERCONTEXT_SERVER_RUNTIME_FAILURE_BACKOFF_MAX_SECONDS` (default `600` seconds, or
+10 minutes). Only the Leader's value decides when a Scope is retried, while the retry countdown in `processing-status`
+and `stats` uses the value of the process that answers; configure all processes in a deployment with the same value.
+With the 600-second default, a Scope that keeps failing is retried up to 144 times a day instead of 48, and each retry
+can call a paid model. A Scope that a domain check reports as blocked is checked again every
 5 minutes; new requests do not shorten the wait, and only a manual disposition such as the Topic Memory administrator
 retry, or the acceptance of a Dream request for the Scope, lifts the block earlier. A failure recorded before the
 block keeps its count and backoff when the block is lifted. The failure count and time are
