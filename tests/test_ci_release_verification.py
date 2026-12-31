@@ -265,6 +265,30 @@ def test_release_preserves_github_prerelease_for_npm_channel(resolve_publication
     assert run()["prerelease"] == "true"
 
 
+def test_npm_failures_do_not_block_other_release_deliverables() -> None:
+    jobs = yaml.safe_load((Path(__file__).parents[1] / ".github/workflows/release.yml").read_text())["jobs"]
+    optional = {"dsh-release-build", "npm-publish", "dsh-release-assets"}
+    for name, job in jobs.items():
+        if name in optional:
+            assert job["continue-on-error"] is True
+            continue
+        needs = job.get("needs", [])
+        dependencies = {needs} if isinstance(needs, str) else set(needs)
+        assert dependencies.isdisjoint(optional), name
+        assert not job.get("continue-on-error"), name
+        assert all(step.get("with", {}).get("name") != "dsh-release-package" for step in job.get("steps", []))
+
+    # A tolerated build failure must never let either publisher use a stale archive on a rerun.
+    build = jobs["dsh-release-build"]
+    upload = next(step for step in build["steps"] if step.get("with", {}).get("name") == "dsh-release-package")
+    assert build["outputs"]["archive_ready"] == "${{ steps." + upload["id"] + ".outcome == 'success' }}"
+    for name in ("npm-publish", "dsh-release-assets"):
+        assert "dsh-release-build" in jobs[name]["needs"]
+        assert "needs.dsh-release-build.outputs.archive_ready == 'true'" in jobs[name]["if"]
+    assert "pypi-publish" in jobs["npm-publish"]["needs"]
+    assert "release-assets" in jobs["dsh-release-assets"]["needs"]
+
+
 def test_upgrade_bypass_requires_explicit_new_database_notice(resolve_publication, monkeypatch):
     run, release, root = resolve_publication
     monkeypatch.setenv("SKIP_UPGRADE_ACCEPTANCE", "true")

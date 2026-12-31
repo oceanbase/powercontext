@@ -124,13 +124,16 @@ DSH README 中说明某项能力已包含在 `1.1.0` 的文字同样属于历史
 
 `release.yml` 从 Python 发布使用的同一个固定 commit 构建 `powercontext-dsh`。流程先测试插件，再将编译后的
 入口、类型声明、Skills 资源、bundle patch、README、许可证和 manifest 打包，并将该发布包安装到干净的使用方目录中检查。
-打包不会改写源码 manifest。验收后的 `.tgz` 保存为 `dsh-release-package`，并附加到 GitHub Release。
-PyPI 发布同时依赖此项检查及原有发布门禁。npm 发布在 PyPI 成功后执行，且仅在 `oceanbase/powercontext` 中运行。
+打包不会改写源码 manifest。验收后的发布包保存为 `dsh-release-package`。只有成功上传该产物，才会启用两个交付任务。
+`dsh-release-assets` 在 Python 和 Gateway 附件上传成功后将发布包附加到 GitHub Release。
+`npm-publish` 在 PyPI 发布成功后执行，且仅在 `oceanbase/powercontext` 中运行。
+
+DSH 打包、附件上传和 npm 发布均为可选任务。失败时会发出警告，不阻塞 PyPI 发布、网站部署、发布验证或 Docker 发布。
+宣布 npm 包可用前，请检查各项任务的结果。仅凭 Release 工作流成功无法确认 npm 包已发布。
 
 版本来自 Release tag：`powercontext-v1.6.0rc1` 转换为 `1.6.0-rc.1`，`a`、`b` 分别转换为 `alpha`、`beta`。
 正式版本使用 `latest`；版本号带预发布后缀或 GitHub Release 标记为预发布时使用 `next`。
-源码中的开发版本不作为独立的 npm 发布计数。缺少这些打包脚本的旧 tag 不能通过此流程发布，应选择包含 npm
-交付改动的 Release。
+源码中的开发版本不作为独立的 npm 发布计数。发布 npm 包时，请选择包含 DSH 打包脚本的 Release tag。
 
 发布任务使用 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)、Node 24 和 GitHub 的 `id-token: write`
 权限，工作流不保存 npm token。包维护者需要完成首次 npm 发布，再配置可信发布者：

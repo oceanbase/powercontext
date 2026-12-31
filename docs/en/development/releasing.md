@@ -132,14 +132,18 @@ installation pins are synchronized.
 `release.yml` builds `powercontext-dsh` from the same pinned commit as the Python release. It tests the plugin,
 packs compiled entry points, declarations, packaged Skills, the bundle patch, README, license, and manifest, then installs
 that exact archive into a clean consumer directory. The source manifest is never rewritten during packing.
-The verified `.tgz` is retained as `dsh-release-package` and attached to the GitHub Release.
-PyPI publication requires this package check as well as the existing release gate. npm publication follows
-successful PyPI publication and runs only in `oceanbase/powercontext`.
+The build saves the verified archives as `dsh-release-package`. Only a successful archive upload enables the
+two delivery jobs. `dsh-release-assets` attaches the archives after the Python and Gateway uploads finish.
+`npm-publish` runs only in `oceanbase/powercontext` after PyPI publication succeeds.
+
+DSH packaging, attachment, and npm publication are optional. Failures produce warnings and leave PyPI,
+the website, release verification, and Docker publication independent of DSH. Check the individual jobs
+before announcing npm availability. A successful Release run alone does not confirm it.
 
 Versions follow the Release tag: `powercontext-v1.6.0rc1` becomes `1.6.0-rc.1`; `a` and `b` become `alpha` and
 `beta`. Stable releases use `latest`; version prereleases and releases marked as prerelease on GitHub use `next`.
-The checkout's development version is not a separate npm release counter. Older tags without these packaging
-scripts cannot be published through this workflow; select a release containing the npm delivery changes.
+The checkout's development version is not a separate npm release counter. For npm publication, select a
+Release tag that includes the DSH packaging scripts.
 
 The publication job uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), Node 24, and
 GitHub's `id-token: write` permission. No npm token is stored in the workflow. A package owner must complete

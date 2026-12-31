@@ -120,9 +120,12 @@ jobs:
     runs-on: powercontext-ci-light
     timeout-minutes: 15
     needs: resolve-release
+    continue-on-error: true
     outputs:
       version: ${{ steps.package.outputs.version }}
       tag: ${{ steps.package.outputs.tag }}
+      # A failed rebuild can leave an archive from an earlier attempt in this run.
+      archive_ready: ${{ steps.archive.outcome == 'success' }}
     steps:
       - name: Check out pinned release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -175,6 +178,7 @@ jobs:
           npm publish "$POWERCONTEXT_DSH_TARBALL" --dry-run --ignore-scripts --access public --tag "$DIST_TAG"
 
       - name: Preserve verified npm archive
+        id: archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dsh-release-package
@@ -183,11 +187,16 @@ jobs:
           overwrite: true
           retention-days: 30
 
+      - name: Report missing DSH packages
+        if: failure()
+        run: echo "::warning::DSH packaging failed. Skipping npm publication and DSH release attachments."
+
   npm-publish:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: [resolve-release, release-build, dsh-release-build, pypi-publish]
-    if: github.repository == 'oceanbase/powercontext'
+    if: github.repository == 'oceanbase/powercontext' && needs.dsh-release-build.outputs.archive_ready == 'true'
+    continue-on-error: true
     permissions:
       contents: read
       id-token: write
@@ -233,10 +242,14 @@ jobs:
           node integrations/dsh/plugins/powercontext/scripts/check-registry.mjs \
             "dist/dsh/powercontext-dsh-$PACKAGE_VERSION.tgz" "$PACKAGE_VERSION" --required
 
+      - name: Report unverified npm publication
+        if: failure()
+        run: echo "::warning::Could not confirm publication of powercontext-dsh. Check the npm job before retrying."
+
   pypi-publish:
     runs-on: powercontext-ci-light
     timeout-minutes: 15
-    needs: [release-build, dsh-release-build]
+    needs: release-build
     permissions:
       id-token: write
     steps:
@@ -252,7 +265,7 @@ jobs:
   release-assets:
     runs-on: powercontext-ci-light
     timeout-minutes: 15
-    needs: [resolve-release, release-build, dsh-release-build, gateway-release-build]
+    needs: [resolve-release, release-build, gateway-release-build]
     permissions:
       contents: write
     steps:
@@ -298,6 +311,15 @@ jobs:
           files: dist/gateway/*
           fail_on_unmatched_files: true
 
+  dsh-release-assets:
+    runs-on: powercontext-ci-light
+    timeout-minutes: 15
+    needs: [resolve-release, release-assets, dsh-release-build]
+    if: needs.dsh-release-build.outputs.archive_ready == 'true'
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
       - name: Download verified npm archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -310,6 +332,10 @@ jobs:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           files: dist/dsh/*.tgz
           fail_on_unmatched_files: true
+
+      - name: Report missing DSH attachments
+        if: failure()
+        run: echo "::warning::Could not attach all DSH packages to the GitHub Release."
 
   gateway-release-verify:
     needs: [resolve-release, release-assets]
