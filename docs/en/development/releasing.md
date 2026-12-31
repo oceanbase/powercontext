@@ -213,10 +213,13 @@ must fail. Neither a fresh-install-only declaration nor correct rejection of an 
 Both `upgrade-required` and `supported-upgrades` allow publication after the same mandatory acceptance matrix passes.
 The suite contract and evidence requirements are in `tests/release_upgrades/README.md` in the repository.
 
-`make check` and `make release-check` validate this policy and the bilingual installation notices. Changes to
-managed persistence inputs require a compatibility review with an updated digest and rationale. A digest is a
-review trigger, not evidence that a migration is correct. Managed text hashes normalize CRLF to LF so checkout
-line endings do not require a new review; distribution hashes always cover the exact archive bytes. `make version-bump` also updates the policy target;
+`make check` and `make release-check` validate this policy and the bilingual installation notices. A pull request that
+changes managed persistence inputs must also add or change one review file under `release/schema-reviews/`, stating why
+stored data and upgrades stay compatible or which revision handles the change. CI compares the inputs with the pull
+request base, so unrelated persistence changes no longer edit one shared line; `make release-check` compares them with
+the last release tag, so a release that changes these files still needs at least one review, and the review files of a
+published release can be deleted. A review file is a review trigger, not evidence that a migration is correct.
+`make version-bump` also updates the policy target;
 regenerate the support notices with `uv run python scripts/upgrade_release_gate.py --write-docs` after matrix changes.
 
 Build exactly one wheel and its matching source distribution into `dist/`, then execute the declared upgrade cases:

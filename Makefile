@@ -312,12 +312,22 @@ version-check: ## Check release references and generated API code; optionally as
 	@$(MAKE) api-generate-check js-api-generate-check
 
 .PHONY: release-check
-release-check: schema-release-check version-check upgrade-policy-check docs-install ## Check version references and require matching bilingual notes for a stable release.
+release-check: schema-release-check version-check upgrade-policy-check release-review-check docs-install ## Check version references, persistence review, and bilingual notes for a stable release.
 	@cd website && node --import tsx --test tests/releases.test.ts
 
 .PHONY: upgrade-policy-check
 upgrade-policy-check: ## Verify the declared upgrade matrix, persistence review, and installation guidance.
 	@uv run --locked python scripts/upgrade_release_gate.py
+
+# The comparison base is the newest powercontext release tag reachable from HEAD that does not
+# point at HEAD itself, so the release workflow's checkout of the published tag still compares
+# with the previous release.
+.PHONY: release-review-check
+release-review-check: ## Require a review file when managed persistence inputs changed since the last release.
+	@current=$$(git for-each-ref --points-at HEAD --format='%(refname:short)' refs/tags/powercontext-v*); \
+	base=$$(git for-each-ref --merged HEAD --sort=-v:refname --format='%(refname:short)' refs/tags/powercontext-v* | grep -vxF "$$current" | head -n1); \
+	test -n "$$base" || { echo "No previous powercontext release tag is reachable from HEAD" >&2; exit 1; }; \
+	uv run --locked python scripts/upgrade_release_gate.py --base-ref "$$base"
 
 .PHONY: upgrade-release-test
 upgrade-release-test: ## Validate distributions in dist and require successful installed-release upgrades.

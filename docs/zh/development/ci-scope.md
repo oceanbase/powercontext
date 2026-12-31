@@ -37,7 +37,7 @@ make ci-paths-check
 
 ## 入口和执行顺序
 
-面向 `master` 的普通 PR 和 `master` push 只启动 `Main`。其中 `CI preflight` 任务只检出一次仓库，在同一 runner 上分别执行范围检测、许可证检查、升级政策与持久化摘要验证、其余质量检查和 API 合约检查，再将完整变更范围传给现有可复用工作流。被调用工作流复用结果，不再分别分配 runner 检测变更；直接手动运行子工作流时仍自行检测范围。Desktop 的 `codex/desktop-preview` 分支和各工作流手动诊断入口仍可独立运行。
+面向 `master` 的普通 PR 和 `master` push 只启动 `Main`。其中 `CI preflight` 任务只检出一次仓库，在同一 runner 上分别执行范围检测、许可证检查、升级政策与持久化审查验证、其余质量检查和 API 合约检查，再将完整变更范围传给现有可复用工作流。被调用工作流复用结果，不再分别分配 runner 检测变更；直接手动运行子工作流时仍自行检测范围。Desktop 的 `codex/desktop-preview` 分支和各工作流手动诊断入口仍可独立运行。
 
 Preflight 和 Docker 镜像构建使用 blobless checkout 保留全部提交和 tag：当前文件完整检出，历史文件内容在检查需要时再获取。历史依赖读取失败时，应选择当前事件允许的全部 CI 范围，不能将失败当成空依赖声明。迁移基线所需内容无法取得时，检查仍会失败。依赖缓存本身不缓存 Git 历史传输。
 

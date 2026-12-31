@@ -270,7 +270,7 @@ def rewrite_python(content: str, names: dict[str, str], revision: str) -> str:
             if isinstance(value, str):
                 updated = revision if token.start in identities else names.get(value, value)
                 if updated != value:
-                    # Match Ruff's double quotes so formatting does not invalidate the persistence digest.
+                    # Match Ruff's double quotes so later formatting does not rewrite frozen resources.
                     token = token._replace(string=json.dumps(updated, ensure_ascii=False))
         tokens.append(token)
     return tokenize.untokenize(tokens)
@@ -350,10 +350,6 @@ def freeze(root: Path, version: str) -> str | None:  # noqa: C901 -- validate th
                 (root / path).write_bytes(content)
         for path in originals.keys() - updates.keys():
             (root / path).unlink()
-        from upgrade_release_gate import managed_digest
-
-        policy["schema_review"]["persistence_sha256"] = managed_digest(root)
-        policy_path.write_text(json.dumps(policy, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except OSError:
         for path in updates.keys() - originals.keys():
             (root / path).unlink(missing_ok=True)
