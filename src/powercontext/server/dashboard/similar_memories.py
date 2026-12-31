@@ -15,6 +15,7 @@
 """Find suggestions by text and compare exact Atomic Memory revisions."""
 
 import re
+from collections.abc import Iterator
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -29,16 +30,43 @@ _QUERY_LIMIT = 8192
 _TOKENS = re.compile(r"[vV]?\d+(?:\.\d+)+|[a-zA-Z0-9_]+|[ \t]+|\r\n|.", re.DOTALL)
 
 
+def _aligned_chunks(left: list[str], right: list[str]) -> Iterator[tuple[str, str]]:
+    """Keep equal edges even when frequent lines or tokens are ignored by SequenceMatcher."""
+    start = 0
+    left_end, right_end = len(left), len(right)
+    while start < min(left_end, right_end) and left[start] == right[start]:
+        start += 1
+    while start < min(left_end, right_end) and left[left_end - 1] == right[right_end - 1]:
+        left_end -= 1
+        right_end -= 1
+
+    if start:
+        prefix = "".join(left[:start])
+        yield prefix, prefix
+    a, b = left[start:left_end], right[start:right_end]
+    for _, i, j, k, end in SequenceMatcher(None, a, b).get_opcodes():
+        yield "".join(a[i:j]), "".join(b[k:end])
+    if left_end < len(left):
+        suffix = "".join(left[left_end:])
+        yield suffix, suffix
+
+
 def _changes(left: str, right: str) -> tuple[list[tuple[bool, str]], list[tuple[bool, str]]]:
     if left == right:
         return [(False, left)], [(False, right)]
-    a, b = _TOKENS.findall(left), _TOKENS.findall(right)
     before, after = [], []
-    for op, i, j, k, end in SequenceMatcher(None, a, b).get_opcodes():
-        if i < j:
-            before.append((op != "equal", "".join(a[i:j])))
-        if k < end:
-            after.append((op != "equal", "".join(b[k:end])))
+    # Keep unchanged rows together. Only refine replaced blocks down to words and versions.
+    for old, new in _aligned_chunks(left.splitlines(keepends=True), right.splitlines(keepends=True)):
+        if old and new and old != new:
+            parts = _aligned_chunks(_TOKENS.findall(old), _TOKENS.findall(new))
+        else:
+            parts = ((old, new),)
+        for original, replacement in parts:
+            changed = original != replacement
+            if original:
+                before.append((changed, original))
+            if replacement:
+                after.append((changed, replacement))
     return before, after
 
 

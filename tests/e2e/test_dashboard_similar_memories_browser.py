@@ -126,3 +126,33 @@ def test_late_comparison_cannot_follow_history_to_another_scope(dashboard, brows
     pending[0].fulfill(status=200, content_type="text/html", body=delayed.content)
     expect(dialog).not_to_contain_text("Python")
     expect(dialog.get_by_role("button", name="Retry")).not_to_be_visible()
+
+
+@pytest.mark.parametrize(
+    ("separator", "change_arch"),
+    [("\n", False), ("\n", True), (" | ", False)],
+    ids=["release-matrix", "changes-at-both-ends", "single-line"],
+)
+def test_only_changed_versions_and_platforms_are_marked(dashboard, browser_page, separator, change_arch):
+    scope = create_scope(dashboard, "Release matrix")["scope_id"]
+    matrix = separator.join(
+        f"- {component} / {system} / {arch}"
+        for component in ("api", "worker", "cli", "gateway", "scheduler")
+        for system in ("Linux", "macOS")
+        for arch in ("x86_64", "arm64")
+    )
+    before = f"最低 Python 版本为 3.11{separator}{matrix}"
+    after = before.replace("3.11", "3.12")
+    if change_arch:
+        after = after.removesuffix("arm64") + "riscv64"
+    source = _save(dashboard, scope, before)["artifact_id"]
+    _save(dashboard, scope, after)
+    page = browser_page
+    page.goto(f"http://testserver/dashboard/notes?scope={scope}&artifact={source}&revision=1&lang=en")
+    page.get_by_role("button", name="Find similar memories").click()
+    dialog = page.get_by_role("dialog", name="Compare memories")
+    dialog.get_by_role("button", name="Compare", exact=True).click()
+    expect(dialog.locator(".similar-text")).to_have_count(2)
+    assert dialog.locator(".similar-text").all_text_contents() == [before, after]
+    assert dialog.locator("del").all_text_contents() == (["3.11", "arm64"] if change_arch else ["3.11"])
+    assert dialog.locator("ins").all_text_contents() == (["3.12", "riscv64"] if change_arch else ["3.12"])
