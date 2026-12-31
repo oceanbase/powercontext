@@ -994,9 +994,37 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+@router.post("/notes")
+async def change_note_startup(request: Request) -> HTMLResponse:
+    from powercontext.server.dashboard.note_startup import submit_startup
+
+    if not same_origin(request):
+        return HTMLResponse(status_code=403)
+    ctx = initial_context(request, "notes")
+    api = DashboardAPI(request)
+    try:
+        validate_selection("notes", ctx)
+        ctx["startup_expected"] = await submit_startup(api, request)
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=request)
+        ctx["status"] = error.status
+        ctx["startup_error"] = {
+            403: "startup_denied",
+            409: "startup_changed",
+            412: "startup_conflict",
+        }.get(error.status, "startup_write_failed")
+    finally:
+        await api.client.aclose()
+    return await _screen(request, "notes", ctx)
+
+
 @router.get("/{page}")
-async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
-    ctx = initial_context(request, page if page in PAGES else "home")
+async def screen(request: Request, page: str) -> HTMLResponse:
+    return await _screen(request, page, initial_context(request, page if page in PAGES else "home"))
+
+
+async def _screen(request: Request, page: str, ctx: dict[str, Any]) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     api = DashboardAPI(request)
     try:
         validate_selection(page, ctx)
@@ -1016,6 +1044,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
+        if page == "notes":
+            from powercontext.server.dashboard.note_startup import load_startup
+
+            await load_startup(api, ctx)
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 
