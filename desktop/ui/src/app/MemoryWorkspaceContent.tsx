@@ -37,6 +37,7 @@ import {
   ChevronRight,
   CircleCheck,
   Info,
+  LoaderCircle,
   Maximize2,
   Minimize2,
   ListFilter,
@@ -125,6 +126,24 @@ type NativeMemoryItem = {
   state: AtomicMemoryState;
 };
 
+type DetailRead =
+  | { id: string; entry: AtomicMemoryDetail }
+  | { id: string; error: unknown; retrying?: boolean };
+
+// The failures after which the native client keeps an exact target retryable.
+const transientReadErrors = new Set([
+  "network",
+  "timeout",
+  "server",
+  "busy",
+  "authentication_unavailable",
+  "runtime_not_ready",
+]);
+
+function isTransientReadError(error: unknown) {
+  return transientReadErrors.has(connectionErrorCode(error) ?? "");
+}
+
 type ForgetFeedback = { unknown?: boolean; error?: unknown };
 
 type EditingTarget =
@@ -187,6 +206,10 @@ const copy = {
     loadingMore: "正在加载更多记忆…",
     loaded: (count: number) => `已加载 ${count} 条记忆`,
     retry: "重试",
+    retrying: "正在重试…",
+    revisionUnavailable: (revision: number) => `版本 ${revision} 已不可用`,
+    revisionUnavailableDetail:
+      "没有改为打开其他版本。请重新搜索以查找当前版本。",
     restartInventory: "从第一页重新读取",
     inventoryUnavailable: "此连接未提供记忆列表",
     savedHere: (count: number) => `本次录入 ${count} 条记忆`,
@@ -298,6 +321,11 @@ const copy = {
     loaded: (count: number) =>
       count === 1 ? "1 memory loaded" : `${count} memories loaded`,
     retry: "Retry",
+    retrying: "Retrying…",
+    revisionUnavailable: (revision: number) =>
+      `Revision ${revision} is no longer available`,
+    revisionUnavailableDetail:
+      "No other revision was opened in its place. Search again to find the current one.",
     restartInventory: "Start from the first page",
     inventoryUnavailable: "Memory browsing is unavailable for this connection",
     savedHere: (count: number) =>
@@ -476,6 +504,56 @@ function MemoryCopyAction({
         {status === "failed" && failure}
       </span>
     </div>
+  );
+}
+
+function ReadRetryButton({
+  language,
+  retrying,
+  blocked,
+  onRetry,
+  returnFocus,
+}: {
+  language: Language;
+  retrying: boolean;
+  blocked: boolean;
+  onRetry: () => void;
+  returnFocus: () => void;
+}) {
+  const t = copy[language];
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef(returnFocus);
+  returnFocusRef.current = returnFocus;
+  // The result replaces this button. If it still has focus, keep keyboard users
+  // in the same region instead of sending them back to the start of the window.
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    return () => {
+      if (button && document.activeElement === button) returnFocusRef.current();
+    };
+  }, []);
+
+  return (
+    // A disabled button would lose focus while the read is pending.
+    <Button
+      ref={buttonRef}
+      type="button"
+      size="sm"
+      variant="outline"
+      className="aria-disabled:opacity-60"
+      aria-disabled={blocked}
+      onClick={() => {
+        if (!blocked) onRetry();
+      }}
+    >
+      {retrying && (
+        <LoaderCircle
+          aria-hidden="true"
+          className="motion-safe:animate-spin motion-reduce:animate-none"
+        />
+      )}
+      {retrying ? t.retrying : t.retry}
+    </Button>
   );
 }
 
@@ -1072,6 +1150,7 @@ export function MemoryWorkspaceContent({
   // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
   const [searchRetry, setSearchRetry] = useState(0);
+  const [detailRetry, setDetailRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const searchVersion = useRef(0);
@@ -1143,10 +1222,9 @@ export function MemoryWorkspaceContent({
     term: string;
     items: NativeMemoryItem[];
     error?: unknown;
+    retrying?: boolean;
   }>();
-  const [detail, setDetail] = useState<
-    { id: string; entry: AtomicMemoryDetail } | { id: string; error: unknown }
-  >();
+  const [detail, setDetail] = useState<DetailRead>();
   const [savedItems, setSavedItems] = useState<NativeMemoryItem[]>([]);
   const [savedSelection, setSavedSelection] = useState<NativeMemoryItem>();
   const [saving, setSaving] = useState(false);
@@ -1468,6 +1546,18 @@ export function MemoryWorkspaceContent({
     canRead && selectedReference && detail?.id === selectedId
       ? detail
       : undefined;
+  const revisionMissing =
+    !!currentDetail &&
+    "error" in currentDetail &&
+    connectionErrorCode(currentDetail.error) === "not_found";
+  // Native runs one search or revision read at a time and cancels the earlier
+  // one, so a retry must not start while the other read is pending.
+  const readPending =
+    !!search?.retrying ||
+    (canRead &&
+      !!selectedReference &&
+      (!currentDetail ||
+        ("error" in currentDetail && !!currentDetail.retrying)));
   const detailOpen = !!selected;
   const standaloneDetails = detailOpen && (compactLayout || detailsExpanded);
   const splitScroll = detailsExpanded && !compactLayout;
@@ -1530,7 +1620,12 @@ export function MemoryWorkspaceContent({
       setDetail({ id: selectedId, entry: preloaded });
       return;
     }
-    setDetail(undefined);
+    // Keep the failed read on screen while the same revision is retried.
+    setDetail((failed) =>
+      failed?.id === selectedId && "error" in failed && failed.retrying
+        ? failed
+        : undefined,
+    );
     let current = true;
     const access = readAccessVersion.current;
     void desktopApi
@@ -1559,6 +1654,7 @@ export function MemoryWorkspaceContent({
     };
   }, [
     canRead,
+    detailRetry,
     generation,
     refreshAfterReadFailure,
     selectedArtifact,
@@ -1566,6 +1662,20 @@ export function MemoryWorkspaceContent({
     selectedId,
     selectedRevision,
   ]);
+
+  // Retries rerun the original read, which already ignores superseded results.
+  // The failure stays visible until the new result replaces it.
+  function retrySearch() {
+    setSearch((failed) => failed && { ...failed, retrying: true });
+    setSearchRetry((attempt) => attempt + 1);
+  }
+
+  function retryDetail() {
+    setDetail((failed) =>
+      failed && "error" in failed ? { ...failed, retrying: true } : failed,
+    );
+    setDetailRetry((attempt) => attempt + 1);
+  }
 
   useEffect(() => {
     if (selectedId && !selected) {
@@ -2257,6 +2367,7 @@ export function MemoryWorkspaceContent({
           ref={listRef}
           className="memory-list"
           aria-label={t.title}
+          tabIndex={-1}
           inert={standaloneDetails}
         >
           {readAccessError != null ? (
@@ -2304,7 +2415,24 @@ export function MemoryWorkspaceContent({
             searchTerm &&
             search?.term === searchTerm &&
             search.error ? (
-            <ErrorFeedback error={search.error} language={language} />
+            <ErrorFeedback
+              error={search.error}
+              language={language}
+              action={
+                canSearch &&
+                isTransientReadError(search.error) && (
+                  <ReadRetryButton
+                    language={language}
+                    retrying={!!search.retrying}
+                    blocked={readPending}
+                    onRetry={retrySearch}
+                    returnFocus={() =>
+                      listRef.current?.focus({ preventScroll: true })
+                    }
+                  />
+                )
+              }
+            />
           ) : native &&
             searchTerm &&
             canSearch &&
@@ -2549,7 +2677,31 @@ export function MemoryWorkspaceContent({
                       <ErrorFeedback
                         error={currentDetail.error}
                         language={language}
-                      />
+                        title={
+                          revisionMissing && selectedRevision !== undefined
+                            ? t.revisionUnavailable(selectedRevision)
+                            : undefined
+                        }
+                        action={
+                          isTransientReadError(currentDetail.error) && (
+                            <ReadRetryButton
+                              language={language}
+                              retrying={!!currentDetail.retrying}
+                              blocked={readPending}
+                              onRetry={retryDetail}
+                              returnFocus={() =>
+                                (
+                                  detailHeadingRef.current ?? headingRef.current
+                                )?.focus({ preventScroll: true })
+                              }
+                            />
+                          )
+                        }
+                      >
+                        {revisionMissing && (
+                          <p>{t.revisionUnavailableDetail}</p>
+                        )}
+                      </ErrorFeedback>
                     ) : native ? (
                       <PageFeedback compact kind="loading" title={t.reading} />
                     ) : (

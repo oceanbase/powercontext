@@ -2171,11 +2171,13 @@ dd {
 .memory-detail-actions {
   flex: none;
 }
+.memory-list:focus-visible,
 .memory-detail-heading h3:focus-visible,
 .memory-detail [tabindex="0"]:focus-visible {
   outline: var(--pc-borders-focus-width) solid var(--accent);
   outline-offset: var(--pc-borders-focus-offset);
 }
+.memory-list:focus-visible,
 .memory-detail [tabindex="0"]:focus-visible {
   outline-offset: calc(-1 * var(--pc-borders-focus-width));
 }
