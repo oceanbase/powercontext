@@ -19,7 +19,7 @@ use pc_gateway_protocol::{GrokToolNames, StreamProjection};
 use pc_gateway_types::TransportFailure;
 use std::io::{BufReader, Seek, Write};
 use std::sync::Arc;
-use tempfile::{spooled_tempfile, SpooledData, SpooledTempFile};
+use tempfile::tempfile;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 /// Request, response and background reservations use the same nonblocking KiB pool.
@@ -102,6 +102,25 @@ impl Budget {
         }
     }
 
+    /// Keep a small KiB slack when the shared pool has ample headroom so per-delta
+    /// framing does not ping-pong the global semaphore on every SSE token. Under
+    /// tight budgets (< 64 KiB free) release excess permits immediately.
+    fn release_excess_slack(&mut self, bytes: usize, slack_kib: usize) {
+        if let Some(held) = self.permits.as_mut() {
+            let target = bytes.div_ceil(1024);
+            let slack = if held.semaphore().available_permits() >= 64 {
+                slack_kib
+            } else {
+                0
+            };
+            let ceiling = target.saturating_add(slack);
+            if held.num_permits() > ceiling {
+                let extra = held.num_permits() - target;
+                drop(held.split(extra));
+            }
+        }
+    }
+
     pub fn body(mut self, data: Vec<u8>) -> Bytes {
         self.release_excess(data.capacity());
         match self.permits {
@@ -136,9 +155,71 @@ enum Field {
 
 #[derive(Default)]
 struct Line {
-    prefix: Vec<u8>,
+    prefix: [u8; 8],
+    prefix_len: u8,
     field: Field,
     skip_space: bool,
+}
+
+impl Line {
+    fn prefix(&self) -> &[u8] {
+        &self.prefix[..self.prefix_len as usize]
+    }
+
+    fn push_prefix(&mut self, byte: u8) {
+        let len = self.prefix_len as usize;
+        if len < self.prefix.len() {
+            self.prefix[len] = byte;
+            self.prefix_len += 1;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.prefix_len = 0;
+        self.field = Field::Prefix;
+        self.skip_space = false;
+    }
+}
+
+/// Reusable single-event buffer: keeps one in-memory `Vec<u8>` across SSE events
+/// and spills to an unnamed temporary file only when the shared memory budget cannot
+/// hold a large event.
+enum EventBuffer {
+    InMemory(Vec<u8>),
+    OnDisk(std::fs::File),
+}
+
+const MAX_RETAINED_EVENT_CAPACITY: usize = 64 * 1024;
+const EVENT_STREAM_SLACK_KIB: usize = 8;
+
+impl EventBuffer {
+    fn new() -> Self {
+        Self::InMemory(Vec::new())
+    }
+
+    fn is_on_disk(&self) -> bool {
+        matches!(self, Self::OnDisk(_))
+    }
+
+    fn spill(&mut self) -> std::io::Result<()> {
+        let Self::InMemory(buf) = self else {
+            return Ok(());
+        };
+        let mut file = tempfile()?;
+        file.write_all(buf)?;
+        *self = Self::OnDisk(file);
+        Ok(())
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::InMemory(buf) => {
+                buf.extend_from_slice(data);
+                Ok(())
+            }
+            Self::OnDisk(file) => file.write_all(data),
+        }
+    }
 }
 
 /// Only Grok Responses with namespaced tools require event-level rewriting.
@@ -269,7 +350,7 @@ pub fn buffered_sse_ended(body: &[u8], expected: u64) -> bool {
 pub(crate) struct EventStream {
     pub projection: StreamProjection,
     budget: Budget,
-    data: SpooledTempFile,
+    data: EventBuffer,
     bytes: usize,
     name: Vec<u8>,
     has_data: bool,
@@ -321,7 +402,7 @@ impl EventStream {
         Self {
             projection: StreamProjection::default(),
             budget,
-            data: spooled_tempfile(usize::MAX),
+            data: EventBuffer::new(),
             bytes: 0,
             name: Vec::new(),
             has_data: false,
@@ -358,10 +439,10 @@ impl EventStream {
             part = &part[..part.len() - 1];
         }
         if matches!(self.line.field, Field::Prefix) {
-            let prefix = &mut self.line.prefix;
             while let Some((&byte, rest)) = part.split_first() {
                 part = rest;
-                if byte == b':' || prefix.len() >= 8 {
+                if byte == b':' || self.line.prefix_len as usize >= self.line.prefix.len() {
+                    let prefix = self.line.prefix();
                     let field = if self.first_line {
                         prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix)
                     } else {
@@ -384,7 +465,7 @@ impl EventStream {
                     self.line.skip_space = true;
                     break;
                 }
-                prefix.push(byte);
+                self.line.push_prefix(byte);
             }
         }
         if !part.is_empty() && std::mem::take(&mut self.line.skip_space) {
@@ -399,8 +480,9 @@ impl EventStream {
         }
         if end {
             self.first_line = false;
-            let line = std::mem::take(&mut self.line);
-            return matches!(line.field, Field::Prefix) && line.prefix.is_empty();
+            let is_blank = matches!(self.line.field, Field::Prefix) && self.line.prefix_len == 0;
+            self.line.reset();
+            return is_blank;
         }
         false
     }
@@ -415,10 +497,10 @@ impl EventStream {
             .retained_bytes()
             .saturating_mul(4)
             .saturating_add(self.bytes.saturating_mul(8));
-        if (!self.data.is_rolled()
+        if (!self.data.is_on_disk()
             && !self.budget.reserve(required)
             && self.bytes > 128
-            && self.data.roll().is_err())
+            && self.data.spill().is_err())
             || self.data.write_all(data).is_err()
         {
             self.projection.invalidate();
@@ -430,11 +512,10 @@ impl EventStream {
     fn dispatch<T>(&mut self, on_event: impl FnOnce(&str, Option<&[u8]>) -> T) -> T {
         let result;
         if self.has_data {
-            let event = std::mem::replace(&mut self.data, spooled_tempfile(usize::MAX));
             let name = std::str::from_utf8(&self.name).unwrap_or("");
-            match event.into_inner() {
-                SpooledData::InMemory(bytes) => {
-                    let bytes = bytes.get_ref().as_slice();
+            match &mut self.data {
+                EventBuffer::InMemory(buf) => {
+                    let bytes = buf.as_slice();
                     let required = self
                         .projection
                         .retained_bytes()
@@ -448,8 +529,17 @@ impl EventStream {
                         result = on_event(name, Some(bytes));
                         self.projection.event(name, bytes);
                     }
+                    buf.clear();
+                    if buf.capacity() > MAX_RETAINED_EVENT_CAPACITY {
+                        buf.shrink_to(MAX_RETAINED_EVENT_CAPACITY);
+                    }
                 }
-                SpooledData::OnDisk(mut file) => {
+                EventBuffer::OnDisk(_) => {
+                    let EventBuffer::OnDisk(mut file) =
+                        std::mem::replace(&mut self.data, EventBuffer::new())
+                    else {
+                        unreachable!()
+                    };
                     result = on_event(name, None);
                     if file.rewind().is_ok() {
                         self.projection.metadata_only(name, BufReader::new(file));
@@ -460,8 +550,10 @@ impl EventStream {
             }
             self.bytes = 0;
             self.has_data = false;
-            self.budget
-                .release_excess(self.projection.retained_bytes().saturating_mul(4));
+            self.budget.release_excess_slack(
+                self.projection.retained_bytes().saturating_mul(4),
+                EVENT_STREAM_SLACK_KIB,
+            );
         } else {
             result = on_event("", Some(&[]));
         }
@@ -868,5 +960,49 @@ mod tests {
                 assert!(events.into_body().is_none());
             }
         }
+    }
+
+    #[test]
+    fn event_stream_reuses_buffer_handles_long_prefixes_and_releases_permits() {
+        let pool = Arc::new(Semaphore::new(1024));
+        {
+            let mut events = EventStream::new(Budget::new(Some(pool.clone())));
+            // Prefix longer than 8 bytes is ignored cleanly with stack prefix buffer.
+            events.push(b"x-very-long-ignored-field: 123\r\n");
+            events.push(b"data: {\"id\":\"cmpl\",\"service_tier\":\"default\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"a\"}}]}\n\n");
+            // Huge event (> 64 KiB) grows buffer then shrinks capacity cleanly on dispatch.
+            let big = format!(
+                "data: {{\"id\":\"cmpl\",\"service_tier\":\"default\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n",
+                "z".repeat(70_000)
+            );
+            events.push(big.as_bytes());
+            events.push(b"data: {\"id\":\"cmpl\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+            let body = events.into_body().unwrap();
+            let parsed: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                parsed["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                70_001
+            );
+            drop(body);
+        }
+        assert_eq!(pool.available_permits(), 1024);
+
+        // Disk spill followed by subsequent event when permits recover.
+        let tight = Arc::new(Semaphore::new(0));
+        let mut spilled = EventStream::new(Budget::new(Some(tight.clone())));
+        let large = format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n",
+            "y".repeat(512)
+        );
+        spilled.push(large.as_bytes());
+        tight.add_permits(64);
+        spilled.push(b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":9}}\n\ndata: [DONE]\n\n");
+        assert!(spilled.projection.completed());
+        assert_eq!(spilled.projection.usage().unwrap()["total_tokens"], 9);
+        assert!(spilled.into_body().is_none());
+        assert_eq!(tight.available_permits(), 64);
     }
 }

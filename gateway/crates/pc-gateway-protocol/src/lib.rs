@@ -35,7 +35,7 @@ mod turn;
 pub mod turn_message;
 
 pub use canonical::*;
-pub use content::{first_model_content_offset, OutputProtocol};
+pub use content::{first_model_content_offset, OutputProtocol, SseContentLocator};
 pub use copilot::chat_response as copilot_chat_response;
 pub use gemini::codeassist_chat_response;
 pub use grok::GrokToolNames;
