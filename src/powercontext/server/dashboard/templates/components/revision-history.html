@@ -61,6 +61,10 @@ limitations under the License.
             {% if item.revision != history.selected %}
               <a class="btn btn-sm" hx-swap="outerHTML show:none" href="{{ link(none, compare=item.revision) }}">{{ t.revision_compare }}</a>
             {% endif %}
+            {% if history.family == "skill" %}
+              <button type="button" class="btn btn-sm" data-skill-package-preview data-scope="{{ scope }}" data-artifact="{{ history.artifact_id }}" data-revision="{{ item.revision }}">{{ t.skill_package_preview_files }}</button>
+              <a class="btn btn-sm" hx-boost="false" data-skill-package-download data-scope="{{ scope }}" data-artifact="{{ history.artifact_id }}" data-revision="{{ item.revision }}" href="/dashboard/skill-package/download?{{ {'scope': scope, 'artifact': history.artifact_id, 'revision': item.revision, 'lang': language}|urlencode }}">{{ t.skill_package_download_zip }}</a>
+            {% endif %}
           </div>
         </div>
       </div>

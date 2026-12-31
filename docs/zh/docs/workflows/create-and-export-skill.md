@@ -117,6 +117,15 @@ powercontext skill export \
 
 Codex 会自动检测导出的代码库级 Skill。如果没有出现，再重启 Codex。
 
+## 在 Dashboard 中预览并下载指定 Skill 版本
+
+启用 Dashboard 后，打开 Skill 详情页（`/dashboard/skill`）或展开其**版本历史**，即可在安装或导出前检查精确版本的包清单：
+
+- **仅元数据预览**：显示精确 `revision` 版本号、文件数、压缩包大小（`archive_size`）、解压总大小，以及按目录分组的相对路径，并标明每个文件的大小、`executable` 可执行标志和类型标签（`SKILL.md` 为**指令**、`references/...` 为**参考资料**、`scripts/...` 为**脚本**）。预览不会执行脚本或安装文件。
+- **精确版本绑定**：在**版本历史**或 URL 中切换版本时，清单读取和下载请求均严格绑定当前 Scope、Skill ID 与精确版本号。晚到的旧请求响应不会覆盖新选择，切换 Scope 会立即清空旧的技能包状态。
+- **校验后下载 ZIP**：通过已登录的 Dashboard 会话复用现有受权接口 `/v1/skill/package/manifest` 和 `/v1/skill/package/download`，凭据不进入页面脚本。在保存 `<skill-name>-r<revision>.zip` 前，Dashboard 会校验解码后的字节数等于 `archive_size` 且 SHA-256 摘要等于 `archive_digest`；任意不匹配都会阻止下载并提示错误。
+- **仅指令版本与错误状态**：仅包含指令的版本仍可完整阅读，并明确提示没有可下载的标准技能包。无权访问（`401`/`403`）、版本不可用（`404`）以及传输或校验失败会明确区分，并支持在失败后重新加载。
+
 ## 根据 usage 演进 Skill
 
 使用 `usage` origin，并提供精确 current Skill Revision 和记录实际使用结果的 Source：

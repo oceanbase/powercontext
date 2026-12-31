@@ -400,6 +400,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "profile_pager": None,
         "profile_html": "",
         "history": None,
+        "skill_package": None,
         "prompt_key": None,
         "prompt_opened": None,
         "profile_prompt_can_admin": False,
@@ -581,6 +582,20 @@ def validate_download(request: Request, scope: str, artifact: str) -> None:
         or len(query) != len(query.multi_items())
     ):
         raise ReadError(422, "invalid_request")
+
+
+@router.get("/skill-package/manifest")
+async def skill_package_manifest(request: Request) -> JSONResponse:
+    from powercontext.server.dashboard.skill_package import skill_package_manifest_response
+
+    return await skill_package_manifest_response(request)
+
+
+@router.get("/skill-package/download")
+async def skill_package_download(request: Request) -> Response:
+    from powercontext.server.dashboard.skill_package import skill_package_download_response
+
+    return await skill_package_download_response(request)
 
 
 @router.get("/handoff-download")

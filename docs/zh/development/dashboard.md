@@ -353,7 +353,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 | 记忆目录与正文 | `POST /v1/atomic-memory/list`、`POST /v1/memory/search`、Atomic Memory 精确版本与状态读取 | 保留独立制品身份、生命周期筛选、搜索模式与命中依据；最多 50 条匹配结果 |
 | 交接目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/handoff` 及精确版本读取 | 保留游标；列表顺序不解释为时间顺序 |
 | 经验目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/experience`、`POST /v1/experience/get`、`POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard 提供分页浏览与 Family 相关性搜索；搜索只覆盖 approved 且 active 的当前版本，最多返回 200 条，达到上限时提示缩小查询 |
-| 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份 |
+| 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get`、`POST /v1/skill/package/manifest`、`POST /v1/skill/package/download` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份，并将技能包清单预览和校验下载绑定到精确版本 |
 | 原始材料 | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | 验证材料与记录的关联；当前可读取正文的来源类型为 `content` |
 | 用量 | `POST /v1/stats` | 以 `exact` 读取当前范围，使用服务端周期与统计口径 |
 
@@ -366,6 +366,14 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 经验与技能页面提供“生成经验”和“生成 Skill”入口。用户选择当前 Scope 的精确依据，提交当前页勾选项。经验支持资料、有效记忆版本和正式经验；Skill 支持资料或正式经验，按选择匹配来源类型。补充说明仅作为候选元数据保存。
 
 Dashboard 使用当前凭据调用已有 Generate 接口，并要求请求同源。生成后不会自动审核：待审核候选进入审核收件箱，未生成候选时明确提示。等待上限为 120 秒，不自动重试。直接 Generate 不会创建 Dream 执行记录。
+
+### 技能包文件预览与校验下载
+
+Skill 详情页及其**版本历史**支持预览标准技能包的文件元数据，并按精确版本下载经过校验的 ZIP 压缩包。`/dashboard/skill-package/manifest` 与 `/dashboard/skill-package/download` 通过已登录的 Dashboard 会话复用现有受权接口 `POST /v1/skill/package/manifest` 与 `POST /v1/skill/package/download`，凭据保存在 HttpOnly Cookie 中，不进入页面脚本，并完整保留既有权限检查。
+
+对于包含标准技能包的版本，面板显示精确版本号、文件数、`archive_size`、解压总大小，以及按目录分组的 UTF-8 相对路径，并展示每个文件的大小、`executable` 可执行标志和类型标签（**指令**、**参考资料**、**脚本**或**附加文件**）。预览不会读取脚本正文、执行脚本、安装文件或创建公开分享链接。
+
+切换版本会更新绑定的 Scope、Skill ID 和精确版本号，并中止在途请求，确保晚到的旧响应不会覆盖新选择。切换 Scope 或失去访问权限时会立即清空旧的技能包数据。在保存 `<skill-name>-r<revision>.zip` 前，Dashboard 路由与浏览器脚本均会校验解码后的字节数等于 `archive_size` 且 SHA-256 摘要等于 `archive_digest`；任意不匹配都会阻止下载并显示错误。仅指令版本保持指令可读且不提供 ZIP 下载，同时明确区分无权访问（`401`/`403`）、版本不可用（`404`）、传输失败与校验失败，并提供重新加载入口。
 
 ### 来源消费状态
 

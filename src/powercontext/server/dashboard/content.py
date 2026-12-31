@@ -158,6 +158,10 @@ async def load_record(api: DashboardAPI, request: Request, ctx: dict[str, Any], 
     ctx["source_record"] = record
     ctx["related_sources"] = [source for source in record["sources"] if source["source_type"] == "content"]
     if include_history:
+        if family == "skill":
+            from powercontext.server.dashboard.skill_package import load_skill_package_preview
+
+            ctx["skill_package"] = await load_skill_package_preview(api, scope, record)
         ctx["history"] = await load_history(
             api,
             request,

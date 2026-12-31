@@ -119,6 +119,15 @@ existing destination. The managed Skill Revision remains authoritative; the dire
 
 Codex detects the exported repository-local Skill automatically. If it does not appear, restart Codex.
 
+## Preview and download a Skill revision in the Dashboard
+
+When the Dashboard is enabled, open a Skill detail page (`/dashboard/skill`) or expand its **Revision history** to inspect the exact package manifest before installing or exporting:
+
+- **Metadata-only preview**: displays the exact `revision` number, file count, archive size (`archive_size`), total unpacked size, and directory-grouped relative paths with each file's size, `executable` flag, and category badge (**Instructions** for `SKILL.md`, **Reference** for `references/...`, and **Script** for `scripts/...`). Previewing never executes scripts or installs files.
+- **Exact revision binding**: switching revisions in **Revision history** or via the URL binds both manifest and download requests to the selected Scope, Skill ID, and exact revision. Stale responses from earlier selections are ignored, and changing Scope clears previous package state.
+- **Verified ZIP download**: reuses the signed-in Dashboard session to call the existing authorized `/v1/skill/package/manifest` and `/v1/skill/package/download` endpoints without exposing credentials to page scripts. Before saving `<skill-name>-r<revision>.zip`, the Dashboard verifies that the decoded byte count equals `archive_size` and the SHA-256 digest equals `archive_digest`; any mismatch blocks the download and surfaces an error.
+- **Instruction-only and error states**: instruction-only revisions remain readable and explicitly note that no downloadable standard package exists. Denied access (`401`/`403`), unavailable revisions (`404`), and transfer or integrity failures are distinguished clearly and allow reloading after failure.
+
 ## Evolve a Skill from usage
 
 Use the `usage` origin with the exact current Skill Revision and Sources that record how it performed:
