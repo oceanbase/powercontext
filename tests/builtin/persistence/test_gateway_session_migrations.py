@@ -15,6 +15,7 @@
 """Managed Gateway replay storage across registered Server source paths."""
 
 import asyncio
+import json
 import sqlite3
 from contextlib import closing
 
@@ -75,3 +76,28 @@ def test_opt_in_replay_upgrade(tmp_path, release, vectors):
             check_server_layout(connection)
     finally:
         engine.dispose()
+
+
+def test_provision_replay_preserves_released_gateway_sessions(tmp_path):
+    settings, _, ordinary = _source(tmp_path)
+    _apply(ordinary)
+    source = ordinary.bundle.snapshot_directory / "schemas/sqlite-v1_6_5.json"
+    with closing(sqlite3.connect(ordinary.database)) as connection:
+        for statement in json.loads(source.read_text())["gateway_state"]:
+            connection.execute(statement)
+        connection.execute(
+            "INSERT INTO pc_gateway_conversations "
+            "(handle,session_key,establishment_reference,compatibility,lifecycle,expires_at,updated_at,"
+            "execution_state,process_generation,version) VALUES ('session','key','first','chat',"
+            "'active',2000,1000,'idle','process',4)"
+        )
+        connection.commit()
+
+    runner = deployment_runner(settings, bundle="gateway-state")
+    assert _apply(runner).changed
+    assert runner.verify().state == "ready"
+    assert not _apply(runner).changed
+    with closing(sqlite3.connect(ordinary.database)) as connection:
+        assert connection.execute(
+            "SELECT handle, version, snapshot_revision FROM pc_gateway_conversations"
+        ).fetchall() == [("session", 4, 0)]

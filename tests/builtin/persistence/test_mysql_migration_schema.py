@@ -116,6 +116,18 @@ def test_replay_recovery_requires_active_intent_and_exact_ddl_prefix(server_sche
     assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == (index,)
 
 
+def test_released_gateway_can_upgrade_to_replay(server_schema: MySQLSchema) -> None:
+    source = server_schema.bundle.snapshot_directory / "schemas/mysql-v1_6_5.json"
+    admission, conversations = json.loads(source.read_text())["revisions"]["v1_6_5"]["gateway_state"]
+    database = _ReflectedDatabase({"pc_gateway_epoch_admission": admission, "pc_gateway_conversations": conversations})
+    pending = server_schema.replay_recovery(_inventory(database), active=False).pending_statements
+    assert pending[0].startswith("ALTER TABLE pc_gateway_conversations ADD COLUMN snapshot_revision ")
+    database.tables["pc_gateway_conversations"] = conversations.replace(
+        "PRIMARY KEY (handle)", "snapshot_revision BIGINT NOT NULL DEFAULT '0', PRIMARY KEY (handle)"
+    )
+    assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == pending[1:]
+
+
 def test_server_schema_accepts_compatible_extensions_without_changing_evidence(server_schema: MySQLSchema) -> None:
     revision = server_schema.bundle.revisions[0]
     inventory = server_schema.required(revision)

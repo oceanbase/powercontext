@@ -301,6 +301,13 @@ class MySQLSchema:
         expected = _empty_inventory()
         if observed == expected:
             return MySQLRecovery(revision, statements)
+        source = self.bundle.snapshot_directory / entry["source_schema"]
+        released = json.loads(source.read_text(encoding="utf-8"))["revisions"]["v1_6_5"]["gateway_state"]
+        legacy = _empty_inventory()
+        legacy["tables"] = dict(_parse_table(sql) for sql in released)
+        if _matches(observed, legacy):
+            # Adding the snapshot column reaches the indexed conversation layout.
+            return MySQLRecovery(revision, (entry["alter"], *statements[3:]))
         for position, change in enumerate(changes, 1):
             expected["tables"].update(change)
             if _matches(observed, expected):
