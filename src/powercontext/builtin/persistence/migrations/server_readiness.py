@@ -25,8 +25,35 @@ from pathlib import Path
 from sqlalchemy import inspect
 from sqlalchemy.engine import make_url
 
-from .bundle import sqlite_inventory
+from .bundle import SQLiteBundleChecks, sqlite_inventory
 from .models import MigrationError, digest
+
+
+@dataclass
+class WorkerSQLiteChecks:
+    """One worker's non-vector layout inputs. Never retain a connection or a validation result."""
+
+    target: tuple[object, ...] | None = None
+    base: SQLiteBundleChecks | None = None
+    bridge: SQLiteBundleChecks | None = None
+
+    def match(self, connection, profile, gateway_state: bool) -> SQLiteBundleChecks | None:
+        target = _connection_target(connection)
+        if (
+            target is not None
+            and target == self.target
+            and profile is None
+            and self.base is not None
+            and self.base.gateway_state == gateway_state
+            and self.base.installation_unchanged(self.bridge)
+        ):
+            return self.base
+        self.target = target
+        self.base = self.bridge = None
+        return None
+
+
+worker_sqlite_checks: ContextVar[WorkerSQLiteChecks | None] = ContextVar("worker_sqlite_checks", default=None)
 
 
 @dataclass
@@ -122,9 +149,13 @@ def startup_data_validated(connection, *, embedding_profile, revision=None) -> b
 def check_server_schema(
     connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False, _bundle=None
 ):
-    bundle = check_server_layout(connection) if _bundle is None else _bundle
-    if _startup and connection.dialect.name == "sqlite":
-        _check_sqlite_startup_history(connection, bundle)
+    sqlite_startup = _startup and connection.dialect.name == "sqlite"
+    checks = None
+    if sqlite_startup and _spawned_worker and not _archive_recovery and _bundle is None:
+        checks = worker_sqlite_checks.get()
+    bundle = check_server_layout(connection, _checks=checks) if _bundle is None else _bundle
+    if sqlite_startup:
+        _check_sqlite_startup_history(connection, bundle, checks)
     pending_restore = connection.exec_driver_sql(
         "SELECT 1 FROM pc_portable_restore_receipts WHERE projections_ready = false LIMIT 1"
     ).first()
@@ -150,53 +181,68 @@ def check_server_schema(
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
-def check_server_layout(connection):
+def check_server_layout(connection, *, _checks: WorkerSQLiteChecks | None = None):
     """Validate the exact managed layout before a registered domain repair."""
     from .deployment import server_bundle
     from .mysql_schema import MySQLSchema, mysql_inventory
     from .vector_profile import load_sqlite_vector_extension, read_embedding_profile
 
-    bundle = server_bundle(
-        embedding_profile=read_embedding_profile(connection),
-        gateway_state=inspect(connection).has_table("pc_gateway_conversations"),
-    )
-    if connection.dialect.name == "sqlite" and bundle.vector_profile is not None:
-        load_sqlite_vector_extension(connection)
-    revisions = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all()
-    if revisions != [bundle.head]:
-        raise MigrationError("migration_required", "The full Server revision chain is incomplete.")
+    profile = read_embedding_profile(connection)
+    gateway_state = inspect(connection).has_table("pc_gateway_conversations")
     if connection.dialect.name == "sqlite":
-        inventory = sqlite_inventory(connection)
-        for name in bundle.retained_objects:
-            objects = [row for row in inventory if row[1] == name or row[2] == name]
-            if objects and digest(objects) not in bundle.retained_fingerprints[name]:
-                raise MigrationError("incompatible_schema", "A retained migration object has changed.")
-        try:
-            bundle.verify(
-                bundle.head,
-                digest(
-                    sqlite_inventory(connection, exclude=frozenset({"pc_schema_revision", *bundle.retained_objects}))
-                ),
-            )
-        except MigrationError as error:
-            if error.code != "incompatible_schema":
-                raise
-            from .sqlite_compatibility import verify
-
-            verify(connection, bundle, bundle.head)
-        if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
-            raise MigrationError("verification_failed", "A live foreign key is invalid.")
-    else:
-        inventory = mysql_inventory(connection)
-        embedded_code = connection.engine.url.drivername == "mysql+aseekdb" and any(
-            name.startswith("pc_code_") for name in inventory["tables"]
-        )
-        schema = MySQLSchema(bundle, embedded_code=embedded_code)
-        schema.verify(inventory, bundle.head)
+        cached = _checks.match(connection, profile, gateway_state) if _checks is not None else None
+        layout = cached or server_bundle(embedding_profile=profile, gateway_state=gateway_state)
+        if layout.vector_profile is not None:
+            load_sqlite_vector_extension(connection)
+        _require_server_revision(connection, layout.head)
+        return _check_sqlite_layout(connection, layout, _checks)
+    bundle = server_bundle(embedding_profile=profile, gateway_state=gateway_state)
+    _require_server_revision(connection, bundle.head)
+    inventory = mysql_inventory(connection)
+    embedded_code = connection.engine.url.drivername == "mysql+aseekdb" and any(
+        name.startswith("pc_code_") for name in inventory["tables"]
+    )
+    schema = MySQLSchema(bundle, embedded_code=embedded_code)
+    schema.verify(inventory, bundle.head)
     return bundle
 
 
-def _check_sqlite_startup_history(connection, bundle):
+def _require_server_revision(connection, head):
+    revisions = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all()
+    if revisions != [head]:
+        raise MigrationError("migration_required", "The full Server revision chain is incomplete.")
+
+
+def _check_sqlite_layout(connection, bundle, checks):
+    inventory = sqlite_inventory(connection)
+    for name in bundle.retained_objects:
+        objects = [row for row in inventory if row[1] == name or row[2] == name]
+        if objects and digest(objects) not in bundle.retained_fingerprints[name]:
+            raise MigrationError("incompatible_schema", "A retained migration object has changed.")
+    try:
+        bundle.verify(
+            bundle.head,
+            digest(sqlite_inventory(connection, exclude=frozenset({"pc_schema_revision", *bundle.retained_objects}))),
+        )
+    except MigrationError as error:
+        if error.code != "incompatible_schema":
+            raise
+        from .sqlite_compatibility import verify
+
+        # Compatibility replay needs the executable snapshot, never cached metadata.
+        if isinstance(bundle, SQLiteBundleChecks):
+            checks.base = checks.bridge = None
+            return check_server_layout(connection)
+        verify(connection, bundle, bundle.head)
+    else:
+        if checks is not None and checks.target is not None and bundle.vector_profile is None and checks.base is None:
+            checks.base = bundle.sqlite_checks()
+    if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
+        raise MigrationError("verification_failed", "A live foreign key is invalid.")
+    return bundle
+
+
+def _check_sqlite_startup_history(connection, bundle, checks: WorkerSQLiteChecks | None = None):
     """Honor observable local history without requiring an external journal to exist."""
     from .connections import BackendIdentity
     from .deployment import server_bundle
@@ -215,10 +261,14 @@ def _check_sqlite_startup_history(connection, bundle):
         if evidence["state"] != "complete":
             raise MigrationError("recovery_required", "Complete the recorded full Server maintenance before startup.")
         profile = bundle.vector_profile.profile if bundle.vector_profile is not None else None
-        bundle = MigrationSources(
-            bundle,
-            (server_bundle(embedding_profile=profile, source_release="1.4.0", gateway_state=bundle.gateway_state),),
-        ).from_evidence(evidence)
+        bridge = checks.bridge if checks is not None else None
+        if bridge is None:
+            bridge = server_bundle(
+                embedding_profile=profile, source_release="1.4.0", gateway_state=bundle.gateway_state
+            )
+            if checks is not None and checks.base is not None:
+                checks.bridge = bridge.sqlite_checks()
+        bundle = MigrationSources(bundle, (bridge,)).from_evidence(evidence)
         from .vector_enablement import verify_enablement_history
 
         verify_enablement_history(evidence, bundle)

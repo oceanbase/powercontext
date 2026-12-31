@@ -33,10 +33,11 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
+from multiprocessing.connection import wait as wait_for_input
 from multiprocessing.context import SpawnProcess, get_spawning_popen
 from multiprocessing.process import BaseProcess
 from multiprocessing.reduction import ForkingPickler
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -52,6 +53,7 @@ else:
 
 from powercontext._blas import set_default_openblas_threads
 from powercontext._logging import error_category, is_inference_failure_code, log_context, log_safely
+from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.inference.observability import (
     ProviderObservationCollector,
     ProviderObservationReport,
@@ -122,6 +124,9 @@ from powercontext.builtin.runtime.worker_observability import (
     worker_model_usage_collector,
 )
 from powercontext.builtin.statistics.models import ProcessingObservation
+
+if TYPE_CHECKING:
+    from powercontext.builtin.persistence.migrations.server_readiness import WorkerSQLiteChecks
 
 logger = logging.getLogger(__name__)
 _OCEANBASE_TICK_SECONDS = 1.0
@@ -344,6 +349,46 @@ def _start_owned_spawn_process(process: _OwnedSpawnProcess, owner: _SpawnStartOw
 
 
 _DEFAULT_REUSE_MAX_JOBS = 128
+_SCOPE_REUSE_SECONDS = 60.0
+_SCOPE_IDLE_SECONDS = 2.0
+
+
+@dataclass(slots=True)
+class _ScopeReuse:
+    """A preference at dispatch, never a reservation of capacity or a renewal of a claim."""
+
+    scope_id: str
+    deadline: float
+    idle_until: float = 0.0
+    checks: WorkerSQLiteChecks | None = None
+
+    def job_context(self) -> Context:
+        # Constructed only in the child. Do not copy any other assignment context.
+        from powercontext.builtin.persistence.migrations.server_readiness import (
+            WorkerSQLiteChecks,
+            worker_sqlite_checks,
+        )
+
+        if self.checks is None:
+            self.checks = WorkerSQLiteChecks()
+        job = Context()
+        job.run(worker_sqlite_checks.set, self.checks)
+        return job
+
+    def matches(self, scope_id: str, now: float) -> bool:
+        return self.scope_id == scope_id and now < self.idle_until
+
+    def idle(self, now: float) -> None:
+        self.idle_until = min(self.deadline, now + _SCOPE_IDLE_SECONDS)
+
+
+def _scope_reuse(assignment: ArtifactProcessingWorkAssignment, previous: _ScopeReuse | None) -> _ScopeReuse | None:
+    if assignment.artifact_family != "topic-memory" or assignment.binding_name != TOPIC_MEMORY_SOURCE_WINDOW_BINDING:
+        return None
+    now = time.monotonic()
+    if previous is not None and previous.matches(assignment.scope_id, now):
+        return previous
+    return _ScopeReuse(assignment.scope_id, now + _SCOPE_REUSE_SECONDS)
 
 
 class SpawnArtifactProcessingWorkerLauncher:
@@ -459,6 +504,15 @@ class SpawnArtifactProcessingWorkerLauncher:
     async def _checkout(
         self, assignment: ArtifactProcessingWorkAssignment, wrapper: ReusableWorkerWrapper | None
     ) -> _ReusableHandle | None:
+        # The Supervisor already chose the Scope. Keep LIFO as the fallback, including
+        # when another Scope needs the only idle process.
+        if len(self._idle) > 1 and assignment.artifact_family == "topic-memory":
+            now = time.monotonic()
+            for index in reversed(range(len(self._idle))):
+                candidate = self._idle[index]
+                if candidate.prefers(assignment.scope_id, now) and candidate.available(assignment, type(wrapper)):
+                    self._idle.append(self._idle.pop(index))
+                    break
         while self._idle:
             idle = self._idle.pop()
             if idle.available(assignment, type(wrapper)):
@@ -668,6 +722,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         assignment: ArtifactProcessingWorkAssignment,
         remaining_jobs: int,
         wrapper_type: type,
+        reuse_scope: _ScopeReuse | None = None,
     ) -> None:
         super().__init__(process, receiver)
         self._idle = idle
@@ -676,6 +731,10 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         self._wrapper_type = wrapper_type
         self._remaining_jobs = remaining_jobs
         self._assignment = assignment
+        self._scope = reuse_scope or _scope_reuse(assignment, None)
+
+    def prefers(self, scope_id: str, now: float) -> bool:
+        return self._scope is not None and self._scope.matches(scope_id, now)
 
     def available(self, assignment: ArtifactProcessingWorkAssignment, wrapper_type: type) -> bool:
         return (
@@ -690,6 +749,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         loop = asyncio.get_running_loop()
         await loop.sock_sendall(self._receiver, _RESULT_LENGTH.pack(len(payload)))
         await loop.sock_sendall(self._receiver, payload)
+        self._scope = _scope_reuse(assignment, self._scope)
         self._assignment = assignment
 
     async def retire(self) -> None:
@@ -746,8 +806,16 @@ class _ReusableHandle(_SpawnedWorkerHandle):
     def release(self) -> None:
         if self._closed:
             return
+        if self._scope is not None:
+            self._scope.idle(time.monotonic())
         successor = _ReusableHandle(
-            self._process, self._receiver, self._idle, self._assignment, self._remaining_jobs - 1, self._wrapper_type
+            self._process,
+            self._receiver,
+            self._idle,
+            self._assignment,
+            self._remaining_jobs - 1,
+            self._wrapper_type,
+            self._scope,
         )
         self._closed = True
         self._executor.shutdown(wait=False)
@@ -772,7 +840,7 @@ def _worker_loop(
     *,
     max_jobs: int,
 ) -> None:
-    # Each job opens its own domain resources in a fresh context.
+    # Only detached SQLite schema inputs may outlive a job. Each job gets a fresh context.
     wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
     channel = sender._channel
 
@@ -785,16 +853,21 @@ def _worker_loop(
             data.extend(chunk)
         return data
 
+    scope = None
     try:
         with wrapper.reuse_session() if wrapper is not None else nullcontext():
             for i in range(max_jobs):
                 if i:
+                    # Drop the resource during silence. Never time out a partial IPC frame.
+                    if scope is not None and not wait_for_input([channel], max(0, scope.idle_until - time.monotonic())):
+                        scope = None
                     (size,) = _RESULT_LENGTH.unpack(read_exact(_RESULT_LENGTH.size))
                     _check_worker_result_size(size)
                     assignment, context = ForkingPickler.loads(read_exact(size))
                     if wrapper is not None:
                         wrapper.worker_context = context
-                Context().run(
+                scope = _scope_reuse(assignment, scope)
+                (scope.job_context() if scope is not None else Context()).run(
                     _run_spawned_worker,
                     entrypoint,
                     _WorkerResultSender(channel.dup()),
@@ -803,6 +876,8 @@ def _worker_loop(
                     collect_model_usage,
                     collect_provider_observations,
                 )
+                if scope is not None:
+                    scope.idle(time.monotonic())
     except (EOFError, ConnectionResetError):
         return
     finally:
