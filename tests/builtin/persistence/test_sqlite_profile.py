@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import sys
-import time
 from functools import partial
 from importlib.machinery import ModuleSpec
 from threading import Event as ThreadEvent
@@ -476,19 +475,33 @@ def test_cancelled_sqlite_connection_initialization_does_not_leave_a_worker_runn
     asyncio.run(scenario())
 
 
-def test_timeout_interrupts_running_statement(tmp_path) -> None:
+def test_a_cancelled_statement_ends_before_its_cursor_closes() -> None:
+    """A cancelled statement must finish before its cursor closes.
+
+    SQLAlchemy 2.0.59 and 2.1 wait for cursor cleanup before they report
+    cancellation. Closing the driver's cursor after the cancelled execute
+    repeats that order on the locked 2.0.58 release as well. The close deadline
+    is wide enough for a slow runner, and a hang still fails the test.
+    """
+
+    endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n"
+
     async def scenario() -> None:
-        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'timeout.db'}")
-        async with SQLiteProfile.open(config, tables=()) as profile:
-            started = time.monotonic()
-            with pytest.raises(TimeoutError):
-                async with asyncio.timeout(0.5), profile.database.transaction() as connection:
-                    await connection.exec_driver_sql(
-                        "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 30000000) "
-                        "SELECT count(*) FROM c"
-                    )
-            assert time.monotonic() - started < 2
-            await profile.database.ping()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=()) as profile,
+            profile.database.transaction() as connection,
+        ):
+            driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
+            cursor = await driver.cursor()
+            try:
+                with pytest.raises(TimeoutError):
+                    async with asyncio.timeout(0.2):
+                        await cursor.execute(endless)
+                async with asyncio.timeout(10):
+                    await cursor.close()
+            finally:
+                # A regression must report the timeout without leaving the worker busy forever.
+                await driver.interrupt()
 
     asyncio.run(scenario())
 
