@@ -93,6 +93,7 @@ def test_offline_no_network_and_read_only_files(tmp_path: Path, monkeypatch: pyt
 
     monkeypatch.setattr(socket, "create_connection", _forbid_network)
     monkeypatch.setattr(socket.socket, "connect", _forbid_network)
+    monkeypatch.setattr(socket, "getaddrinfo", _forbid_network)
 
     env_file = _write_env(
         tmp_path / "core.env",
@@ -779,6 +780,92 @@ def test_invalid_config_and_missing_information_separated(tmp_path: Path) -> Non
         gateway_capture="on",
     )
     assert res_unsupported.finding == "input_error"
+
+
+@pytest.mark.parametrize(
+    ("core_url", "gateway_url"),
+    [
+        ("http://[2001:DB8::1]:8787/gateway/v1", "http://[2001:db8::1]:8787/gateway/v1/"),
+        ("http://[2001:db8::1]:8787/gateway/v1/", "http://[2001:DB8::1]:8787/gateway/v1"),
+        ("http://[0:0:0:0:0:0:0:1]:8787/gateway/v1", "http://[::1]:8787/gateway/v1"),
+        ("http://[::1]:8787/gateway/v1/", "http://[0:0:0:0:0:0:0:1]:8787/gateway/v1"),
+        ("http://[2001:DB8::1]:80/gateway/v1", "http://[2001:db8::1]/gateway/v1/"),
+        ("https://[2001:DB8::1]:443/gateway/v1/", "https://[2001:db8::1]/gateway/v1"),
+    ],
+)
+def test_ipv6_literal_host_canonicalization_and_verified_direct_guard(
+    tmp_path: Path,
+    core_url: str,
+    gateway_url: str,
+) -> None:
+    env_file = _write_env(
+        tmp_path / "ipv6.env",
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini",
+            f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL={core_url}",
+        ],
+    )
+    res = check_gateway_capture(env_file=env_file, gateway_url=gateway_url, gateway_capture="on")
+    assert res.finding == "potential_feedback_loop"
+    assert res.route_status == "matches_gateway"
+
+    # Contradictory --verified-direct must fail with input_error (exit 2), never ruled_out (exit 0)
+    payload = _assert_text_and_json_agree(
+        [
+            "server",
+            "check-gateway-capture",
+            "--env-file",
+            str(env_file),
+            "--gateway-url",
+            gateway_url,
+            "--gateway-capture",
+            "on",
+            "--verified-direct",
+        ],
+        expected_code=2,
+        expected_finding="input_error",
+    )
+    assert payload["route_status"] == "matches_gateway"
+
+
+def test_unresolvable_tilde_env_file_returns_redacted_input_error() -> None:
+    bad_path = "~no_such_user_99999/secret.env"
+    payload = _assert_text_and_json_agree(
+        [
+            "server",
+            "check-gateway-capture",
+            "--env-file",
+            bad_path,
+            "--gateway-url",
+            GATEWAY_URL,
+            "--gateway-capture",
+            "on",
+        ],
+        expected_code=2,
+        expected_finding="input_error",
+    )
+    assert payload["route_status"] == "invalid"
+    assert "no_such_user_99999" not in json.dumps(payload)
+    assert "secret.env" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("bad_model", ["gpt-4o-mini", "openai-chat:", ":gpt-4o-mini", "openai-chat:   "])
+def test_malformed_generation_model_identifier_rejected_unconditionally(
+    tmp_path: Path,
+    bad_model: str,
+) -> None:
+    env_file = _write_env(
+        tmp_path / "bad_model.env",
+        [f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL={bad_model}"],
+    )
+    res = check_gateway_capture(
+        env_file=env_file,
+        gateway_url=GATEWAY_URL,
+        gateway_capture="on",
+        verified_direct=True,
+    )
+    assert res.finding == "input_error"
+    assert res.route_status == "invalid"
 
 
 def test_secrets_omitted_from_normal_error_and_debug_output(

@@ -167,13 +167,20 @@ def _parse_http_url(raw: str) -> httpx2.URL | None:
     return parsed
 
 
+def _canonical_host(host: str) -> str:
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host
+
+
 def _endpoint_key(url: httpx2.URL) -> tuple[str, str, int, str, bytes, str]:
     """Normalize an endpoint for equality while treating a trailing slash as equal."""
 
     effective_port = url.port if url.port is not None else (80 if url.scheme == "http" else 443)
     return (
         url.scheme,
-        url.host,
+        _canonical_host(url.host),
         effective_port,
         url.path.removesuffix("/"),
         url.query,
@@ -221,8 +228,6 @@ class _ProxyMount:
 
     @classmethod
     def parse(cls, pattern: str, *, uses_proxy: bool) -> _ProxyMount:
-        if pattern and ":" not in pattern:
-            raise ValueError("proxy mount key must include a scheme")  # noqa: TRY003
         url = httpx2.URL(pattern)
         scheme = "" if url.scheme == "all" else url.scheme
         host = "" if url.host == "*" else url.host
@@ -450,8 +455,8 @@ def check_gateway_capture(
                 )
             )
 
-    selected_env_file = resolve_server_environment_file(env_file, discover=not no_env_file)
     try:
+        selected_env_file = resolve_server_environment_file(env_file, discover=not no_env_file)
         with server_settings_context(
             env_file=selected_env_file,
             process_environment_overrides=process_environment_overrides,
@@ -471,6 +476,18 @@ def check_gateway_capture(
                 finding="input_error",
                 reason=_configuration_error_reason(error),
                 next_step="Fix the Core configuration and re-run this check.",
+                route_status="invalid",
+                turn_marker="not_evaluated",
+                gateway_capture=capture,
+                proxy_status="not_evaluated",
+            )
+        )
+    except (RuntimeError, OSError, ValueError):
+        return _finalize(
+            GatewayCaptureCheckResult(
+                finding="input_error",
+                reason="The specified Core environment file path could not be resolved.",
+                next_step="Verify the --env-file path and re-run this check.",
                 route_status="invalid",
                 turn_marker="not_evaluated",
                 gateway_capture=capture,
@@ -503,10 +520,23 @@ def _assess_loaded_settings(  # noqa: C901 - explicit ordered route/header check
             proxy_status="not_evaluated",
         )
 
-    provider, has_colon, _ = generation_model.partition(":")
+    provider, has_colon, model_id = generation_model.partition(":")
+    if not has_colon or not provider.strip() or not model_id.strip():
+        return GatewayCaptureCheckResult(
+            finding="input_error",
+            reason="Core generation_model must use the 'provider:model' identifier format.",
+            next_step=(
+                "Set POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL to a valid 'provider:model' identifier "
+                "(for example, openai-chat:gpt-4o-mini)."
+            ),
+            route_status="invalid",
+            turn_marker="not_evaluated",
+            gateway_capture=capture,
+            proxy_status="not_evaluated",
+        )
     custom_endpoint = inference.generation_base_url is not None or bool(inference.generation_headers)
     protected = inference.protection.mode != "disabled"
-    if (custom_endpoint or protected) and (not has_colon or provider not in _CUSTOM_ENDPOINT_PROVIDERS):
+    if (custom_endpoint or protected) and provider not in _CUSTOM_ENDPOINT_PROVIDERS:
         return GatewayCaptureCheckResult(
             finding="input_error",
             reason=(
@@ -523,17 +553,7 @@ def _assess_loaded_settings(  # noqa: C901 - explicit ordered route/header check
     effective_url: httpx2.URL | None = None
     uses_provider_default = False
     if inference.generation_base_url is not None:
-        effective_url = _parse_http_url(str(inference.generation_base_url))
-        if effective_url is None:
-            return GatewayCaptureCheckResult(
-                finding="input_error",
-                reason="Configured generation_base_url is not a valid absolute HTTP(S) URL.",
-                next_step="Set POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL to a valid http:// or https:// URL.",
-                route_status="invalid",
-                turn_marker="not_evaluated",
-                gateway_capture=capture,
-                proxy_status="not_evaluated",
-            )
+        effective_url = httpx2.URL(str(inference.generation_base_url))
     elif provider in _OPENAI_PROVIDERS and "OPENAI_BASE_URL" in env:
         effective_url = _parse_http_url(env["OPENAI_BASE_URL"])
         if effective_url is None:
