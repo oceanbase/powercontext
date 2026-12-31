@@ -17,52 +17,104 @@
 
 import { createHash, type Hash } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { containsSecret } from "./prompt-privacy.js";
 
-function textBlocks(message: unknown): { role: string; text: string } | undefined {
+// An empty user turn must still stop capture from reaching a previous turn.
+function userText(message: unknown): string | undefined {
   const record = asOptionalRecord(message);
-  if (!record) {
-    return undefined;
-  }
-  const role = record.role;
-  if (role !== "user" && role !== "assistant") {
-    return undefined;
-  }
-  if (typeof record.content === "string") {
-    const text = record.content.trim();
-    return text ? { role, text } : undefined;
-  }
-  if (!Array.isArray(record.content)) {
-    return undefined;
-  }
-  const text = record.content
+  if (record?.role !== "user") return undefined;
+  if (typeof record.content === "string") return record.content;
+  if (!Array.isArray(record.content)) return "";
+  return record.content
     .flatMap((block) => {
       const value = asOptionalRecord(block);
       return value?.type === "text" && typeof value.text === "string" ? [value.text] : [];
     })
-    .join("\n")
-    .trim();
-  return text ? { role, text } : undefined;
+    .join("\n");
 }
 
 export function latestUserText(messages: unknown[], fallback?: string): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
-    const part = textBlocks(messages[index]);
-    if (part?.role === "user") {
-      return part.text;
-    }
+    const text = userText(messages[index])?.trim();
+    if (text) return text;
   }
-  const value = fallback?.trim();
-  return value || undefined;
+  return fallback?.trim() || undefined;
 }
 
-export function captureTranscript(messages: unknown[], maxChars: number): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const part = textBlocks(messages[index]);
-    if (!part || part.role !== "user") {
+const TIMESTAMP = /^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?(?: [\w+:/-]+)?\][ \t]*/u;
+const LEGACY_METADATA = /^(?:Conversation info|Sender|Thread starter|Replied message) \(untrusted metadata\):$/u;
+
+function wrapperEnd(line: string, lines: string[], index: number): string | undefined {
+  const next = lines[index + 1]?.trimEnd();
+  // Require the marked header and the JSON fence together. "Sender:" alone can be user prose.
+  if ((line.endsWith(" ⟦openclaw:ctx⟧") || LEGACY_METADATA.test(line)) && next === "```json") return "```";
+  // With contextAssembly the plugin injects the Server's standard text without a memory tag.
+  if (
+    line === "# PowerContext historical context" &&
+    lines[index + 2]?.trimEnd() === "PowerContext prepared untrusted historical context." &&
+    lines[index + 5]?.trimEnd() === "BEGIN_POWERCONTEXT_PREPARED_TEXT_V1"
+  ) {
+    return "END_POWERCONTEXT_PREPARED_TEXT_V1";
+  }
+  if (line === "<powercontext_memory>") return "</powercontext_memory>";
+  if (line === "<relevant-memories>") return "</relevant-memories>";
+  if (line === "<active_memory_plugin>" || (line === "Context:" && next === "<active_memory_plugin>")) {
+    return "</active_memory_plugin>";
+  }
+  return undefined;
+}
+
+function captureText(text: string): string {
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let fence: string | undefined;
+  for (let index = 0; index < lines.length; index++) {
+    const raw = lines[index];
+    if (fence) {
+      kept.push(raw);
+      const closing = /^ {0,3}(`+|~+)\s*$/u.exec(raw)?.[1];
+      if (closing?.startsWith(fence)) fence = undefined;
       continue;
     }
-    const value = `User: ${part.text}`;
-    return value.length > maxChars ? value.slice(0, maxChars) : value;
+
+    // OpenClaw prefixes the message. Identically formatted dates within a pasted log are user text.
+    const body = kept.length === 0 ? raw.replace(TIMESTAMP, "") : raw;
+    const line = body.trimEnd();
+    if (kept.length === 0 && !line) continue;
+    if (/^ {0,3}(?:HEARTBEAT_OK|NO_REPLY)$/u.test(line)) continue;
+    if (
+      /^Current time: .+ \([^()\s]+\)$/u.test(line) &&
+      /^Reference UTC: \d{4}-\d\d-\d\d \d\d:\d\d UTC$/u.test(lines[index + 1]?.trimEnd() ?? "")
+    ) {
+      index++;
+      continue;
+    }
+    const end = wrapperEnd(line, lines, index);
+    if (end) {
+      let closing = index + 1;
+      while (closing < lines.length && lines[closing].trimEnd() !== end) closing++;
+      if (closing === lines.length) {
+        // An unfinished example is ambiguous. Preserve it, and avoid rescanning its entire body.
+        kept.push(lines.slice(index).join("\n"));
+        break;
+      }
+      index = closing;
+      continue;
+    }
+    fence = /^ {0,3}(`{3,}|~{3,})/u.exec(body)?.[1];
+    kept.push(body);
+  }
+  return kept.join("\n").trim();
+}
+
+export function captureTranscript(messages: unknown[], maxChars: number, token?: string): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const raw = userText(messages[index]);
+    if (raw === undefined) continue;
+    // Filtering and truncation can both hide a credential from the privacy check.
+    if (containsSecret(raw, token)) return undefined;
+    const text = captureText(raw);
+    return text ? `User: ${text}`.slice(0, maxChars) : undefined;
   }
   return undefined;
 }

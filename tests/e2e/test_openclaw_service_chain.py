@@ -400,6 +400,24 @@ def test_openclaw_prompt_is_recalled_in_a_later_session(openclaw_stack: OpenClaw
     assert openclaw_stack.queries() == [FACT, QUESTION]
 
 
+def test_openclaw_capture_filters_notifications_without_changing_recall(openclaw_stack: OpenClawStack) -> None:
+    preference = "I only drink unsweetened coffee."
+    mixed = f"HEARTBEAT_OK\n[Thu 2026-12-31 09:40 UTC] {preference}"
+    literal = 'Why does it return "HEARTBEAT_OK"?'
+    with openclaw_stack.open() as gateway:
+        gateway.turn("standalone", "NO_REPLY")
+        gateway.turn("mixed", mixed)
+        openclaw_stack.wait_for_sources([preference])
+        gateway.turn("follow-up", literal)
+        openclaw_stack.wait_for_sources([preference, literal])
+        gateway.turn("follow-up", "HEARTBEAT_OK")
+
+    assert mixed in openclaw_stack.queries()
+    assert literal in openclaw_stack.queries()
+    writes = openclaw_stack.records("/v1/sources/content")
+    assert [record["request"]["content"] for record in writes] == [f"User: {preference}", f"User: {literal}"]
+
+
 def test_openclaw_scope_follows_explicit_selection_then_durable_bindings(openclaw_stack: OpenClawStack) -> None:
     agent_scope = _create_scope(openclaw_stack.server, "OpenClaw agent")
     project_scope = _create_scope(openclaw_stack.server, "OpenClaw project")
