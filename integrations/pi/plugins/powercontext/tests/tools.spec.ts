@@ -24,6 +24,7 @@ import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager
 import type { TSchema } from 'typebox'
 import { Value } from 'typebox/value'
 import powercontextPi from '../extensions/powercontext.ts'
+import { createSessionCaptureControl } from '../src/capture.ts'
 import { PowerContextClient, type FetchFn } from '../src/client.ts'
 import { registerTools } from '../src/tools.ts'
 import type { PluginRuntime } from '../src/recall.ts'
@@ -50,6 +51,7 @@ function createRuntime(fetch: FetchFn): PluginRuntime {
       diagnostics: 'off',
     },
     resolveScope: async () => 'project:demo',
+    capture: createSessionCaptureControl(true),
   } as PluginRuntime
 }
 

@@ -34,6 +34,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -320,6 +321,40 @@ def test_pi_memory_tools_write_only_after_user_confirmation(pi_stack: PiStack) -
         host.close()
 
 
+def test_pi_capture_pause_skips_only_prompts_submitted_while_paused(pi_stack: PiStack) -> None:
+    host = pi_stack.open()
+    try:
+        host.prompt("We normally release on Wednesday")
+        assert "capture=paused (session=paused, global=enabled)" in _pc(host, "capture pause")
+        assert "capture=paused (session=paused, global=enabled)" in _pc(host, "capture status")
+        host.prompt("What if we moved to Thursday?")
+        assert "capture=active (session=resumed, global=enabled)" in _pc(host, "capture resume")
+        host.prompt("Friday is confirmed for the release")
+
+        # A prompt already submitted when the pause arrives finishes; one submitted just before a resume stays paused.
+        _submit_together(host, "Release planning is on hold.", "/pc capture pause")
+        host.prompt("Maybe Saturday instead?")
+        _submit_together(host, "/release Maybe Sunday instead?", "/pc capture resume")
+        host.prompt("Friday stays confirmed.")
+
+        # A new Pi session starts with capture active, whatever the previous session's state.
+        assert "capture=paused" in _pc(host, "capture pause")
+        assert host.request("new_session") == {"cancelled": False}
+        assert "capture=active (session=resumed, global=enabled)" in _pc(host, "capture status")
+        host.prompt("Second session note.")
+    finally:
+        host.close()
+    expected = [
+        "We normally release on Wednesday",
+        "Friday is confirmed for the release",
+        "Release planning is on hold.",
+        "Friday stays confirmed.",
+        "Second session note.",
+    ]
+    _wait_until(lambda: len(pi_stack.sources()) >= len(expected), "pi_capture_source_missing")
+    assert pi_stack.sources() == expected
+
+
 def test_pi_linked_worktree_falls_back_to_its_checkout_binding(
     pi_stack: PiStack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,6 +397,46 @@ def _pending_prompt(pi_stack: PiStack) -> Iterator[PiHost]:
         yield host
     finally:
         host.close()
+
+
+def _pc(host: PiHost, arguments: str) -> str:
+    """Run one /pc command and return the notice it shows."""
+    before = len(host.events)
+    host.request("prompt", message=f"/pc {arguments}")
+    deadline = time.monotonic() + 15
+    while True:
+        notices = [
+            event["message"]
+            for event in host.events[before:]
+            if event.get("type") == "extension_ui_request" and event.get("method") == "notify"
+        ]
+        if notices:
+            return notices[0]
+        host.next(deadline)
+
+
+def _submit_together(host: PiHost, *messages: str) -> None:
+    """Write several prompts in one stdin write, then wait for their responses and the one model turn they start."""
+    identities = [uuid4().hex for _ in messages]
+    before = len(host.events)
+    assert host.process.stdin is not None
+    host.process.stdin.write(
+        "".join(
+            json.dumps({"id": identity, "type": "prompt", "message": message}) + "\n"
+            for identity, message in zip(identities, messages, strict=True)
+        )
+    )
+    host.process.stdin.flush()
+    deadline = time.monotonic() + 90
+    while True:
+        events = host.events[before:]
+        responses = {event.get("id"): event for event in events if event.get("type") == "response"}
+        if all(identity in responses for identity in identities) and any(
+            event.get("type") == "agent_end" for event in events
+        ):
+            assert all(responses[identity].get("success") for identity in identities), "pi_rpc_command_failed"
+            return
+        host.next(deadline)
 
 
 def _last_tool_result(request: dict[str, Any]) -> dict[str, Any]:

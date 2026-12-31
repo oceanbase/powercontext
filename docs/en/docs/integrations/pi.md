@@ -87,6 +87,18 @@ export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
 pi
 ```
 
+Use `/pc capture pause` and `/pc capture resume` to control automatic capture of user input in the current Pi
+session. `/pc capture status` reports the session and global settings locally, even when the Server is unreachable.
+Resuming cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. New sessions, reloads and restarts use the configured
+defaults.
+
+Prompts submitted before a pause can finish processing. The plugin never queues `/pc` commands or prompts submitted
+while paused for capture or flushing. Resuming never backfills them. If you resume during compaction, the plugin skips
+the prompt Pi replays from the terminal queue because Pi does not report when it was submitted.
+
+Automatic recall (if enabled), `/pc search` and confirmed saves through `/pc remember` or `pc_remember` remain available.
+Pi history, model requests and independent Gateway capture follow their own settings.
+
 Secret-looking prompts and prompts above 200,000 UTF-8 bytes are never captured. Turning capture on does not itself
 guarantee Memory extraction; the Server still needs a configured generation model.
 
@@ -310,8 +322,9 @@ Topic Memory queries are read-only; returned content is untrusted historical evi
 Structured work tools change durable state and require interactive confirmation; without a UI, Pi refuses the write. Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
 
 Explicit durable writes require confirmation in an interactive Pi session. Without an interactive UI, Pi refuses the
-write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
-`/pc stats` offer direct status and maintenance commands.
+write rather than persisting it silently. `/pc`, `/pc help`, `/pc doctor`, `/pc search <query>`, `/pc remember <text>`,
+`/pc flush`, `/pc stats`, and `/pc capture <pause|resume|status>` offer direct status, session capture control, and
+maintenance commands.
 
 ## Connect to an authenticated Server
 
