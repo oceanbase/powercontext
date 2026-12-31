@@ -66,9 +66,11 @@ complete raw text for recognized credentials, and conservatively filters recogni
 `heartbeat`/`cron`/`memory` triggers, standalone `HEARTBEAT_OK` and `NO_REPLY` lines, built-in heartbeat/cron/exec
 prompts and system events, host `Current time:` / `Reference UTC:` and machine-shaped `Session status:` lines,
 tool-only blocks and status lines, provenance-marked or legacy untrusted metadata blocks, injected memory wrappers
-`<powercontext_memory>` / `<active_memory_plugin>` / `<relevant-memories>`, and structured JSON or captured-stream
-runtime diagnostics). Quoted markers, user-authored fenced code blocks, user-pasted logs, and genuine user questions
-are preserved verbatim; recall queries on `before_prompt_build` are unchanged. `captureMaxChars` defaults to `4000`
+(`<powercontext_memory>`, `# PowerContext historical context` / `BEGIN_POWERCONTEXT_PREPARED_TEXT_V1` …
+`END_POWERCONTEXT_PREPARED_TEXT_V1`, `<active_memory_plugin>`, `<relevant-memories>`), and structured JSON or
+captured-stream runtime diagnostics). Quoted markers (including multi-line quotations), user-authored fenced code
+blocks, user-pasted logs, exact spacing between retained lines, and genuine user questions are preserved verbatim;
+recall queries on `before_prompt_build` are unchanged. `captureMaxChars` defaults to `4000`
 (range `128`–`20000`): the filtered latest user text including the `User: ` prefix is **truncated**, not rejected,
 using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.
 Automatic recall and capture follow the [automatic prompt privacy](index.md#automatic-prompt-privacy) policy.
