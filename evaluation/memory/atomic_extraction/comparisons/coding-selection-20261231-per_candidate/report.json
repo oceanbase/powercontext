@@ -1,0 +1,343 @@
+{
+  "content_policy": "counts_and_synthetic_case_ids_no_generated_text",
+  "modes": {
+    "per_candidate": {
+      "baseline": {
+        "cases": {
+          "en-change-decision": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-change-patch": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-interpreter-local": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-mixed-decision": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-mixed-resume": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-change-decision": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-change-patch": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 6,
+            "unwanted_total": 6
+          },
+          "zh-interpreter-local": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-mixed-decision": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 4,
+            "unwanted_total": 6
+          },
+          "zh-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "zh-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 6,
+            "unwanted_total": 9
+          },
+          "zh-mixed-resume": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          }
+        },
+        "facts_lost": 0,
+        "facts_total": 60,
+        "other_candidates": 0,
+        "per_repeat": [
+          {
+            "facts_lost": 0,
+            "unwanted_retained": 19
+          },
+          {
+            "facts_lost": 0,
+            "unwanted_retained": 21
+          },
+          {
+            "facts_lost": 0,
+            "unwanted_retained": 21
+          }
+        ],
+        "unobserved_replies": 0,
+        "unwanted_retained": 61,
+        "unwanted_total": 102,
+        "usage": {
+          "input_tokens": 80175,
+          "output_tokens": 6131,
+          "requests": 60
+        }
+      },
+      "candidate": {
+        "cases": {
+          "en-change-decision": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-change-patch": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-interpreter-local": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-mixed-decision": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-mixed-resume": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-change-decision": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-change-patch": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-interpreter-local": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-mixed-decision": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-mixed-resume": {
+            "facts_lost": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          }
+        },
+        "facts_lost": 0,
+        "facts_total": 60,
+        "other_candidates": 0,
+        "per_repeat": [
+          {
+            "facts_lost": 0,
+            "unwanted_retained": 0
+          },
+          {
+            "facts_lost": 0,
+            "unwanted_retained": 0
+          },
+          {
+            "facts_lost": 0,
+            "unwanted_retained": 0
+          }
+        ],
+        "unobserved_replies": 0,
+        "unwanted_retained": 0,
+        "unwanted_total": 102,
+        "usage": {
+          "input_tokens": 90255,
+          "output_tokens": 4218,
+          "requests": 60
+        }
+      },
+      "verdict": "improved"
+    }
+  },
+  "run": {
+    "dataset_sha256": "7f1a6b00475c4d6489eb813445915a33235bbdf0f338226386d0009403605bcb",
+    "dataset_version": "powercontext.coding-selection.synthetic.v1",
+    "modes": [
+      "per_candidate"
+    ],
+    "prompts": {
+      "baseline": {
+        "builtin_version": "powercontext.atomic-memory.extract.coding.v4",
+        "instructions_sha256": "da5de7be4ac0e23f5e718076dc51b5f1825f376bfe2f071278ff5be2dc096a97"
+      },
+      "candidate": {
+        "builtin_version": "powercontext.atomic-memory.extract.coding.v5",
+        "instructions_sha256": "9bc9121cab0d963f379fbf75b629ba33a84bcef7d867545a4e70b3c902963279"
+      }
+    },
+    "provider": {
+      "base_url_configured": false,
+      "base_url_sha256": null,
+      "header_names": [],
+      "max_requests": 2,
+      "model": "deepseek:deepseek-flash",
+      "model_settings": {
+        "temperature": 0,
+        "thinking": false
+      },
+      "model_settings_sha256": "6fc77ea272a9b8ae90688532d6792c71b8d8dc178c72f6c16b05787db7d4539b",
+      "provider": "deepseek",
+      "timeout_seconds": 180.0
+    },
+    "repeat": 3,
+    "run_id": "coding-selection-20261231-per_candidate",
+    "schema_version": "powercontext.coding-selection-run.v1",
+    "started_at": "2026-12-31T11:46:45.069552Z"
+  },
+  "schema_version": "powercontext.coding-selection-report.v1",
+  "status": "improved"
+}
