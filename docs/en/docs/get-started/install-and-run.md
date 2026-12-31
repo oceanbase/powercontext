@@ -292,6 +292,8 @@ export POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encode
 
 Use the tenant account and the actual direct-connection or OBProxy endpoint and port. Percent-encode reserved characters in the URL username and password; for example, `user@tenant` becomes `user%40tenant`. The URL requires the `mysql+aoceanbase` driver, an explicit port, and `charset=utf8mb4`.
 
+PowerContext configures its managed OceanBase sessions to use OceanBase's default `READ COMMITTED` transaction isolation level, even if the tenant default was changed to `REPEATABLE READ`; callers attaching a custom SQLAlchemy engine must likewise keep session isolation at `READ COMMITTED`. `READ COMMITTED` lets concurrent writes wait on row locks rather than aborting with OceanBase snapshot-isolation serialization errors (`6235`), while read operations that need a multi-statement snapshot automatically open a one-transaction consistent snapshot without losing read consistency.
+
 The example omits the database name and therefore selects `powercontext`. To select a custom database, put its name in the URL path, for example `/team_context?charset=utf8mb4`. Existing URLs with an explicit database continue to select that database. Select the database only in the URL path; `db` and `database` query parameters are rejected. Database identifiers support 1–64 BMP characters, excluding control characters, slash, backslash, dot, backticks, leading/trailing whitespace, and system database names; names are never silently trimmed or renamed by PowerContext. The server's identifier case rules still apply. Names containing backticks are rejected during configuration validation, before connecting or creating a database. Choose a name such as `powercontext`, `team_context`, or a Chinese name without backticks.
 
 Python SDK initialization first connects to the selected database. If it is usable, no database-creation privileges are required. Only a confirmed unknown-database error triggers an instance/tenant connection and `CREATE DATABASE IF NOT EXISTS`, followed by a new connection to the selected database and application-table initialization. Authentication and network errors do not trigger creation or fallback. If access is denied without proving whether the database exists, the error asks an administrator to check both existence and privileges.
@@ -349,12 +351,11 @@ release or Git ref before resuming capability reads. This endpoint does not nego
 disabling protection does not restore compatibility. This client requirement is additional to the database upgrade
 gates above.
 
-When upgrading the Server to a build that returns channel scores from
-`POST /v1/atomic-memory/search`, upgrade the Python SDK to a matching release or Git ref
-before resuming calls to `search_atomic_memory()`. The 1.6.4 SDK rejects the new response
-fields with `InvalidResponseError`. The updated SDK can read responses from a 1.6.4
-Server when the request omits `min_similarity`. Older Servers reject that request
-field with HTTP 422.
+By default, `POST /v1/atomic-memory/search` keeps the response shape that the 1.6.4 Python SDK
+expects. To request `fusion`, `reranked`, and `hits[].scores`, use a Server and SDK that support
+`include_scores` and set it to `true`. When connecting to a 1.6.4 Server, omit both `include_scores`
+and `min_similarity`. The new SDK omits them when unset. Sending either field, even
+`include_scores: false`, causes the 1.6.4 Server to return HTTP 422.
 
 To install 1.6.4 in a separate environment for a fresh deployment:
 
