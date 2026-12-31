@@ -217,6 +217,9 @@ def _extract_complete_tools(payload: Any) -> tuple[list[dict[str, Any]], set[str
             message = f"Invalid tool name at result.tools[{index}]: expected a non-empty string."
             raise CatalogValidationError(message)
         tool = cast(dict[str, Any], item)
+        if not isinstance(tool.get("description"), (str, type(None))):
+            message = f"Invalid tool definition at result.tools[{index}]: 'description' must be a string or null."
+            raise CatalogValidationError(message)
         _validate_schema(tool, "inputSchema", index)
         if "outputSchema" in tool:
             _validate_schema(tool, "outputSchema", index)

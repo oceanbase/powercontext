@@ -267,6 +267,26 @@ def test_rejects_invalid_tool_fields(field: str, value: object) -> None:
     assert "secret" not in str(error.value)
 
 
+@pytest.mark.parametrize("description", [12345, {"secret": 1}, ["secret"], True])
+def test_rejects_non_string_description_without_echoing_value(description: object) -> None:
+    schema = {"type": "object"}
+    tools = [
+        {"name": "ok_text", "description": "valid", "inputSchema": schema},
+        {"name": "ok_null", "description": None, "inputSchema": schema},
+        {"name": "bad", "description": description, "inputSchema": schema},
+    ]
+    with pytest.raises(mcp_catalog_report.CatalogValidationError) as error:
+        mcp_catalog_report.analyze_catalog({"result": {"tools": tools}})
+    message = str(error.value)
+    assert "result.tools[2]: 'description' must be a string or null" in message
+    assert "secret" not in message
+    assert "12345" not in message
+    assert "True" not in message
+
+    report = mcp_catalog_report.analyze_catalog({"result": {"tools": tools[:2]}})
+    assert report.tool_count == 2
+
+
 @pytest.mark.parametrize("field", ["inputSchema", "outputSchema"])
 @pytest.mark.parametrize(
     ("keyword", "value"),
