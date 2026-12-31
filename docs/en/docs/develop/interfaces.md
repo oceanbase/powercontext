@@ -355,3 +355,42 @@ unavailable.
 the Runtime recalls active Memory and approved Experience heads, owns their shared selection and total output budget,
 and intentionally does not project the operation as an MCP tool. The public schema remains
 `powercontext.prepared-context.v1`; Experience items carry an exact Artifact reference inside the prepared content.
+
+### Measure the MCP catalog offline
+
+To compare tool sizes, save a complete UTF-8 JSON `tools/list` response with a `result.tools` array.
+For a paginated response, fetch every page and combine the arrays in order. The report rejects a
+non-null `result.nextCursor` and duplicate tool names. It cannot detect a missing earlier page.
+
+For a local example, run the repository helper from the checkout root. This export lists tools on
+an in-process Server with optional Handoff reporting enabled (`get_handoff_report`). A deployed Server
+may expose a different set. Keep the export private because it contains full tool definitions.
+
+```bash
+uv run --locked python - <<'PY' > tools.json
+import json
+from scripts.mcp_catalog import server_mcp_tools
+
+tools = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in server_mcp_tools()]
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}, ensure_ascii=False))
+PY
+```
+
+The report alone needs only Python 3.11+ and the saved file. It works offline without credentials,
+executes no tools, and leaves the file and Server unchanged.
+
+```bash
+python3 scripts/check_mcp_catalog_size.py tools.json
+python3 scripts/check_mcp_catalog_size.py tools.json --exclude get_handoff_report --exclude query_code
+python3 scripts/check_mcp_catalog_size.py - --json --exclude query_code < tools.json
+```
+
+The report ranks up to ten definitions by size, breaking ties by name. Repeat `--exclude` for exact
+names. Each name counts once and unknown names are listed separately. Both formats show the removed
+and retained names, counts and array sizes. The percentage reduction uses the original array size.
+
+Sizes include every field in compact Python JSON (`ensure_ascii=False`, `separators=(",", ":")`)
+encoded as UTF-8. Each array includes its own brackets and commas, so `[]` takes two bytes.
+Other serializers may write `1.0` as `1`. The token estimate rounds up at four bytes per token.
+Actual context usage depends on host loading, formatting and tokenization. The estimate does not
+measure model usage or billing.

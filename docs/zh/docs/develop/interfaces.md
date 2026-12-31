@@ -282,3 +282,40 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 
 - **Readiness 状态码**：所有检查通过时 `/health/ready` 返回 HTTP `200 ready`；必选检查通过但已配置的推理检查失败或本地 Artifact Processing Supervisor 降级时返回 HTTP `200 degraded`；Runtime、数据库或已启用的认证/访问控制提供方不可用时返回 HTTP `503 not_ready`。数据库和推理检查使用 `ready`、`unavailable`、`timeout` 或 `misconfigured`；刻意不绑定 Runtime 时，`runtime` 检查返回 `not_ready`。
 - **临时上下文准备**：`POST /v1/context/prepare` 及对应 Python Client 方法返回有界的临时 `PreparedContext`（schema 为 `powercontext.prepared-context.v1`）。Runtime 召回 active Memory 与 approved Experience head 并统一控制总输出预算，Experience 条目内携带精确 Artifact 引用。该操作不提供 MCP 工具。
+
+### 离线测量 MCP 工具清单
+
+要比较工具定义的大小，请先保存一份完整的 UTF-8 JSON 格式 `tools/list` 响应，其中应包含 `result.tools` 数组。
+如果响应分页，请取回所有页面并按顺序合并数组。遇到非空值（非 `null`）的 `result.nextCursor` 或重复的工具名时，
+脚本会报错。如果遗漏了前面的页面，脚本无法判断。
+
+在仓库根目录运行以下命令即可导出本地示例。仓库提供的辅助函数会列出进程内 Server 的工具，
+其中启用了可选的 Handoff 报告工具 `get_handoff_report`。实际部署的 Server 可能提供不同的工具。
+导出文件包含完整的工具定义，请妥善保管。
+
+```bash
+uv run --locked python - <<'PY' > tools.json
+import json
+from scripts.mcp_catalog import server_mcp_tools
+
+tools = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in server_mcp_tools()]
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}, ensure_ascii=False))
+PY
+```
+
+离线分析只需要 Python 3.11 及以上版本和已保存的文件。脚本无需凭据，不联网、不执行工具，也不修改文件或 Server。
+
+```bash
+python3 scripts/check_mcp_catalog_size.py tools.json
+python3 scripts/check_mcp_catalog_size.py tools.json --exclude get_handoff_report --exclude query_code
+python3 scripts/check_mcp_catalog_size.py - --json --exclude query_code < tools.json
+```
+
+报告按大小列出最多十个工具定义，大小相同时按名称排序。重复使用 `--exclude` 可指定多个精确名称。
+同名只计一次，未知名称单独列出。文本和 JSON 报告均显示排除与保留的工具名称、数量和数组大小。
+缩减百分比以原数组大小为基准。
+
+脚本保留所有字段，用 Python 紧凑 JSON 格式（`ensure_ascii=False`、`separators=(",", ":")`）序列化后计算 UTF-8 字节数。
+每个数组的大小都包含自身的方括号和逗号，因此 `[]` 占两个字节。其他序列化器可能将 `1.0` 写成 `1`。
+Token 数按每四个字节一个 Token 向上取整估算。实际上下文用量取决于宿主加载工具的方式、格式和分词方式。
+该估算无法衡量模型实际用量或费用。
