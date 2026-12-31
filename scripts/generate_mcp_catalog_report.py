@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +127,8 @@ def main() -> None:
         data = report(_read_catalog(args.catalog, parser), set(args.exclude))
     except (ValueError, RecursionError):
         parser.error("tool definitions require valid UTF-8, finite JSON numbers and supported nesting depth")
-    print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else _text(data))
+    output = json.dumps(data, ensure_ascii=False, indent=2) if args.json else _text(data)
+    sys.stdout.buffer.write((output + "\n").encode("utf-8"))
 
 
 if __name__ == "__main__":

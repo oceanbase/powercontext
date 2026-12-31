@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -28,7 +29,7 @@ SCRIPT = Path(__file__).parents[1] / "scripts" / "generate_mcp_catalog_report.py
 
 def _run(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-IS", str(SCRIPT), str(path), *args], capture_output=True, text=True, check=False
+        [sys.executable, "-IS", str(SCRIPT), str(path), *args], capture_output=True, encoding="utf-8", check=False
     )
 
 
@@ -68,6 +69,20 @@ def test_preview_counts_utf8_and_delimiters_without_disclosing_definitions(tmp_p
         assert expected in human.stdout
     for private in ("仅本地", "private", "hidden", "inputSchema"):
         assert private not in machine.stdout + machine.stderr + human.stdout + human.stderr
+
+
+@pytest.mark.parametrize("options", [[], ["--json"]])
+def test_redirected_report_preserves_unicode_on_an_ascii_stream(tmp_path: Path, options: list[str]) -> None:
+    path = tmp_path / "export.json"
+    path.write_text('{"result":{"tools":[{"name":"记忆","inputSchema":{"type":"object"}}]}}', encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-S", str(SCRIPT), str(path), *options],
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "记忆" in result.stdout.decode("utf-8")
 
 
 def test_top_ten_breaks_size_ties_by_name_and_counts_empty_brackets(tmp_path: Path) -> None:
