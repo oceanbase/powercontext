@@ -552,7 +552,7 @@ A Scope whose processing fails is retried after a backoff that starts at 30 seco
 failure, and stops growing at `POWERCONTEXT_SERVER_RUNTIME_FAILURE_BACKOFF_MAX_SECONDS` (default `600` seconds, or
 10 minutes). Only the Leader's value decides when a Scope is retried, while the retry countdown in `processing-status`
 and `stats` uses the value of the process that answers; configure all processes in a deployment with the same value.
-With the 600-second default, a Scope that keeps failing is retried up to 144 times a day instead of 48, and each retry
+With the 600-second default, a Scope that keeps failing is retried up to 144 times a day, and each retry
 can call a paid model. A Scope that a domain check reports as blocked is checked again every
 5 minutes; new requests do not shorten the wait, and only a manual disposition such as the Topic Memory administrator
 retry, or the acceptance of a Dream request for the Scope, lifts the block earlier. A failure recorded before the
