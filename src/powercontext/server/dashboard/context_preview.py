@@ -21,14 +21,24 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError
 
+MAX_FAMILIES = 4
+
 
 class PreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     scope_id: str = Field(max_length=256, pattern=r"\S")
     query: str = Field(max_length=8192, pattern=r"\S")
-    families: list[Literal["memory", "experience", "profile", "topic-memory"]] = Field(min_length=1, max_length=4)
+    families: list[Literal["memory", "experience", "profile", "topic-memory"]] = Field(
+        min_length=1, max_length=MAX_FAMILIES
+    )
     max_bytes: int = Field(ge=512, le=32768)
+
+
+def preview_limits(api: DashboardAPI) -> dict[int, int]:
+    """Map each allowed selection size to the same per-type limit for the form and preparation."""
+    max_entries = api.app.state.application.context_assembly_max_entries
+    return {count: min(2, max_entries // count) for count in range(1, min(MAX_FAMILIES, max_entries) + 1)}
 
 
 def _empty_message(receipt: dict[str, Any] | None, families: Sequence[str]) -> str:
@@ -52,7 +62,9 @@ def _empty_message(receipt: dict[str, Any] | None, families: Sequence[str]) -> s
 
 
 async def prepare_preview(api: DashboardAPI, preview: PreviewRequest) -> dict[str, Any]:
-    if len(set(preview.families)) != len(preview.families):
+    count = len(preview.families)
+    limit = preview_limits(api).get(count)
+    if limit is None or len(set(preview.families)) != count:
         raise ReadError(422, "invalid_request")
     result = await api.read(
         "/v1/context/prepare",
@@ -61,7 +73,7 @@ async def prepare_preview(api: DashboardAPI, preview: PreviewRequest) -> dict[st
             "query": preview.query,
             "max_bytes": preview.max_bytes,
             "include_receipt": True,
-            "assembly": {"sections": [{"family": family, "limit": 2} for family in preview.families]},
+            "assembly": {"sections": [{"family": family, "limit": limit} for family in preview.families]},
         },
     )
     content = result["content"]

@@ -15,12 +15,13 @@
 """Check the signed-in preview at the public prepare boundary."""
 
 import json
+from contextlib import closing
 
 import httpx
 import pytest
 
 from powercontext.server.dashboard.api import DashboardAPI
-from tests.test_dashboard import capture_source, create_experience, create_scope
+from tests.test_dashboard import _DashboardHarness, capture_source, create_experience, create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_scope_selection import _bindings, _revoke
 
@@ -31,6 +32,14 @@ QUESTION = "How do we release this project?"
 
 def _inputs(scope):
     return {"scope_id": scope, "query": QUESTION, "families": ["memory"], "max_bytes": 4096}
+
+
+@pytest.fixture
+def limited_dashboard(request, monkeypatch):
+    """Start a fresh Server so the entry policy applies without changing the shared Dashboard."""
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_CONTEXT_ASSEMBLY_MAX_ENTRIES", str(request.param))
+    with closing(_DashboardHarness()) as server:
+        yield server.client
 
 
 @pytest.fixture
@@ -48,6 +57,42 @@ def preparations(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncClient, "send", observe)
     return calls
+
+
+@pytest.mark.parametrize("limited_dashboard", [1], indirect=True)
+def test_one_entry_server_rejects_extra_types_before_preparation(limited_dashboard, preparations):
+    client = limited_dashboard
+    scope = create_scope(client, "Limited release policy")["scope_id"]
+    for text in ("Project release steps.", "Project release rollback."):
+        client.post("/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": text}).raise_for_status()
+    payload = _inputs(scope)
+    page = client.get("/dashboard/context-preview", params={"scope": scope, "lang": "zh"})
+    assert page.status_code == 200
+    assert "只能选择一类内容。" in page.text and "每类最多一条。" in page.text
+    invalid = client.post(PREVIEW, headers=ORIGIN, json=payload | {"families": ["memory", "profile"]})
+    assert invalid.status_code == 422
+    assert not preparations
+
+    for count, budget in enumerate((4096, 32768), start=1):
+        result = client.post(PREVIEW, headers=ORIGIN, json=payload | {"max_bytes": budget})
+        assert result.status_code == 200 and len(preparations) == count
+        request, prepared = preparations[-1]
+        assert request["max_bytes"] == budget
+        assert request["assembly"]["sections"] == [{"family": "memory", "limit": 1}]
+        assert prepared["status"] == "ready" and len(prepared["receipt"]["selected"]) == 1
+
+
+@pytest.mark.parametrize("limited_dashboard", [4], indirect=True)
+def test_preview_keeps_two_per_type_only_when_the_selection_fits(limited_dashboard, preparations):
+    client = limited_dashboard
+    scope = create_scope(client, "Release policy")["scope_id"]
+    families = ["memory", "experience", "profile", "topic-memory"]
+    for count, (selected, limit) in enumerate(((families, 1), (["experience", "topic-memory"], 2)), start=1):
+        result = client.post(PREVIEW, headers=ORIGIN, json=_inputs(scope) | {"families": selected})
+        assert result.status_code == 200 and len(preparations) == count
+        request, _ = preparations[-1]
+        assert request["include_receipt"] is True
+        assert request["assembly"]["sections"] == [{"family": family, "limit": limit} for family in selected]
 
 
 def test_preview_uses_one_dashboard_login_and_rechecks_scope_access(dashboard, preparations):

@@ -43,27 +43,34 @@ limitations under the License.
                     aria-describedby="preview-question-error" placeholder="{{ t.preview_example }}"></textarea>
           <div class="invalid-feedback" id="preview-question-error">{{ t.preview_query_error }}</div>
         </div>
-        <fieldset class="mb-4" aria-describedby="preview-limit preview-family-error">
+        <fieldset class="mb-4" aria-describedby="preview-limit preview-family-error" data-limits='{{ preview_limits|tojson }}'>
           <legend class="form-label">{{ t.preview_families }}</legend>
-          {% for family, label in [('memory', t.preview_memory), ('experience', t.experience), ('profile', t.profile), ('topic-memory', t.topic_memory)] %}
+          {% set choices = [('memory', t.preview_memory), ('experience', t.experience), ('profile', t.profile), ('topic-memory', t.topic_memory)] %}
+          {% for family, label in choices %}
           <label class="form-check">
             <input class="form-check-input" name="family" type="checkbox" value="{{ family }}" {% if loop.first %}checked{% endif %}>
             <span class="form-check-label">{{ label }}</span>
           </label>
           {% endfor %}
-          <div class="form-hint" id="preview-limit">{{ t.preview_limits }}</div>
-          <div class="invalid-feedback" id="preview-family-error">{{ t.preview_family_error }}</div>
+          {% set maximum = plural(t, 'preview_family_max', preview_limits|length) if preview_limits|length < choices|length else '' %}
+          <div class="form-hint" id="preview-limit" aria-live="polite"
+               data-one="{{ t.preview_limits_one }}" data-two="{{ t.preview_limits }}" data-maximum="{{ maximum }}">
+            {{ maximum }} {{ plural(t, 'preview_limits', preview_limits[1]) }}
+          </div>
+          <div class="invalid-feedback" id="preview-family-error" role="alert" data-required="{{ t.preview_family_error }}"></div>
         </fieldset>
-        <label class="form-label" for="preview-budget">{{ t.context_budget }}</label>
-        <div class="d-flex gap-2">
-          <input class="form-control" name="max_bytes" id="preview-budget" type="number" inputmode="numeric" min="512" max="32768" step="1"
-                 value="4096" required aria-describedby="preview-range preview-budget-error">
-          {% for amount in [512, 4096] %}
-          <button class="btn" type="button" data-budget="{{ amount }}">{{ '{:,}'.format(amount) }}</button>
-          {% endfor %}
+        <div>
+          <label class="form-label" for="preview-budget">{{ t.context_budget }}</label>
+          <div class="d-flex gap-2">
+            <input class="form-control" name="max_bytes" id="preview-budget" type="number" inputmode="numeric" min="512" max="32768" step="1"
+                   value="4096" required aria-describedby="preview-range preview-budget-error">
+            {% for amount in [512, 4096] %}
+            <button class="btn" type="button" data-budget="{{ amount }}">{{ '{:,}'.format(amount) }}</button>
+            {% endfor %}
+          </div>
+          <div class="form-hint" id="preview-range">{{ t.preview_budget_range }}</div>
+          <div class="invalid-feedback" id="preview-budget-error">{{ t.preview_budget_error }}</div>
         </div>
-        <div class="form-hint" id="preview-range">{{ t.preview_budget_range }}</div>
-        <div class="invalid-feedback" id="preview-budget-error">{{ t.preview_budget_error }}</div>
       </div>
       <div class="card-footer">
         <p class="small text-secondary">{{ t.preview_notice }}</p>

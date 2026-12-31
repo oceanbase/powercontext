@@ -30,7 +30,7 @@ from pydantic import ValidationError
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
-from powercontext.server.dashboard.context_preview import PreviewRequest, prepare_preview
+from powercontext.server.dashboard.context_preview import PreviewRequest, prepare_preview, preview_limits
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
     collection_return,
@@ -1036,6 +1036,8 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
+        if page == "context-preview":
+            ctx["preview_limits"] = preview_limits(api)
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 

@@ -20,6 +20,9 @@ limitations under the License.
   const question = form.elements.query;
   const budget = form.elements.max_bytes;
   const families = form.querySelector('fieldset');
+  const limits = JSON.parse(families.dataset.limits);
+  const hint = form.querySelector('#preview-limit');
+  const familyError = form.querySelector('#preview-family-error');
   const submit = form.querySelector('[type=submit]');
   const idle = root.querySelector('[data-preview-idle]');
   const result = root.querySelector('[data-preview-result]');
@@ -39,9 +42,21 @@ limitations under the License.
   }
 
   function validate({changed, reset = false} = {}) {
+    const count = families.querySelectorAll(':checked').length;
+    const limit = limits[count];
+    if (!changed || families.contains(changed)) {
+      const {one, two, maximum} = hint.dataset;
+      if (limit) {
+        hint.textContent = `${maximum} ${limit === 1 ? one : two}`.trim();
+        familyError.textContent = '';
+      } else {
+        hint.textContent = '';
+        familyError.textContent = count ? maximum : familyError.dataset.required;
+      }
+    }
     const checks = [
       [question, 'preview-question-error', !question.value.trim() || [...question.value].length > 8192],
-      [families, 'preview-family-error', !families.querySelector(':checked')],
+      [families, 'preview-family-error', !limit],
       [budget, 'preview-budget-error', !budget.validity.valid],
     ];
     let firstInvalid;

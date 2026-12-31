@@ -14,6 +14,7 @@
 
 """Exercise actual Dashboard navigation, form submission and clipboard behavior in Chromium."""
 
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 import pytest
@@ -21,6 +22,7 @@ import pytest
 from powercontext.server.dashboard.api import DashboardAPI
 from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
+from tests.test_dashboard_context_preview import limited_dashboard as limited_dashboard
 from tests.test_dashboard_profile_prompts import _launch_playwright_browser
 
 playwright = pytest.importorskip("playwright.sync_api")
@@ -30,6 +32,12 @@ ORIGIN = "https://testserver"
 
 @pytest.fixture
 def preview(dashboard):
+    with _open_preview(dashboard) as state:
+        yield state
+
+
+@contextmanager
+def _open_preview(dashboard):
     scope = create_scope(dashboard, "Release engineering")["scope_id"]
     other = create_scope(dashboard, "Documentation")["scope_id"]
     saved = dashboard.post(
@@ -73,6 +81,30 @@ def preview(dashboard):
             assert not errors
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize("limited_dashboard", [3], indirect=True)
+def test_entry_limit_feedback_precedes_submission_and_tracks_selection(limited_dashboard):
+    with _open_preview(limited_dashboard) as (page, posts, _, _):
+        page.get_by_label("Question", exact=True).fill("release")
+        submit = page.get_by_role("button", name="Prepare preview")
+        expect(page.get_by_text("Select at most 3 types.", exact=False)).to_be_visible()
+        expect(page.get_by_text("Up to two items per type", exact=False)).to_be_visible()
+        page.get_by_role("checkbox", name="Experience").check()
+        expect(page.get_by_text("Up to one item per type", exact=False)).to_be_visible()
+        page.get_by_role("checkbox", name="Profile").check()
+        page.get_by_role("checkbox", name="Topic Memory").check()
+        warning = page.get_by_role("alert").filter(has_text="Select at most 3 types.")
+        expect(warning).to_be_visible()
+        expect(page.get_by_text("Enter a whole number", exact=False)).to_be_hidden()
+        submit.click()
+        assert not posts
+
+        page.get_by_role("checkbox", name="Experience").uncheck()
+        expect(warning).to_be_hidden()
+        submit.click()
+        expect(page.locator("pre")).to_contain_text("Pending private release.")
+        assert len(posts) == 1 and posts[0]["families"] == ["memory", "profile", "topic-memory"]
 
 
 def test_no_implicit_preparation_and_exact_copy_without_receipt(preview, monkeypatch):

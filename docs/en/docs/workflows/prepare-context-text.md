@@ -17,7 +17,9 @@ Open **Observation → Context preview** (`/dashboard/context-preview`). The pre
 usual read permissions for this Scope and any referenced Scopes.
 
 1. Enter a question such as “How do we release this project?” and select one or more of **Atomic Memory**, **Experience**,
-   **Profile** and **Topic Memory**. Each type can contribute up to two items, in the order shown.
+   **Profile** and **Topic Memory**. The preview requests two items per type in the order shown, or one per type
+   if two each would exceed the Server's `context_assembly_max_entries` limit. If even one per type would exceed
+   the limit, the form tells you how many types you can select before you submit.
 2. Choose a budget of 512–32,768 UTF-8 bytes and select **Prepare preview**. Only submitting runs preparation.
    Retrieval can incur model usage and create diagnostics containing the question and returned text.
    A preview does not generate an answer, send context to a session or change defaults.
