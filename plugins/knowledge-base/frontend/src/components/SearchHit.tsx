@@ -13,17 +13,33 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
+import type { ReactNode } from "react";
 import { Button, Card, Space, Typography } from "@oceanbase/design";
 import { useHead } from "../hooks";
 import { Markdown } from "./Markdown";
 import type { Hit, Location } from "../types";
-export function SearchHit({ hit, library, onOpen }: { hit: Hit; library?: string; onOpen(location: Location): void }) {
+export function SearchHit({
+  hit,
+  library,
+  rank,
+  children,
+  onOpen,
+}: {
+  hit: Hit;
+  library?: string;
+  rank?: number;
+  children?: ReactNode;
+  onOpen(location: Location): void;
+}) {
   const document = useHead(hit.scope_id, hit.document.artifact_id);
+  const path = hit.relative_path || document.data?.content.relative_path;
+  const title = document.data?.content.title || path?.split("/").at(-1) || hit.heading_path.at(-1) || "文档";
   return (
     <Card
       title={
         <Space>
-          <Typography.Text>{document.data?.content.title || hit.heading_path.at(-1) || "文档"}</Typography.Text>
+          {rank && <Typography.Text strong>#{rank}</Typography.Text>}
+          <Typography.Text>{title}</Typography.Text>
           <Typography.Text type="secondary">
             {library} · v{hit.document.revision}
           </Typography.Text>
@@ -47,10 +63,11 @@ export function SearchHit({ hit, library, onOpen }: { hit: Hit; library?: string
     >
       <Space direction="vertical" style={{ width: "100%" }}>
         <Typography.Text type="secondary">
-          {document.data?.content.relative_path} {hit.heading_path.length > 0 && ` / ${hit.heading_path.join(" / ")}`}
+          {path} {hit.heading_path.length > 0 && ` / ${hit.heading_path.join(" / ")}`}
           {hit.manually_modified ? " · 人工修改" : ""}
         </Typography.Text>
         <Markdown controls={false} text={hit.text} />
+        {children}
       </Space>
     </Card>
   );

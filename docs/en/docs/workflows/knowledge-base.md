@@ -15,8 +15,8 @@ Dashboard document operations use the framework `client.artifacts` bridge.
 
 ## First retrieval
 
-This walkthrough uses the local Dashboard in single-identity mode (`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`) and one
-Markdown file. Confirm the supported input types before uploading: Markdown (`.md`), HTML (`.html`, `.htm`), and PNG, JPEG,
+This walkthrough uses the local Dashboard in single-identity mode (`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`).
+Confirm the supported input types before uploading: Markdown (`.md`), HTML (`.html`, `.htm`), and PNG, JPEG,
 or WebP images. PDF, Office, and EPUB files are not parsed in this release.
 
 1. Open `/dashboard/plugins/knowledge-base`, choose a space, then create or select a knowledge base. The local walkthrough
@@ -32,6 +32,20 @@ or WebP images. PDF, Office, and EPUB files are not parsed in this release.
    (for example, `#1`) and the source line range. Use the [authenticated HTTP example](#access-and-permissions) if you need
    the raw `chunk_id`. Full-text queries do not call an embedding model; document processing and hybrid or vector queries
    do. The result is a matching passage, not a generated answer.
+6. Upload `reboot.md` containing `Verify the snapshot time first.` to the same knowledge base. Once processing
+   finishes, enter `backup timestamp` in **Retrieval test** and click **Compare search modes** (**对比三种方式**).
+   Each column shows up to five hits in the order its mode returns them. Full-text search finds only `restart.md`,
+   which contains the exact terms. Vector and hybrid search also return `reboot.md`, which uses synonyms. A label such
+   as `向量 #2 · 混合 #2` lists each mode that returned the same chunk of the same revision and its rank there. Scores
+   use different scales and are not compared. **Locate chunk** opens the matching revision or warns you if the revision
+   or chunk is unavailable.
+
+   ![Full-text, vector, and hybrid rankings for the two documents](../../../assets/knowledge-base/compare.png)
+
+7. If a search times out, retry it in its column. The other columns stay readable. A hit is marked exclusive only
+   after all three searches succeed. If access is denied or your session expires, the page clears the results.
+
+   ![Vector and hybrid results while full-text search shows a simulated timeout](../../../assets/knowledge-base/compare-timeout.png)
 
 ## Enable on an existing Server
 

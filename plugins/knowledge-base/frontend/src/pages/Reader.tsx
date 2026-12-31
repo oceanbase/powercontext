@@ -27,7 +27,7 @@ import {
   trackProcessing,
 } from "../hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { isForbidden } from "../services";
+import { isForbidden, isNotFound } from "../services";
 import type { Location } from "../types";
 import { Failure } from "../components/Feedback";
 import { Markdown } from "../components/Markdown";
@@ -98,6 +98,8 @@ export function Reader({
     setSelectionRevision(0);
   };
   const heading = body.data?.heading_path.join(" / ") || "无标题分块";
+  const missingRevision = location.revision === revision && isNotFound(directory.error);
+  const missingChunk = location.revision === revision && location.chunk === selectedId && isNotFound(body.error);
   return (
     <PageContainer
       className="kb-page reader-page"
@@ -147,7 +149,15 @@ export function Reader({
             )}
           </Space>
         </Flex>
-        <Failure error={head.error || governance.error || directory.error || history.error} />
+        {(missingRevision || missingChunk) && (
+          <Alert
+            type="warning"
+            showIcon
+            message={`检索命中的 v${revision} 版本或分块已不可用`}
+            description="未自动打开最新版本。请重新检索，或在版本列表中选择其他版本。"
+          />
+        )}
+        <Failure error={head.error || governance.error || (!missingRevision && directory.error) || history.error} />
         {pending && (
           <Alert
             type="info"
@@ -200,6 +210,8 @@ export function Reader({
                   />
                 </Space>
                 {location.chunk &&
+                  !missingRevision &&
+                  !missingChunk &&
                   !chunks.some((c) => c.chunk_id === location.chunk) &&
                   location.revision === revision && (
                     <Button
@@ -243,7 +255,7 @@ export function Reader({
                     </Button>
                   </Flex>
                 ))}
-                {!directory.isPending && !chunks.length && (
+                {directory.isSuccess && !chunks.length && (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此版本没有分块" />
                 )}
                 {directory.hasNextPage && (
@@ -291,7 +303,7 @@ export function Reader({
               )
             }
           >
-            <Failure error={body.error} />
+            {!missingChunk && <Failure error={body.error} />}
             {body.isFetching && <Spin />}
             {body.data && (
               <Flex vertical gap="middle">

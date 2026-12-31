@@ -11,13 +11,20 @@ description: 导入 Markdown、HTML 和图片，维护文档版本，并跨知�
 
 ## 第一次检索
 
-本演练使用本地 Dashboard 单身份模式（`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`）和一个 Markdown 文件。上传前请先确认当前版本支持的文件类型：Markdown（`.md`）、HTML（`.html`、`.htm`）以及 PNG、JPEG、WebP 图片；本版本不解析 PDF、Office 和 EPUB 文件。
+本演练使用本地 Dashboard 单身份模式（`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`）。上传前请先确认当前版本支持的文件类型：Markdown（`.md`）、HTML（`.html`、`.htm`）以及 PNG、JPEG、WebP 图片；本版本不解析 PDF、Office 和 EPUB 文件。
 
 1. 打开 `/dashboard/plugins/knowledge-base`，选择空间，然后创建或选择一个知识库。本地演练可使用首次访问时自动创建的个人空间。
 2. 创建内容为 `Check the backup timestamp before restarting.` 的 `restart.md` 并上传。浏览器能读取文件时可拖拽上传；使用 Server 目录导入时，路径必须位于 `POWERCONTEXT_KB_IMPORT_ROOTS` 之下。
 3. 等待文档的处理记录显示 `completed`，并出现当前 revision。上传只表示请求已受理；解析、向量化和索引发布由 Worker 完成。
 4. 打开**检索测试**，保持目标知识库选中，选择**全文检索**（`fts`），搜索 `backup timestamp`。
 5. 命中项显示匹配段落、所属知识库、文档 revision 和原文来源路径（`restart.md`）。点击**定位分块**，在阅读器中打开该版本，查看分块序号（例如 `#1`）和原文行号范围。如需原始 `chunk_id`，请使用[带认证的 HTTP 示例](#访问入口与权限边界)。全文查询不调用向量模型，文档处理、混合检索和向量检索则需要调用。检索结果是匹配段落，不是生成式回答。
+6. 在同一知识库上传内容为 `Verify the snapshot time first.` 的 `reboot.md`。处理完成后，在**检索测试**中输入 `backup timestamp`，点击**对比三种方式**。每列按该检索方式返回的顺序最多显示五条结果。全文检索只找到包含原词的 `restart.md`，向量检索和混合检索还会返回使用同义词的 `reboot.md`。`向量 #2 · 混合 #2` 这样的标签列出返回同一版本同一分块的每种检索方式及其排名。各检索方式的分数尺度不同，不做比较。点击**定位分块**可打开命中的版本，版本或分块已不可用时，阅读器会给出提示。
+
+   ![两份文档在全文检索、向量检索和混合检索中的排名](../../../assets/knowledge-base/compare.png)
+
+7. 如果某种检索超时，可在对应列重试，其他列仍可阅读。三种检索都成功后，页面才会标注仅由一种方式命中的分块。访问被拒绝或登录过期时，页面会清除检索结果。
+
+   ![全文检索显示模拟超时时，向量检索和混合检索的结果仍可见](../../../assets/knowledge-base/compare-timeout.png)
 
 ## 在现有 Server 上启用
 

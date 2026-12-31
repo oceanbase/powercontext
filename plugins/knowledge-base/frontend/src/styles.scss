@@ -169,8 +169,20 @@ body {
   padding: var(--ob-space-200) var(--ob-space-300);
   border: 1px solid var(--ob-color-divider);
 }
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--ob-space-400);
+  align-items: start;
+}
+.compare-grid .markdown-body {
+  min-height: 0;
+  max-height: 10em;
+  overflow: hidden;
+}
 @media (max-width: 1000px) {
-  .reader-grid {
+  .reader-grid,
+  .compare-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .chunk-directory {
