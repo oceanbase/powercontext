@@ -528,3 +528,41 @@ def test_legacy_seekdb_requires_an_explicit_database_choice(tmp_path, monkeypatc
     assert result.exit_code == 2, result.output
     assert "POWERCONTEXT_SERVER_DATABASE_DATABASE" in unstyle(result.output)
     assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("payload", "binding", "accepted"),
+    [
+        ({"sequence": 0}, "other", True),
+        ({"sequence": 1}, "topic-memory-source-window", True),
+        ({"sequence": 1, "topic_window_limit": 2}, "other", False),
+        ({"sequence": 1, "topic_window_limit": 2, "unknown": 3}, "topic-memory-source-window", False),
+        ({"topic_window_limit": 2}, "topic-memory-source-window", False),
+        ({"sequence": -1}, "topic-memory-source-window", False),
+        ({"sequence": True}, "topic-memory-source-window", False),
+        (["sequence"], "topic-memory-source-window", False),
+        *[
+            ({"sequence": 1, "topic_window_limit": limit}, "topic-memory-source-window", False)
+            for limit in (0, -1, True, 1.5, "2", None)
+        ],
+    ],
+)
+def test_offline_cursor_contract(tmp_path, monkeypatch, maintenance_cli, payload, binding, accepted):
+    database = tmp_path / "cursor.db"
+
+    async def initialize():
+        async with SQLiteProfile.open(SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"), tables=BUILTIN_TABLES):
+            pass
+
+    asyncio.run(initialize())
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute(
+            "INSERT INTO pc_source_cursors VALUES ('scope', ?, ?, 1)", (binding, json.dumps(payload).encode())
+        )
+        connection.commit()
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"sqlite+aiosqlite:///{database}")
+    for action in ("plan", "verify"):
+        result = CliRunner().invoke(maintenance_cli, ["server", "atomic-memory-migrate", "--action", action])
+        assert result.exit_code == (0 if accepted else 1), result.output
+        if not accepted:
+            assert "unsupported cursor format" in result.output

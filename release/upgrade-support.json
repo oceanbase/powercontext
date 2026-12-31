@@ -3,8 +3,8 @@
   "target_version": "1.6.4",
   "mode": "upgrade-required",
   "schema_review": {
-    "persistence_sha256": "d579ffb14df238ea87cf9285924d4d2cd23add04c5744a9794f1b86e5af2a060",
-    "rationale": "Topic Memory records transient_retry in the existing work error field and an optional recovery limit in the cursor JSON. Existing rows without these values retain ordinary window selection and existing blocks remain in force. No table layout, migration resource or frozen revision changes are required."
+    "persistence_sha256": "adbfb581d664875acfdd6709b5d24024c51e3e73edfd89e58248fdb0f49b84e5",
+    "rationale": "Topic Memory uses the existing failure code field for transient_retry and optionally stores a positive integer topic_window_limit in its source cursor JSON. Offline Atomic Memory checks accept that extension only for the Topic Memory binding and hash the full stored payload. Legacy cursors and existing blocks retain their behavior. No table layout, migration resource or frozen revision changes are required."
   },
   "cases": [],
   "automatic_sources": {
