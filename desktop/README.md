@@ -91,6 +91,10 @@ To change a saved remote address, choose **Edit connection** from the same menu.
 
 Open **Memories** to browse the selected space. Use **Status** to filter and **Load more memories** to continue. Keyword search returns up to ten in-use memories. Open any row to read the exact revision, use **Copy content** to copy the text, and expand **Revision details** to copy its citation. **Memory sources** lists attached references. To save, choose **Record memory** and confirm the service and space. When supported by the active connection, use **Edit** to save a new revision with an `If-Match` precondition or **Forget** to remove the memory from active recall while preserving historical revisions. When editing, **Keep the existing summary** preserves the current label. Desktop leaves it unchecked when the summary matches the default prefix of the old text. Check it to retain a matching custom label, or clear it to regenerate the summary from the new text. If a write has an unknown outcome, search the original space to check its state before trying again.
 
+If a search times out, choose **Retry search** to run the same query in the same space. If a detail read times out, choose **Retry memory read** to reopen the selected revision. Desktop reports an unavailable revision without switching to a newer one. If both reads fail, retry them one at a time. Neither action repeats a write.
+
+If the service denies access during a retry, Desktop clears the displayed list and details for that space, even if you reopened **Memories** while waiting.
+
 ## Explicit readiness and connection identity
 
 Saving, checking, activating, refreshing and ordinary Scope/Memory operations do not probe model or dependency readiness.
