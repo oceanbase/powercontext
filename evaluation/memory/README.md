@@ -6,7 +6,7 @@ the shared `evaluation/` environment.
 
 | Suite | Purpose |
 | --- | --- |
-| [Atomic extraction](atomic_extraction/README.md) | Subject-bound fact retention and instruction-leakage evaluation. |
+| [Atomic extraction](atomic_extraction/README.md) | Subject-bound fact retention, instruction leakage, and coding prompt comparison. |
 | [LoCoMo](locomo/README.md) | End-to-end Source ingestion, Memory retrieval, answer generation, and judging on LoCoMo. |
 | [LongMemEval-V2](longmemeval_v2/README.md) | Long-horizon memory retrieval, prepared context, reader answers, and official scoring. |
 | [LoCoMo-Plus](locomo_plus/README.md) | Factual and cognitive memory evaluation with bounded smoke and full profiles. |

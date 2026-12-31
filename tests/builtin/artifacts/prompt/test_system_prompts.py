@@ -131,8 +131,8 @@ def test_topic_matching_rules_survive_guidance_overrides(
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "d5710373a98de39210622d8885a33aff7da823239c5ca6da4ec4ce2f1ae9e205"),
-        ("coding", "custom", "2847c4a9850e0781b261a563b2004a6c9ab0a30a99d92289b68b1e80420b4b37"),
+        ("coding", "auto", "0d00a91627b131333047dadce1768137389300ce2dcec2b7207e11ba7cda6cf7"),
+        ("coding", "custom", "0f2bc409a5f31db9f1702bc4bdc4430bd9d82c0ef2fef89b6868fea803fc7c07"),
         ("conversation", "auto", "998de756954c6ef8f0a4d0e41925a40a4b30802221b1f10893e90d37112f5cd5"),
         ("conversation", "custom", "77e27ae58317b011116a7310b8639d7bda2691154460a56df32e1a307d430353"),
     ],

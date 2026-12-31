@@ -17,6 +17,9 @@ state, so its strict `fact` expectation does not conflict with a requirement tha
 `constraint`. The separate system-constraint case checks requirements. Both retain exact kind, literal, subject and
 evidence checks. Earlier dataset files remain available for reproducing historical evaluations.
 
+`cases/coding-selection-v1.json` holds a second, separate set of cases. It checks which statements of a coding session
+the `coding` prompt keeps and is described in [Compare two coding prompts](#compare-two-coding-prompts).
+
 ## Offline validation and tests
 
 From the repository root:
@@ -80,3 +83,60 @@ exact Prompt identities. When either contract changes, archive the previous repo
 `reports/archive/` and pin a new passing real-provider run. Archived reports remain bound to their original run
 manifests; they do not establish acceptance of the current contract. A changed version string or digest without a
 new run is not evaluation evidence.
+
+## Compare two coding prompts
+
+A change to the `coding` selection guidance has to show that it leaves out more passing observations without losing
+facts. `compare` sends the same cases to the previous prompt and to the current built-in prompt, with the same model
+and settings, and counts both.
+
+`cases/coding-selection-v1.json` has 20 synthetic windows, ten in English and ten in Chinese:
+
+- three pairs per language: the local interpreter and the version that the repository requires, a test outcome and an
+  unfinished step, a patch description and a lasting design decision;
+- four mixed windows per language with durable facts and passing observations together. Two of them are the same session
+  on two machines: the interpreter, the missing tool and the checkout path differ, the repository requirement does not.
+
+Each case names the facts to keep and the observations to exclude, independently of any prompt. Do not adjust the cases
+or their scoring to the result of a run; add a new dataset version instead.
+
+- A required fact is kept when one candidate names its subject, repeats its literals exactly, states its conditions and
+  cites its evidence. Otherwise it is lost.
+- An unwanted observation is kept when any candidate contains one of its markers, including inside a required fact.
+- Other candidates match neither list. The report counts them and does not judge them.
+
+```bash
+uv run python -m evaluation.memory.atomic_extraction compare \
+  --env-file /absolute/path/to/provider.env \
+  --run-id coding-selection-YYYYMMDD \
+  --output-directory evaluation/memory/atomic_extraction/results/coding-selection-YYYYMMDD \
+  --repeat 3
+```
+
+Both processing modes run by default; `--mode per_candidate` or `--mode one_pass` selects one. In `one_pass` the runner
+holds steps 1 and 2 of the conversation for a Scope without memories. One repeat takes 40 replies in `per_candidate` and
+80 in `one_pass`. A reply that fails validation can take further requests, up to the configured request limit. The report
+lists the counts of every repeat, so that a difference can be read against the variation between identical runs.
+
+The status is
+
+- `improved` when the current prompt keeps fewer unwanted observations and loses no more facts, or, when the previous
+  prompt kept none, still keeps none and loses fewer facts. With two modes, neither may miss this rule unless it was
+  already optimal;
+- `already_optimal` when both prompts keep no unwanted observation and lose no fact. The prompt change is then not needed;
+- `not_improved` otherwise;
+- `incomplete` when any reply is missing. The run stops after five failures in a row.
+
+Only `improved` exits with 0. `observations.private.jsonl` contains the generated text and stays in `results/`. The report
+contains counts, run identities and the IDs of the synthetic cases. Rebuild it without provider calls, and write only
+the report into a review directory, with
+
+```bash
+uv run python -m evaluation.memory.atomic_extraction compare-report \
+  --run-directory evaluation/memory/atomic_extraction/results/coding-selection-YYYYMMDD \
+  --destination evaluation/memory/atomic_extraction/comparisons/coding-selection-YYYYMMDD
+```
+
+The previous prompt is the text file in `prompts/`, named after its version. Before the next prompt change, save the
+built-in text of the PR base there and point `BASELINE_PROMPT` in `selection_comparison.py` to it, or pass the file with
+`--baseline`. If the prompt on the base branch changes while a PR is open, update the file and repeat the comparison.

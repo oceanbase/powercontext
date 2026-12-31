@@ -51,8 +51,9 @@ def test_atomic_memory_profiles_share_the_subject_bound_description_contract() -
     for profile in MemoryExtractionProfile:
         instructions = atomic_memory_extraction_instructions(profile)
 
+        revision = {MemoryExtractionProfile.CODING: "v5", MemoryExtractionProfile.CONVERSATION: "v4"}[profile]
         assert atomic_memory_extraction_instructions_version(profile) == (
-            f"powercontext.atomic-memory.extract.{profile.value}.v4"
+            f"powercontext.atomic-memory.extract.{profile.value}.{revision}"
         )
         assert "subject-bound declarative proposition" in instructions
         assert "kind, text and description" in instructions

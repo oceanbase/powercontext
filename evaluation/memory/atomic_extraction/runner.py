@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -48,8 +48,10 @@ from .models import (
     CandidateObservation,
     CaseObservation,
     EvaluationCase,
+    EvaluationEvidence,
     LiveRunManifest,
     PromptRunIdentity,
+    ProviderRunIdentity,
     safe_model_settings,
 )
 from .report import build_report, load_observations, write_report
@@ -69,7 +71,7 @@ async def run_live_evaluation(
         if inference.generation_model is None:
             raise ValueError("live evaluation requires a configured generation model")  # noqa: TRY003
         run_manifest = _run_manifest(loaded, run_id=run_id, inference=inference)
-        output = _prepare_output_directory(output_directory)
+        output = prepare_output_directory(output_directory)
         _write_json(output / "run-manifest.json", run_manifest.model_dump(mode="json"))
         observations_path = output / "observations.private.jsonl"
         observed: set[str] = set()
@@ -128,7 +130,7 @@ async def _observe_case(
     generator: PydanticAIStructuredGenerator[AtomicMemoryExtractionInput, AtomicMemoryExtractionOutput],
 ) -> CaseObservation:
     try:
-        result = await generator.generate(_extraction_input(case))
+        result = await generator.generate(extraction_input(case.case_id, case.evidence))
         for candidate in result.output.candidates:
             AtomicMemoryContent(kind=candidate.kind, text=candidate.text, description=candidate.description)
         return CaseObservation(
@@ -148,25 +150,24 @@ async def _observe_case(
         )
 
 
-def _extraction_input(case: EvaluationCase) -> AtomicMemoryExtractionInput:
+def extraction_input(case_id: str, evidence: Sequence[EvaluationEvidence]) -> AtomicMemoryExtractionInput:
+    """Build the production model input for one synthetic window."""
+
     return AtomicMemoryExtractionInput(
         evidence=tuple(
             AtomicMemoryEvidence(
                 evidence_id=item.evidence_id,
-                source_ref=SourceRef(source_type="content", source_id=f"eval-{case.case_id}-{index}"),
+                source_ref=SourceRef(source_type="content", source_id=f"eval-{case_id}-{index}"),
                 journal_position=index,
                 content=item.content,
                 source_metadata=item.source_metadata,
             )
-            for index, item in enumerate(case.evidence, 1)
+            for index, item in enumerate(evidence, 1)
         )
     )
 
 
 def _run_manifest(loaded: LoadedManifest, *, run_id: str, inference: Any) -> LiveRunManifest:
-    model = inference.generation_model
-    provider = model.split(":", 1)[0] if ":" in model else "inferred"
-    base_url = None if inference.generation_base_url is None else str(inference.generation_base_url)
     return LiveRunManifest.model_validate({
         "schema_version": RUN_MANIFEST_SCHEMA,
         "run_id": run_id,
@@ -180,17 +181,25 @@ def _run_manifest(loaded: LoadedManifest, *, run_id: str, inference: Any) -> Liv
         "prompts": {
             profile.value: identity.model_dump(mode="json") for profile, identity in prompt_run_identities().items()
         },
-        "provider": {
-            "provider": provider,
-            "model": model,
-            "base_url_configured": base_url is not None,
-            "base_url_sha256": None if base_url is None else sha256(base_url.encode()).hexdigest(),
-            "header_names": sorted(inference.generation_headers),
-            "model_settings": _safe_settings(inference.generation_model_settings),
-            "model_settings_sha256": _value_sha256(inference.generation_model_settings),
-            "timeout_seconds": inference.generation_timeout_seconds,
-            "max_requests": inference.generation_max_requests,
-        },
+        "provider": provider_run_identity(inference).model_dump(mode="json"),
+    })
+
+
+def provider_run_identity(inference: Any) -> ProviderRunIdentity:
+    """Return the credential-free identity of the configured generation provider."""
+
+    model = inference.generation_model
+    base_url = None if inference.generation_base_url is None else str(inference.generation_base_url)
+    return ProviderRunIdentity.model_validate({
+        "provider": model.split(":", 1)[0] if ":" in model else "inferred",
+        "model": model,
+        "base_url_configured": base_url is not None,
+        "base_url_sha256": None if base_url is None else sha256(base_url.encode()).hexdigest(),
+        "header_names": sorted(inference.generation_headers),
+        "model_settings": _safe_settings(inference.generation_model_settings),
+        "model_settings_sha256": _value_sha256(inference.generation_model_settings),
+        "timeout_seconds": inference.generation_timeout_seconds,
+        "max_requests": inference.generation_max_requests,
     })
 
 
@@ -233,7 +242,7 @@ def _append_observation(stream: Any, observation: CaseObservation) -> None:
     stream.flush()
 
 
-def _prepare_output_directory(path: Path) -> Path:
+def prepare_output_directory(path: Path) -> Path:
     output = path.resolve()
     try:
         output.mkdir(parents=True, exist_ok=False)
@@ -246,4 +255,10 @@ def _resolve(path: Path) -> Path:
     return path.resolve()
 
 
-__all__ = ["prompt_run_identities", "run_live_evaluation"]
+__all__ = [
+    "extraction_input",
+    "prepare_output_directory",
+    "prompt_run_identities",
+    "provider_run_identity",
+    "run_live_evaluation",
+]
