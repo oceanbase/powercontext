@@ -39,6 +39,7 @@ export interface BeforeAgentStartInput {
   systemPrompt: string
   cwd: string
   sessionId: string
+  capturePaused: boolean
   branch: unknown
   signal?: AbortSignal
   runtime: PluginRuntime
@@ -65,8 +66,7 @@ export function formatUntrustedContext(content: string): string {
 export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Promise<{ systemPrompt: string } | undefined> {
   const prompt = input.prompt.trim()
   const { promptRecall } = input.runtime.config
-  // Decide before scope resolution or recall can yield to a pause or resume command.
-  const captureThisTurn = input.runtime.config.capturePrompts && !input.runtime.pausedCaptureSessions.has(input.sessionId)
+  const captureThisTurn = input.runtime.config.capturePrompts && !input.capturePaused
   if (!prompt || (!promptRecall && !captureThisTurn)) return undefined
 
   let scopeId: string

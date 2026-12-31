@@ -91,6 +91,43 @@ function flushProgress(currentCursor: number, remainingWork = false): Record<str
   }
 }
 
+function captureHarness(sessionId: string) {
+  const captures: string[] = []
+  const queries: string[] = []
+  const fetch = scopeAwareFetch(async (url, init) => {
+    if (url.endsWith('/v1/context/prepare')) {
+      queries.push(JSON.parse(String(init?.body)).query)
+      return Response.json({
+        schema: 'powercontext.prepared-context.v1', status: 'ready', content: 'Prior', content_bytes: 5,
+      })
+    }
+    if (url.endsWith('/v1/sources/content')) {
+      captures.push(JSON.parse(String(init?.body)).content)
+      return Response.json({ position: captures.length })
+    }
+    if (url.endsWith('/v1/memory/flush')) return Response.json(flushProgress(captures.length))
+    throw new Error(`unexpected request: ${url}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const commands = new Map<string, CommandHandler>()
+  const handlers = installExtension(new Map(), commands)
+  const context = {
+    cwd: '/workspace/repo',
+    isIdle: () => true,
+    sessionManager: { getSessionId: () => sessionId, getBranch: () => [] },
+    hasUI: true,
+    ui: { notify: vi.fn() },
+  }
+  const pc = commands.get('pc')!
+  const turn = (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context)
+  const flushes = () => fetch.mock.calls.filter(([url]) => url.endsWith('/v1/memory/flush'))
+  const input = (text: string) => handlers.get('input')!({ text, source: 'rpc' }, context)
+  const compact = (signal = new AbortController().signal) => (
+    handlers.get('session_before_compact')!({ reason: 'threshold', signal }, context)
+  )
+  return { captures, queries, handlers, context, pc, turn, flushes, input, compact }
+}
+
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
@@ -99,32 +136,7 @@ afterEach(() => {
 describe('PowerContext Pi extension', () => {
   it.each(['false', 'true'])('decides capture at turn start (immediate flush: %s)', async (immediate) => {
     vi.stubEnv('POWERCONTEXT_PI_FLUSH_ON_CAPTURE', immediate)
-    const captures: string[] = []
-    const fetch = scopeAwareFetch(async (url, init) => {
-      if (url.endsWith('/v1/context/prepare')) {
-        return Response.json({
-          schema: 'powercontext.prepared-context.v1', status: 'ready', content: 'Prior', content_bytes: 5,
-        })
-      }
-      if (url.endsWith('/v1/sources/content')) {
-        captures.push(JSON.parse(String(init?.body)).content)
-        return Response.json({ position: captures.length })
-      }
-      if (url.endsWith('/v1/memory/flush')) return Response.json(flushProgress(captures.length))
-      throw new Error(`unexpected request: ${url}`)
-    })
-    vi.stubGlobal('fetch', fetch)
-    const commands = new Map<string, CommandHandler>()
-    const handlers = installExtension(new Map(), commands)
-    const context = {
-      cwd: '/workspace/repo',
-      sessionManager: { getSessionId: () => 'session-42', getBranch: () => [] },
-      hasUI: true,
-      ui: { notify: vi.fn() },
-    }
-    const pc = commands.get('pc')!
-    const turn = (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context)
-    const flushes = () => fetch.mock.calls.filter(([url]) => url.endsWith('/v1/memory/flush'))
+    const { captures, handlers, context, pc, turn, flushes } = captureHarness('during-recall')
 
     // Change the setting while each turn is still awaiting Scope resolution.
     const beforePause = turn('Submitted before pause')
@@ -144,6 +156,93 @@ describe('PowerContext Pi extension', () => {
     await handlers.get('session_shutdown')!({}, context)
     expect(captures).toEqual(['Submitted before pause'])
     expect(flushes()).toHaveLength(1)
+  })
+
+  it('keeps each capture decision when RPC prompts finish compaction out of order', async () => {
+    const { captures, queries, context, pc, input, compact, turn } = captureHarness('preflight')
+    await input('Before pause')
+    await compact()
+    await pc('capture pause', context)
+    await turn('Before pause')
+
+    await input('Private discussion')
+    await compact()
+    await pc('capture resume', context)
+    await input('Confirmed date')
+    await compact()
+    await turn('Confirmed date')
+    await turn('Private discussion')
+
+    expect(queries).toEqual(['Before pause', 'Confirmed date', 'Private discussion'])
+    expect(captures).toEqual(['Before pause', 'Confirmed date'])
+  })
+
+  it('separates RPC inputs dispatched together with a resume command', async () => {
+    const { captures, context, pc, input, turn } = captureHarness('batch')
+    await pc('capture pause', context)
+    await Promise.all([input('Tentative'), pc('capture resume', context), input('Final')])
+    await turn('Tentative')
+    await turn('Final')
+    expect(captures).toEqual(['Final'])
+  })
+
+  it('keeps a paused input out of capture when another extension delays it past the next turn', async () => {
+    const { captures, queries, context, pc, input, turn } = captureHarness('delayed')
+    // An earlier input handler can yield before Pi calls this extension.
+    const receive = (text: string) => Promise.resolve().then(() => input(text))
+    await pc('capture pause', context)
+    await receive('Tentative date')
+    await pc('capture resume', context)
+    await receive('Confirmed date')
+    await turn('Confirmed date')
+    await turn('Tentative date')
+    expect(queries).toEqual(['Confirmed date', 'Tentative date'])
+    expect(captures).toEqual(['Confirmed date'])
+  })
+
+  it('skips ambiguous overlapping copies of a paused input but accepts a later explicit submission', async () => {
+    const { captures, context, pc, input, turn } = captureHarness('overlap')
+    const text = 'Discuss a date'
+    const receive = () => Promise.resolve().then(() => input(text))
+    await pc('capture pause', context)
+    await receive()
+    await pc('capture resume', context)
+    await receive()
+    await turn(text)
+    await turn(text)
+    expect(captures).toEqual([])
+    await receive()
+    await turn(text)
+    expect(captures).toEqual([text])
+  })
+
+  it('does not carry an unstarted or cancelled submission into a retry', async () => {
+    const { captures, handlers, context, pc, input, compact, turn } = captureHarness('retry')
+    const text = 'Retry the same prompt'
+    await pc('capture pause', context)
+    // A handled or rejected prompt may never reach before_agent_start.
+    await input(text)
+    await input(text)
+    const controller = new AbortController()
+    await compact(controller.signal)
+    controller.abort()
+    for (const streamingBehavior of ['steer', 'followUp', undefined]) {
+      await handlers.get('input')!({ text, streamingBehavior }, { ...context, isIdle: () => false })
+    }
+    await pc('capture resume', context)
+    await input(text)
+    await turn(text)
+    expect(captures).toEqual([text])
+  })
+
+  it('keeps a paused prompt private through template expansion', async () => {
+    const { captures, queries, context, pc, input, turn } = captureHarness('template')
+    await pc('capture pause', context)
+    await input('/planning')
+    await pc('capture resume', context)
+    await turn('Expanded planning template')
+    expect(queries).toEqual(['Expanded planning template'])
+    expect(captures).toEqual([])
   })
 
   it('injects prepared context and captures the submitted prompt in the current Scope', async () => {
@@ -818,6 +917,7 @@ describe('PowerContext Pi extension', () => {
 
     // Not even Scope resolution.
     expect(fetch).not.toHaveBeenCalled()
+    if (state === 'paused') await commands.get('pc')!('capture resume', context)
   })
 
   it('names the gateway conversation with the Pi session only while prompt recall is off', async () => {

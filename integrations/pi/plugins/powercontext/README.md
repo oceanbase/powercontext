@@ -26,8 +26,13 @@ the turn, rather than doing so in its default Scope.
 
 Use `/pc capture pause` to stop the Pi plugin from automatically saving user prompts in this session.
 `/pc capture status` works offline. `/pc capture resume` applies to future turns and respects
-`POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. Earlier writes can finish. The pause is in memory only, so a new session
-uses the configured default. Recall can still send queries to the Server. Search and confirmed saves remain
+`POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. The plugin checks the pause when Pi delivers the `input` event.
+Earlier writes can finish. Resuming during automatic compaction or recall never backfills a paused input.
+With RPC, wait for each prompt or command response before submitting the next item. Earlier extensions
+can delay input delivery. When identical or transformed inputs overlap, the plugin skips capture if it
+cannot tell which one arrived while paused.
+A new session uses the configured default. Switching back in the same Pi process preserves the original
+session's pause. Restarting Pi clears it. Recall can still send queries to the Server. Search and confirmed saves remain
 available, and Pi history, model requests and Gateway capture follow their own settings.
 
 Pi's public `session_before_compact` event performs a best-effort checkpoint for accepted prompt Sources. A Source

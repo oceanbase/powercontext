@@ -37,6 +37,7 @@ from typing import Any, Literal
 
 import httpx
 import pytest
+from fastapi import Request, Response
 from pydantic import AnyHttpUrl, SecretStr
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -57,6 +58,19 @@ PI_PROVIDER = "continuity"
 TOKEN = "pi-service-chain-token"  # noqa: S105 - non-secret test credential.
 PENDING_FACT_MARKER = "amber-314"
 PENDING_FACT = f"In the synthetic heron project, the verification color is {PENDING_FACT_MARKER}."
+
+
+class PiModel(HostModelFixture):
+    """Let the RPC client change the pause while Pi is waiting for a compaction summary."""
+
+    hold_next_reply: threading.Event | None = None
+
+    async def complete(self, request: Request) -> Response:
+        release = self.hold_next_reply
+        if release is not None and (await request.json())["model"] == "fixture":
+            self.hold_next_reply = None
+            assert await asyncio.to_thread(release.wait, 30), "pi_model_not_released"
+        return await super().complete(request)
 
 
 class FlushOutage:
@@ -89,16 +103,18 @@ class PiStack:
     node: str
     workspace: Path
     environment: dict[str, str]
-    model: HostModelFixture
+    model: PiModel
     wire: WireEvidence
     outage: FlushOutage
     server: httpx.Client
     scope_id: str
     diagnostics: Path
 
-    def open(self, **settings: str) -> PiHost:
+    def open(self, *, session_dir: Path | None = None, **settings: str) -> PiHost:
         """Start a Pi process, which is also a new Pi session."""
-        return PiHost(self.node, PI_CLI, PI_PLUGIN, self.workspace, {**self.environment, **settings})
+        return PiHost(
+            self.node, PI_CLI, PI_PLUGIN, self.workspace, {**self.environment, **settings}, session_dir=session_dir
+        )
 
     def memories(self) -> dict[str, dict[str, Any]]:
         response = self.server.post("/v1/memory/entries/list", json={"scope_id": self.scope_id})
@@ -150,7 +166,7 @@ def pi_stack(tmp_path: Path) -> Iterator[PiStack]:
     home = tmp_path / "home"
     for directory in (workspace, agent, home):
         directory.mkdir()
-    model = HostModelFixture()
+    model = PiModel()
     wire = WireEvidence()
     with ExitStack() as stack:
         model_url = stack.enter_context(serve(model.app))
@@ -265,13 +281,14 @@ def _pc_command(host: PiHost, arguments: str) -> str:
     )
 
 
-def test_pi_capture_pause_skips_one_prompt_and_stays_local_to_the_session(pi_stack: PiStack) -> None:
+def test_pi_capture_pause_skips_one_prompt_and_stays_local_to_the_session(pi_stack: PiStack, tmp_path: Path) -> None:
     first = "We normally release on Wednesday"
     skipped = "What if we moved to Thursday?"
     last = "Friday is confirmed for the release"
-    host = pi_stack.open()
+    host = pi_stack.open(session_dir=tmp_path / "sessions")
     try:
         session = host.prompt(first)
+        original_file = host.request("get_state")["sessionFile"]
         assert "paused" in _pc_command(host, "capture pause")
         assert "paused" in _pc_command(host, "capture status")
         host.prompt(skipped)
@@ -284,12 +301,60 @@ def test_pi_capture_pause_skips_one_prompt_and_stays_local_to_the_session(pi_sta
         assert pi_stack.sources() == [first, last]
         second = "Check the release calendar"
         assert host.prompt(second) != session
+        # Pi reloads the extension on both switches. Returning to an existing session must preserve its pause.
+        assert host.request("switch_session", sessionPath=original_file) == {"cancelled": False}
+        assert "paused" in _pc_command(host, "capture status")
+        private = "Another tentative date in the original session"
+        assert host.prompt(private) == session
     finally:
         host.close()
+    # The pause must not follow the saved session file into a new process.
+    restarted = pi_stack.open()
+    try:
+        assert restarted.request("switch_session", sessionPath=original_file) == {"cancelled": False}
+        assert restarted.request("get_state")["sessionId"] == session
+        assert "enabled" in _pc_command(restarted, "capture status")
+    finally:
+        restarted.close()
     captures = [item["request"]["content"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/sources/content"]
     queries = [item["request"]["query"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/context/prepare"]
     assert captures == [first, last, second]
-    assert queries == [first, skipped, last, second]
+    assert queries == [first, skipped, last, second, private]
+
+
+def test_pi_capture_pause_survives_resume_during_prompt_compaction(pi_stack: PiStack) -> None:
+    # Leave a large measured context in the session, then enable Pi's pre-prompt compaction.
+    pi_stack.model.streamed_prompt_tokens = 60_000
+    host = pi_stack.open()
+    release = threading.Event()
+    skipped = "What if we moved to Thursday?"
+    confirmed = "Friday is confirmed for the release"
+    try:
+        host.prompt(PENDING_FACT)
+        pi_stack.model.streamed_prompt_tokens = 100
+        host.request("set_auto_compaction", enabled=True)
+        assert "paused" in _pc_command(host, "capture pause")
+        pi_stack.model.hold_next_reply = release
+        host.send({"id": "private", "type": "prompt", "message": skipped})
+        deadline = time.monotonic() + 30
+        while host.next(deadline)["type"] != "compaction_start":
+            pass
+        assert "enabled" in _pc_command(host, "capture resume")
+        release.set()
+        while host.next(deadline)["type"] != "agent_end":
+            pass
+        host.prompt(confirmed)
+    finally:
+        release.set()
+        host.close()
+    assert pi_stack.sources() == [PENDING_FACT, confirmed]
+    captures = [item["request"]["content"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/sources/content"]
+    assert captures == [PENDING_FACT, confirmed]
+    assert [item["request"]["query"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/context/prepare"] == [
+        PENDING_FACT,
+        skipped,
+        confirmed,
+    ]
 
 
 def test_pi_capture_pause_keeps_search_and_confirmed_saves_available(pi_stack: PiStack) -> None:

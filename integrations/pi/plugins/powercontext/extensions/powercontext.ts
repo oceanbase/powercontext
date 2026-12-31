@@ -15,6 +15,7 @@
  */
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { createCaptureDecisions } from '../src/capture.ts'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
@@ -43,6 +44,11 @@ const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
  */
 const GATEWAY_REQUEST_MARKER = 'x-powercontext-pi-gateway-request'
 
+// Pi reloads extensions on both new_session and switch_session, sometimes in a fresh module.
+// Share only the paused session IDs for the life of this process. Keep clients and pending writes local.
+const PAUSED_SESSIONS = Symbol.for('powercontext.pi.paused-capture-sessions.v1')
+const processState = globalThis as typeof globalThis & { [PAUSED_SESSIONS]?: Set<string> }
+
 function createRuntime(): PluginRuntime {
   const config = resolveConfig()
   const client = new PowerContextClient({
@@ -67,7 +73,7 @@ function createRuntime(): PluginRuntime {
   return {
     client,
     config,
-    pausedCaptureSessions: new Set(),
+    pausedCaptureSessions: processState[PAUSED_SESSIONS] ??= new Set<string>(),
     resolveScope(cwd) {
       return resolveScopeId(client, cwd, config.scopeId)
     },
@@ -100,6 +106,14 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     registerTools(pi, runtime)
     registerCommands(pi, runtime)
   }
+  const submissions = runtime?.config.capturePrompts ? createCaptureDecisions(runtime.pausedCaptureSessions) : undefined
+  if (submissions) {
+    pi.on('input', (event, ctx) => {
+      // Streaming inputs are queued (steer/followUp) or rejected. They do not start an agent.
+      if (event.streamingBehavior || !ctx.isIdle()) return
+      submissions.receive(ctx.sessionManager.getSessionId(), event.text)
+    })
+  }
 
   // Compaction and branch summaries are standalone model requests inside the Pi session. They are not turns of the
   // gateway conversation, so they carry no conversation header and are marked internal. Pi emits no end event for a
@@ -113,11 +127,13 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     summarizing = false
     if (!runtime) return undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
+    const sessionId = ctx.sessionManager.getSessionId()
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
       systemPrompt,
       cwd: ctx.cwd,
-      sessionId: ctx.sessionManager.getSessionId(),
+      sessionId,
+      capturePaused: submissions?.takePause(sessionId, event.prompt) ?? false,
       branch: ctx.sessionManager.getBranch(),
       signal: ctx.signal,
       runtime,
@@ -225,6 +241,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', async (_event, ctx) => {
+    submissions?.close()
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
   })
 }

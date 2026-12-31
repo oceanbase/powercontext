@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import type { PowerContextClient } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
@@ -24,6 +25,47 @@ import { containsSecret } from './prompt-privacy.ts'
 export { containsSecret }
 
 export const MAX_SOURCE_BYTES = 200_000
+
+type Submission = { sessionId: string; key: string; paused: boolean }
+
+// Input handlers can overlap while Pi compacts or expands a prompt. The input and
+// before_agent_start events have no shared ID. Keep the decision with the async
+// submission and use a fingerprint if another extension breaks that association.
+export function createCaptureDecisions(pausedSessions: Set<string>) {
+  const submission = new AsyncLocalStorage<Submission | undefined>()
+  const pending = new Set<Submission>()
+  const keyFor = (text: string) => createHash('sha256').update(text).digest('hex')
+  return {
+    receive(sessionId: string, text: string) {
+      const decision = { sessionId, key: keyFor(text), paused: pausedSessions.has(sessionId) }
+      pending.add(decision)
+      submission.enterWith(decision)
+    },
+    takePause(sessionId: string, prompt: string): boolean {
+      const local = submission.getStore()
+      submission.enterWith(undefined)
+      const key = keyFor(prompt)
+      if (local?.sessionId === sessionId && local.key === key && pending.delete(local)) return local.paused
+
+      const candidates = [...pending].filter((item) => item.sessionId === sessionId)
+      if (!candidates.length) return pausedSessions.has(sessionId)
+      const exact = candidates.filter((item) => item.key === key)
+      if (!exact.length && local?.sessionId === sessionId && pending.delete(local)) return local.paused
+
+      // Repeated or rewritten inputs can be indistinguishable. If one of them
+      // was paused, do not allow the other turns to publish it on its behalf.
+      const possible = exact.length ? exact : candidates
+      const paused = possible.some((item) => item.paused)
+      if (paused) for (const item of possible) item.paused = true
+      pending.delete(possible[0])
+      return paused
+    },
+    close() {
+      submission.disable()
+      pending.clear()
+    },
+  }
+}
 
 export interface CaptureInput {
   client: PowerContextClient

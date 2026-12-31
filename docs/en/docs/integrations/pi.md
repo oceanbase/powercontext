@@ -93,10 +93,18 @@ What if we moved to Thursday?
 Friday is confirmed for the release
 ```
 
-Only the Wednesday and Friday statements are captured. The plugin checks the pause at the start of each turn.
-Earlier writes can finish and flush while paused. Resuming never backfills skipped prompts. Repeating `pause` or
-`resume` leaves the setting unchanged. `/pc capture status` reads the local setting even when the Server is offline.
-The pause lives only in the running plugin for this session. A new session starts with the configured default.
+Only the Wednesday and Friday statements are captured. The plugin checks the pause when Pi delivers the
+`input` event, before any automatic compaction or recall for that prompt. A prompt submitted before the pause
+can still finish and flush. Resuming during compaction or recall never backfills a prompt submitted while paused.
+
+For Pi RPC, wait for each command or prompt response before sending the next item. A preceding extension
+can delay delivery of a prompt to PowerContext while an independent `resume` command runs. The pause applies
+when PowerContext receives the input. If identical or rewritten inputs overlap and Pi cannot distinguish
+which was paused, the plugin skips automatic capture for those ambiguous turns.
+
+Repeating `pause` or `resume` leaves the setting unchanged. `/pc capture status` works even when the Server is
+offline. A new session starts with the configured default. Switching back to a paused session in the same Pi
+process restores its pause. Restarting Pi clears all session pauses.
 
 The pause only affects the plugin's automatic capture of user input. If prompt recall is enabled, the plugin still
 sends a recall query to the Server. `/pc search` remains available and `/pc remember` still requires confirmation.
