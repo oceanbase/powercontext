@@ -583,6 +583,31 @@ def validate_download(request: Request, scope: str, artifact: str) -> None:
         raise ReadError(422, "invalid_request")
 
 
+@router.get("/skill/package/download")
+async def download_skill_package(request: Request) -> Response:
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    api = DashboardAPI(request)
+    try:
+        query = request.query_params
+        scope, artifact = query.get("scope", ""), query.get("artifact", "")
+        validate_download(request, scope, artifact)
+        revision = positive_revision(query.get("revision"))
+        manifest, archive = await api.skill_archive(scope, artifact, revision)
+        return Response(
+            archive,
+            media_type="application/zip",
+            headers={
+                **headers,
+                "Content-Disposition": f'attachment; filename="skill-r{revision}.zip"',
+                "ETag": f'"{manifest.package.archive_digest}"',
+            },
+        )
+    except ReadError as error:
+        return Response(status_code=error.status, headers=headers)
+    finally:
+        await api.client.aclose()
+
+
 @router.get("/handoff-download")
 async def download_handoff(request: Request) -> Response:
     ctx = initial_context(request, "handoff-download")

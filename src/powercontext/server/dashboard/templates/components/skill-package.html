@@ -1,0 +1,191 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% set skill = data.skill %}
+{% set package = skill.get("package") %}
+{% set error = errors.get("skill_package") %}
+{% set retry_url = link('skill', artifact=skill.artifact_id, revision=skill.revision) %}
+<section id="skill-package" class="card mt-4" aria-labelledby="skill-package-heading">
+  <style>
+    me .package-list { max-height: 25rem; overflow: auto; }
+    me table { font-variant-numeric: tabular-nums; }
+    me thead { position: sticky; top: 0; z-index: 1; }
+    me .package-path { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--tblr-font-monospace); }
+    me .file-size { width: 1%; white-space: nowrap; text-align: end; }
+    me .file-exec { width: 1%; text-align: center; }
+    @media (max-width: 575.98px) {
+      me .table :is(th, td) { padding-inline: .5rem; }
+      me table { font-size: .8125rem; }
+    }
+  </style>
+  <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <h2 class="card-title mb-0" id="skill-package-heading">
+      {{ t.skill_package }} <span class="text-secondary fw-normal">· {{ t.revision }} {{ skill.revision }}</span>
+    </h2>
+    {% if package and not error %}
+      <form action="/dashboard/skill/package/download" method="get" hx-boost="false"
+            data-filename="{{ skill.name }}-r{{ skill.revision }}.zip"
+            data-size="{{ package.archive_size }}" data-digest="{{ package.archive_digest }}">
+        <input type="hidden" name="scope" value="{{ scope }}">
+        <input type="hidden" name="artifact" value="{{ skill.artifact_id }}">
+        <input type="hidden" name="revision" value="{{ skill.revision }}">
+        <button class="btn btn-primary" type="submit">{{ t.skill_package_download }}</button>
+      </form>
+    {% endif %}
+  </div>
+  {% if not package %}
+    <p class="card-body text-secondary mb-0">{{ t.skill_package_none }}</p>
+  {% elif error %}
+    <div class="card-body text-warning" role="alert">
+      {{ t.skill_package_missing if error.status in [404, 410, 422] else t.skill_package_failed }}
+      <a class="ms-2" href="{{ retry_url }}">{{ t.source_retry }}</a>
+    </div>
+  {% else %}
+    <div data-skill-manifest>
+      <div class="card-body py-3 d-flex flex-wrap align-items-center gap-3">
+        <strong>{{ plural(t, "skill_package_count", package.file_count) }}</strong>
+        <span><span class="text-secondary">ZIP</span> {{ "{:,}".format(package.archive_size) }} B</span>
+        <span><span class="text-secondary">{{ t.skill_package_unpacked }}</span> {{ "{:,}".format(package.uncompressed_size) }} B</span>
+      </div>
+      <div class="package-list" tabindex="0">
+        <table class="table table-vcenter card-table" aria-labelledby="skill-package-heading">
+          <thead><tr>
+            <th scope="col">{{ t.skill_package_path }}</th>
+            <th scope="col" class="file-size">{{ t.skill_package_size }}</th>
+            <th scope="col" class="file-exec">{{ t.skill_package_exec }}</th>
+          </tr></thead>
+          {% for directory, files in skill_directories|dictsort %}
+          <tbody>
+            {% if directory %}
+              <tr class="bg-surface-secondary"><th colspan="3" scope="rowgroup">
+                <bdi class="package-path">{{ directory }}/</bdi>
+                {% set category = directory.partition('/')[0] %}
+                {% if category == 'references' %}
+                  <span class="badge bg-azure-lt ms-2">{{ t.skill_package_references }}</span>
+                {% elif category == 'scripts' %}
+                  <span class="badge bg-orange-lt ms-2">{{ t.skill_package_scripts }}</span>
+                {% endif %}
+              </th></tr>
+            {% endif %}
+            {% for name, file in files %}
+              <tr>
+                <td{% if directory %} class="ps-5"{% endif %}>
+                  <bdi class="package-path" title="{{ file.path }}">{{ name }}</bdi>
+                  {% if file.path == 'SKILL.md' %}<span class="badge bg-blue-lt ms-2">{{ t.skill_instructions }}</span>{% endif %}
+                </td>
+                <td class="file-size">{{ "{:,}".format(file.size) }} B</td>
+                <td class="file-exec">
+                  {% if file.executable %}<span class="badge bg-orange-lt">{{ t.skill_package_yes }}</span>
+                  {% else %}<span class="text-secondary">{{ t.skill_package_no }}</span>{% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+          {% endfor %}
+        </table>
+      </div>
+    </div>
+    <div class="card-footer" role="status" hidden>
+      <span></span>
+      <a class="ms-2" href="{{ retry_url }}" hx-swap="outerHTML show:none" hidden>{{ t.source_retry }}</a>
+    </div>
+    <script>
+      me().run(panel => {
+        const form = panel.querySelector('form');
+        const button = form.querySelector('button');
+        const status = panel.querySelector('[role="status"]');
+        const message = status.querySelector('span');
+        const reload = status.querySelector('a');
+        const controller = new AbortController();
+        const {signal} = controller;
+        const workspace = panel.closest('#workspace');
+
+        function show(text, retry = false) {
+          message.textContent = text;
+          message.classList.toggle('text-danger', Boolean(text) && retry);
+          reload.hidden = !retry;
+          status.hidden = false;
+        }
+
+        // Invalidate the outgoing selection immediately, even while a new workspace is still loading.
+        function clear() {
+          controller.abort();
+          form.remove();
+          panel.querySelector('[data-skill-manifest]').remove();
+          show('', true);
+        }
+        workspace.addEventListener('htmx:beforeRequest', event => {
+          if (event.detail.target?.contains(panel)) clear();
+        }, {signal});
+        panel.addEventListener('htmx:beforeCleanupElement', () => controller.abort(), {signal});
+        window.addEventListener('pagehide', clear, {signal});
+        document.addEventListener('htmx:historyCacheMiss', clear, {signal});
+
+        async function matchesManifest(response, bytes) {
+          const {size, digest} = form.dataset;
+          if (bytes.byteLength !== Number(size) || response.headers.get('ETag') !== '"' + digest + '"') return false;
+          // All downloads are SHA-256 checked on the Server. Secure contexts can also verify the browser transfer.
+          if (!crypto.subtle) return true;
+          const hash = await crypto.subtle.digest('SHA-256', bytes);
+          return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('') === digest;
+        }
+
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          if (button.disabled) return;
+          button.disabled = true;
+          show({{ t.skill_package_verifying|tojson }});
+          try {
+            const query = new URLSearchParams(new FormData(form));
+            const response = await fetch(form.action + '?' + query, {credentials: 'same-origin', cache: 'no-store', signal});
+            if (signal.aborted || !panel.isConnected) return;
+            if ([401, 403, 404, 410, 422].includes(response.status)) {
+              clear();
+              if (response.status === 401 || response.status === 403) {
+                panel.closest('.skill-reading').replaceChildren(panel);
+              }
+              show(response.status === 401 ? {{ t.error_401|tojson }} : response.status === 403
+                ? {{ t.error_403|tojson }} : {{ t.skill_package_missing|tojson }}, true);
+              return;
+            }
+            if (response.status === 502) {
+              show({{ t.skill_package_invalid|tojson }}, true);
+              return;
+            }
+            if (!response.ok || response.headers.get('Content-Type') !== 'application/zip') throw new Error();
+            const bytes = await response.arrayBuffer();
+            const verified = await matchesManifest(response, bytes);
+            if (signal.aborted || !panel.isConnected) return;
+            if (!verified) {
+              show({{ t.skill_package_invalid|tojson }}, true);
+              return;
+            }
+            const link = document.createElement('a');
+            link.download = form.dataset.filename;
+            link.href = URL.createObjectURL(new Blob([bytes], {type: 'application/zip'}));
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+            show({{ t.skill_package_verified|tojson }});
+          } catch {
+            if (!signal.aborted && panel.isConnected) show({{ t.skill_package_transfer|tojson }}, true);
+          } finally {
+            button.disabled = false;
+          }
+        }, {signal});
+      });
+    </script>
+  {% endif %}
+</section>

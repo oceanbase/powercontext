@@ -704,6 +704,12 @@ def test_dashboard_restores_a_legacy_instruction_only_skill_revision(dashboard: 
     assert changed.status_code == 200, changed.text
     assert "- Run the approved compatibility tests." in unescape(changed.text)
     assert "+ Run a later set of tests." in unescape(changed.text)
+    assert "There is no package to download." in changed.text
+    assert "Download ZIP" not in changed.text
+    unavailable = dashboard.get(
+        "/dashboard/skill/package/download", params={"scope": scope, "artifact": skill_id, "revision": "1"}
+    )
+    assert unavailable.is_error and "content-disposition" not in unavailable.headers
     assert 'action="/dashboard/rollback"' in changed.text
     assert "The content matches the current revision, so rollback is unavailable." in changed.text
     restored = _rollback(dashboard, scope, "skill", skill_id, 2)

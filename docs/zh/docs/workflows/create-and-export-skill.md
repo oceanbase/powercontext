@@ -88,6 +88,20 @@ powercontext skill show \
 响应包含 approved content 及其精确 Source、Artifact lineage。Managed Skill 不会进入 `PreparedContext`，只能通过
 exact read 和显式导出使用。
 
+### 在 Dashboard 中查看并下载技能包
+
+登录 Dashboard，选择 Scope，打开**经验与技能** → **技能**。点击一项技能即可看到**技能包文件**。如需查看历史版本，
+展开**版本与变更**，在对应行点击**查看文件**。核对版本号、文件数、ZIP 大小和解压后大小。清单按目录分组，
+列出每个文件的大小和可执行标记，并分别标注 `SKILL.md`、`references/` 和 `scripts/`。
+
+点击**下载 ZIP** 即可保存当前所示版本在服务器上的原始压缩包。例如，第 2 版新增了 `scripts/检查/verify.sh`，
+选择第 1 版下载的 `release-preflight-r1.zip` 就不包含这个脚本。预览清单和下载 ZIP 都不会安装或运行文件。
+仅含操作说明的版本仍可阅读，没有可下载的 ZIP。
+
+Dashboard 会将解码后的字节数和 SHA-256 摘要与清单中的 `archive_size` 和 `archive_digest` 核对。校验或传输失败时
+不会保存文件。点击**重新加载**可再次读取同一版本。若失去访问权限，请重新登录或申请读取权限。若版本不可用，
+请手动选择其他版本。
+
 ## 4. 将 Revision 导出给 Codex
 
 导出给 Codex 时，Skill name 最多包含 64 个小写字母、数字和单连字符；description 最多包含 1,024 个字符，并且不能有
