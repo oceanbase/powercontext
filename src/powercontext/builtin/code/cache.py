@@ -56,10 +56,10 @@ def hash_file(path: Path, deadline: float) -> str:
 
     digest = hashlib.sha256()
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as source:
+    with os.fdopen(descriptor, "rb", buffering=0) as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise CodeError("index_integrity_failed")
-        while chunk := source.read(128 * 1024):
+        while chunk := source.read(1024 * 1024):
             check_deadline(deadline)
             digest.update(chunk)
     return digest.hexdigest()

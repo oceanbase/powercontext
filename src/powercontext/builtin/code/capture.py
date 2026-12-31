@@ -21,7 +21,7 @@ import selectors
 import stat
 import subprocess
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -138,6 +138,18 @@ class CapturedFile:
     git_blob: str | None = None
 
 
+FileStatEntry = tuple[int, int, int, int, int, str, str, str, str]
+
+
+@dataclass(frozen=True)
+class StatReference:
+    """Non-identity stat cache for POSIX racy-git fast verification."""
+
+    captured_at_ns: int
+    object_format: str
+    files: dict[str, FileStatEntry]
+
+
 @dataclass
 class Capture:
     root: Path
@@ -151,6 +163,15 @@ class Capture:
     invalid_paths: int = 0
     index_matches_commit: bool | None = None
     changed_bytes: dict[str, bytes] = field(default_factory=dict)
+    captured_at_ns: int = 0
+    file_stats: dict[str, FileStatEntry] = field(default_factory=dict)
+
+    def stat_reference(self) -> StatReference:
+        return StatReference(
+            captured_at_ns=self.captured_at_ns,
+            object_format=self.object_format,
+            files=self.file_stats,
+        )
 
     def identity(self) -> dict[str, Any]:
         return {
@@ -160,7 +181,18 @@ class Capture:
             "git_object_format": self.object_format,
             "git_state": self.git_state,
             "dirty": self.dirty,
-            "files": [asdict(item) for item in self.files],
+            "files": [
+                {
+                    "path": item.path,
+                    "mode": item.mode,
+                    "size": item.size,
+                    "sha256": item.sha256,
+                    "language": item.language,
+                    "reason": item.reason,
+                    "git_blob": item.git_blob,
+                }
+                for item in self.files
+            ],
             "invalid_paths": self.invalid_paths,
         }
 
@@ -327,17 +359,56 @@ class _DirectoryStack:
             self._fds.append(current)
         return current, None
 
-    def read_file(self, path: str, limit: int, deadline: float) -> tuple[bytes | None, str | None, int, str]:
+    def read_file(
+        self,
+        path: str,
+        limit: int,
+        deadline: float,
+        *,
+        ref_entry: FileStatEntry | None = None,
+        ref_captured_at_ns: int | None = None,
+    ) -> tuple[bytes | None, str | None, int, str, FileStatEntry | None, os.stat_result | None]:
         parts = path.split("/")
         current, dir_error = self._open_dir(parts[:-1])
         if dir_error is not None or current is None:
-            return dir_error if dir_error is not None else (None, "missing_worktree_file", 0, "missing")
+            err = dir_error if dir_error is not None else (None, "missing_worktree_file", 0, "missing")
+            return err[0], err[1], err[2], err[3], None, None
+        filename = parts[-1]
+        if ref_entry is not None and ref_captured_at_ns is not None:
+            try:
+                before = os.stat(filename, dir_fd=current, follow_symlinks=False)
+            except OSError as error:
+                err = _dir_open_error(error)
+                return err[0], err[1], err[2], err[3], None, None
+            if stat.S_ISLNK(before.st_mode):
+                return None, "symlink_or_non_directory", 0, "120000", None, None
+            mode = "100755" if before.st_mode & 0o111 else "100644"
+            if (
+                stat.S_ISREG(before.st_mode)
+                and before.st_size <= limit
+                and before.st_mtime_ns < ref_captured_at_ns
+                and before.st_ctime_ns < ref_captured_at_ns
+                and (
+                    before.st_dev,
+                    before.st_ino,
+                    before.st_size,
+                    before.st_mtime_ns,
+                    before.st_ctime_ns,
+                    mode,
+                )
+                == ref_entry[:6]
+            ):
+                return None, None, before.st_size, mode, ref_entry, before
         try:
-            descriptor = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=current)
+            descriptor = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=current)
         except OSError as error:
-            return _dir_open_error(error)
+            err = _dir_open_error(error)
+            return err[0], err[1], err[2], err[3], None, None
         try:
-            return _read_descriptor(descriptor, limit, deadline)
+            before = os.fstat(descriptor)
+            mode = "100755" if before.st_mode & 0o111 else "100644"
+            content, reason, size, actual_mode = _read_descriptor_from_stat(descriptor, before, mode, limit, deadline)
+            return content, reason, size, actual_mode, None, before
         finally:
             os.close(descriptor)
 
@@ -376,6 +447,12 @@ def _read_relative(root_fd: int, path: str, limit: int, deadline: float) -> tupl
 def _read_descriptor(descriptor: int, limit: int, deadline: float) -> tuple[bytes | None, str | None, int, str]:
     before = os.fstat(descriptor)
     mode = "100755" if before.st_mode & 0o111 else "100644"
+    return _read_descriptor_from_stat(descriptor, before, mode, limit, deadline)
+
+
+def _read_descriptor_from_stat(
+    descriptor: int, before: os.stat_result, mode: str, limit: int, deadline: float
+) -> tuple[bytes | None, str | None, int, str]:
     if not stat.S_ISREG(before.st_mode):
         return None, "non_regular_file", 0, mode
     if before.st_size > limit:
@@ -407,6 +484,7 @@ def capture_repository(
     content_dir: Path | None = None,
     previous_sha256: dict[str, str] | None = None,
     known_index_matches_commit: tuple[str | None, str, bool] | None = None,
+    stat_reference: StatReference | None = None,
 ) -> Capture:
     """Capture or verify an inventory, including actual unstaged worktree content."""
     try:
@@ -416,6 +494,9 @@ def capture_repository(
         raise CodeError("repository_unavailable") from error
     directory_stack = _DirectoryStack(root_fd)
     try:
+        # Record the racy-git boundary before scanning worktree files so any edit
+        # within the same timestamp tick forces a full byte read on later verification.
+        captured_at_ns = time.time_ns()
         rev_lines = _git(root, ["rev-parse", "--show-prefix", "--show-object-format"], deadline).decode().splitlines()
         if len(rev_lines) < 2:
             raise CodeError("repository_unavailable")
@@ -431,12 +512,23 @@ def capture_repository(
         entries, invalid = _inventory(root, config, deadline)
         root_stat = os.fstat(root_fd)
         capture = Capture(
-            root, (root_stat.st_dev, root_stat.st_ino), commit, object_format, digest_bytes(json_bytes(entries)), False
+            root,
+            (root_stat.st_dev, root_stat.st_ino),
+            commit,
+            object_format,
+            digest_bytes(json_bytes(entries)),
+            False,
+            captured_at_ns=captured_at_ns,
         )
         capture.branch = (
             _git(root, ["symbolic-ref", "--quiet", "HEAD"], deadline, allow_unborn=True).decode().strip() or None
         )
         capture.invalid_paths = invalid
+        active_stat_ref = (
+            stat_reference
+            if content_dir is None and stat_reference is not None and stat_reference.object_format == object_format
+            else None
+        )
         included_count = total_bytes = 0
         eligible_paths: set[str] = set()
         for path, (mode, _object_id) in sorted(entries.items()):
@@ -455,6 +547,8 @@ def capture_repository(
                 object_format,
                 previous_sha256,
                 capture.changed_bytes,
+                active_stat_ref,
+                capture.file_stats,
             )
             capture.files.append(included)
             if included.sha256 is not None:
@@ -550,13 +644,23 @@ def _capture_file(
     object_format: str,
     previous_sha256: dict[str, str] | None,
     changed_bytes: dict[str, bytes],
+    stat_reference: StatReference | None,
+    file_stats: dict[str, FileStatEntry],
 ) -> CapturedFile:
     reason = excluded_reason
     if mode in {"120000", "160000"}:
         reason = "symlink" if mode == "120000" else "submodule"
     if reason:
         return CapturedFile(path, mode, reason=reason)
-    content, reason, size, actual_mode = directory_stack.read_file(path, limits.max_file_bytes, deadline)
+    ref_entry = stat_reference.files.get(path) if stat_reference is not None else None
+    ref_captured_at = stat_reference.captured_at_ns if stat_reference is not None else None
+    content, reason, size, actual_mode, hit, file_stat = directory_stack.read_file(
+        path, limits.max_file_bytes, deadline, ref_entry=ref_entry, ref_captured_at_ns=ref_captured_at
+    )
+    if hit is not None:
+        _, _, _, _, _, _, sha256, blob, language = hit
+        file_stats[path] = hit
+        return CapturedFile(path, actual_mode, size, sha256, language, None, blob)
     language = language_for_path(path)
     reason = reason or _content_reason(content)
     sha256 = digest_bytes(content) if content is not None and reason is None else None
@@ -572,6 +676,18 @@ def _capture_file(
         if content is not None and reason is None
         else None
     )
+    if file_stat is not None and sha256 is not None and blob is not None:
+        file_stats[path] = (
+            file_stat.st_dev,
+            file_stat.st_ino,
+            file_stat.st_size,
+            file_stat.st_mtime_ns,
+            file_stat.st_ctime_ns,
+            actual_mode,
+            sha256,
+            blob,
+            language,
+        )
     return CapturedFile(path, actual_mode, size, sha256, language, reason, blob)
 
 
