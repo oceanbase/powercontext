@@ -8,11 +8,18 @@ on:
 permissions:
   actions: read
   contents: read
+  issues: write
 
 jobs:
   report:
     name: Nightly and manual acceptance report
     if: ${{ contains(fromJSON('["schedule","workflow_dispatch"]'), github.event.workflow_run.event) }}
+    # Serialize scheduled tracker mutations without cancelling pending reports,
+    # and keep manual/non-schedule runs out of the scheduled queue.
+    concurrency:
+      group: ${{ github.event.workflow_run.event == 'schedule' && 'nightly-ci-report-schedule' || format('nightly-ci-report-{0}', github.run_id) }}
+      cancel-in-progress: false
+      queue: max
     runs-on: powercontext-ci-light
     timeout-minutes: 10
     steps:
@@ -54,3 +61,18 @@ jobs:
           path: ${{ runner.temp }}/nightly-report/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Sync scheduled Nightly failure tracker issue
+        if: ${{ always() && github.event.workflow_run.event == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          python3 scripts/ci_nightly_report.py \
+            --repo "$GITHUB_REPOSITORY" --run-id "$SOURCE_RUN_ID" \
+            --attempt "$SOURCE_ATTEMPT" \
+            --report-json "$RUNNER_TEMP/nightly-report/report.json" \
+            --source-event "$SOURCE_EVENT" \
+            --sync-issue

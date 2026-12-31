@@ -14,13 +14,12 @@
  * limitations under the License.
  */
 
-//! A bounded, nonblocking JSONL pump. Never signals Ops or its service descendants.
+//! A bounded, nonblocking JSONL pump. Never signals service operations or their descendants.
 use super::{CallGuard, OpsBridgeError as Error, OpsProgress, trust::Launch, wire};
 use serde_json::Value;
 use std::{
     io::{Read, Seek, Write},
     process::{Command, Stdio},
-    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 const MAX_OUTPUT: usize = 1024 * 1024;
@@ -33,6 +32,7 @@ pub(super) fn run(
     guard: CallGuard,
     emit: impl Fn(OpsProgress) + Send + 'static,
 ) -> Result<(Value, i32), Error> {
+    let started = Instant::now();
     let mut bytes = serde_json::to_vec(&request).map_err(|_| Error::InvalidInput)?;
     bytes.push(b'\n');
     if bytes.len() > MAX_LINE {
@@ -54,6 +54,22 @@ pub(super) fn run(
         .stdin(Stdio::from(input))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    if guard.verification.is_some() {
+        use std::os::unix::process::CommandExt;
+        // SIG_IGN survives exec for background jobs. Restore the default in the
+        // child before spawn returns so even an interrupt during Python startup
+        // takes effect, before Ops can create a separate native process group.
+        // SAFETY: the post-fork callback only uses async-signal-safe operations.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -72,9 +88,8 @@ pub(super) fn run(
         let mut stream = wire::Stream::new(&request)?;
         let mut line = Vec::new();
         let mut total = 0usize;
-        let started = Instant::now();
         loop {
-            if guard.active.closing.load(Ordering::Acquire) {
+            if guard.cancelled() {
                 return Err(Error::ShuttingDown);
             }
             if started.elapsed() >= deadline {
@@ -165,10 +180,33 @@ pub(super) fn run(
         }
     })();
     if child.try_wait().ok().flatten().is_none() {
-        // At most six native admission guards can own a helper/reaper. Retain its
+        // Discovery is read-only and cannot own a service. A wedged discovery
+        // process must not consume a slot indefinitely after the hard deadline.
+        if request["action"] == "agent_discover" {
+            let _ = child.kill();
+        }
+        // Retain the helper's
         // slot until exit, even after timeout. Closing pipes lets Ops record a
         // progress failure at its next safe boundary; no write is replayed here.
         std::thread::spawn(move || {
+            // Interrupt only a disposable, read-only verifier. On POSIX let
+            // Python unwind its process group guard. On Windows closing the
+            // worker's job handle terminates all assigned host descendants.
+            if guard.verification.is_some() {
+                #[cfg(unix)]
+                {
+                    unsafe {
+                        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+                    }
+                    let grace = Instant::now();
+                    while grace.elapsed() < Duration::from_secs(1)
+                        && matches!(child.try_wait(), Ok(None))
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                let _ = child.kill();
+            }
             let _ = child.wait();
             drop(guard);
         });

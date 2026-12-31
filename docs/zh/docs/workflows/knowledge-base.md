@@ -213,8 +213,15 @@ Content-Type: application/octet-stream
 目录导入按路径逐项返回结果：遇到确定性文件错误、请求冲突或缺少文档写权限时，该项 `accepted` 为 `false`（冲突与权限错误附带 `status` 和 `error`），其余文件继续处理；基础设施故障则使整次请求失败。
 
 - **安全与去重**：本地导入拒绝路径穿越和文件符号链接。OpenDAL 管理按内容寻址的不可变本地快照，Worker 读取时校验摘要。浏览器上传与目录导入拥有独立稳定的 collection 身份：同 collection／路径对应同一文档，字节变化产生新原文 Source，重命名视为新文档。
-- **复用与冲突**：字节与配置均未变化时直接复用已发布文档；同一请求键提交不同字节或参数会冲突，重试沿用首次接受时固定的配置。
+- **复用与冲突**：字节与配置均未变化时直接复用已发布文档；同一请求键提交不同字节或参数会冲突，使用同一请求键重放时沿用首次接受的配置。
 - **后台调度**：接受导入时固定快照、原文 Source、处理配置、向量配置和预期 document revision。仅 `knowledge-base-process` Source 进入框架 cursor／Supervisor，`knowledge-base-file` 仅作不可变证据。确定性输入错误被记录而不阻塞后续文件；基础设施错误沿用框架窗口退避重试，可能阻塞该 Scope 直至修复。
+
+### 图片导入升级
+
+OCR 的 `parser_profile` 包含 Pillow 版本。变更版本前，暂停提交新的 PNG、JPEG 和 WebP 导入请求，等当前 Worker 处理完所有排队中和处理中的图片请求。
+
+- **排队中的导入**。如果请求固定的解析配置与 Worker 当前使用的配置不同，请求会进入 `failed` 状态，报错 `Processing request uses a different parser profile`，不会自动重试。等 Server 和 Worker 使用相同配置后，使用新的 `idempotency_key` 调用 `POST P/scopes/{s}/imports/{request_id}/retry`。新请求会使用已保存的快照和当前解析配置。用新请求 ID 查询处理结果。
+- **已发布的图片**。已有版本仍可用。如果当前文档版本记录的 `parser_profile` 与新配置不同，向同一文档再次导入相同字节会报错 `Parser profile changed; explicitly reprocess the document`。如需应用新配置，请先核对人工编辑，再使用新的 `idempotency_key` 和当前文档版本号 `expected_revision` 调用 `POST P/scopes/{s}/documents/{d}/reprocess`。只有在确定要覆盖人工编辑时才将 `manual_edits_policy` 设为 `replace`。
 
 ### 状态查询、重试与重解析
 

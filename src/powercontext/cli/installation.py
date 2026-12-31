@@ -32,6 +32,13 @@ class SetupError(RuntimeError):
     """Report a failed installation or external setup command."""
 
 
+def codex_cache(marketplace: str) -> Path:
+    """Select the PowerContext cache relative to the caller's chosen Codex home."""
+    if marketplace in {"", ".", ".."} or "/" in marketplace or "\\" in marketplace:
+        raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
+    return Path("plugins/cache") / marketplace / "powercontext"
+
+
 def _remove(path: Path) -> None:
     if path.is_symlink() or path.is_file():
         path.unlink(missing_ok=True)
