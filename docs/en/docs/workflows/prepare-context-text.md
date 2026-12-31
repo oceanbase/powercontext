@@ -65,6 +65,12 @@ response still delivers the original context without `receipt` and records a con
 Omitting `include_receipt`, setting it to `false`, or sending `null` keeps the four-field response
 that official host validators expect; automatic host recall never requests the receipt.
 
+To see which Atomic Memory revisions repeat across requests and how much of the selected bytes they take, save
+one row per request with the request Scope and the receipt's selected items, then run the offline
+[selection-share report](https://github.com/oceanbase/powercontext/tree/master/evaluation/memory/selection_share).
+It reads only the saved rows and needs no Server, database, or model. Its counts describe selections and rendered
+bytes; they cannot establish relevance, delivery to an agent, or actual token savings.
+
 ## Interpret citations during concurrent writes
 
 Atomic Memory and Topic Memory read independent snapshots within a single `prepare` call. If writes commit
