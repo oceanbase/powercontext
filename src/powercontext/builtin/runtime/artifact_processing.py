@@ -106,7 +106,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     processing_error_code,
 )
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
-from powercontext.builtin.runtime.processing_deferred import DeferredQueue, remember_deferred
+from powercontext.builtin.runtime.processing_deferred import DeferredQueue, remember_deferred, remember_stopped
 from powercontext.builtin.runtime.processing_queue import (
     ArtifactProcessingQueue,
     InMemoryArtifactProcessingQueue,
@@ -910,6 +910,7 @@ class _PendingRelease:
     hold_seconds: float | None = None
     deferred: ArtifactProcessingWorkerCompletion | None = None
     report_generation: int = 0
+    stopped: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1692,13 +1693,13 @@ class ArtifactProcessingSupervisor:
                     paused[name] = True
         return paused
 
-    def _due(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime) -> bool:
+    def _due(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime, counts: dict[str, int]) -> bool:
         if self._claim_in_flight(state, row, now):
-            state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
+            counts["claimed"] = counts.get("claimed", 0) + 1
             return False
         if row.report is not None and self._next_attempt_at(row) > now:
             category = "blocked" if row.report.category == "blocked" else "retry_wait"
-            state.round_counts[category] = state.round_counts.get(category, 0) + 1
+            counts[category] = counts.get(category, 0) + 1
             return False
         # A family alone cannot establish that this Scope needs a model.
         if not state.hints or row.scope_id not in state.hints:
@@ -1745,7 +1746,6 @@ class ArtifactProcessingSupervisor:
         """Put the next page of requested Scopes that may run now."""
 
         binding = state.binding
-        loop = asyncio.get_running_loop()
         capacity = await self._refill_capacity(state)
         if capacity <= 0 or not self._can_dispatch:
             return
@@ -1773,22 +1773,36 @@ class ArtifactProcessingSupervisor:
             held = await state.deferred.held_requests(connection, rows, paused)
         ready: list[QueuedScope] = []
         examined = 0
+        next_after = state.requested_after
+        counts = state.round_counts.copy()
         for row in rows:
             if len(ready) >= capacity:
                 break
             examined += 1
-            state.requested_after = row.pending_sequence
+            next_after = row.pending_sequence
             self._observe_pending(state, row.scope_id, row.requested_generation)
-            if self._due(state, row, now) and row.scope_id not in held:
+            if self._due(state, row, now, counts) and row.scope_id not in held:
                 ready.append(QueuedScope(row.scope_id, row.report_generation))
+        if ready:
+            if not self._can_dispatch:
+                return
+            self._require_current_fence()
+            await self._queue.put(binding.binding_name, ready, now)
+        # A failed put must retry this page, without counting its skipped Scopes twice.
+        # Once published, keep the progress even if reading the new queue depth fails.
+        state.requested_after = next_after
+        state.round_counts = counts
         # Grow through runs of held Scopes. Decay gradually after a hit so alternating
         # held and ready Scopes don't force another query per slot.
         if ready:
-            await self._publish_ready(state, ready, now)
             state.requested_read_ahead = max(examined - len(ready), state.requested_read_ahead // 2)
+            await self._after_put(state, ready)
         else:
             state.requested_read_ahead = min(2 * examined, self._discovery_page_size)
-        if (examined == len(rows) and examined < limit) or state.requested_after >= upper:
+        self._finish_requested_page(state, complete=(examined == len(rows) and examined < limit) or next_after >= upper)
+
+    def _finish_requested_page(self, state: _FamilyState, *, complete: bool) -> None:
+        if complete:
             # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
             # ended while this pass was beyond its Scope.
             state.requested_after = 0
@@ -1803,18 +1817,12 @@ class ArtifactProcessingSupervisor:
             state.pending_since = {key: since for key, since in state.pending_since.items() if key in retained}
             state.pending_round = {key: seen for key, seen in state.pending_round.items() if key in retained}
         else:
-            state.next_discovery_at = loop.time() + self._discovery_page_delay_seconds
+            state.next_discovery_at = asyncio.get_running_loop().time() + self._discovery_page_delay_seconds
             if not self._queue.shared:
                 self._wake.set()
 
-    async def _publish_ready(self, state: _FamilyState, ready: Sequence[QueuedScope], now: datetime) -> None:
-        if not self._can_dispatch:
-            return
+    async def _after_put(self, state: _FamilyState, ready: Sequence[QueuedScope]) -> None:
         binding = state.binding
-        # A term lost mid-scan must not start a new put. Already published messages are hints, and
-        # a consumer still has to claim the intent row under its current report generation.
-        self._require_current_fence()
-        await self._queue.put(binding.binding_name, ready, now)
         self._wake_consumer(state)
         # A Scope already queued keeps its one message, so count the queue rather than the Scopes offered.
         state.queue_size = await self._queue.size(binding.binding_name)
@@ -2427,6 +2435,12 @@ class ArtifactProcessingSupervisor:
                     deferred.stage,
                     requested_generation=assignment.claimed_request_generation,
                 )
+            elif pending.stopped and self._queue.shared:
+                # The producer may already be far beyond this row. Leave a
+                # durable hint alongside the release, without a failure report.
+                await remember_stopped(
+                    connection, assignment.binding_name, QueuedScope(assignment.scope_id, pending.report_generation)
+                )
 
     async def _settle_deferred(
         self,
@@ -2792,7 +2806,9 @@ class ArtifactProcessingSupervisor:
                 if self._stop.is_set():
                     # Shutdown wins over whatever the Worker returned: a restart is not a failure of the Scope.
                     observed_outcome = "cancelled"
-                    await self._release(state, _PendingRelease(assignment))
+                    await self._release(
+                        state, _PendingRelease(assignment, report_generation=running.report_generation, stopped=True)
+                    )
                     continue
                 block = (
                     error.failure.block
@@ -2956,7 +2972,10 @@ class ArtifactProcessingSupervisor:
                 ended = task.result() if not task.cancelled() and failed is None else None
                 deferred = ended if ended and ended.outcome is ArtifactProcessingWorkerOutcome.DEFERRED else None
                 pending = _PendingRelease(
-                    running.assignment, deferred=deferred, report_generation=running.report_generation
+                    running.assignment,
+                    deferred=deferred,
+                    report_generation=running.report_generation,
+                    stopped=task.cancelled() and not revoke_unconfirmed,
                 )
                 released = isinstance(failed, ArtifactProcessingClaimLostError) or await self._release(state, pending)
                 if not released and revoke_unconfirmed:
@@ -2993,7 +3012,9 @@ class ArtifactProcessingSupervisor:
             if orphan.holds_claim and state is not None:
                 # Its exit is confirmed, so another node may take the Scope at once. Without a report: the
                 # attempt was stopped, not failed. A successor's claim is left alone.
-                await self._release(state, _PendingRelease(orphan.assignment))
+                await self._release(
+                    state, _PendingRelease(orphan.assignment, report_generation=orphan.report_generation, stopped=True)
+                )
             log_safely(
                 logger,
                 logging.INFO,

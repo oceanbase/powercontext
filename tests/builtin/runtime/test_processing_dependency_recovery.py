@@ -416,19 +416,37 @@ def test_one_free_slot_scans_past_held_work_in_one_page(tmp_path, queue_kind):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("queue_kind", ["database", "memory"])
+class _FailedFirstPut(DatabaseArtifactProcessingQueue):
+    failed = False
+
+    async def put(self, binding_name, items, put_at):
+        if not self.failed:
+            self.failed = True
+            raise TimeoutError
+        await super().put(binding_name, items, put_at)
+
+
+@pytest.mark.parametrize("queue_kind", ["database", "memory", "failed-first-put"])
 def test_one_free_slot_bounds_schedule_reads_across_held_and_ready_scopes(tmp_path, queue_kind):
     class Meter(_ObservedIntents):
         rows_read = 0
         pages_read = 0
+        advanced = False
         first_pass = True
+
+        def __init__(self):
+            super().__init__()
+            self.covered = set()
 
         async def scan_schedule(self, connection, binding_name, /, **kwargs):
             rows = await super().scan_schedule(connection, binding_name, **kwargs)
             if rows and self.first_pass:
-                if self.rows_read and kwargs["after_sequence"] == 0:
+                # A failed first put retries from zero. Count that read too.
+                if self.advanced and kwargs["after_sequence"] == 0:
                     self.first_pass = False
                 else:
+                    self.advanced = kwargs["after_sequence"] > 0
+                    self.covered.update(row.scope_id for row in rows)
                     self.rows_read += len(rows)
                     self.pages_read += 1
             return rows
@@ -439,6 +457,8 @@ def test_one_free_slot_bounds_schedule_reads_across_held_and_ready_scopes(tmp_pa
             meter = Meter()
             launcher = _Launcher(db)
             queue = DatabaseArtifactProcessingQueue(db) if queue_kind == "database" else None
+            if queue_kind == "failed-first-put":
+                queue = _FailedFirstPut(db)
             scopes = range(40)
             held = set(range(10, 30, 2))
             expected = [str(i) for i in scopes if i not in held]
@@ -457,7 +477,66 @@ def test_one_free_slot_bounds_schedule_reads_across_held_and_ready_scopes(tmp_pa
                 assert [a.scope_id for a in launcher.assignments] == expected
                 # Allow a query at each transition, without a round trip per held Scope.
                 assert meter.pages_read <= len(expected) + 2
+                assert meter.covered == {str(i) for i in scopes}
                 assert len(scopes) <= meter.rows_read <= 2 * len(scopes)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault", ["put", "depth"])
+def test_discovery_retries_only_unpublished_work_after_a_queue_error(tmp_path, fault):
+    class Queue(DatabaseArtifactProcessingQueue):
+        failed = False
+        check_depth = False
+
+        async def put(self, binding_name, items, put_at):
+            if not self.failed and items[0].scope_id == "middle":
+                if fault == "put":
+                    self.failed = True
+                    raise TimeoutError
+                self.check_depth = True
+            await super().put(binding_name, items, put_at)
+            published.extend(item.scope_id for item in items)
+
+        async def size(self, binding_name):
+            if self.check_depth:
+                self.check_depth = False
+                self.failed = True
+                raise TimeoutError
+            return await super().size(binding_name)
+
+    published = []
+
+    async def scenario():
+        async with _profile(tmp_path, "publication") as profile:
+            db = profile.database
+            queue = Queue(db)
+            intents = ArtifactProcessingIntentRepository()
+            async with db.transaction() as connection:
+                for scope in ("a", "b", "waiting", "middle", "last"):
+                    await intents.request(connection, scope, BINDING)
+                await claim_intent(connection, "waiting", BINDING, "previous")
+                report = FailureReport(
+                    failures=1,
+                    failed_at=await database_utc_now(connection),
+                    request_generation=1,
+                    error_code="scope_error",
+                    stage="worker",
+                )
+                await intents.release(connection, "waiting", BINDING, "previous", report=report)
+
+            # Keep the middle message in the queue so a repeated put would cost a redundant write.
+            resume = asyncio.Event()
+            launcher = _Launcher(db, gates={"a": resume})
+            async with _supervisor(profile, launcher, queue=queue, queue_limit=8, discovery_page_size=2) as sup:
+                await _wait(lambda: "last" in published and sup.family_status["memory"]["retry_wait"] > 0)
+                assert queue.failed
+                expected = ["a", "b", "middle", "last"]
+                assert published[: published.index("last") + 1] == expected
+                assert sup.family_status["memory"]["retry_wait"] == 1
+                resume.set()
+                await _wait(lambda: sup.family_status["memory"]["completed"] == 4)
+                assert [item.scope_id for item in launcher.assignments] == expected
 
     asyncio.run(scenario())
 

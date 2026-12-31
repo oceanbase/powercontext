@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
 
 _LOG = logging.getLogger(__name__)
+_INITIAL_COOLDOWN = 30
 # An HTTP response, even an error, establishes that the network path worked.
 _PATH_RESPONSES = frozenset({"success", DependencyFailureKind.HTTP, DependencyFailureKind.SHARED, *OBSERVATION_KINDS})
 
@@ -135,26 +136,35 @@ class _Gate:
     count: int = 0
     last: float = 0
     until: float = 0
+    retry_until: float = 0
     background_until: float = 0
     delay: float = 0
     owner: str = ""
+    cluster_trial: bool = False
     expires: float = 0
     epoch: int = 0
 
-    def blocked(self, now: float, background: bool, owner: str = "") -> bool:
+    def blocked(self, now: float, background: bool, owner: str = "", *, cluster: bool = False) -> bool:
         if self.owner and self.expires <= now:
             self.owner = ""
+        # A due, fenced trial may skip the exponential part of an earlier local wait.
+        # Keep the initial spacing per node, explicit rate limits and ownership checks.
+        until = self.last + _INITIAL_COOLDOWN if cluster and self.delay > _INITIAL_COOLDOWN else self.until
         return (
-            bool(self.owner and self.owner != owner) or self.until > now or (background and self.background_until > now)
+            bool(self.owner and self.owner != owner)
+            or until > now
+            or self.retry_until > now
+            or (background and self.background_until > now)
         )
 
-    def acquire(self, token: str, expires: float) -> None:
+    def acquire(self, token: str, expires: float, *, cluster: bool = False) -> None:
         if self.delay:
-            self.owner, self.expires = token, expires
+            self.owner, self.expires, self.cluster_trial = token, expires, cluster
 
     def clear(self) -> None:
+        # Success can end a local cooldown early, but cannot revoke a concurrent Retry-After.
         self.epoch += int(bool(self.delay))
-        self.delay = self.background_until = 0
+        self.delay = self.until = self.background_until = 0
         self.kind = None
         self.owner = ""
         self.count = 0
@@ -173,8 +183,13 @@ class _Gate:
             self.kind, self.last = result, now
             self.background_until = now + interval
             if self.delay or force or self.count >= 3:
-                self.delay = min(1800, self.delay * 2 or 30)
-                self.until = max(self.until, now + self.delay)
+                # The shared Lease already serializes retries. Keep this node from
+                # taking the next handoff immediately, without doubling both timers.
+                if self.owner and self.cluster_trial:
+                    self.delay = _INITIAL_COOLDOWN
+                else:
+                    self.delay = min(1800, self.delay * 2 or _INITIAL_COOLDOWN)
+                self.until = now + self.delay
                 self.owner = ""
                 self.epoch += 1
                 return self.count >= 3
@@ -221,7 +236,7 @@ class _Target:
                 and not self.model.delay
             ):
                 self.model.until = max(self.model.until, self.trial_until)
-                self.model.delay = 30
+                self.model.delay = _INITIAL_COOLDOWN
         self.candidate = regular and row.state.phase in ("cooldown", "trial") and row.due(now)
 
     def paused(self) -> bool:
@@ -231,14 +246,16 @@ class _Target:
         return self.valid_until > now and self.revision == revision
 
     def blocked(self, now: float, *, local: bool, stage: str | None, background: bool, window: str = "") -> bool:
-        if self.paused() and (not self.candidate or self.competing or self.valid_until <= now):
+        cluster = self.paused()
+        if cluster and (not self.candidate or self.competing or self.valid_until <= now):
             return True
         if not local:
             return False
+        gate = self.stages.get(stage) if stage else None
         return (
             self.path.blocked(now, background)
-            or self.model.blocked(now, background and not stage)
-            or (bool(stage and stage in self.stages and self.stages[stage].blocked(now, background, window)))
+            or self.model.blocked(now, background and not stage, cluster=cluster)
+            or (gate is not None and gate.blocked(now, background, window, cluster=cluster))
         )
 
 
@@ -266,12 +283,12 @@ class _Call:
             or self.path_epoch != target.path.epoch
             or self.model_epoch != target.model.epoch
             or target.path.blocked(now, self.background, token)
-            or target.model.blocked(now, self.background and not self.stage, token)
+            or target.model.blocked(now, self.background and not self.stage, token, cluster=self.cluster)
             or (
                 gate
                 and (
                     self.stage_epoch != gate.epoch
-                    or gate.blocked(now, self.background, self.window)
+                    or gate.blocked(now, self.background, self.window, cluster=self.cluster)
                     or (gate.delay and gate.owner != self.window)
                 )
             )
@@ -534,13 +551,13 @@ class RecoveryController:
         )
         self.calls[token] = call
         target.path.acquire(token, expires)
-        target.model.acquire(token, expires)
+        target.model.acquire(token, expires, cluster=call.cluster)
         data: dict[str, Any] = {"token": token, "until": target.valid_until if target.key else expires}
         if stage and window:
             if call.cluster or target.model.owner == token or target.path.owner == token:
                 data["exclusive"] = True
             gate = target.stages.setdefault(stage, _Gate())
-            gate.acquire(window, now + self.stage_timeout + 60)
+            gate.acquire(window, now + self.stage_timeout + 60, cluster=call.cluster)
             call.window = window
             call.stage_epoch = gate.epoch
             data["stage_epoch"] = gate.epoch
@@ -634,11 +651,12 @@ class RecoveryController:
     ) -> bool:
         target = call.target
         path, model = target.path, target.model
-        if result == DependencyFailureKind.RATE_LIMIT and (
-            call.model_epoch == model.epoch or (model.delay and not model.owner)
-        ):
+        if (
+            result == DependencyFailureKind.RATE_LIMIT
+            or (result == DependencyFailureKind.SERVER_ERROR and retry_after > 0)
+        ) and (call.model_epoch == model.epoch or (model.delay and not model.owner)):
             # Concurrent Retry-After hints extend the current wait, never a later, resolved trial.
-            model.until = max(model.until, now + min(1800, max(self.interval, retry_after)))
+            model.retry_until = max(model.retry_until, now + min(1800, max(self.interval, retry_after)))
         if path.epoch == call.path_epoch:
             if result == DependencyFailureKind.TRANSPORT:
                 path.network_failure(now)
@@ -651,7 +669,7 @@ class RecoveryController:
             if result == DependencyFailureKind.SHARED and target.key is None:
                 # Without a stable deployment identity no cluster row can protect this node.
                 model.outcome(DependencyFailureKind.RATE_LIMIT, now, self.interval, force=True)
-                model.until = max(model.until, now + min(1800, retry_after))
+                model.retry_until = max(model.retry_until, now + min(1800, retry_after))
             else:
                 notify = model.outcome(result, now, self.interval, force=bool(trial))
         if result in MODEL_INTERRUPTION_KINDS:
@@ -668,7 +686,9 @@ class RecoveryController:
                     "model_capability": target.capability,
                     "stage": call.stage or "inference",
                     "reason": result,
-                    "retry_delay_seconds": max(0, path.until - now, model.until - now, model.background_until - now),
+                    "retry_delay_seconds": max(
+                        0, path.until - now, model.until - now, model.retry_until - now, model.background_until - now
+                    ),
                 },
             )
         return notify

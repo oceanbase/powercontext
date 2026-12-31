@@ -19,8 +19,10 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from contextlib import asynccontextmanager
+import time
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from pydantic import AnyHttpUrl, SecretStr
@@ -43,6 +45,7 @@ from powercontext.builtin.persistence.errors import is_database_interruption
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE as leases
+from powercontext.builtin.runtime import recovery
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
 from powercontext.builtin.runtime.recovery import RecoveryController
 
@@ -175,6 +178,83 @@ def test_expired_trials_are_fenced_and_ordinary_failure_preserves_full_cooldown(
                 assert won
                 cooldown, _ = await report(conn, KEY, identity=next_trial.identity, result=DependencyFailureKind.SHARED)
                 assert cooldown.state.cooldown_seconds == 84
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stage", [None, "probe"])
+@pytest.mark.parametrize(("status", "retry_after"), [(503, 0), (503, 75), (429, 75)])
+def test_due_cluster_trial_does_not_stack_local_cooldowns(tmp_path, monkeypatch, stage, status, retry_after):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+    now = time.monotonic()
+    monkeypatch.setattr(recovery, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def scenario():
+        nonlocal now
+        async with _database(tmp_path) as db:
+            db.processing_recovery = control = _controller(db)
+            key = control.targets["generation"].key
+
+            async def reserve(permit):
+                async with db.transaction() as conn:
+                    await permit.reserve(conn)
+
+            async def call(failure=None, hint=0):
+                if stage:
+                    await preflight(stage)
+                async with AsyncExitStack() as stack:
+                    if stage:
+                        await stack.enter_async_context(topic_window())
+                        await stack.enter_async_context(topic_stage(stage, reserve=reserve))
+                    async with model_call("generation"):
+                        if failure:
+                            raise exc.ModelHTTPError(failure, "fixture", retry_after=hint)
+
+            async def assert_paused():
+                assert control.blocked("memory", capability="generation", stage=stage, local=True)
+                with pytest.raises(DependencyInterrupted) as denied:
+                    await call()
+                assert denied.value.reason is AdmissionDenial.PAUSED
+
+            async with processing_calls(db):
+                # The fourth ordinary failure on this node starts a 60-second local cooldown.
+                for elapsed in (0, 0, 0, 31):
+                    now += elapsed
+                    with pytest.raises(DependencyInterrupted) as failure:
+                        await call(503)
+                    assert failure.value.reason is DependencyFailureKind.SERVER_ERROR
+                now += 31
+                await assert_paused()
+
+                # Another user of this deployment has already confirmed an outage.
+                async with db.transaction() as conn:
+                    rows, _ = await read_states(conn, (key,))
+                    await report(conn, key, identity=rows[key].identity, result=DependencyFailureKind.SHARED)
+                await _expire(db, key)
+                await control.refresh()
+                with pytest.raises(DependencyInterrupted) as failure:
+                    await call(status, retry_after)
+                assert failure.value.reason is (
+                    DependencyFailureKind.SERVER_ERROR if status == 503 else DependencyFailureKind.RATE_LIMIT
+                )
+
+                # Another node can try after three seconds. This one cannot recycle the Lease.
+                await _expire(db, key)
+                now += 4
+                await control.refresh()
+                await assert_paused()
+                now += 27
+                await control.refresh()
+                if retry_after:
+                    await assert_paused()
+                    now += retry_after - 30
+                    await control.refresh()
+                await call()
+                # Local model and stage gates must both admit ordinary traffic on success.
+                await call()
+                async with db.transaction() as conn:
+                    rows, _ = await read_states(conn, (key,))
+                assert rows[key].state.phase == "healthy"
 
     asyncio.run(scenario())
 

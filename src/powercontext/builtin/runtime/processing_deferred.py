@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Durable copies of admitted messages interrupted by a dependency.
+"""Durable copies of admitted messages interrupted by a dependency or a stopped Worker.
 
 Only the producer reads pages. A claim does not consume the copy: a node can
 disappear during a retry. A later page retires messages whose intent has
@@ -77,6 +77,35 @@ def _revision(request: int, report: int) -> int:
     # version; ordinary messages always carry the actual report generation.
     total = request + report
     return total if total < 1 << 63 else total - (1 << 64)
+
+
+async def remember_stopped(connection: AsyncConnection, binding: str, item: QueuedScope) -> None:
+    """Reoffer a cancelled shared-queue invocation under its original report.
+
+    The claim release still holds the intent lock. Include any newer request
+    accepted while the Worker ran, but preserve a matching dependency gate.
+    """
+    i, q = intents.c, queue.c
+    rows = (
+        await connection.execute(
+            select(i.requested_generation, q.report_generation)
+            .select_from(
+                intents.outerjoin(queue, (q.scope_id == i.scope_id) & q.binding_name.in_(_names(binding).values()))
+            )
+            .where(
+                i.binding_name == binding,
+                i.scope_id == item.scope_id,
+                i.is_requested.is_(True),
+                i.report_generation == item.report_generation,
+            )
+        )
+    ).all()
+    if not rows:
+        return
+    request = rows[0].requested_generation
+    revision = _revision(request, item.report_generation)
+    if not any(row.report_generation == revision for row in rows):
+        await remember_deferred(connection, binding, item, None, None, requested_generation=request)
 
 
 async def remember_deferred(

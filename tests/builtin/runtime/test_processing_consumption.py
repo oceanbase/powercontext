@@ -230,6 +230,50 @@ def test_supervisor_closes_its_queue_when_it_stops(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("new_request", [False, True])
+def test_stopped_shared_worker_is_rediscovered_ahead_of_a_backlog(tmp_path, new_request):
+    async def scenario():
+        async with _profile(tmp_path, "stopped") as profile:
+            db = profile.database
+            intents = ArtifactProcessingIntentRepository()
+            async with db.transaction() as connection:
+                for number in range(20):
+                    await intents.mark_dirty(connection, str(number), BINDING)
+                await intents.request(connection, "stopped", BINDING)
+                # An earlier, already due business failure must survive the cancellation.
+                await claim_intent(connection, "stopped", BINDING, "previous")
+                report = FailureReport(
+                    failures=1,
+                    failed_at=await database_utc_now(connection) - timedelta(seconds=2 * RETRY_SECONDS),
+                    request_generation=1,
+                    error_code="scope_error",
+                    stage="worker",
+                )
+                await intents.release(connection, "stopped", BINDING, "previous", report=report)
+            first = _Launcher(db, gates={"stopped": asyncio.Event()})
+            async with _supervisor(profile, first, queue=DatabaseArtifactProcessingQueue(db)):
+                await _wait(lambda: (BINDING, "stopped") in first.active)
+                if new_request:
+                    await _request(db, BINDING, "stopped")
+            row = await _schedule(db, BINDING, "stopped")
+            assert row.claim_token is None and row.report == report and row.handled_generation == 0
+
+            # Fill the front of the next scan. No new request or dependency outcome
+            # will wake the interrupted Scope at the far end of this backlog.
+            async with db.transaction() as connection:
+                for number in range(20):
+                    await intents.request(connection, str(number), BINDING)
+            resumed = _Launcher(db, gates={"5": asyncio.Event()})
+            async with _supervisor(profile, resumed, queue=DatabaseArtifactProcessingQueue(db), queue_limit=1):
+                await _wait(lambda: (BINDING, "5") in resumed.active)
+                row = await _schedule(db, BINDING, "stopped")
+                assert row.handled_generation == (2 if new_request else 1)
+                assert row.claim_token is None and row.report is None
+                assert [work.scope_id for work in resumed.assignments].count("stopped") == 1
+
+    asyncio.run(scenario())
+
+
 def test_term_change_leaves_work_claimed_through_the_database_queue_running(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "database-queue-term") as profile:
