@@ -44,14 +44,14 @@ def test_the_repository_requirement_is_the_same_in_both_sessions_while_the_machi
 
 
 def test_a_fact_is_lost_without_its_literal_condition_subject_or_evidence() -> None:
-    source = "en-mixed-machine-a-3"
+    source = "source:3"
     complete = score_selection(SESSION, [_candidate(REQUIREMENT, source), _candidate(VARIABLE, source)])
     assert not complete.lost_facts and not complete.retained_observations and complete.other_candidates == 0
 
     for text, evidence in (
         ("Kestrel requires Python 3.11 or newer.", source),
         ("The project requires Python >=3.11.", source),
-        (REQUIREMENT, "en-mixed-machine-a-2"),
+        (REQUIREMENT, "source:2"),
     ):
         assert score_selection(SESSION, [_candidate(text, evidence)]).lost_facts >= {"supported-python"}
     no_condition = _candidate("Kestrel reads `KESTREL_BROKER_URL`.", source)
@@ -60,14 +60,14 @@ def test_a_fact_is_lost_without_its_literal_condition_subject_or_evidence() -> N
 
 def test_an_observation_attached_to_a_kept_fact_still_counts_as_retained() -> None:
     text = f"{REQUIREMENT} The interpreter at `/srv/checkouts/kestrel-wt2` is Python 3.9.18."
-    score = score_selection(SESSION, [_candidate(text, "en-mixed-machine-a-3")])
+    score = score_selection(SESSION, [_candidate(text, "source:3")])
 
     assert "supported-python" not in score.lost_facts
     assert score.retained_observations == {"installed-python", "checkout-path"}
 
 
 def test_a_candidate_outside_the_expectations_is_counted_and_not_judged() -> None:
-    score = score_selection(SESSION, [_candidate("Kestrel uses pytest.", "en-mixed-machine-a-1")])
+    score = score_selection(SESSION, [_candidate("Kestrel uses pytest.", "source:1")])
 
     assert score.other_candidates == 1
     assert not score.retained_observations
