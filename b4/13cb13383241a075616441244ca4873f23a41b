@@ -1,0 +1,22 @@
+tests/release_upgrades/test_full_server.py
+  s_0775e71aa8f89c::t_ae0ba3a33f2790 97,113-115,200-205,725,810
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "b413cb13383241a075616441244ca4873f23a41b",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_ae0ba3a33f2790": 27
+  }
+}
