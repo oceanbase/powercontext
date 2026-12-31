@@ -594,3 +594,31 @@ def test_openclaw_turn_proceeds_when_the_server_is_unavailable(openclaw_stack: O
     expected = {"event": "context_prepare", "outcome": "server_unavailable"}.items()
     assert any(expected <= diagnostic.items() for diagnostic in diagnostics)
     assert "handler from memory-powercontext failed" not in log
+
+
+def test_openclaw_filters_operational_messages_before_capture(openclaw_stack: OpenClawStack) -> None:
+    mixed = "\n".join([
+        "HEARTBEAT_OK",
+        "Current time: Thu 2026-12-31 14:30 (UTC)",
+        FACT,
+        "Tool result: completed",
+    ])
+    quoted = 'Why does OpenClaw return "HEARTBEAT_OK" or `NO_REPLY`?'
+
+    with openclaw_stack.open() as gateway:
+        gateway.turn("filter", "HEARTBEAT_OK")
+        gateway.turn("filter", mixed)
+        openclaw_stack.wait_for_sources([FACT])
+        gateway.turn("filter", quoted)
+        openclaw_stack.wait_for_sources([FACT, quoted])
+        gateway.turn("filter", "NO_REPLY")
+        # A follow-up genuine turn confirms the preceding NO_REPLY produced no Source write and did not fall back.
+        gateway.turn("filter", QUESTION)
+        openclaw_stack.wait_for_sources([FACT, quoted, QUESTION])
+
+    assert openclaw_stack.sources() == [f"User: {FACT}", f"User: {quoted}", f"User: {QUESTION}"]
+    # Recall queries stay unfiltered; on a continuing session `before_prompt_build` reads the prior user turn when present.
+    assert openclaw_stack.queries()[0] == "HEARTBEAT_OK"
+    assert mixed in openclaw_stack.queries()
+    assert quoted in openclaw_stack.queries()
+    assert "NO_REPLY" in openclaw_stack.queries()
