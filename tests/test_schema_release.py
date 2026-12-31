@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 import schema_release as schema
 from sqlalchemy import create_engine
+from upgrade_release_gate import managed_digest
 
 from powercontext.builtin.persistence.migrations import MigrationBundle, MigrationError, SQLiteMigrationRunner
 from powercontext.builtin.persistence.migrations.bundle import sqlite_inventory
@@ -140,6 +141,16 @@ def test_cumulative_sql_preserves_data_before_and_after_freeze(draft, tmp_path):
     assert released["sequence"] is None
     assert pending["software_version"] is None
     assert schema.freeze(root, "1.5.3") is None
+
+
+def test_freeze_keeps_review_digest_valid_after_formatting(draft):
+    root, _ = draft
+    command = [sys.executable, "-m", "ruff", "format", str(root / schema.SERVER)]
+    subprocess.run(command, check=True)
+    schema.freeze(root, "1.5.3")
+    review = json.loads((root / "release/upgrade-support.json").read_text())["schema_review"]
+    subprocess.run(command, check=True)
+    assert managed_digest(root) == review["persistence_sha256"]
 
 
 @pytest.mark.parametrize("declaration", ["revision", "revision: str"])

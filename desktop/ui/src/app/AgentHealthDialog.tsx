@@ -44,10 +44,21 @@ const labels: Record<AgentCheckCode, [string, string]> = {
   plugin_disabled: ["Plugin disabled", "插件已停用"],
   mcp_configured: ["MCP endpoint configured", "已配置 MCP 地址"],
   invalid_configuration: ["Check the MCP configuration", "需要检查 MCP 配置"],
-  credential_valid: [
-    "Saved credential matches the service",
-    "已保存的凭据与服务匹配",
+  credential_configured: ["Credential configured locally", "已在本地配置凭据"],
+  mcp_authorized: [
+    "MCP accepted the request with the configured credential",
+    "MCP 已接受使用当前凭据的请求",
   ],
+  mcp_anonymous: [
+    "MCP accepted the request without a credential",
+    "MCP 已接受未携带凭据的请求",
+  ],
+  mcp_unauthorized: [
+    "MCP authentication failed (401)",
+    "MCP 身份验证失败（401）",
+  ],
+  mcp_forbidden: ["MCP access denied (403)", "MCP 拒绝访问（403）"],
+  mcp_unverified: ["Couldn’t verify MCP access", "未能验证 MCP 访问权限"],
   no_credential: ["No saved credential in use", "未使用已保存的凭据"],
   url_mismatch: ["Credential belongs to another service", "凭据属于其他服务"],
   unsafe_permissions: [
@@ -175,8 +186,20 @@ function HealthCheck({
       case "server_unavailable":
       case "server_timeout":
         return zh
-          ? "请确认服务已启动并检查服务地址，然后重试。"
-          : "Make sure the service is running and check its address, then retry.";
+          ? "未检查 MCP 访问权限。请确认服务已启动并检查服务地址，然后重试。"
+          : "MCP access wasn’t checked. Make sure the service is running and check its address, then retry.";
+      case "mcp_unauthorized":
+        return zh
+          ? "请为该宿主配置有效凭据，然后重新检查。"
+          : "Configure a valid credential for this host, then check again.";
+      case "mcp_forbidden":
+        return zh
+          ? "请确认该宿主有权访问此服务的 MCP 接口。"
+          : "Check that this host has permission to use MCP on this service.";
+      case "mcp_unverified":
+        return zh
+          ? "服务可访问，但未能确认 MCP 初始化成功。请检查 MCP 地址和服务配置。"
+          : "The service is reachable, but MCP initialization was inconclusive. Check the MCP address and service configuration.";
       case "invalid":
       case "unsafe_permissions":
       case "url_mismatch":
@@ -228,8 +251,8 @@ function HealthCheck({
         <DialogBody>
           <DialogDescription>
             {zh
-              ? "仅检查默认配置和服务可用性。检查结果不能证明已命中记忆。"
-              : "This checks the default configuration and service availability. It cannot confirm a memory match."}
+              ? "检查默认配置、服务可用性和 MCP 初始化。通过检查不能证明有权访问特定范围或使用某个工具，也不能证明已命中记忆。"
+              : "This checks the default configuration, service availability and MCP initialization. It cannot confirm a memory match or access to a particular scope or tool."}
           </DialogDescription>
           <div role="status" className="text-sm font-medium">
             {nextStep()}

@@ -14,11 +14,20 @@
 
 """Install the Dream history index, access relationship indexes, and optional Gateway and vector backfill state."""
 
-from alembic import context
+import json
+from pathlib import Path
 
-revision = "000"
+from alembic import context, op
+
+revision = "v1_6_5"
 down_revision = "v1_6_4"
 
 
-def upgrade() -> None:
-    context.config.attributes["execute_revision"](revision)
+def upgrade():
+    resource = Path(__file__).parents[1] / "schemas/sqlite-v1_6_5.json"
+    payload = json.loads(resource.read_text(encoding="utf-8"))
+    for statement in payload["statements"]:
+        op.get_bind().exec_driver_sql(statement)
+    if context.config.attributes.get("gateway_state"):
+        for statement in payload["gateway_state"]:
+            op.get_bind().exec_driver_sql(statement)
