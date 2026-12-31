@@ -180,6 +180,37 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - 独立路由中，符合条件的 Codex 流式 Responses 请求默认使用上游 WebSocket，客户端无需调整。Gateway 沿用现有线程或会话标识，按已知任务延续服务端路由状态，仅在完整历史匹配时发送增量。受管请求和前缀抽取沿用 HTTP。网络拒绝升级时，Gateway 可在发送模型消息前改用 HTTP。设置 `PC_GATEWAY_CODEX_WEBSOCKET=off` 可直接使用 HTTP。在[网关证据](gateway-evidence.md)中分别对比 `request_body_bytes` 与模型返回的缓存读取量。
 - 请勿在未设置递归隔离边界时，将 Core 内部模型生成流量导回自动召回或采集对话的 Gateway。
 
+### 离线检查 Gateway 采集风险
+
+独立部署时，Gateway 可能把 Topic Memory 的后台生成请求和回复采集为新 Source。如果写回正在处理的 Scope，这条 Source 又可能触发后台生成。部署前可在源码仓库中安装 Server 依赖（`uv sync --frozen --no-dev --extra server`），然后离线检查。
+
+将以下模拟配置保存为 `core-demo.env`，然后运行下方命令。
+
+```dotenv
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:demo
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=https://gateway.example/gateway/v1/
+```
+
+```bash
+uv run --no-sync python scripts/check_gateway_capture.py --env-file core-demo.env \
+  --gateway-url https://gateway.example/gateway/v1 --capture on
+```
+
+传入不含凭据的 Gateway **模型基础地址**和实际生效的 `PC_GATEWAY_SEDIMENT` 值。不清楚采集状态时省略 `--capture`。脚本复用 Core 显式指定配置文件时的加载逻辑。文件配置优先于进程中的 Server 环境变量，扁平字段优先于 `POWERCONTEXT_SERVER_INFERENCE` JSON 中的同名字段。若启动命令会覆盖文件配置，请用反映这些覆盖项的副本检查。
+
+| 每次只对示例做一项调整 | 检查结果 | 退出码 |
+|---|---|---|
+| 保留原配置（忽略地址末尾的斜杠） | `potential_feedback_loop` | 1 |
+| 添加 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS='{"X-PowerContext-Turn":"Internal"}'` | `ruled_out` | 0 |
+| 把 `"Internal"` 改为 `"true"`（Gateway 会返回 HTTP 400） | `input_error` | 2 |
+| 改用 `--capture off` | `ruled_out` | 0 |
+| 将 Core 模型基础地址改为 `https://model.example/v1`，确认直连绕过该 Gateway 后加上 `--route direct` | `ruled_out` | 0 |
+| 将 Core 模型基础地址改为 `https://proxy.example/v1`，代理转发路径未知 | `insufficient_information` | 3 |
+
+地址不同时，只有确认代理转发到该 Gateway 后才使用 `--route gateway`。检查代理是否保留后台生成请求中唯一的 `internal` 标记（大小写不敏感）。普通用户流量应保持无标记。
+
+加上 `--json` 可获取相同的 `finding`、`reason`、`next_step` 字段。`--debug` 仅向标准错误输出路由和标记的分类。脚本只读本地配置，不改写文件，也不连接服务。结论仅适用于本次检查的采集路径。判断是否真的发生循环还需核实采集目标 Scope。
+
 ### 启动确认与独立模型调用
 
 Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护均为 `disabled` 时，`context_protection.check_versions` 会包含 `powercontext.gateway-independent.v1`。使用本地上游的兼容路由据此直接调用模型，无需额外开关。强制目标绑定、需要访问授权、其他保护配置及旧 Core 保留两阶段检查。单凭 `enforcing=false` 无法启用独立调用。
