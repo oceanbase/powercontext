@@ -120,7 +120,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数（与用量记账预算独立） |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | 非活动 scope composition 缓存上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 单次处理的 Source 位置上限（Memory 超时自动缩窗） |
-| `POWERCONTEXT_SERVER_RUNTIME_SOURCE_PRECOMPRESS_ENABLED` | `false` | Memory 生成前对 Source 证据视图做确定性压缩：剥离重新注入的 PowerContext prepared 块，折叠超长代码块与长机器行，折叠连续空行；自然语言正文不会被折叠。仅作用于模型输入；持久化 Source 及其证据绑定保留完整原始正文。详见下文「Source 证据预压缩」 |
+| `POWERCONTEXT_SERVER_RUNTIME_SOURCE_PRECOMPRESS_ENABLED` | `false` | Memory 生成前对 Source 证据视图做确定性压缩：剥离重新注入的 PowerContext prepared 块，折叠超长代码块与长机器行，折叠连续空行；自然语言正文不会被折叠，任何文字皆然。仅作用于模型输入；持久化 Source 及其证据绑定保留完整原始正文。详见下文「Source 证据预压缩」 |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_BATCH_WINDOW_LIMIT` | 未设置 | 后台 Atomic Memory 窗口目标（`1`–`100`）；存在积压时抬高较小的 `SOURCE_WINDOW_LIMIT`。已持久化的恢复缩窗仍会收窄窗口，显式手动 flush 上限不受影响 |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | 单 Artifact 标签上限（`1`–`256`） |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` | `16` | 单次标签查询/过滤上限（`1`–`64`） |
@@ -243,12 +243,18 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 - 只有 PowerContext 自己写入的 prepared 块才会被移除：两个标记必须各自独占一行，且正文必须符合该家族的载荷结构。
   仅提及标记名、或在标记之间保存用户自己句子的宿主文本属于证据，保持逐字节不变。
-- 自然语言正文任何长度都不会被折叠。读起来是正文的一行整体保留，因此段落中间的决策仍会到达模型。
+- 自然语言正文任何长度都不会被折叠。读起来是正文的一行整体保留，因此段落中间的决策仍会到达模型。该规则适用于所有文字，
+  包括词间不写空格的中文、泰文、高棉文与缅甸文。
+- 只有当围栏块的起始行以语言名结尾、且结束的反引号独占一行时，该围栏块才算代码块。未写语言名，或语言名为 `markdown`、
+  `md`、`text`、`txt` 的围栏块承载的是正文，整体保留。仅在句子里提到反引号的文本不会开启围栏块，因此两次提及之间的文字
+  不会与后面的代码块一起被折叠。
 - 超过 **2048 字符**的围栏代码块折叠为首 200 字符与末 100 字符，并带显式的 `[code_folded, N chars]` 标记。
 - 超过 **4096 字符**的单行折叠为首 240 字符与末 80 字符，并带显式的 `[line_folded, N chars]` 标记；读起来是正文
   的行豁免该规则。
 - 返回序列化 JSON 的 Source 会在其 JSON 结构内部折叠。载体保持可解析，因此它携带的字段（如 `effective_at`）仍会到达
-  解析它的读取方，而只有其中的噪声字段被折叠。
+  解析它的读取方，而只有其中的噪声字段被折叠。载体的任一字段发生变化时，整个载体会被重新写出：键按序排列，数字按最短形式
+  写出（`1.10` 变为 `1.1`），两个同名字段只保留最后一个。无法按 UTF-8 编码的载体（例如只保存了半个表情符号）改用 ASCII
+  转义写出，因此仍可解析、也可编码。
 - 三行及以上连续空行折叠为一个空行。
 
 被折叠的文本会离开模型视图，因此无法成为记忆。超过上述限制的粘贴配置、决策和其他宿主内容不保证到达模型；

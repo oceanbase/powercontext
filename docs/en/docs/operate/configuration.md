@@ -186,7 +186,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | Milliseconds a business connection waits for SQLite's single write lock before raising; it does not govern usage accounting, which has its own bounded budget |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Inactive scope compositions retained by the Runtime; in-flight scopes are never evicted |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
-| `POWERCONTEXT_SERVER_RUNTIME_SOURCE_PRECOMPRESS_ENABLED` | `false` | Deterministically compact Source evidence views before Memory generation: strip re-injected PowerContext prepared blocks, fold oversized code blocks and long machine lines, and collapse blank runs. Natural-language prose is never folded. Model input only; persisted Sources and their evidence bindings keep the exact original body. See [Source evidence pre-compression](#source-evidence-pre-compression) |
+| `POWERCONTEXT_SERVER_RUNTIME_SOURCE_PRECOMPRESS_ENABLED` | `false` | Deterministically compact Source evidence views before Memory generation: strip re-injected PowerContext prepared blocks, fold oversized code blocks and long machine lines, and collapse blank runs. Natural-language prose is never folded, in any script. Model input only; persisted Sources and their evidence bindings keep the exact original body. See [Source evidence pre-compression](#source-evidence-pre-compression) |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_BATCH_WINDOW_LIMIT` | unset | Background Atomic Memory window target, `1` to `100`; raises a smaller `SOURCE_WINDOW_LIMIT` while a backlog exists. A persisted recovery reduction still narrows the window, and an explicit manual flush limit is unchanged |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | Effective maximum labels on one Artifact tag set; `1` to `256`. Applies to tag replacement, Dream/catalog approval and merge selection |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` | `16` | Effective maximum labels in one tag query or filter; `1` to `64`. Applies to tag queries and Artifact or Memory tag filters |
@@ -642,14 +642,22 @@ The compaction keeps these rules:
   line, and the body must carry that family's payload shape. Host text that names the markers, or that holds a user's
   own sentence between them, is evidence and stays byte-exact.
 - Natural-language prose is never folded, at any length. A line that reads as prose is kept whole, so a decision in the
-  middle of a paragraph still reaches the model.
+  middle of a paragraph still reaches the model. This holds in every script, including the scripts that write no
+  spaces between their words, such as Chinese, Thai, Khmer and Burmese.
+- A fenced block counts as code only when its opening line ends with a language name and its closing backticks stand
+  on their own line. A block that names no language, or names `markdown`, `md`, `text` or `txt`, holds prose and
+  stays whole. Text that merely names the backticks opens no block, so the words between two mentions are not folded
+  together with a later code block.
 - A fenced code block longer than **2048 characters** is folded to its first 200 and last 100 characters, with an
   explicit `[code_folded, N chars]` marker.
 - A line longer than **4096 characters** is folded to its first 240 and last 80 characters, with an explicit
   `[line_folded, N chars]` marker. A line that reads as prose is exempt.
 - A Source that returns serialized JSON is folded inside its own JSON structure. The carrier stays parseable, so the
   fields it carries, such as `effective_at`, keep reaching the reader that parses it, and only the noisy field inside
-  it is folded.
+  it is folded. When any field of the carrier changes, the whole carrier is written again: its keys are sorted, a
+  number is written in its shortest form, so `1.10` becomes `1.1`, and of two equal keys only the last one stays. A
+  carrier that cannot be encoded as UTF-8, such as one that holds half of an emoji, is written with ASCII escapes, so
+  it stays parseable and encodable.
 - A run of three or more blank lines collapses to one blank line.
 
 Folded text leaves the model view, so it cannot become a memory. A pasted configuration, a decision, and any other

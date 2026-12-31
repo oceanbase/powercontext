@@ -35,8 +35,18 @@ _PREPARED_BLOCK_RE = re.compile(
     r"(?P<body>.*?)"
     r"^END_POWERCONTEXT_PREPARED_(?P=family)_V1[^\S\n]*$",
 )
-_FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
 _BLANK_LINES_RE = re.compile(r"\n{3,}")
+
+# A fenced block counts as code only when its shape says so: the opening
+# backticks are followed by a language name and nothing else, and the closing
+# backticks stand on their own line. A sentence that merely names the
+# backticks opens no block, so the words between two mentions stay evidence.
+_FENCE_OPEN_RE = re.compile(r"^.*?```[^\S\n]*(?P<language>[A-Za-z0-9_+#-]*)[^\S\n]*$")
+_FENCE_CLOSE_RE = re.compile(r"^[^\S\n]*`{3,}[^\S\n]*$")
+
+# A block that holds prose rather than code stays whole. It names no
+# language, or a name that only describes prose.
+_PROSE_FENCE_LANGUAGES = frozenset({"", "markdown", "md", "text", "txt"})
 
 # Container traversal stops here so a deep or cyclic payload reaches the
 # bounded-source check as a handled rejection instead of a RecursionError.
@@ -44,12 +54,13 @@ _BLANK_LINES_RE = re.compile(r"\n{3,}")
 _MAX_VALUE_DEPTH = 32
 
 # Prose is never folded. An ordinary paragraph is a single long line, so
-# folding it would silently drop whatever sits in the middle of it. CJK text
-# carries no word separators, so its characters identify it directly. Other
-# prose is recognized by a word-shaped layout: several space-separated words
-# spread across the line. Packed machine output (minified JSON, base64
-# payloads, key/value dumps) has almost no spaces and stays foldable.
-_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\uff66-\uff9f]")
+# folding it would silently drop whatever sits in the middle of it. Scripts
+# that carry no word separators, such as CJK, Thai, Khmer and Burmese, are
+# recognized by their letters alone. Other prose is recognized by a
+# word-shaped layout: several space-separated words spread across the line.
+# Packed machine output (minified JSON, base64 payloads, key/value dumps) has
+# almost no spaces and stays foldable.
+_NON_ASCII_LETTER_RE = re.compile(r"[^\x00-\x7f\W\d_]", re.UNICODE)
 _WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 _MIN_PROSE_WORDS = 6
 _MIN_PROSE_SPACE_RATIO = 0.05
@@ -67,7 +78,7 @@ def _is_prose(line: str) -> bool:
     spaces relative to its length, so it remains foldable.
     """
 
-    if _CJK_RE.search(line):
+    if _NON_ASCII_LETTER_RE.search(line):
         return True
     if len(_WORD_RE.findall(line)) < _MIN_PROSE_WORDS:
         return False
@@ -117,6 +128,50 @@ def _strip_prepared_blocks(text: str) -> str:
     return "".join(parts)
 
 
+def _closing_fence_line(lines: list[str], start: int) -> int | None:
+    """Return the index of the line that closes a fenced block."""
+
+    for index in range(start, len(lines)):
+        if _FENCE_CLOSE_RE.match(lines[index]):
+            return index
+    return None
+
+
+def _fold_fenced_blocks(text: str, max_code_block_chars: int) -> str:
+    """Fold fenced blocks that carry code and keep the ones that carry prose.
+
+    A block is folded only when the opening line names a language and the
+    closing backticks stand on their own line. Text that merely names the
+    backticks opens no block, so the words between two mentions stay intact.
+    """
+
+    lines = text.split("\n")
+    result: list[str] = []
+    index = 0
+    total = len(lines)
+    while index < total:
+        opener = _FENCE_OPEN_RE.match(lines[index])
+        if opener is None:
+            result.append(lines[index])
+            index += 1
+            continue
+        close = _closing_fence_line(lines, index + 1)
+        if close is None:
+            # Without a closing line of its own the block never opens, so the
+            # rest of the text is prose that names the backticks.
+            result.extend(lines[index:])
+            break
+        block = "\n".join(lines[index : close + 1])
+        language = opener.group("language").lower()
+        if language in _PROSE_FENCE_LANGUAGES or len(block) <= max_code_block_chars:
+            result.extend(lines[index : close + 1])
+        else:
+            omitted = len(block) - 300
+            result.append(f"{block[:200]}\n...[code_folded, {omitted} chars]...\n{block[-100:]}")
+        index = close + 1
+    return "\n".join(result)
+
+
 def precompress_source_text(
     text: str,
     *,
@@ -133,15 +188,7 @@ def precompress_source_text(
         return text
 
     compacted = _strip_prepared_blocks(text)
-
-    def _fold_code(match: re.Match[str]) -> str:
-        block = match.group(0)
-        if len(block) <= max_code_block_chars:
-            return block
-        omitted = len(block) - 300
-        return f"{block[:200]}\n...[code_folded, {omitted} chars]...\n{block[-100:]}"
-
-    compacted = _FENCED_CODE_RE.sub(_fold_code, compacted)
+    compacted = _fold_fenced_blocks(compacted, max_code_block_chars)
 
     def _fold_line(match: re.Match[str]) -> str:
         line = match.group(0)
@@ -187,6 +234,23 @@ def _compress_value(value: Any, depth: int, max_line_chars: int, max_code_block_
     return value
 
 
+def _dump_json_carrier(value: Any) -> str:
+    """Write a compacted JSON carrier so that it stays encodable.
+
+    A tool that cuts text by length can split an emoji, and the carrier then
+    holds half of a surrogate pair. Writing that half as a raw character
+    produces text that no encoder accepts, so the carrier falls back to ASCII
+    escapes and keeps its structure.
+    """
+
+    serialized = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    try:
+        serialized.encode("utf-8")
+    except UnicodeEncodeError:
+        serialized = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    return serialized
+
+
 def _compress_string(text: str, depth: int, max_line_chars: int, max_code_block_chars: int) -> str:
     stripped = text.lstrip()
     if stripped[:1] in {"{", "["}:
@@ -199,7 +263,7 @@ def _compress_string(text: str, depth: int, max_line_chars: int, max_code_block_
                 compacted = _compress_value(parsed, depth + 1, max_line_chars, max_code_block_chars)
                 if compacted == parsed:
                     return text
-                return json.dumps(compacted, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                return _dump_json_carrier(compacted)
     return precompress_source_text(text, max_line_chars=max_line_chars, max_code_block_chars=max_code_block_chars)
 
 

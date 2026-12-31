@@ -738,3 +738,173 @@ def test_topic_probe_keeps_json_carrier_fields_and_time_qualifiers():
             await manager.__aexit__(None, None, None)
 
     asyncio.run(scenario())
+
+
+# A plan that an agent returns inside a markdown fence is prose, not code. The
+# fence names no code language, so the block stays whole and the decision in
+# the middle of the plan still reaches the model.
+_FENCED_PLAN = (
+    "```markdown\n"
+    "# Plan\n\n"
+    + ("Step one prepares the change and names every file it touches. " * 40)
+    + "Decision: the limit is 37\n"
+    + ("Step two verifies the result and reports what it found. " * 40)
+    + "\n```\n"
+)
+
+
+def test_precompress_keeps_prose_inside_a_markdown_fence() -> None:
+    assert len(_FENCED_PLAN) > 2048
+    assert "Decision: the limit is 37" in _FENCED_PLAN
+    assert precompress_source_text(_FENCED_PLAN) == _FENCED_PLAN
+    # A block that names a code language still folds.
+    assert "[code_folded," in precompress_source_text(_FENCED_PLAN.replace("markdown", "python"))
+
+
+def test_precompress_keeps_text_between_a_backtick_mention_and_a_code_block() -> None:
+    # A sentence that names the backticks opens no code block, so the plain
+    # text that follows it is not folded together with the later Python block.
+    before = "The plain note keeps its own words. " * 40
+    after = "The plain note repeats itself. " * 40
+    message = (
+        "A message that mentions the three backticks in a sentence: ``` marker.\n"
+        + before
+        + "Decision: the limit is 37\n"
+        + after
+        + "```python\n"
+        + ("print('step')\n" * 200)
+        + "```\n"
+    )
+    compacted = precompress_source_text(message)
+    assert "Decision: the limit is 37" in compacted
+    assert before[:60] in compacted
+    # The code block itself still folds.
+    assert "[code_folded," in compacted
+
+
+# Thai, Khmer and Burmese prose carries no spaces between its words, so a
+# long line of it looks like machine output to a word-shaped test.
+_THAI_PARAGRAPH = ("ทดสอบการทำงานของระบบ" * 200) + "การตัดสินใจคือขีดจำกัดคือ 37" + ("ทดสอบการทำงานของระบบ" * 200)
+_KHMER_PARAGRAPH = ("សាកល្បការប្រព័ន្ធ" * 200) + "ការសម្រេចគឺកំណត់ដែន 37" + ("សាកល្បការប្រព័ន្ធ" * 200)
+_BURMESE_PARAGRAPH = ("မေတ္တာစစ်မှု" * 200) + "ဆုံးဖြတ်ချက်သည်အကန့်သတ် 37" + ("မေတ္တာစစ်မှု" * 200)
+
+
+def test_precompress_keeps_prose_in_scripts_without_word_separators() -> None:
+    for paragraph in (_THAI_PARAGRAPH, _KHMER_PARAGRAPH, _BURMESE_PARAGRAPH):
+        # The line is long enough that a fold would drop its middle.
+        assert len(paragraph) > 4096
+        assert precompress_source_text(paragraph) == paragraph
+
+
+# A tool that cuts text by length can split an emoji, and the carrier then
+# holds half of a surrogate pair. Writing that half as a raw character
+# produces text that no encoder accepts, so every run of the Source failed.
+_SPLIT_EMOJI_CARRIER = json.dumps({
+    "statement": "\ud83d split emoji " + ("Q0lQSUwgQUxJR0lOIEJZVEVT" * 180),
+    "subject": "quarterly splits",
+    "effective_at": "2026-01-01T00:00:00Z",
+    "recorded_at": "2026-02-01T00:00:00Z",
+})
+
+
+def test_precompress_writes_a_json_carrier_that_stays_encodable() -> None:
+    compacted = precompress_source_value(_SPLIT_EMOJI_CARRIER)
+    assert compacted.encode("utf-8")
+    parsed = json.loads(compacted)
+    assert parsed["statement"].startswith("\ud83d split emoji")
+    assert parsed["effective_at"] == "2026-01-01T00:00:00Z"
+    # The noisy field is still folded; only the carrier structure is kept.
+    assert "[line_folded," in parsed["statement"]
+
+
+def test_topic_probe_survives_a_json_carrier_with_a_split_emoji():
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            async with profile.database.transaction() as connection:
+                await sources.add(
+                    connection,
+                    "scope-a",
+                    NoteSource(
+                        name="note-1", materialization=SourceMaterialization.CAPTURED, body=_SPLIT_EMOJI_CARRIER
+                    ),
+                )
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            stages = _stages(
+                probe=TopicMemoryProbeOutput(
+                    probes=(TopicMemoryProbe(query="quarterly splits", evidence_ids=("evidence-0001",)),)
+                ),
+                global_output=TopicMemoryGlobalOutput(
+                    proposals=(
+                        TopicMemoryProposal(
+                            content=TopicMemoryContent(
+                                title="quarterly splits",
+                                summary="the splits stay quarterly",
+                                detail="the splits stay quarterly",
+                            ),
+                            evidence_ids=("evidence-0001",),
+                        ),
+                    )
+                ),
+            )
+            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics)
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=publisher,
+                precompress=True,
+            )
+            assert (await processor.process(_assignment())).outcome.value == "succeeded"
+
+            viewed = stages.probe.inputs[0].evidence[0].content
+            assert viewed.encode("utf-8")
+            parsed = json.loads(viewed)
+            assert parsed["statement"].startswith("\ud83d split emoji")
+            assert parsed["effective_at"] == "2026-01-01T00:00:00Z"
+            assert "[line_folded," in parsed["statement"]
+            # The time qualifier survives the compaction, so the reader keeps it.
+            assert source_time_literals(viewed) == ("2026-01-01T00:00:00Z",)
+
+            # The persisted Source keeps its exact body; compression is a model view only.
+            async with profile.database.transaction() as connection:
+                stored = await sources.list(connection, "scope-a")
+                materialized = await sources.read_value(stored[0].value)
+            assert materialized == _SPLIT_EMOJI_CARRIER
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def test_atomic_extraction_view_survives_a_json_carrier_with_a_split_emoji(tmp_path):
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'split-emoji.db'}")
+        pipeline = _RecordingPipeline()
+        async with SQLiteProfile.open(config, tables=BUILTIN_TABLES) as profile:
+            contexts = await _atomic_contexts(profile, precompress=True, pipeline=pipeline)
+            scope = (
+                await contexts.scopes.create(ScopeDraft(title="Emoji", summary="Emoji", idempotency_key=str(uuid4())))
+            ).scope_id
+            await contexts.records.create_source(scope, "content", _SPLIT_EMOJI_CARRIER)
+            context = await contexts.get(scope)
+            result = await context.triggers.flush(limit=100)
+            assert result.current_cursor == 1
+
+            assert len(pipeline.inputs) == 1
+            viewed = memory_source_text(pipeline.inputs[0].evidence[0])
+            assert viewed is not None
+            assert viewed.encode("utf-8")
+            parsed = json.loads(viewed)
+            assert parsed["statement"].startswith("\ud83d split emoji")
+            assert parsed["effective_at"] == "2026-01-01T00:00:00Z"
+            assert "[line_folded," in parsed["statement"]
+
+            # The persisted Source keeps its exact body; compression is a model view only.
+            async with profile.database.transaction() as connection:
+                stored = await contexts.repositories.sources.list(connection, scope)
+                materialized = await contexts.repositories.sources.read_value(stored[0].value)
+            assert materialized.content == _SPLIT_EMOJI_CARRIER
+
+    asyncio.run(scenario())
