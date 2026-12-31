@@ -81,6 +81,7 @@ PAGES = {
     "observability",
     "context-diagnostics",
     "context-diagnostic-detail",
+    "context-preview",
     "entry",
     *RECORDS,
 }
@@ -992,6 +993,13 @@ def _profile_prompt_saved_url(
 ) -> str:
     """Return to the Prompt page, carrying the saved revision so the page can confirm it by reading it back."""
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
+
+
+@router.post("/context-preview/run")
+async def context_preview_run(request: Request) -> HTMLResponse:
+    from powercontext.server.dashboard.context_preview import run_context_preview
+
+    return await run_context_preview(request)
 
 
 @router.get("/{page}")

@@ -40,8 +40,8 @@ class HttpAdmissionMiddleware:
         self._active = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # MCP's trusted in-process HTTP projection belongs to its admitted request.
-        if scope["type"] != "http" or is_internal_bridge():
+        # In-process requests share the outer slot. Dashboard calls still authenticate as HTTP.
+        if scope["type"] != "http" or is_internal_bridge() or scope.get("powercontext.dashboard_subrequest"):
             await self.app(scope, receive, send)
             return
         if self._active >= self._max_requests:

@@ -48,15 +48,21 @@ def segment(value: str) -> str:
 class DashboardAPI:
     """Adapt public reads with incoming credentials, including authorized built-in batches."""
 
-    def __init__(self, request: Request) -> None:
+    def __init__(self, request: Request, *, timeout: float | None = 20) -> None:
         self.app = request.app
         self.request = request
+        self.timeout = timeout
         self.builtin = _builtin_runtime(request)
         headers = authentication_headers(request.scope)
         headers = {key: value for key, value in headers.items() if key in {"authorization", "cookie"}}
         headers["X-PowerContext-Dream-Contract"] = "2"
+
+        async def dispatch(scope, receive, send):
+            scope["powercontext.dashboard_subrequest"] = True
+            await request.app(scope, receive, send)
+
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=request.app, raise_app_exceptions=False),
+            transport=httpx.ASGITransport(app=dispatch, raise_app_exceptions=False),
             base_url=str(request.base_url),
             headers=headers,
         )
@@ -89,7 +95,7 @@ class DashboardAPI:
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         try:
-            async with asyncio.timeout(20):
+            async with asyncio.timeout(self.timeout):
                 return await self.client.request(method, path, json=payload, headers=headers)
         except (TimeoutError, httpx.HTTPError) as error:
             raise ReadError(503, "service_unavailable") from error

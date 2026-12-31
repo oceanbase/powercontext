@@ -213,6 +213,45 @@ existing domain records or backfilling past calls. Existing managed databases re
 The table adds no Scope deletion cascade or new permission path to deleted-Scope content. Recovery follows the
 verified-backup workflow; capture provides no table-drop or history-cleanup operation.
 
+### Context preparation preview
+
+`/dashboard/context-preview` previews the context an agent would receive for one question in the current Scope.
+Opening the page or editing its inputs never prepares context. Without a Scope, the entry page is shown.
+
+The user enters a question, selects any combination of Atomic Memory, Experience, Profile and Topic Memory, and sets
+a UTF-8 byte budget of 512–32,768 bytes (default 4,096). The page sends the selected families as `assembly.sections`
+in the fixed order `memory`, `experience`, `profile`, `topic-memory`, and sets `include_receipt=true`. Each family gets
+one entry. Atomic Memory gets a second entry when the built-in Server's `context_assembly_max_entries` allows it.
+If the selected families alone exceed the cap, the Server rejects the request. Receipts use `atomic-memory` for
+the `memory` section. A blank question, no selected family or an out-of-range budget shows an inline error and
+sends nothing. Questions over 8,192 characters are rejected without truncation.
+
+Each valid submission calls `POST /v1/context/prepare` once without retry. The internal call shares the Dashboard
+request's HTTP slot and uses the runtime's retrieval and inference timeouts. It may run retrieval, incur model usage
+and create a record visible in Context diagnostics on the built-in Server. The preview does not generate an answer,
+deliver context to a session or change defaults.
+
+A successful result shows the returned text unchanged, its UTF-8 byte count and the submitted budget. Copy places the
+exact returned text on the clipboard. With a valid Receipt, the page lists each selected item's family, source Scope,
+exact revision link, rendered bytes and truncation status, and each reported omission reason and count. Items from
+referenced Scopes are marked. A Receipt is valid only when its shape, byte use, content digest and requested budget
+match the response. Without a valid Receipt, the text, byte count and copy remain available, and the page makes no
+claim about selected items or omissions.
+
+Denied access, a missing Scope, a rejected request and a service failure are shown as distinct errors, never as an
+empty result. For an empty result, a reported `no_fitting_truncation` or `below_min_bytes` omission is explained as a
+budget limit, and other reported exclusions as assembly filtering. A `not_retrieved` count refers to a family.
+Search counts measure calls. A matching revision can become outdated before assembly, so these counts cannot prove
+zero hits. When the cause is unknown, the page says only that no context was returned.
+
+Editing the question, families or budget marks a shown result stale. Editing during a pending request cancels it on
+the page, but work already started on the Server may still finish. Submission is disabled during Scope navigation.
+Changing Scope or leaving the page clears inputs and results. Late responses never replace the current view.
+The form posts to the same-origin
+`/dashboard/context-preview/run` route with the Dashboard session. Page scripts never hold credentials, and existing
+Scope authorization applies to the current Scope and every referenced Scope. Results are sent with
+`Cache-Control: no-store`.
+
 ### Artifact operation evidence
 
 Artifact pages expose a compact **Processing status** section and a keyboard-accessible **View details** drawer. It follows the selected Scope and preserves saved-content browsing, search, exact revisions and pagination. The operation selector covers each family's Dream paths and the separate `revise_tags` metadata path. Tag records can concern another family and remain labeled Scope records unless their exact content basis matches.
@@ -371,6 +410,7 @@ The HTTP API specification defines request fields and limits.
 | Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get` | Library queries return up to 200 entries; suggest a narrower query at the limit and preserve source identities |
 | Source material | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | Verify the source's relationship to the record; `content` is currently the source type with readable text |
 | Usage | `POST /v1/stats` | Read the current scope with `exact` and use Server reporting periods and statistical definitions |
+| Context preparation preview | `POST /v1/context/prepare` | Prepare only on submission; show the returned text and Receipt evidence unchanged; an empty result is not reported as no matches without complete evidence |
 
 Home shows the selected Scope's memories, handoffs, experiences, skills, and usage summaries. Collections show readable entries and pagination without inferring an unreported total. Record and source references preserve their complete identities.
 
