@@ -370,3 +370,7 @@ current `If-Match` ETag. Supply a reviewed summary or omit it to store the bound
 rejected. Never update historical JSON or its content hash in place. Restoring an old revision preserves its historical
 absence of summary. Size, token estimates, timestamps, provenance summaries and other families are outside this first
 manifest contract; no such field is computed by reading bodies.
+
+## Session startup selection in the Dashboard
+
+In the Dashboard (**Memories**), each active Atomic Memory detail view displays a **Session startup** card showing whether the memory carries the `bootstrap-context` tag. Authorized writers (`artifact.write`) can confirm adding or removing `bootstrap-context` without creating a new content revision or changing ordinary tags. Historical revisions and inactive memories are read-only for startup selection, concurrent tag edits return HTTP **412** so the other window's changes are preserved, and host startup opt-in, item limits, and byte budgets are never changed automatically. See [Organize with tags](manage-artifact-tags.md#select-active-memories-for-session-startup-in-the-dashboard).

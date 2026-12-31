@@ -19,7 +19,22 @@ editing requires current `scope.admin` permission, even if an Artifact owner bin
 Profile, Experience, Skill, Handoff, and individual Memory entries use their target's `artifact.read` / `artifact.write`
 permissions. Insufficient permission returns **403**, and revoking a share also revokes tag access.
 
-Manage tags through the Python Client below or the public API. The Dashboard reads saved content and does not provide tag editing or query pages.
+Manage general tags through the Python Client below or the public API. In the Dashboard, active Atomic Memory details also let authorized writers confirm adding or removing the `bootstrap-context` tag for session startup while preserving all ordinary tags; general tag editing and cross-family tag query pages remain in the Python Client and HTTP API.
+
+## Select active memories for session startup in the Dashboard
+
+To include an active Atomic Memory as a session startup candidate without using the CLI or HTTP API directly:
+
+1. Sign in to the Dashboard and open **Memories** (`/dashboard/notes`) in the target Scope.
+2. Open the current active revision of the memory and inspect the **Session startup** card.
+3. Choose **Add to session startup** (or **Remove from session startup**), review the confirmation details, and confirm. Canceling sends no write request.
+
+Behavior and safeguards:
+
+- **Tags and revisions**: Adding or removing updates only `bootstrap-context`, preserves all ordinary tags, creates no new content revision, and follows later revisions of the same memory.
+- **Eligibility and permissions**: Historical revisions, inactive memories (`forgotten`, `merged`, `retired`), and memories with secret or credential kinds cannot be added as active startup candidates. Read-only users (`artifact.read` without `artifact.write`) can view status but cannot update tags.
+- **Concurrency**: Updates send the tag read's `ETag` in `If-Match`. If another window edits tags first, the Dashboard rejects the stale write with HTTP **412**, preserves the other window's changes, and prompts you to reload.
+- **Candidate only**: Selecting a memory marks it as a candidate for startup context. It does not guarantee injection and never enables host startup settings automatically; host opt-in, item limits, and byte budgets still apply.
 
 ## Use the Python Client
 

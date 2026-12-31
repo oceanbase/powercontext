@@ -29,6 +29,23 @@ _END_MARKER = "END_POWERCONTEXT_BOOTSTRAP_CONTEXT_V1"
 _MAX_ITEM_BODY_BYTES = 2000
 _MIN_TRUNCATED_BODY_BYTES = 64
 _TRUNCATION_MARKER = "…"
+BOOTSTRAP_CONTEXT_TAG = "bootstrap-context"
+_SECRET_MEMORY_KIND_MARKERS = (
+    "secret",
+    "credential",
+    "password",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+)
+
+
+def is_secret_memory_kind(kind: str) -> bool:
+    """Return whether a memory kind identifies secret material excluded from startup injection."""
+
+    compact = "".join(character for character in kind.casefold() if character.isalnum())
+    return any(marker in compact for marker in _SECRET_MEMORY_KIND_MARKERS)
 
 
 @dataclass(frozen=True)

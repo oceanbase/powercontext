@@ -209,9 +209,11 @@ from powercontext.builtin.runtime.atomic_memory import (
     AtomicMemorySearchPage,
 )
 from powercontext.builtin.runtime.bootstrap_context import (
+    BOOTSTRAP_CONTEXT_TAG,
     BootstrapBuild,
     BootstrapCandidate,
     build_bootstrap_context,
+    is_secret_memory_kind,
 )
 from powercontext.builtin.runtime.context_bindings import BindingCodec
 from powercontext.builtin.runtime.context_check import CheckContextRequest, ContextCheckResult, check_context
@@ -3103,20 +3105,11 @@ class ContextApplication:
         return ScopedContextApplication(self._runtime, scope_id)
 
 
-_BOOTSTRAP_TAG = "bootstrap-context"
+_BOOTSTRAP_TAG = BOOTSTRAP_CONTEXT_TAG
 _BOOTSTRAP_MEMORY_LIMIT = 6
 _BOOTSTRAP_CONTEXT_REFERENCE_LIMIT = 8
 _BOOTSTRAP_TAG_SCAN_LIMIT = 32
 _BOOTSTRAP_RECEIPT_RETENTION = timedelta(days=30)
-_SECRET_MEMORY_KIND_MARKERS = (
-    "secret",
-    "credential",
-    "password",
-    "token",
-    "apikey",
-    "accesskey",
-    "privatekey",
-)
 
 
 class ScopedBootstrapApplication:
@@ -3333,7 +3326,7 @@ class ScopedBootstrapApplication:
                     reference.revision,
                 )
                 memory = AtomicMemoryContent.model_validate(record.content)
-                if _secret_memory_kind(memory.kind):
+                if is_secret_memory_kind(memory.kind):
                     continue
                 candidates.append(
                     BootstrapCandidate(
@@ -3466,11 +3459,6 @@ def _bootstrap_event_key(scope_id: str, request: BootstrapContextRequest) -> str
         return None
     value = "\0".join((scope_id, request.integration, request.lifecycle, request.event_id))
     return sha256(value.encode()).hexdigest()
-
-
-def _secret_memory_kind(kind: str) -> bool:
-    compact = "".join(character for character in kind.casefold() if character.isalnum())
-    return any(marker in compact for marker in _SECRET_MEMORY_KIND_MARKERS)
 
 
 def _bootstrap_request_digest(request: BootstrapContextRequest) -> str:
