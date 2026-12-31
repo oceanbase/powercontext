@@ -128,9 +128,21 @@ Messages name the problem and the fix without quoting file content.
 | --- | --- |
 | Invalid JSON, `NaN` or `Infinity`, a number too long or out of range to measure, a repeated object key, or non-UTF-8 text | Export the catalog again |
 | A JSON-RPC `error` response, or no `result.tools` array | Save a successful, complete `tools/list` response |
-| A non-empty `result.nextCursor` | Merge every page into one `result.tools` array and remove `nextCursor` |
-| A definition without a non-empty string `name` or an `inputSchema` object | Export the catalog again from a conforming server |
+| A `result.nextCursor` other than `null`, including an empty string, or a `result.resultType` other than `complete` | Finish the request, merge every page into one `result.tools` array and remove `nextCursor` |
+| A malformed tool definition, as described below | Fix the definition on the server, then export the catalog again |
 | Two definitions with the same name | Export a catalog with unique names; a host cannot load both |
+
+Every definition is checked before anything is measured. The message gives the tool's index and field, such as
+`result.tools[3].inputSchema.type`. The checks follow the MCP specification's `Tool` type:
+
+- `name` is a non-empty string, and `inputSchema` is an object whose `type` is exactly `"object"`.
+- `outputSchema`, when present, is an object. Its `type` is optional and can be any JSON Schema type.
+- In both schemas, `properties` maps names to schemas, `required` is an array of strings, and `$schema` is a string.
+- `title`, `description`, `annotations`, `icons`, `execution`, and `_meta`, when present, have the types that MCP
+  defines.
+
+Additional fields and JSON Schema keywords are accepted and measured. Schemas nested inside `properties` or other
+keywords are not validated further.
 
 ## Reproduce a measurement
 

@@ -26,6 +26,7 @@ import math
 import sys
 import textwrap
 from collections import Counter
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -43,6 +44,8 @@ CONTEXT_NOTE = (
     "Actual context usage depends on how the host loads, formats and tokenizes tool definitions, including "
     "whether it defers or filters tools. These figures are offline estimates, not measured model usage or billing."
 )
+JSON_SCHEMA_TYPES = frozenset({"array", "boolean", "integer", "null", "number", "object", "string"})
+TASK_SUPPORT = frozenset({"forbidden", "optional", "required"})
 
 
 class CatalogError(Exception):
@@ -102,7 +105,10 @@ def _tools_array(document: object) -> list[Any]:
     tools = result.get("tools")
     if not isinstance(tools, list):
         _reject('missing "result.tools" array; save a successful tools/list response')
-    if result.get("nextCursor"):
+    if result.get("resultType", "complete") != "complete":
+        _reject('result.resultType is not "complete"; finish the request and save the complete tools/list response')
+    # Any non-null cursor marks a partial page: MCP allows an empty string as a cursor.
+    if result.get("nextCursor") is not None:
         _reject(
             "result.nextCursor is set, so this is one page of a paginated catalog; request every page with "
             "params.cursor, merge their tools into one result.tools array and remove nextCursor"
@@ -110,28 +116,139 @@ def _tools_array(document: object) -> list[Any]:
     return tools
 
 
-def _check_tool(tool: object, index: int, seen: dict[str, int]) -> None:
+Check = Callable[[Any, str], None]
+
+
+def _malformed(where: str, expected: str) -> NoReturn:
+    _reject(f"{where} must be {expected}; fix the server's tool definition and export the catalog again")
+
+
+def _expect(kind: type, expected: str) -> Check:
+    def check(value: Any, where: str) -> None:
+        if not isinstance(value, kind):
+            _malformed(where, expected)
+
+    return check
+
+
+_check_string = _expect(str, "a string")
+_check_boolean = _expect(bool, "a boolean")
+_check_object = _expect(dict, "a JSON object")
+
+
+def _check_string_array(value: Any, where: str) -> None:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        _malformed(where, "an array of strings")
+
+
+def _check_fields(value: Any, where: str, checks: Mapping[str, Check]) -> None:
+    """Check the known fields that are present; MCP allows additional ones."""
+    _check_object(value, where)
+    for field, check in checks.items():
+        if field in value:
+            check(value[field], f"{where}.{field}")
+
+
+def _check_properties(value: Any, where: str) -> None:
+    _check_object(value, where)
+    # JSON Schema 2020-12 also allows true and false as schemas.
+    if not all(isinstance(schema, dict | bool) for schema in value.values()):
+        _malformed(where, "an object whose values are all JSON Schemas")
+
+
+def _check_schema_type(value: Any, where: str) -> None:
+    names = value if isinstance(value, list) else [value]
+    if not names or not all(isinstance(name, str) and name in JSON_SCHEMA_TYPES for name in names):
+        _malformed(where, "a JSON Schema type name or a non-empty array of them")
+
+
+SCHEMA_CHECKS: Mapping[str, Check] = {
+    "$schema": _check_string,
+    "properties": _check_properties,
+    "required": _check_string_array,
+}
+
+
+def _check_input_schema(value: Any, where: str) -> None:
+    _check_object(value, where)
+    # Tool arguments are always a JSON object, so MCP requires this exact type at the root.
+    if value.get("type") != "object":
+        _malformed(f"{where}.type", 'the string "object"')
+    _check_fields(value, where, SCHEMA_CHECKS)
+
+
+def _check_output_schema(value: Any, where: str) -> None:
+    # MCP 2026-07-28 allows any root type here; earlier versions allowed only "object".
+    _check_fields(value, where, {"type": _check_schema_type, **SCHEMA_CHECKS})
+
+
+def _check_annotations(value: Any, where: str) -> None:
+    hints = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+    _check_fields(value, where, {"title": _check_string, **dict.fromkeys(hints, _check_boolean)})
+
+
+def _check_icons(value: Any, where: str) -> None:
+    if not isinstance(value, list):
+        _malformed(where, "an array")
+    for index, icon in enumerate(value):
+        if not isinstance(icon, dict):
+            _malformed(f"{where}[{index}]", "a JSON object")
+        _check_string(icon.get("src"), f"{where}[{index}].src")
+        optional: dict[str, Check] = {"mimeType": _check_string, "sizes": _check_string_array, "theme": _check_string}
+        _check_fields(icon, f"{where}[{index}]", optional)
+
+
+def _check_task_support(value: Any, where: str) -> None:
+    if not isinstance(value, str) or value not in TASK_SUPPORT:
+        _malformed(where, '"forbidden", "optional" or "required"')
+
+
+def _check_execution(value: Any, where: str) -> None:
+    _check_fields(value, where, {"taskSupport": _check_task_support})
+
+
+TOOL_CHECKS: Mapping[str, Check] = {
+    "title": _check_string,
+    "description": _check_string,
+    "outputSchema": _check_output_schema,
+    "annotations": _check_annotations,
+    "icons": _check_icons,
+    "execution": _check_execution,
+    "_meta": _check_object,
+}
+
+
+def _check_tool(tool: Any, index: int, seen: dict[str, int]) -> None:
+    """Reject a definition that no MCP version allows, naming its index and field but not its content."""
+    where = f"result.tools[{index}]"
     if not isinstance(tool, dict):
-        _reject(f"result.tools[{index}] is not a JSON object")
+        _malformed(where, "a JSON object")
     name = tool.get("name")
     if not isinstance(name, str) or not name:
-        _reject(f"result.tools[{index}] needs a non-empty string name")
+        _malformed(f"{where}.name", "a non-empty string")
     if name in seen:
         _reject(
-            f"duplicate tool name {_display(name)} at result.tools[{seen[name]}] and result.tools[{index}]; "
+            f"{where}.name repeats the name of result.tools[{seen[name]}]; "
             "a host cannot load both, so export a catalog with unique names"
         )
     seen[name] = index
-    if not isinstance(tool.get("inputSchema"), dict):
-        _reject(f"tool {_display(name)} at result.tools[{index}] needs an inputSchema object")
+    _check_input_schema(tool.get("inputSchema"), f"{where}.inputSchema")
+    _check_fields(tool, where, TOOL_CHECKS)
+    for field, value in tool.items():
+        _check_measurable(field, value, where)
+
+
+def _check_measurable(field: str, value: object, where: str) -> None:
+    # A field MCP does not define is content, so only its tool is named.
+    label = f"{where}.{field}" if field in {"name", "inputSchema", *TOOL_CHECKS} else where
     try:
-        _compact(tool)
+        _compact({field: value})
     except UnicodeEncodeError:
-        _reject(f"tool {_display(name)} contains an unpaired surrogate escape that cannot be encoded as UTF-8")
+        _reject(f"{label} contains an unpaired surrogate escape that cannot be encoded as UTF-8")
     except ValueError:
-        _reject(f"tool {_display(name)} contains a number outside the range that can be measured")
+        _reject(f"{label} contains a number outside the range that can be measured")
     except RecursionError:
-        _reject(f"tool {_display(name)} is nested too deeply to measure")
+        _reject(f"{label} is nested too deeply to measure")
 
 
 def load_tools(path: Path) -> list[dict[str, Any]]:

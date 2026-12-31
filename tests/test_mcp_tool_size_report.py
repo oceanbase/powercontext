@@ -195,15 +195,23 @@ def test_sizes_do_not_depend_on_how_the_export_was_formatted(tmp_path: Path) -> 
         ('{"tools":[]}', '"result"'),
         ('{"result":{"tools":{}}}', "result.tools"),
         (_response(f"[{WRITE}]", nextCursor="page-2"), "nextCursor"),
-        (_response(f"[{WRITE},{WRITE}]"), "duplicate tool name write"),
-        (_response('["secret detail"]'), "result.tools[0] is not a JSON object"),
-        (_response('[{"description":"secret detail","inputSchema":{}}]'), "non-empty string name"),
+        (_response(f"[{WRITE}]", nextCursor=""), "nextCursor"),
+        (_response("[]", resultType="input_required"), "result.resultType"),
+        (_response(f"[{WRITE},{WRITE}]"), "result.tools[1].name repeats the name of result.tools[0]"),
+        (_response('["secret detail"]'), "result.tools[0] must be a JSON object"),
+        (
+            _response('[{"description":"secret detail","inputSchema":{}}]'),
+            "result.tools[0].name must be a non-empty string",
+        ),
         (_response('[{"name":"write","description":"secret detail"}]'), "inputSchema"),
         (_response('[{"name":"write","inputSchema":{"default":NaN}}]'), "NaN"),
         (_response('[{"name":"write","name":"other","inputSchema":{}}]'), "repeats a key"),
-        (_response('[{"name":"write","inputSchema":{},"description":"\\ud800 secret detail"}]'), "surrogate"),
+        (
+            _response('[{"name":"write","inputSchema":{"type":"object"},"description":"\\ud800 secret detail"}]'),
+            "surrogate",
+        ),
         (_response('[{"name":"write","inputSchema":{"maximum":' + "9" * 5000 + "}}]"), "too long to measure"),
-        (_response('[{"name":"write","inputSchema":{"maximum":1e999}}]'), "outside the range"),
+        (_response('[{"name":"write","inputSchema":{"type":"object","maximum":1e999}}]'), "outside the range"),
     ],
 )
 def test_invalid_exports_are_rejected_with_an_actionable_error(tmp_path: Path, document: str, hint: str) -> None:
@@ -212,6 +220,88 @@ def test_invalid_exports_are_rejected_with_an_actionable_error(tmp_path: Path, d
     assert result.stdout == ""
     assert result.stderr.startswith("error: ") and hint in result.stderr
     assert "secret detail" not in result.stderr and "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("fields", "location"),
+    [
+        ({"name": None}, "name"),
+        ({"name": ""}, "name"),
+        ({"name": 7}, "name"),
+        ({"title": ["secret detail"]}, "title"),
+        ({"description": {"text": "secret detail"}}, "description"),
+        ({"inputSchema": None}, "inputSchema"),
+        ({"inputSchema": ["secret detail"]}, "inputSchema"),
+        ({"inputSchema": {}}, "inputSchema.type"),
+        ({"inputSchema": {"type": "string"}}, "inputSchema.type"),
+        ({"inputSchema": {"type": ["object"]}}, "inputSchema.type"),
+        ({"inputSchema": {"type": "object", "$schema": 1}}, "inputSchema.$schema"),
+        ({"inputSchema": {"type": "object", "properties": ["secret detail"]}}, "inputSchema.properties"),
+        ({"inputSchema": {"type": "object", "properties": {"secret detail": "string"}}}, "inputSchema.properties"),
+        ({"inputSchema": {"type": "object", "required": "secret detail"}}, "inputSchema.required"),
+        ({"inputSchema": {"type": "object", "required": ["secret detail", 1]}}, "inputSchema.required"),
+        ({"outputSchema": "secret detail"}, "outputSchema"),
+        ({"outputSchema": {"type": "secret detail"}}, "outputSchema.type"),
+        ({"outputSchema": {"type": "object", "properties": []}}, "outputSchema.properties"),
+        ({"outputSchema": {"type": "object", "required": {}}}, "outputSchema.required"),
+        ({"annotations": ["secret detail"]}, "annotations"),
+        ({"annotations": {"title": 1}}, "annotations.title"),
+        ({"annotations": {"readOnlyHint": "secret detail"}}, "annotations.readOnlyHint"),
+        ({"icons": {}}, "icons"),
+        ({"icons": [{"mimeType": "image/png"}]}, "icons[0].src"),
+        ({"icons": [{"src": "data:,", "sizes": "48x48"}]}, "icons[0].sizes"),
+        ({"execution": {"taskSupport": "secret detail"}}, "execution.taskSupport"),
+        ({"_meta": "secret detail"}, "_meta"),
+    ],
+)
+def test_malformed_definitions_name_the_tool_index_and_field(
+    tmp_path: Path, fields: dict[str, Any], location: str
+) -> None:
+    malformed = {"name": "demo", "inputSchema": {"type": "object"}, **fields}
+    result = _run(_write(tmp_path, _response(f"[{WRITE},{json.dumps(malformed)}]")))
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.startswith(f"error: result.tools[1].{location} must be ")
+    assert "secret detail" not in result.stderr
+
+
+def test_definitions_allowed_by_the_mcp_specification_are_measured(tmp_path: Path) -> None:
+    schema = {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"}
+    tools = [
+        {"name": "closed", "inputSchema": {"type": "object", "additionalProperties": False}},
+        {"name": "检索", "description": "", "inputSchema": {**schema, "properties": {"any": True}, "required": []}},
+        {"name": "composed", "inputSchema": {"type": "object", "oneOf": [{"required": ["a"]}], "$defs": {}}},
+        {"name": "list", "inputSchema": schema, "outputSchema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "nullable", "inputSchema": schema, "outputSchema": {"type": ["object", "null"]}},
+        {"name": "untyped", "inputSchema": schema, "outputSchema": {"anyOf": [{"type": "object"}]}},
+        {
+            "name": "decorated",
+            "title": "Decorated",
+            "inputSchema": schema,
+            "annotations": {"title": "D", "readOnlyHint": False, "x-extra": 1},
+            "icons": [{"src": "data:,", "mimeType": "image/png", "sizes": ["any"], "theme": "dark"}],
+            "execution": {"taskSupport": "optional"},
+            "_meta": {},
+            "x-extra": None,
+        },
+    ]
+    path = _write(tmp_path, _response(json.dumps(tools), resultType="complete", nextCursor=None))
+    assert _json_report(path)["preview"]["retained"] == [tool["name"] for tool in tools]
+
+
+def test_export_follows_an_empty_string_cursor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import mcp_catalog
+    from fastmcp import Client
+    from mcp.types import ListToolsResult, Tool
+
+    async def list_page(self: Any, *, cursor: str | None = None) -> ListToolsResult:
+        name, following = ("first", "") if cursor is None else ("second", None)
+        return ListToolsResult(tools=[Tool(name=name, inputSchema={"type": "object"})], nextCursor=following)
+
+    monkeypatch.setattr(Client, "list_tools_mcp", list_page)
+    output = tmp_path / "catalog.json"
+    assert mcp_catalog.main(["--output", str(output)]) == 0
+    assert _json_report(output)["preview"]["retained"] == ["first", "second"]
 
 
 def test_missing_or_non_utf8_files_are_rejected(tmp_path: Path) -> None:

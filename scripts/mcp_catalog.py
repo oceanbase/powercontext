@@ -63,7 +63,8 @@ async def _list_all_tools(client: Client[Any]) -> list[Tool]:
     for _ in range(MAX_PAGES):
         page = await client.list_tools_mcp(cursor=cursor)
         tools.extend(page.tools)
-        if not page.nextCursor:
+        # An empty string is a valid cursor; only a missing one ends the list.
+        if page.nextCursor is None:
             return tools
         if page.nextCursor in seen:
             message = "the server repeated a tools/list cursor, so the catalog cannot be exported completely"

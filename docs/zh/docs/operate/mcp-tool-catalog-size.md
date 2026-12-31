@@ -119,9 +119,19 @@ python3 scripts/generate_mcp_tool_size_report.py catalog.json --exclude revise_c
 | --- | --- |
 | 无效 JSON、`NaN` 或 `Infinity`、过长或超出可测量范围的数字、重复的对象键，或非 UTF-8 文本 | 重新导出目录 |
 | JSON-RPC `error` 响应，或缺少 `result.tools` 数组 | 保存一份成功且完整的 `tools/list` 响应 |
-| 非空的 `result.nextCursor` | 将所有页面合并为一个 `result.tools` 数组，并移除 `nextCursor` |
-| 定义缺少非空字符串 `name` 或 `inputSchema` 对象 | 从符合规范的服务器重新导出目录 |
+| `result.nextCursor` 不为 `null`（包括空字符串），或 `result.resultType` 不是 `complete` | 完成请求，将所有页面合并为一个 `result.tools` 数组，并移除 `nextCursor` |
+| 工具定义格式错误，规则见下文 | 在服务器上修复该定义，然后重新导出目录 |
 | 两个定义名称相同 | 导出名称唯一的目录；宿主无法同时加载两者 |
+
+报告会先检查每个定义，再开始测量。消息给出工具的索引和字段，例如 `result.tools[3].inputSchema.type`。
+检查规则遵循 MCP 规范的 `Tool` 类型：
+
+- `name` 是非空字符串，`inputSchema` 是对象，且其 `type` 必须恰好为 `"object"`。
+- `outputSchema` 如果存在，必须是对象。其 `type` 可省略，也可以是任意 JSON Schema 类型。
+- 在这两个 Schema 中，`properties` 将名称映射到 Schema，`required` 是字符串数组，`$schema` 是字符串。
+- `title`、`description`、`annotations`、`icons`、`execution` 和 `_meta` 如果存在，必须符合 MCP 定义的类型。
+
+其他字段和 JSON Schema 关键字会被接受并计入大小。嵌套在 `properties` 或其他关键字中的 Schema 不会进一步校验。
 
 ## 复现测量结果
 
