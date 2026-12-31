@@ -203,6 +203,28 @@ async def load_content(api: DashboardAPI, request: Request, ctx: dict[str, Any])
         await load_processing(api, request, ctx)
     elif page in RECORDS:
         await load_record(api, request, ctx)
+        if page == "skill" and ctx["data"]["skill"].get("package"):
+            await load_skill_package(api, ctx)
+
+
+async def load_skill_package(api: DashboardAPI, ctx: dict[str, Any]) -> None:
+    """Only the selected revision supplies files, including when comparing two revisions."""
+    skill = ctx["data"]["skill"]
+    try:
+        manifest = await api.skill_manifest(ctx["scope"], skill["artifact_id"], skill["revision"])
+    except ReadError as error:
+        if error.status in {401, 403}:
+            raise
+        ctx["errors"]["skill_package"] = error
+        return
+    if manifest.package.model_dump() != skill["package"]:
+        ctx["errors"]["skill_package"] = ReadError(502, "invalid_manifest")
+        return
+    directories = {}
+    for entry in manifest.files:
+        directory, _, name = entry.path.rpartition("/")
+        directories.setdefault(directory, []).append((name, entry))
+    ctx["skill_directories"] = directories
 
 
 async def load_topics(api: DashboardAPI, request: Request, ctx: dict[str, Any]) -> None:

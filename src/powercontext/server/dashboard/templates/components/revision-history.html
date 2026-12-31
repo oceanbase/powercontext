@@ -55,6 +55,10 @@ limitations under the License.
               <a class="btn btn-sm" hx-swap="outerHTML show:none" href="{{ link('prompts', prompt_key=history.artifact_id, prompt_revision=item.revision, compare=none) }}">{{ t.revision }} {{ item.revision }}</a>
             {% elif history.family == "atomic-memory" %}
               <a class="btn btn-sm" href="{{ link('notes', artifact=history.artifact_id, revision=item.revision, compare=none, fragment='note-reading') }}">{{ t.revision }} {{ item.revision }}</a>
+            {% elif history.family == "skill" %}
+              <a class="btn btn-sm" href="{{ link('skill', artifact=history.artifact_id, revision=item.revision, compare=none) }}">{{ t.revision }} {{ item.revision }}</a>
+              <a class="btn btn-sm" href="{{ link('skill', artifact=history.artifact_id, revision=item.revision, compare=none, fragment='skill-package') }}"
+                 aria-label="{{ t.skill_package_view }} · {{ t.revision }} {{ item.revision }}">{{ t.skill_package_view }}</a>
             {% else %}
               <a class="btn btn-sm" href="{{ link(none, artifact=history.artifact_id, revision=item.revision) }}">{{ t.revision }} {{ item.revision }}</a>
             {% endif %}

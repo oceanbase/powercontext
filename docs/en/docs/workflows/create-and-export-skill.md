@@ -91,6 +91,23 @@ powercontext skill show \
 The response contains the approved content and its exact Source and Artifact lineage. Managed Skills do not enter
 `PreparedContext`; they remain available through exact reads and explicit export.
 
+### Inspect and download a package in the Dashboard
+
+Sign in to the Dashboard, select the Scope, and open **Experiences & Skills** → **Skill**. Open a Skill to see
+**Package files**. For an earlier revision, expand **Revisions and changes** and choose **View files** on its row.
+Check the revision number, file count, ZIP size and unpacked size. The list groups files by directory and shows
+each file's size and executable flag. It identifies `SKILL.md`, `references/` and `scripts/` separately.
+
+Choose **Download ZIP** to save the stored archive for the displayed revision. For example, if revision 2 added
+`scripts/检查/verify.sh`, downloading revision 1 as `release-preflight-r1.zip` leaves that script out. Previewing the
+manifest and downloading the ZIP never install or run files. An instruction-only revision remains readable and
+has no ZIP.
+
+The Dashboard checks the decoded byte count and SHA-256 digest against the manifest's `archive_size` and
+`archive_digest`. If verification or transfer fails, no file is saved. Choose **Reload** to read the same revision
+again. If you lose access, sign in again or ask for read access. If a revision is unavailable, select another
+one explicitly.
+
 ## 4. Export the Revision to Codex
 
 For Codex export, the Skill name must contain at most 64 lowercase letters, digits, and single hyphens. Its description

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 from contextlib import nullcontext, suppress
 from typing import Any
@@ -33,6 +34,7 @@ from powercontext.builtin.authz import AccessAction, ResourceRef
 from powercontext.builtin.authz.service import _require_allowed, access_control_for_mode
 from powercontext.builtin.runtime.models import GetTopicMemoryRequest
 from powercontext.errors import ArtifactNotFoundError
+from powercontext.http._generated.models import SkillPackageDownload, SkillPackageManifest
 from powercontext.server import mapping
 from powercontext.server.context import current_principal
 from powercontext.server.dashboard.errors import ReadError as ReadError
@@ -302,6 +304,38 @@ class DashboardAPI:
             ],
             "artifacts": value["artifact_refs"],
         }
+
+    async def skill_manifest(self, scope: str, artifact: str, revision: int) -> SkillPackageManifest:
+        payload = {"scope_id": scope, "artifact": {"family": "skill", "artifact_id": artifact, "revision": revision}}
+        try:
+            result = await self.read("/v1/skill/package/manifest", payload)
+            manifest = SkillPackageManifest.model_validate(result)
+        except ValueError as error:
+            raise ReadError(502, "invalid_manifest") from error
+        if (
+            len(manifest.files) != manifest.package.file_count
+            or sum(entry.size for entry in manifest.files) != manifest.package.uncompressed_size
+        ):
+            raise ReadError(502, "invalid_manifest")
+        return manifest
+
+    async def skill_archive(self, scope: str, artifact: str, revision: int) -> tuple[SkillPackageManifest, bytes]:
+        """Check the canonical bytes against the authorized manifest for this exact revision."""
+        manifest = await self.skill_manifest(scope, artifact, revision)
+        payload = {"scope_id": scope, "artifact": {"family": "skill", "artifact_id": artifact, "revision": revision}}
+        try:
+            result = await self.read("/v1/skill/package/download", payload)
+            download = SkillPackageDownload.model_validate(result)
+            archive = base64.b64decode(download.archive_base64, validate=True)
+        except ValueError as error:
+            raise ReadError(502, "invalid_archive") from error
+        if (
+            download.package != manifest.package
+            or len(archive) != manifest.package.archive_size
+            or hashlib.sha256(archive).hexdigest() != manifest.package.archive_digest
+        ):
+            raise ReadError(502, "invalid_archive")
+        return manifest, archive
 
     @staticmethod
     def search_record(item: dict[str, Any]) -> dict[str, Any]:
