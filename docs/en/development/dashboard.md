@@ -347,7 +347,7 @@ After an import, open **Memories** in the relevant Scope. In **Artifact processi
 
 For example, start at cursor 40 and head 60. A refresh at 50/70 keeps the target at 60. At 60/70 the batch is complete, and the panel reports newer input. Consuming input does not guarantee that a memory was published. Retry and failure information stays in the ordinary summary and details.
 
-Use **Reset** to move the target to the latest valid head, or **Cancel** to stop tracking. A failed refresh or unavailable progress marks the last known positions until a valid refresh. Loss of access clears them. Each tab tracks its own batch in page memory. Switching Scope or leaving the page clears the target.
+Use **Reset** to move the target to the latest valid head, or **Cancel** to stop tracking. A failed refresh or unavailable progress marks the last known positions until a valid refresh. Loss of access clears them. Each tab tracks its own batch in page memory. Selecting another memory in the same Scope keeps the target. Switching Scope or leaving **Memories** clears it.
 
 ## Enablement and access
 

@@ -16,6 +16,9 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  const deniedStatuses = [401, 403, 404];
+  // Selecting a memory replaces the whole panel. Keep one batch for the current Scope and family.
+  let pageBatch = null;
 
   function closeDrawer(root) {
     const drawer = root.querySelector('[data-processing-drawer]');
@@ -58,11 +61,15 @@ limitations under the License.
     const cancel = root.querySelector('[data-processing-cancel]');
     const batch = root.querySelector('[data-processing-batch]');
     const status = batch.querySelector('[data-batch-status]');
-    let positions = null;
-    let target = null;
+    const {scope, family} = root.dataset;
+    if (!pageBatch || pageBatch.scope !== scope || pageBatch.family !== family) {
+      pageBatch = {scope, family, positions: null, target: null};
+    }
+    const progress = pageBatch;
     let fresh = false;
 
-    function render() {
+    function render(target = progress.target) {
+      const {positions} = progress;
       const tracking = target !== null;
       track.textContent = tracking ? track.dataset.reset : track.dataset.start;
       track.disabled = !fresh;
@@ -79,11 +86,11 @@ limitations under the License.
     }
 
     track.addEventListener('click', () => {
-      target = positions.head;
+      progress.target = progress.positions.head;
       render();
     });
     cancel.addEventListener('click', () => {
-      target = null;
+      progress.target = null;
       render();
       (fresh ? track : root.querySelector('[data-processing-refresh]')).focus();
     });
@@ -93,11 +100,15 @@ limitations under the License.
         const {cursor, head} = snapshot?.dataset ?? {};
         // Compare exact journal positions, including those beyond Number.MAX_SAFE_INTEGER.
         fresh = /^\d+$/.test(cursor) && /^\d+$/.test(head) && BigInt(cursor) <= BigInt(head);
-        if (fresh) positions = {cursor: BigInt(cursor), head: BigInt(head)};
+        if (fresh) progress.positions = {cursor: BigInt(cursor), head: BigInt(head)};
         render();
       },
+      hideForHistory() {
+        fresh = false;
+        render(null);
+      },
       clear() {
-        positions = target = null;
+        progress.positions = progress.target = null;
         fresh = false;
         render();
       },
@@ -119,7 +130,7 @@ limitations under the License.
       const response = await fetch(root.dataset.url, {
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       });
-      if ([401, 403, 404].includes(response.status)) {
+      if (deniedStatuses.includes(response.status)) {
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();
@@ -183,6 +194,8 @@ limitations under the License.
       expire(root, state);
       void load(root, state);
     });
+    // History restores can leave Memories without going through htmx:beforeRequest.
+    if (![...instances.values()].some(state => state.batch)) pageBatch = null;
   }
 
   document.addEventListener('htmx:beforeRequest', event => {
@@ -236,8 +249,15 @@ limitations under the License.
       state.controller?.abort();
       clearTimeout(state.timer);
       void closeDrawer(root);
-      state.batch?.clear();
+      state.batch?.hideForHistory();
       root.querySelector('[data-processing-result]')?.replaceChildren();
+    }
+  });
+  document.addEventListener('htmx:historyCacheMissLoadError', event => {
+    // A denied history restore leaves the suspended panel in place without a new status read.
+    if (!deniedStatuses.includes(event.detail.xhr.status)) return;
+    for (const state of instances.values()) {
+      if (state.suspended) state.batch?.clear();
     }
   });
   window.addEventListener('pagehide', () => {

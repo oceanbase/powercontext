@@ -121,6 +121,73 @@ def test_track_through_a_moving_head_and_unavailable_progress(page, dashboard):
     playwright.expect(panel.get_by_text("Consumed through 71; input head is 72.").first).to_be_visible()
 
 
+def test_selecting_another_memory_keeps_the_original_target(page, dashboard):
+    scope = create_scope(dashboard, "Saved memories")["scope_id"]
+    for text in ("Use metric units.", "Write dates in ISO format."):
+        dashboard.post("/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": text}).raise_for_status()
+    page.goto(f"http://testserver/dashboard/notes?scope={scope}&lang=en")
+    panel = page.locator("[data-artifact-processing]")
+    positions = panel.get_by_role("definition")
+    track = panel.get_by_role("button", name="Track up to here")
+    track.click()
+    playwright.expect(positions).to_have_text(["0", "2", "2"])
+    dashboard.post(
+        "/v1/sources/content", json={"scope_id": scope, "source_id": "3", "content": "New conversation"}
+    ).raise_for_status()
+    panel.get_by_role("button", name="Refresh status").click()
+    playwright.expect(positions).to_have_text(["0", "2", "3"])
+
+    reading = page.locator("#note-reading .note-body")
+    original = reading.inner_text()
+    other = page.locator(".note-selector:not([aria-current])")
+    selected = other.locator(".note-summary").inner_text()
+    other.click()
+    playwright.expect(reading).to_have_text(selected)
+    playwright.expect(positions).to_have_text(["0", "2", "3"])
+    playwright.expect(panel.get_by_text("Newer inputs have arrived.")).to_be_visible()
+
+    panel.get_by_role("button", name="Cancel").click()
+    page.go_back()
+    playwright.expect(reading).to_have_text(original)
+    playwright.expect(track).to_be_enabled()
+    playwright.expect(positions).to_have_count(0)
+
+
+def test_leaving_memories_via_browser_history_forgets_the_target(page, dashboard):
+    scope = create_scope(dashboard, "History navigation")["scope_id"]
+    page.goto(f"http://testserver/dashboard/topics?scope={scope}&lang=en")
+    page.locator(".navbar-nav").get_by_role("link", name="Memories", exact=True).click()
+    panel = page.locator("[data-artifact-processing]")
+    track = panel.get_by_role("button", name="Track up to here")
+    track.click()
+    playwright.expect(panel.get_by_text("Batch complete")).to_be_visible()
+    page.go_back()
+    playwright.expect(panel).to_have_attribute("data-family", "topic-memory")
+    page.go_forward()
+    playwright.expect(track).to_be_enabled()
+    playwright.expect(panel.get_by_role("definition")).to_have_count(0)
+
+
+def test_denied_history_restore_does_not_revive_the_batch_after_recovery(page, dashboard):
+    scope = create_scope(dashboard, "Restored access")["scope_id"]
+    url = f"http://testserver/dashboard/notes?scope={scope}&lang=en"
+    page.goto(url)
+    page.get_by_role("link", name="Forgotten", exact=True).click()
+    page.wait_for_url("**note_state=forgotten*")
+    track = page.get_by_role("button", name="Track up to here")
+    track.click()
+    playwright.expect(page.get_by_text("Batch complete")).to_be_visible()
+
+    # A failed history request leaves the existing workspace in place.
+    page.route(url, lambda route: route.fulfill(status=401))
+    with page.expect_response(url):
+        page.go_back()
+    page.unroute(url)
+    page.get_by_role("link", name="Active", exact=True).click()
+    page.wait_for_url("**note_state=active*")
+    playwright.expect(track).to_be_enabled()
+
+
 def test_tracking_stays_in_one_tab_and_clears_on_scope_change_or_denial(page, dashboard):
     scope = create_scope(dashboard, "New conversations")["scope_id"]
     other = create_scope(dashboard, "Another project")["scope_id"]
@@ -144,9 +211,13 @@ def test_tracking_stays_in_one_tab_and_clears_on_scope_change_or_denial(page, da
     playwright.expect(track).to_be_enabled()
     track.click()
     playwright.expect(panel.get_by_text("Batch pending.")).to_be_visible()
-    page.route("**/dashboard/artifact-processing-status?*", lambda route: route.fulfill(status=403))
+    fragment = "**/dashboard/artifact-processing-status?*"
+    page.route(fragment, lambda route: route.fulfill(status=403))
     panel.get_by_role("button", name="Refresh status").click()
     playwright.expect(panel).to_contain_text("You cannot read processing status")
     playwright.expect(track).to_be_disabled()
     playwright.expect(panel.get_by_role("definition")).to_have_count(0)
     playwright.expect(panel).not_to_contain_text("Batch pending.")
+    page.unroute(fragment)
+    panel.get_by_role("button", name="Refresh status").click()
+    playwright.expect(track).to_be_enabled()
