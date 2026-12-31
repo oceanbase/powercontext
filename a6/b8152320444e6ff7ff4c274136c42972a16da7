@@ -1,0 +1,23 @@
+tests/builtin/runtime/test_processing_consumption.py
+  s_0775e71aa8f89c::t_d217685672b511 927-929,1609,1612
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "a6b8152320444e6ff7ff4c274136c42972a16da7",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_193fc62999f12e": 1,
+    "t_d217685672b511": 31
+  }
+}
