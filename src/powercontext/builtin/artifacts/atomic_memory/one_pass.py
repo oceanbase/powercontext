@@ -88,7 +88,8 @@ _CODING_ENTRY_SELECTION = """
 List every explicit project constraint, even if a developer's machine differs. For a release rule
 and a local observation, list only the release rule. Include concrete unfinished work with the checkpoint
 needed to resume. Omit routine tasks, transient observations and procedures. Return an empty list if no
-eligible statement remains.
+eligible statement remains. In every step copy technical literals directly from the Source, including version
+operators and their exact spacing.
 """.strip()
 
 _INSTRUCTIONS = """
