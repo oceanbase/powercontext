@@ -55,6 +55,7 @@ from powercontext.server.dashboard.prompts_editor import (
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
 from powercontext.server.dashboard.session import login_response, same_origin
+from powercontext.server.dashboard.skill_package import verified_archive
 
 ROOT = Path(__file__).parent
 LABELS = CATALOGS["zh"]
@@ -64,6 +65,7 @@ PARENTS = {
     "experience": "methods",
     "skill": "methods",
     "handoff-download": "handoff",
+    "skill-download": "methods",
 }
 PAGES = {
     "home",
@@ -74,6 +76,7 @@ PAGES = {
     "prompts",
     "profile",
     "handoff-download",
+    "skill-download",
     "usage",
     "review",
     "processing",
@@ -226,15 +229,15 @@ def links(request: Request, ctx: dict[str, Any]):
                     "operation_runs_history",
                 }
             })
-        if destination == "methods" and ctx["page"] in {"experience", "skill"}:
-            query["kind"] = ctx["page"]
+        if destination == "methods" and ctx["parent_page"] == "methods":
+            query["kind"] = ctx["method_kind"]
         record = (
             ctx.get("source_record")
             if destination.startswith("evidence/")
             else ctx["data"].get(RECORDS.get(destination, ""))
         )
-        if destination == "handoff-download":
-            record = ctx["data"].get("handoff")
+        if destination in {"handoff-download", "skill-download"}:
+            record = ctx["data"].get(destination.removesuffix("-download"))
         if record:
             query.update(artifact=record["artifact_id"], revision=record["revision"])
         if destination == "notes" and {"artifact", "revision"}.intersection(params):
@@ -293,11 +296,11 @@ def reading_link_context(
         query["lang"] = ctx["language"]
     if (
         destination.startswith("evidence/")
-        and ctx["page"] in {"profile", "handoff-detail", "notes"}
+        and ctx["page"] in {"profile", "handoff-detail", "notes", "skill"}
         and ctx.get("return_to")
     ):
         query["return_to"] = ctx["return_to"]
-    if destination in {"handoff-detail", "handoff-download"}:
+    if destination in {"handoff-detail", "handoff-download", "skill-download"}:
         source_return = (
             directory_context(request, ctx["scope"], "handoff", ctx["language"])
             if ctx["page"] == "handoff"
@@ -316,7 +319,9 @@ def reading_link_context(
 
 def initial_context(request: Request, page: str) -> dict[str, Any]:
     method_kind = request.query_params.get("kind", "experience")
-    return_page = "profile" if page == "profile" else "methods" if page in {"experience", "skill"} else "handoff"
+    return_page = "profile" if page == "profile" else PARENTS.get(page, "handoff")
+    if return_page == "methods":
+        method_kind = page.removesuffix("-download")
     ctx: dict[str, Any] = {
         **presentation(request),
         "request": request,
@@ -415,6 +420,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "reading_return": request_reading_return(request),
         "page_title": None,
         "plugin_page": None,
+        "skill_package": None,
     }
     if ctx["return_to"]:
         ctx["return_to"] = with_language(ctx["return_to"], ctx["language"])
@@ -517,9 +523,12 @@ async def scope_options(
 def validate_selection(page: str, ctx: dict[str, Any]) -> None:
     if page not in PAGES:
         raise ReadError(404, "not_found")
+    query = ctx["request"].query_params
+    if page == "skill" and len(query) != len(query.multi_items()):
+        raise ReadError(422, "invalid_request")
     if (
         ctx["period"] not in {"today", "7d", "30d"}
-        or ctx["method_kind"] not in {"experience", "skill"}
+        or query.get("kind", "experience") not in {"experience", "skill"}
         or len(ctx["search_query"] or "") > (8192 if page == "notes" else 2000)
         or ctx["note_state"] not in {"active", "forgotten", "merged", "retired"}
     ):
@@ -605,6 +614,34 @@ async def download_handoff(request: Request) -> Response:
         )
     except ValidationError:
         ctx.update(page_error=ReadError(422, "unsupported_content"), status=422)
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=request)
+        ctx.update(page_error=error, status=error.status)
+    finally:
+        await api.client.aclose()
+    return render(request, ctx)
+
+
+@router.get("/skill-download")
+async def download_skill(request: Request) -> Response:
+    ctx = initial_context(request, "skill-download")
+    api = DashboardAPI(request)
+    try:
+        query = request.query_params
+        scope, artifact = query.get("scope", ""), query.get("artifact", "")
+        validate_download(request, scope, artifact)
+        revision = positive_revision(query.get("revision"))
+        archive, filename = await verified_archive(api, scope, artifact, revision)
+        return Response(
+            archive,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     except ReadError as error:
         if error.status == 401:
             return login_response(request=request)

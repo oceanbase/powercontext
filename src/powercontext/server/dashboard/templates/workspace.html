@@ -26,7 +26,7 @@ limitations under the License.
     <div id="request-status" class="htmx-indicator pe-none position-fixed top-0 end-0 m-3 p-2 bg-surface rounded shadow-sm z-3 small" role="status"><span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>{{ t.loading }}</div>
     <main class="page-body" id="main" tabindex="-1" data-title="{{ document_title }}"><div class="container-xl">
       <div id="network-error" class="alert alert-warning" role="alert" hidden>
-        {{ t.loading_error }} <a href="{{ link() }}">{{ t.retry }}</a>
+        {{ t.loading_error }} <a href="{{ preference_url() if page == 'skill-download' or (page == 'skill' and status == 422) else link() }}">{{ t.retry }}</a>
       </div>
       {% from 'components/read-error.html' import read_error with context %}
       {% if page_error %}
@@ -46,6 +46,7 @@ limitations under the License.
       const feedback = me('#network-error', workspace);
       workspace.on('htmx:beforeRequest', event => {
         feedback.attribute('hidden', '');
+        if (event.detail.elt.closest('.scope-form, #revision-history')) workspace.querySelector('#skill-package')?.remove();
         const sourceFeedback = event.detail.target?.querySelector('[data-source-error]');
         if (sourceFeedback) me(sourceFeedback).attribute('hidden', '');
       });
@@ -58,6 +59,7 @@ limitations under the License.
           event.detail.shouldSwap = true;
           event.detail.isError = false;
         }
+        if ([401, 403].includes(event.detail.xhr.status)) workspace.querySelector('#skill-package')?.remove();
       });
       const main = me('#main', workspace);
       document.title = main.dataset.title;

@@ -25,6 +25,7 @@ from powercontext.server.dashboard.navigation import positive_revision
 from powercontext.server.dashboard.pagination import PAGE_SIZE, cursor_links, list_links, list_page
 from powercontext.server.dashboard.presenters import memory_view, usage_view
 from powercontext.server.dashboard.revisions import load_history
+from powercontext.server.dashboard.skill_package import load_skill_package
 
 RECORDS = {"handoff-detail": "handoff", "experience": "experience", "skill": "skill"}
 
@@ -203,6 +204,8 @@ async def load_content(api: DashboardAPI, request: Request, ctx: dict[str, Any])
         await load_processing(api, request, ctx)
     elif page in RECORDS:
         await load_record(api, request, ctx)
+        if page == "skill":
+            await load_skill_package(api, ctx)
 
 
 async def load_topics(api: DashboardAPI, request: Request, ctx: dict[str, Any]) -> None:

@@ -1,0 +1,63 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% macro size(value) -%}
+  {{ value }} B{% if value >= 1024 %} ({{ value|filesizeformat(binary=True) }}){% endif %}
+{%- endmacro %}
+<section class="card mt-4" id="skill-package" data-skill-package-revision="{{ data.skill.revision }}" aria-labelledby="skill-package-heading">
+  <style>
+    me .package-paths { max-height: 50dvh; overflow: auto; }
+  </style>
+  <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <h2 class="card-title mb-0" id="skill-package-heading">{{ t.skill_package_heading }}</h2>
+    {% if skill_package.state == 'ready' %}<a class="btn btn-primary" hx-boost="false" href="{{ link('skill-download') }}">{{ t.skill_package_download }}</a>{% endif %}
+  </div>
+  {% if skill_package.state == 'ready' %}
+  {% set package = skill_package.package %}
+  <div class="card-body border-bottom">
+    <dl class="row mb-0 small">
+      <dt class="col-sm-4">{{ t.revision }}</dt><dd class="col-sm-8">{{ data.skill.revision }}</dd>
+      <dt class="col-sm-4">{{ t.skill_package_file_count }}</dt><dd class="col-sm-8">{{ package.file_count }}</dd>
+      <dt class="col-sm-4">{{ t.skill_package_archive_size }}</dt><dd class="col-sm-8">{{ size(package.archive_size) }}</dd>
+      <dt class="col-sm-4">{{ t.skill_package_uncompressed_size }}</dt><dd class="col-sm-8">{{ size(package.uncompressed_size) }}</dd>
+    </dl>
+  </div>
+  <div class="package-paths" tabindex="0" role="region" aria-label="{{ t.skill_package_heading }}">
+  {% for group in skill_package.groups %}
+  <div class="card-body border-bottom" data-skill-package-directory="{{ group.directory }}">
+    <h3 class="h5 mb-2 source-text"><code>{{ group.directory ~ '/' if group.directory else t.skill_package_root }}</code></h3>
+    <ul class="list-unstyled mb-0">
+      {% for file in group.files %}
+      <li class="d-flex flex-wrap align-items-center gap-2 py-1" data-skill-package-path="{{ file.path }}">
+        <code class="source-text text-break">{{ file.name }}</code>
+        <span class="badge bg-secondary-lt">{{ t['skill_package_category_' ~ file.category] }}</span>
+        <span class="badge {{ 'bg-orange-lt' if file.executable else 'bg-secondary-lt' }}">{{ t.skill_package_executable if file.executable else t.skill_package_not_executable }}</span>
+        <span class="text-secondary small">{{ size(file.size) }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endfor %}
+  </div>
+  {% elif skill_package.state == 'instruction_only' %}
+  <div class="card-body text-secondary">{{ t.skill_package_instruction_only }}</div>
+  {% else %}
+  <div class="card-body" role="alert">
+    <p class="text-danger">{{ t['skill_package_' ~ skill_package.state] }}</p>
+    {% if skill_package.error.request_id %}<p class="small">{{ t.request_id }}: <code>{{ skill_package.error.request_id }}</code></p>{% endif %}
+    <a class="btn" href="{{ link() }}">{{ t.retry }}</a>
+  </div>
+  {% endif %}
+</section>

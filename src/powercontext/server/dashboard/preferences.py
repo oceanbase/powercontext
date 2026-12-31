@@ -39,9 +39,10 @@ def presentation(request: Request | None = None) -> dict[str, Any]:
 
     def preference_url(**values: str) -> str:
         path = request.url.path if request else "/dashboard/home"
-        query = dict(request.query_params) if request else {}
-        query.update(values)
-        return path + "?" + urlencode(query)
+        if path == "/dashboard/skill-download":
+            path = "/dashboard/skill"
+        query = request.url.include_query_params(**values).query if request else urlencode(values)
+        return path + "?" + query
 
     return {
         "t": CATALOGS[language],
