@@ -26,7 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
-from powercontext.builtin.artifacts.search import DEFAULT_ADMISSION_FLOOR, fts_match_query, fts_query_requirements
+from powercontext.builtin.artifacts.search import (
+    DEFAULT_ADMISSION_FLOOR,
+    AdmissionFloor,
+    fts_match_query,
+    fts_query_requirements,
+)
 from powercontext.builtin.persistence.atomic_memory_index import (
     AtomicMemoryIndexError,
     AtomicMemoryIndexHit,
@@ -50,6 +55,7 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     atomic_memory_related_hybrid_sql,
     atomic_memory_related_requirement_sql,
     atomic_memory_related_vector_sql,
+    atomic_memory_vector_probe_predicate,
     atomic_memory_vector_sql,
     combine_atomic_memory_related_ranks,
     sqlite_fts_coverage_sql,
@@ -317,6 +323,129 @@ class SQLiteAtomicMemoryIndex(RelationalAtomicMemoryIndex):
     ) -> AtomicMemorySearchChannels:
         self.validate_request(request)
         return await self._channels(connection, scope_id, request, limit=request.limit)
+
+    @override
+    async def probe_recoverable(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        request: AtomicMemorySearchRequest,
+        floor: AdmissionFloor,
+        /,
+    ) -> bool:
+        """Probe via FTS5 inverted index for lexical recovery and single-pass L2 bounds for vectors."""
+
+        if connection.dialect.name != "sqlite":
+            raise AtomicMemoryIndexError("sqlite", "SQLite Atomic Memory index requires SQLite")
+        eligibility, parameters = atomic_memory_filter_sql(request.filters, "sqlite")
+        parameters["scope_id"] = scope_id
+        fts_probe = (
+            self._fts_probe_sql(scope_id, request, floor, eligibility, parameters)
+            if request.mode in {"fts", "hybrid"}
+            else None
+        )
+        if request.mode == "fts":
+            if fts_probe is None:
+                return False
+            return bool(await connection.scalar(text(f"SELECT ({fts_probe})"), parameters))
+
+        invalid_row, vector_predicate = self._vector_probe_sql(request, floor, parameters)
+        invalid_exists = (
+            "EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
+            f"AND ({eligibility}) AND ({invalid_row}) LIMIT 1)"
+        )
+        if vector_predicate is None:
+            recovered = fts_probe if fts_probe is not None else "0"
+            statement = f"SELECT CASE WHEN {invalid_exists} THEN -1 ELSE ({recovered}) END"
+        else:
+            # Validate vectors and test the L2 recovery band in one scan of current.
+            single_pass = (
+                "COALESCE((SELECT MAX(CASE "  # noqa: S608
+                f"WHEN ({invalid_row}) THEN 2 WHEN {vector_predicate} THEN 1 ELSE 0 END) "
+                f"FROM pc_atomic_memory_current WHERE scope_id = :scope_id AND ({eligibility})), 0)"
+            )
+            if fts_probe is None:
+                statement = f"SELECT {single_pass}"
+            else:
+                statement = (
+                    f"SELECT CASE WHEN {fts_probe} "
+                    f"THEN CASE WHEN {invalid_exists} THEN -1 ELSE 1 END "
+                    f"ELSE {single_pass} END"
+                )
+        result = await connection.scalar(text(statement), parameters)
+        if result in (-1, 2):
+            raise AtomicMemoryIndexError(
+                "incomplete-vector", "Eligible Atomic Memory vectors are incomplete or use another profile"
+            )
+        return bool(result)
+
+    def _fts_probe_sql(
+        self,
+        scope_id: str,
+        request: AtomicMemorySearchRequest,
+        floor: AdmissionFloor,
+        eligibility: str,
+        parameters: dict[str, object],
+    ) -> str | None:
+        terms, required = fts_query_requirements(request.query, floor=request.admission)
+        _, lower_required = fts_query_requirements(request.query, floor=floor)
+        if not terms or lower_required >= required or lower_required > len(terms):
+            return None
+        coverage, coverage_parameters = sqlite_fts_coverage_sql(terms)
+        parameters.update(coverage_parameters)
+        parameters.update(probe_lower_required=lower_required, probe_max_recoverable=required - 1)
+        match_query = fts_match_query(request.query)
+        if lower_required >= 1 and match_query is not None:
+            grouped = f"searchable_text:({match_query})"
+            parameters.update(
+                fts_query=grouped,
+                fts_scope_query=f'({grouped}) AND identity_token:"i{scope_id.encode("utf-8").hex()}x"*',
+            )
+            return (
+                f"EXISTS (SELECT 1 FROM {_FTS_TABLE} "  # noqa: S608
+                f"WHERE {_FTS_TABLE} MATCH ({_FTS_MATCH_SQL}) AND scope_id = :scope_id "
+                f"AND ({eligibility}) AND (({coverage}) BETWEEN :probe_lower_required AND :probe_max_recoverable) "
+                "LIMIT 1)"
+            )
+        return (
+            "EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
+            f"AND ({eligibility}) AND (({coverage}) BETWEEN :probe_lower_required AND :probe_max_recoverable) "
+            "LIMIT 1)"
+        )
+
+    def _vector_probe_sql(
+        self,
+        request: AtomicMemorySearchRequest,
+        floor: AdmissionFloor,
+        parameters: dict[str, object],
+    ) -> tuple[str, str | None]:
+        vector = self._require_vectors(request)
+        profile = self.profile
+        if profile is None:
+            raise AtomicMemoryIndexError("embedding-profile", "Vector profile is unavailable")
+        parameters.update(
+            profile=atomic_memory_profile_fingerprint(profile),
+            projection_format=ATOMIC_MEMORY_PROJECTION_FORMAT,
+            embedding_bytes=profile.dimension * 4,
+        )
+        invalid_row = (
+            "embedding IS NULL OR embedding_input_hash IS NULL "
+            "OR profile_fingerprint IS NULL OR profile_fingerprint <> :profile "
+            "OR projection_format <> :projection_format OR LENGTH(embedding) <> :embedding_bytes"
+        )
+        current_similarity = (
+            DEFAULT_ADMISSION_FLOOR if request.admission is None else request.admission
+        ).min_semantic_similarity
+        predicate = atomic_memory_vector_probe_predicate(
+            "vec_distance_l2(embedding, :probe_vector)",
+            current_similarity,
+            floor.min_semantic_similarity,
+            parameters,
+        )
+        if predicate is None:
+            return invalid_row, None
+        parameters["probe_vector"] = self._encode_embedding(vector)
+        return invalid_row, predicate
 
     async def enumerate_related_with_heads(
         self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /

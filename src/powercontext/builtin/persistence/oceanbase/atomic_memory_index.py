@@ -51,6 +51,7 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     atomic_memory_related_hybrid_sql,
     atomic_memory_related_requirement_sql,
     atomic_memory_related_vector_sql,
+    atomic_memory_vector_probe_predicate,
     atomic_memory_vector_sql,
     combine_atomic_memory_related_ranks,
     oceanbase_fts_coverage_sql,
@@ -350,25 +351,31 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
         invalid = "0 = 1"
         profile = self.profile
         vector = request.mode == "hybrid"
+        bind_probe_vector = False
         if vector:
             query_vector = self._require_vectors(request)
             if profile is None:
                 raise AtomicMemoryIndexError("embedding-profile", "Vector profile is unavailable")
             parameters.update(
-                probe_vector=query_vector,
-                probe_similarity=(
-                    DEFAULT_ADMISSION_FLOOR if request.admission is None else request.admission
-                ).min_semantic_similarity,
-                probe_lower_similarity=floor.min_semantic_similarity,
                 profile=atomic_memory_profile_fingerprint(profile),
                 projection_format=ATOMIC_MEMORY_PROJECTION_FORMAT,
             )
-            similarity = "(1.0 - POWER(l2_distance(embedding, :probe_vector), 2) / 2.0)"
-            recoverable.append(
-                f"EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE {eligible} "  # noqa: S608
-                f"AND {similarity} >= :probe_lower_similarity "
-                f"AND NOT ({similarity} >= :probe_similarity) LIMIT 1)"
+            current_similarity = (
+                DEFAULT_ADMISSION_FLOOR if request.admission is None else request.admission
+            ).min_semantic_similarity
+            vector_predicate = atomic_memory_vector_probe_predicate(
+                "l2_distance(embedding, :probe_vector)",
+                current_similarity,
+                floor.min_semantic_similarity,
+                parameters,
             )
+            if vector_predicate is not None:
+                parameters["probe_vector"] = query_vector
+                bind_probe_vector = True
+                recoverable.append(
+                    f"EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE {eligible} "  # noqa: S608
+                    f"AND {vector_predicate} LIMIT 1)"
+                )
             invalid = (
                 "EXISTS (SELECT 1 FROM pc_atomic_memory_current "  # noqa: S608
                 f"WHERE {eligible} AND (embedding IS NULL OR embedding_input_hash IS NULL "
@@ -377,7 +384,7 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
             )
         recovered = " OR ".join(recoverable) if recoverable else "0 = 1"
         statement = text(f"{common_tables}SELECT CASE WHEN {invalid} THEN -1 ELSE ({recovered}) END")
-        if vector and profile is not None:
+        if bind_probe_vector:
             statement = statement.bindparams(bindparam("probe_vector", type_=self.table.c.embedding.type))
         result = await connection.scalar(statement, parameters)
         if result == -1:
