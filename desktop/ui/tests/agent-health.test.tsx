@@ -171,3 +171,59 @@ test("MiniMax snapshot, timeouts and errors are localized without raw exception 
   expect(await screen.findByText(/快照和服务检查通过/)).toBeTruthy();
   expect(screen.getByText(/不能证明已命中记忆/)).toBeTruthy();
 });
+
+test.each([
+  [
+    "mcp_unauthorized",
+    "MCP authentication failed (401)",
+    "Configure a valid credential",
+  ],
+  ["mcp_forbidden", "MCP access denied (403)", "has permission to use MCP"],
+  [
+    "mcp_unverified",
+    "Couldn’t verify MCP access",
+    "MCP initialization was inconclusive",
+  ],
+] as const)(
+  "a healthy MiniMax snapshot and live service cannot hide %s",
+  async (code, label, guidance) => {
+    vi.spyOn(opsApi, "agentVerify").mockResolvedValue({
+      ...reply,
+      hostId: "minimax",
+      checks: [
+        { code: "credential_configured", ok: true, count: null },
+        { code: "snapshot_verified", ok: true, count: null },
+        { code: "server_live", ok: true, count: null },
+        { code, ok: false, count: null },
+      ],
+      diagnosticCode: code,
+    });
+    render(
+      <AgentHealthDialog language="en" host={{ ...host, hostId: "minimax" }} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Health check/ }));
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.getByText(/Credential configured locally/)).toBeTruthy();
+    expect(screen.getByText(guidance, { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/checks passed/i)).toBeNull();
+  },
+);
+
+test("an unavailable service leaves access unchecked until an authenticated retry", async () => {
+  vi.spyOn(opsApi, "agentVerify")
+    .mockResolvedValueOnce({
+      ...reply,
+      checks: [{ code: "server_unavailable", ok: false, count: null }],
+      diagnosticCode: "server_unavailable",
+    })
+    .mockResolvedValueOnce({
+      ...reply,
+      checks: [{ code: "mcp_authorized", ok: true, count: null }],
+    });
+  render(<AgentHealthDialog language="zh" host={host} />);
+  fireEvent.click(screen.getByRole("button", { name: /健康检查/ }));
+  expect(await screen.findByText(/未检查 MCP 访问权限/)).toBeTruthy();
+  expect(screen.queryByText(/已接受/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
+  expect(await screen.findByText(/已接受使用当前凭据的请求/)).toBeTruthy();
+});
