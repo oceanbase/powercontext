@@ -367,6 +367,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "home_changes": [],
         "work_followup": [],
         "selected_note": None,
+        "startup_context": None,
         "requested_note": request.query_params.get("artifact") if page == "notes" else None,
         "notes_pager": None,
         "notes_page_size": PAGE_SIZE,
@@ -994,6 +995,13 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+@router.post("/notes/startup-context")
+async def note_startup_context(request: Request) -> Response:
+    from powercontext.server.dashboard.startup_context import submit_startup_context
+
+    return await submit_startup_context(request)
+
+
 @router.get("/{page}")
 async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
@@ -1027,6 +1035,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
             from powercontext.server.dashboard.processing import load_source_consumption
 
             await load_source_consumption(api, ctx)
+        if page == "notes" and ctx["selected_note"]:
+            from powercontext.server.dashboard.startup_context import load_startup_context
+
+            await load_startup_context(api, request, ctx)
         if page == "home" and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.processing import load_topic_status
 

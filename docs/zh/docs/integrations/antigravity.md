@@ -73,7 +73,7 @@ export POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT=true
 agy
 ```
 
-启用后，`SessionStart` 按 `powercontext.scope-bootstrap.v1` 最多注入 6 个标记为 `bootstrap-context` 的 active Atomic Memory Artifact（默认预算 4096 bytes，可通过 `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` 在 512 到 8192 之间调整），也可通过 `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` 指定一个 exact committed Handoff。
+启用后，`SessionStart` 按 `powercontext.scope-bootstrap.v1` 最多注入 6 个标记为 `bootstrap-context` 的 active Atomic Memory Artifact（默认预算 4096 bytes，可通过 `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` 在 512 到 8192 之间调整），也可通过 `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` 指定一个 exact committed Handoff。可通过 Atomic Memory Artifact tag API 或 Dashboard 中的记忆详情添加该标签。
 
 `PreToolUse` Hook（`hooks/bind_tools.py`）拦截 PowerContext MCP 调用（`call_mcp_tool` 与 `mcp_powercontext*`），校验 Hook 与 `mcp_config.json` 的 Server URL 一致性，并在保持 `"decision": "ask"` 宿主审批规则的前提下，将 `scope_id`、`selection`、`binding_keys` 或会话 `key` 重写为当前会话与工作区绑定的 Scope。在无头运行（`agy -p`）中，Antigravity 默认拒绝未被放行规则覆盖的 MCP 工具；若非交互运行需要调用 PowerContext MCP 工具，请传入显式放行规则：
 

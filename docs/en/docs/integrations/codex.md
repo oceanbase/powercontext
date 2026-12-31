@@ -231,8 +231,8 @@ identity before starting Codex:
 export POWERCONTEXT_CODEX_BOOTSTRAP_HANDOFF='{"artifact_id":"HANDOFF_ID","revision":3}'
 ```
 
-Use the Atomic Memory Artifact tag API to add `bootstrap-context` only to reviewed decisions, constraints, objectives,
-verified state, or repository guidance suitable for every new Session. A content-free delivery receipt makes retries
+Use the Dashboard or the Atomic Memory tag API to add `bootstrap-context` only to reviewed decisions, constraints,
+objectives, verified state, or repository guidance suitable for every new Session. A content-free delivery receipt makes retries
 idempotent; after successful injection, the first ordinary query sends that receipt so the Runtime suppresses only
 fully delivered exact Atomic Memory revisions. Artifacts truncated during bootstrap and newer revisions remain eligible
 for recall.

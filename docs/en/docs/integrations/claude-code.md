@@ -116,8 +116,8 @@ from the current Scope only when it is intended for the new Session:
 export POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF='{"artifact_id":"HANDOFF_ID","revision":3}'
 ```
 
-Use the Atomic Memory Artifact tag API to add `bootstrap-context` only to reviewed decisions, constraints, objectives,
-verified state, or repository guidance. The plugin stores a content-free receipt under `${CLAUDE_PLUGIN_DATA}`;
+Use the Dashboard or the Atomic Memory tag API to add `bootstrap-context` only to reviewed decisions, constraints,
+objectives, verified state, or repository guidance. The plugin stores a content-free receipt under `${CLAUDE_PLUGIN_DATA}`;
 successful delivery lets the first ordinary query suppress only fully delivered exact Atomic Memory revisions.
 Artifacts truncated during bootstrap and newer revisions remain eligible. Preparation, validation, and receipt failures
 fail open and inject nothing. Failures before a new lifecycle package is established, including invalid configuration,
