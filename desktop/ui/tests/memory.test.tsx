@@ -1921,16 +1921,24 @@ test("forgets an Atomic Memory after explicit confirmation and handles stale con
     artifact_id: "mem-forget",
     revision: 5,
   };
-  vi.spyOn(desktopApi, "search").mockResolvedValue({
-    hits: [
-      {
-        artifact: ref,
-        text: "Outdated preference",
-        score: 1,
-        matched_by: ["fts"],
-      },
-    ],
-  });
+  let finishRefresh!: (response: MemorySearchResponse) => void;
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockResolvedValueOnce({
+      hits: [
+        {
+          artifact: ref,
+          text: "Outdated preference",
+          score: 1,
+          matched_by: ["fts"],
+        },
+      ],
+    })
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRefresh = resolve;
+      }),
+    );
   vi.spyOn(desktopApi, "atomicEntry").mockResolvedValueOnce({
     artifact: ref,
     kind: "note",
@@ -2040,14 +2048,21 @@ test("forgets an Atomic Memory after explicit confirmation and handles stale con
   expect(
     await screen.findByText("Memory forgotten and removed from active recall"),
   ).toBeTruthy();
-  await waitFor(() => {
+  // 先确认本地移除，再让遗忘后的搜索返回，避免空结果掩盖本地移除失败。
+  const expectRemoved = () => {
     expect(
       screen.queryByRole("button", { name: "Outdated preference" }),
     ).toBeNull();
     expect(
       screen.queryByRole("complementary", { name: "Memory details" }),
     ).toBeNull();
-  });
+  };
+  await waitFor(expectRemoved);
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+  expect(search).toHaveBeenLastCalledWith(active.generation, "Outdated");
+  await act(async () => finishRefresh({ hits: [] }));
+  expectRemoved();
+  expect(screen.getByText("No memories match these conditions")).toBeTruthy();
 });
 
 test.each(["change_atomic_memory_lifecycle", "get_atomic_memory_state"])(
