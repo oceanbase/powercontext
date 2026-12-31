@@ -406,6 +406,7 @@ Ops 不读取 `profiles.json`。Rust 使用规范化的完整服务基址关联 
   "action": "agent_verify",
   "host_id": "codex",
   "instance_ref": "f76c7b5fe70fd4ab9dae528b1f506f72fbd9c6262875b88bd9347c92600cfd81",
+  "endpoint_digest": "63767aa5615dabadd32b93fdf0db0c7190c850062ba568114ea4f28b6cdc9e71",
   "options": {
     "probe_native_mcp": true,
     "probe_server": true
@@ -430,9 +431,10 @@ Ops 不读取 `profiles.json`。Rust 使用规范化的完整服务基址关联 
     { "id": "plugin", "status": "ok", "code": "plugin_installed" },
     { "id": "plugin_enabled", "status": "ok", "code": "plugin_enabled" },
     { "id": "mcp_configuration", "status": "ok", "code": "mcp_configured" },
-    { "id": "authorization", "status": "ok", "code": "credential_valid" },
+    { "id": "authorization", "status": "ok", "code": "credential_configured" },
     { "id": "mcp_tools", "status": "ok", "code": "tools_discovered", "count": 63 },
-    { "id": "server_liveness", "status": "ok", "code": "server_live" }
+    { "id": "server_liveness", "status": "ok", "code": "server_live" },
+    { "id": "mcp_access", "status": "ok", "code": "mcp_authorized" }
   ],
   "repairable": false,
   "repair_codes": [],
@@ -519,7 +521,7 @@ Phase 2：
 ## 6. 安全、隐私与凭据交接
 
 1. **渲染层零密钥暴露**：
-   - `agent_discover` 与 `agent_verify` 读取 `credentials.json` 仅用于校验权限、格式与 URL 匹配，token 字节绝不离开 `authorization.py`。
+   - `agent_discover` 仅在本地检查权限、格式与 URL 绑定，不联系服务。存活检查通过后，`agent_verify` 重新核对实例，使用宿主选定的凭据，在同一端点探测 MCP 初始化。该请求直连服务，不跟随重定向。只有 `authorization.py` 读取并使用 `credentials.json` 内的 Codex 助手令牌。凭据和响应正文不会进入 Desktop IPC。
    - Phase 2 中当 `credential_mode` 为 `write_from_profile` 时，渲染层只传 `profile_id`。Rust 在验证用户批准的 `plan_id` 与该 Profile 规范化端点完全一致后，从系统安全存储（`desktop/src-tauri/src/credentials.rs`）读取 Bearer token，并通过私有一次性 `0600` 临时文件描述符（或 `PowerContext/Ops` 下读取后立即 unlink 的私有文件句柄）交给 Ops 子进程——**严禁**通过 `argv`、进程可见环境变量、`plan` JSON、`bridge-operations.json` 或日志传递。
 2. **随包产物与托管运行时完整性校验**：
    - 随包分发的插件静态文件/归档以及任意托管运行时二进制均纳入发布清单的 SHA-256 校验链，拒绝任何符号链接、路径逃逸或哈希漂移。
